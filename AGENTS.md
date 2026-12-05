@@ -18,6 +18,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/plugin.rs          Plugin trait, PluginContext, SearchItem, ToolSpec
   src/search.rs          Fuzzy, word-order-independent search (with tests)
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
+  src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme.rs           Palette + small widgets (card, chip, section_label)
 crates/hubba-app/      The binary `hubba`
   src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba where`
@@ -27,6 +28,8 @@ crates/hubba-app/      The binary `hubba`
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
   src/ui.rs              The board UI
+  src/sync.rs            Sync rules: stamp local changes, merge another device's board
+  src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
   src/lib.rs             Plugin impl + agent tools
 plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/wire.rs            The network protocol (frames, messages, discovery packet)
@@ -47,8 +50,10 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    compile. Keep methods data-in/data-out (strings, JSON) so the API can later move to
    WebAssembly plugins.
 3. **Store data only through `ctx.store(...)` (`JsonStore`).** Never write files
-   elsewhere. This keeps data in one folder, lets the window and the MCP server share it,
-   and is where sync between computers will hook in later.
+   elsewhere. This keeps data in one folder and lets the window and the MCP server share
+   it. To sync a plugin's data between computers, publish it with
+   `ctx.sync_hub().publish(doc, json)` and merge what `take_inbox(doc)` returns (only in
+   the window, i.e. when `ctx.background_services()`); see the tasks plugin's `sync.rs`.
 4. **Separate data from UI.** Put data types and operations in `model.rs` with unit tests;
    `ui.rs` only draws and calls those operations; agent tools call the same operations.
 5. **Offer agent tools** for anything a person can do in the UI (list, get, create,

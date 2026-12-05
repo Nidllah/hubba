@@ -9,14 +9,19 @@ features.
 
 - **Tasks**: a Jira-style board for coding work. Tasks move between *To do*,
   *In progress* and *Done* (drag the cards), with priority, tags, a description and a log
-  of notes. Agents can read and update tasks over MCP.
+  of notes. Agents can read and update tasks over MCP. Tasks **sync between your paired
+  computers** by themselves: a change on one shows up on the others within seconds, or
+  as soon as they are back on the same wifi. If the same thing was changed on two
+  computers before they could sync, the newest change is used and the task gets a ⚠:
+  open it to compare both versions side by side (what differs is highlighted, with the
+  computer and time of each) and keep one, or both. A task deleted on one computer but
+  changed on another is kept until you choose. Nothing is ever lost.
 - **Devices**: pair your own computers over wifi, then share the clipboard and send
   files between them (drag them onto the window). Encrypted end to end; only computers
   you paired by comparing a code on both screens are trusted. Broken transfers continue
   where they stopped. See [Devices and your firewall](#devices-and-your-firewall).
 
-**Planned**: syncing tasks between your computers (with a conflict view, nothing is ever
-lost), weather, Home Assistant, notes.
+**Planned**: weather, Home Assistant, notes.
 
 ## Install
 
@@ -190,8 +195,12 @@ See [AGENTS.md](AGENTS.md). It is written so you can hand it to an AI agent and 
   `crates/hubba-core`. The trait is kept data-in/data-out so plugins can later be loaded
   at runtime as WebAssembly without rewriting them.
 - **Storage:** JSON files written atomically. The window notices changes made by other
-  processes (like the MCP server) within a second. All storage goes through one place,
-  which is where syncing between computers will plug in later.
+  processes (like the MCP server) within a second.
+- **Sync:** a plugin hands a JSON copy of its data to the `SyncHub`
+  (`crates/hubba-core/src/sync.rs`); the devices plugin sends it to paired computers and
+  delivers theirs. Each task field carries a clock (version vector + time + device), so
+  "changed in one place" and "changed in two places at once" (a conflict) can be told
+  apart. Rules and tests: `plugins/tasks/src/sync.rs`.
 - **Devices:** our own small protocol (`plugins/devices/src/wire.rs`): UDP broadcast to
   find each other, then TLS 1.3 with a self-signed certificate per computer. A device's
   id is its certificate's SHA-256, and pairing shows a code made from both ids, so a

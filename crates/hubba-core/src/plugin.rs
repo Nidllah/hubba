@@ -15,24 +15,29 @@
 //! Keep new trait methods data-only too.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::storage::JsonStore;
+use crate::sync::SyncHub;
 
 /// What the app gives a plugin when it is created.
 #[derive(Clone, Debug)]
 pub struct PluginContext {
     data_dir: PathBuf,
     background_services: bool,
+    sync: Arc<SyncHub>,
 }
 
 impl PluginContext {
     /// `data_dir` is the app's data folder. Each plugin gets its own subfolder.
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        let data_dir = data_dir.into();
         Self {
-            data_dir: data_dir.into(),
+            sync: Arc::new(SyncHub::new(&data_dir)),
+            data_dir,
             background_services: false,
         }
     }
@@ -48,6 +53,12 @@ impl PluginContext {
     /// `true` inside the window. Start background threads only when this is set.
     pub fn background_services(&self) -> bool {
         self.background_services
+    }
+
+    /// Hands data to other devices and receives theirs (see [`crate::sync`]). One hub is
+    /// shared by every plugin made from this context and its clones.
+    pub fn sync_hub(&self) -> Arc<SyncHub> {
+        self.sync.clone()
     }
 
     /// The app's data folder (shared by all plugins). Prefer [`Self::plugin_dir`].
