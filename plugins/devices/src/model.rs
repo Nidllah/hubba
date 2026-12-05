@@ -19,6 +19,9 @@ pub struct Settings {
     pub allow_commands: bool,
     /// Your own commands that paired devices can run on this computer.
     pub scripts: Vec<Script>,
+    /// Show a system notification when a file arrives, or when another device sends
+    /// its clipboard here with "Send clipboard" (automatic clipboard sharing stays quiet).
+    pub notify_on_receive: bool,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -40,6 +43,7 @@ impl Default for Settings {
             paired: Vec::new(),
             allow_commands: true,
             scripts: Vec::new(),
+            notify_on_receive: true,
         }
     }
 }
@@ -126,6 +130,9 @@ pub enum Action {
         dir: String,
     },
     SetClipboardSync {
+        on: bool,
+    },
+    SetNotifyOnReceive {
         on: bool,
     },
     SetSyncTasks {

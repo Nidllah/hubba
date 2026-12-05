@@ -1,7 +1,7 @@
 //! The Devices page: paired devices, devices found on the network, transfers.
 //! Only draws and sends commands; all decisions are in `service.rs`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hubba_core::egui::{
@@ -176,7 +176,7 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
             }
             if ui.small_button("Open").clicked() {
                 let _ = std::fs::create_dir_all(&st.download_dir);
-                open_path(&st.download_dir);
+                crate::notify::open_path(&st.download_dir);
             }
         });
         let stale = st_ui
@@ -263,6 +263,19 @@ fn header(
                 .changed()
             {
                 send(Command::SetClipboardSync(on));
+            }
+            ui.add_space(12.0);
+            let mut notify = st.notify_on_receive;
+            if ui
+                .checkbox(&mut notify, "Notify me")
+                .on_hover_text(
+                    "Show a notification on this computer when a file arrives, or when \
+                     another device sends its clipboard here. Automatic clipboard sharing \
+                     stays quiet.",
+                )
+                .changed()
+            {
+                send(Command::SetNotifyOnReceive(notify));
             }
         });
     });
@@ -659,11 +672,11 @@ fn transfer_row(ui: &mut egui::Ui, p: &Palette, t: &TransferView, send: &dyn Fn(
                         if t.key.incoming {
                             if ui.small_button("Show in folder").clicked() {
                                 if let Some(dir) = path.parent() {
-                                    open_path(dir);
+                                    crate::notify::open_path(dir);
                                 }
                             }
                             if ui.small_button("Open").clicked() {
-                                open_path(path);
+                                crate::notify::open_path(path);
                             }
                         }
                         ui.label(
@@ -747,18 +760,5 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 }
             });
         });
-    }
-}
-
-/// Open a file or folder with the system's default program.
-fn open_path(path: &Path) {
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(path).spawn();
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(path).spawn();
-    if let Err(e) = r {
-        eprintln!("hubba devices: could not open {}: {e}", path.display());
     }
 }
