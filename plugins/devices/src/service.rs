@@ -28,6 +28,7 @@ use hubba_core::{egui, JsonStore, PluginContext};
 use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
 use crate::link::{self, LinkCmd};
+use crate::links;
 use crate::model::{
     now_ms, Action, CommandResult, Outbox, PairedDevice, Script, Settings, Snapshot,
     SnapshotDevice, SnapshotTransfer,
@@ -189,6 +190,10 @@ pub enum Command {
     SetAllowCommands(bool),
     /// Replace this computer's own scripts.
     SetScripts(Vec<Script>),
+    /// Open a web link in a paired device's browser.
+    OpenLink(String, String),
+    /// Let paired devices open links on this computer (or not).
+    SetAllowLinks(bool),
     /// An agent asked for something that can't be done (e.g. an unknown command).
     Nothing,
 }
@@ -222,6 +227,8 @@ pub struct DeviceView {
     pub commands_allowed: Option<bool>,
     /// Its own scripts we can run there.
     pub scripts: Vec<ScriptInfo>,
+    /// It opens links we send (None: it hasn't said, e.g. an older version).
+    pub links_allowed: Option<bool>,
     /// Tasks are kept the same with this device (paired devices only).
     pub sync_tasks: bool,
     /// Its hubba version, e.g. "0.2.6" (empty while not connected).
@@ -318,6 +325,7 @@ pub struct Status {
     pub last_clipboard_from: Option<(String, i64)>,
     pub allow_commands: bool,
     pub scripts: Vec<Script>,
+    pub allow_links: bool,
 }
 
 /// An agent's request (from `outbox.json`) as a command.
@@ -349,6 +357,8 @@ fn action_command(a: Action) -> Command {
             None => Command::Nothing,
         },
         Action::SetAllowCommands { on } => Command::SetAllowCommands(on),
+        Action::OpenLink { device_id, url } => Command::OpenLink(device_id, url),
+        Action::SetAllowLinks { on } => Command::SetAllowLinks(on),
         Action::SetScripts { scripts } => Command::SetScripts(scripts),
     }
 }
@@ -369,6 +379,7 @@ fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
         pairing_code: code,
         commands_allowed: d.commands_allowed,
         scripts: d.scripts.clone(),
+        links_allowed: d.links_allowed,
         app_version: d.app.clone(),
         version_compat: if d.connected {
             d.compat.as_str().into()
@@ -493,6 +504,7 @@ impl Service {
             sync_recv: HashMap::new(),
             sync_too_big: false,
             remote_commands: HashMap::new(),
+            remote_links: HashMap::new(),
             sent_commands: HashMap::new(),
             command_results: Vec::new(),
         };
@@ -801,6 +813,8 @@ struct Core {
     sync_too_big: bool,
     /// What each connected device lets us run there: (allowed, its scripts).
     remote_commands: HashMap<String, (bool, Vec<ScriptInfo>)>,
+    /// Connected devices that said whether they open links we send.
+    remote_links: HashMap<String, bool>,
     /// Commands we sent and wait to hear back about: id -> (device id, name, what).
     sent_commands: HashMap<u64, (String, String, String)>,
     command_results: Vec<CommandResult>,
@@ -1024,6 +1038,7 @@ impl Core {
                 if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
                     self.links.remove(&peer);
                     self.remote_commands.remove(&peer);
+                    self.remote_links.remove(&peer);
                     self.sync_sent.remove(&peer);
                     self.sync_recv.remove(&peer);
                     for t in &mut self.transfers {
@@ -1244,6 +1259,7 @@ impl Core {
                 self.last_clipboard_from = Some((from, now_unix()));
             }
             Msg::RunCommand { id, action } if paired => self.run_for(peer, id, &action),
+            Msg::OpenLink { id, url } if paired => self.open_for(peer, id, &url),
             Msg::CommandResult { id, ok, message } => {
                 if self.sent_commands.get(&id).is_some_and(|c| c.0 == peer) {
                     if let Some((_, device, what)) = self.sent_commands.remove(&id) {
@@ -1251,7 +1267,15 @@ impl Core {
                     }
                 }
             }
-            Msg::Commands { allowed, scripts } if paired => {
+            Msg::Commands {
+                allowed,
+                scripts,
+                links,
+            } if paired => {
+                match links {
+                    Some(on) => self.remote_links.insert(peer.clone(), on),
+                    None => self.remote_links.remove(&peer),
+                };
                 let scripts = scripts
                     .into_iter()
                     .take(50)
@@ -1535,6 +1559,11 @@ impl Core {
                 self.settings.update(|s| s.scripts = scripts);
                 self.broadcast_commands();
             }
+            Command::OpenLink(id, url) => self.send_link(id, url),
+            Command::SetAllowLinks(on) => {
+                self.settings.update(|s| s.allow_links = on);
+                self.broadcast_commands();
+            }
             Command::Nothing => {}
         }
     }
@@ -1543,6 +1572,7 @@ impl Core {
     fn commands_msg(&self) -> Msg {
         let s = self.settings.get();
         Msg::Commands {
+            links: Some(s.allow_links),
             allowed: s.allow_commands,
             scripts: s
                 .scripts
@@ -1635,6 +1665,60 @@ impl Core {
                 let _ = events.send(Event::RanCommand { peer, id, result });
             }
         });
+    }
+
+    /// Ask a paired device to open a web link.
+    fn send_link(&mut self, id: String, url: String) {
+        if !self.shared.is_paired(&id) {
+            return;
+        }
+        let device = self.name_of(&id);
+        let url = match links::normalize(&url) {
+            Ok(u) => u,
+            Err(e) => {
+                self.notice(format!("Can't send that link: {e}."));
+                return;
+            }
+        };
+        let what = format!("Open {}", links::short(&url));
+        if !self.links.contains_key(&id) {
+            self.record_result(device.clone(), what, false, "not connected".into());
+            self.notice(format!("{device} is not connected."));
+            return;
+        }
+        if !self.remote_links.contains_key(&id) {
+            let msg = "update hubba on that computer to open links there".to_string();
+            self.record_result(device, what, false, msg);
+            return;
+        }
+        let cid = self.shared.next_id();
+        self.sent_commands
+            .insert(cid, (id.clone(), device.clone(), what.clone()));
+        self.send_to(&id, Msg::OpenLink { id: cid, url });
+        self.notice(format!("Sent \"{what}\" to {device}…"));
+    }
+
+    /// A paired device asked us to open a link.
+    fn open_for(&mut self, peer: String, id: u64, url: &str) {
+        let reply = |ok: bool, message: String| Msg::CommandResult { id, ok, message };
+        if !self.settings.get().allow_links {
+            let msg = reply(false, "opening links is turned off on that computer".into());
+            self.send_to(&peer, msg);
+            return;
+        }
+        let result = links::normalize(url).and_then(|u| links::open(&u).map(|_| u));
+        let msg = match result {
+            Ok(u) => {
+                self.notice(format!(
+                    "{} opened {} here.",
+                    self.name_of(&peer),
+                    links::short(&u)
+                ));
+                reply(true, "opened in the browser".into())
+            }
+            Err(e) => reply(false, e),
+        };
+        self.send_to(&peer, msg);
     }
 
     /// Paired, and task sync with it isn't switched off.
@@ -1753,6 +1837,7 @@ impl Core {
                 },
                 pairing,
                 commands_allowed: self.remote_commands.get(&id).map(|r| r.0),
+                links_allowed: self.remote_links.get(&id).copied(),
                 scripts: self
                     .remote_commands
                     .get(&id)
@@ -1803,6 +1888,7 @@ impl Core {
             notices: self.notices.clone(),
             last_clipboard_from: self.last_clipboard_from.clone(),
             allow_commands: self.settings.get().allow_commands,
+            allow_links: self.settings.get().allow_links,
             scripts: self.settings.get().scripts.clone(),
         };
         if let Ok(mut s) = self.status.lock() {
