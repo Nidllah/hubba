@@ -127,7 +127,7 @@ pub enum Event {
     Up {
         conn: u64,
         peer: String,
-        name: String,
+        hello: wire::PeerHello,
         addr: SocketAddr,
         /// We made the connection (rather than accepted it).
         outgoing: bool,
@@ -222,6 +222,54 @@ pub struct DeviceView {
     pub scripts: Vec<ScriptInfo>,
     /// Tasks are kept the same with this device (paired devices only).
     pub sync_tasks: bool,
+    /// Its hubba version, e.g. "0.2.6" (empty while not connected).
+    pub app: String,
+    /// How its version compares to ours.
+    pub compat: Compat,
+}
+
+/// How another device's hubba version compares to ours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compat {
+    /// Same version, or we don't know (not connected).
+    #[default]
+    Same,
+    /// Older, but it speaks our protocol: what both have works, new things may not.
+    Older,
+    /// Newer, same protocol.
+    Newer,
+    /// It speaks an older protocol: update hubba there.
+    TooOld,
+    /// It speaks a newer protocol: update hubba here.
+    TooNew,
+}
+
+impl Compat {
+    pub fn of(proto: u32, app: &str) -> Compat {
+        use std::cmp::Ordering::*;
+        match proto.cmp(&wire::PROTOCOL) {
+            Less => return Compat::TooOld,
+            Greater => return Compat::TooNew,
+            Equal => {}
+        }
+        // Versions from before 0.2 had no release number in the hello ("0.1.0").
+        let theirs = wire::build_of(app).unwrap_or(0);
+        match wire::build_of(&wire::app_version()) {
+            Some(mine) if mine > 0 && theirs < mine => Compat::Older,
+            Some(mine) if mine > 0 && theirs > mine => Compat::Newer,
+            _ => Compat::Same,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Compat::Same => "same",
+            Compat::Older => "older",
+            Compat::Newer => "newer",
+            Compat::TooOld => "too_old",
+            Compat::TooNew => "too_new",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -317,6 +365,12 @@ fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
         pairing_code: code,
         commands_allowed: d.commands_allowed,
         scripts: d.scripts.clone(),
+        app_version: d.app.clone(),
+        version_compat: if d.connected {
+            d.compat.as_str().into()
+        } else {
+            String::new()
+        },
     }
 }
 
@@ -697,6 +751,9 @@ struct LinkInfo {
     tx: Sender<LinkCmd>,
     addr: SocketAddr,
     name: String,
+    /// Protocol and hubba version the other side said it runs.
+    proto: u32,
+    app: String,
     since: Instant,
 }
 
@@ -954,11 +1011,11 @@ impl Core {
             Event::Up {
                 conn,
                 peer,
-                name,
+                hello,
                 addr,
                 outgoing,
                 tx,
-            } => self.on_up(conn, peer, name, addr, outgoing, tx),
+            } => self.on_up(conn, peer, hello, addr, outgoing, tx),
             Event::Down { conn, peer } => {
                 if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
                     self.links.remove(&peer);
@@ -1053,11 +1110,12 @@ impl Core {
         &mut self,
         conn: u64,
         peer: String,
-        name: String,
+        hello: wire::PeerHello,
         addr: SocketAddr,
         outgoing: bool,
         tx: Sender<LinkCmd>,
     ) {
+        let wire::PeerHello { name, proto, app } = hello;
         self.connecting.remove(&addr);
         // Both devices may connect to each other at the same moment. Keep one link, and
         // make both sides pick the same one: the link started by the device with the
@@ -1122,6 +1180,8 @@ impl Core {
                 tx,
                 addr,
                 name,
+                proto,
+                app,
                 since: Instant::now(),
             },
         );
@@ -1681,6 +1741,8 @@ impl Core {
                     .map(|r| r.1.clone())
                     .unwrap_or_default(),
                 sync_tasks: p.is_some_and(|d| d.sync_tasks),
+                app: link.map(|l| l.app.clone()).unwrap_or_default(),
+                compat: link.map_or(Compat::Same, |l| Compat::of(l.proto, &l.app)),
                 id,
             });
         }

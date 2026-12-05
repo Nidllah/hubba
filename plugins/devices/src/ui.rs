@@ -13,7 +13,9 @@ use hubba_core::time::relative;
 
 use crate::commands::{self, Run};
 use crate::model::{human_size, Script};
-use crate::service::{Command, DeviceView, Pairing, Service, Status, TransferState, TransferView};
+use crate::service::{
+    Command, Compat, DeviceView, Pairing, Service, Status, TransferState, TransferView,
+};
 
 #[derive(Default)]
 pub struct UiState {
@@ -273,6 +275,31 @@ fn header(
     }
 }
 
+/// "hubba 0.2.6", plus what to do when that computer's version doesn't match this one.
+fn version_line(ui: &mut hubba_core::egui::Ui, p: &Palette, d: &DeviceView) {
+    if !d.connected || d.app.is_empty() {
+        return;
+    }
+    let version = format!("hubba {}", d.app);
+    let (hint, warn) = match d.compat {
+        Compat::Same => ("", false),
+        Compat::Older => (" · older, update it for the newest features", false),
+        Compat::Newer => (" · newer, update this computer", false),
+        Compat::TooOld => (" · too old, update hubba on that computer", true),
+        Compat::TooNew => (" · too new, update hubba on this computer", true),
+    };
+    let color = if warn { p.warning } else { p.muted };
+    ui.label(
+        RichText::new(format!("{version}{hint}"))
+            .size(12.5)
+            .color(color),
+    )
+    .on_hover_text(
+        "Computers with different hubba versions still share what both know \
+             (clipboard, files, tasks). Update to get new features on both.",
+    );
+}
+
 /// The computer icon. `online`: `Some(true)` adds a green dot (connected), `Some(false)`
 /// a grey one (paired but not reachable), `None` no dot.
 fn device_icon(ui: &mut egui::Ui, p: &Palette, online: Option<bool>) {
@@ -318,6 +345,7 @@ fn paired_card(
                     ("Not reachable".to_string(), p.muted)
                 };
                 ui.label(RichText::new(text).size(13.0).color(color));
+                version_line(ui, p, d);
                 let mut on = d.sync_tasks;
                 if ui
                     .checkbox(&mut on, RichText::new("Sync tasks").size(13.0))
