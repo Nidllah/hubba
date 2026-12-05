@@ -48,7 +48,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings and version: theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, data folder.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, data folder.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -243,6 +243,7 @@ impl Server {
             "check_updates": s.check_updates,
             "close_to_tray": s.close_to_tray,
             "version": crate::updater::version_label(),
+            "github": crate::updater::repo_url(),
             "data_dir": self.data_dir,
         })
     }
@@ -524,6 +525,10 @@ mod tests {
         let mut server = Server::new(&PluginContext::new(&dir));
         let r = tool(&mut server, "hubba_get_settings", json!({}));
         assert_eq!(r["structuredContent"]["theme"], "dark");
+        assert_eq!(
+            r["structuredContent"]["github"],
+            "https://github.com/Nidllah/hubba"
+        );
         let r = tool(
             &mut server,
             "hubba_update_settings",
