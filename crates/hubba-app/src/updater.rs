@@ -1,6 +1,6 @@
 //! Self-update from GitHub Releases.
 //!
-//! Every merge to `main` makes CI publish a release tagged `build-<N>` with one binary per
+//! Each release (started by hand, see `release.yml`) is tagged `build-<N>` with one binary per
 //! OS (see `.github/workflows/release.yml`). A build made by CI knows its own number
 //! (`HUBBA_BUILD`, set at compile time). The app asks GitHub for the latest release in the
 //! background; if it is newer, the sidebar shows "Update to <version>". Clicking it downloads
@@ -21,7 +21,7 @@ pub fn current_build() -> Option<u64> {
 /// The version people see, `MAJOR.MINOR.PATCH`.
 ///
 /// MAJOR.MINOR come from `version` in the root `Cargo.toml` (bump MINOR for a milestone;
-/// 1.0 = KDE Connect-level features). PATCH is the CI build number, so every release gets
+/// 1.0 = KDE Connect-level features). PATCH is the release number, so every release gets
 /// a new, higher version without anyone editing files. Local builds show `-dev`.
 pub fn version_for(build: Option<u64>) -> String {
     let (major, minor) = (
