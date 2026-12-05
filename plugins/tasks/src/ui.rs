@@ -9,7 +9,8 @@ use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
 use crate::model::{
-    parse_tags, tag_key, Board, Note, Priority, Sort, Status, TagInfo, Task, TAG_COLORS,
+    claude_prompt, parse_tags, tag_key, Board, Note, Priority, Sort, Status, TagInfo, Task,
+    TAG_COLORS,
 };
 use crate::view::View;
 use crate::TasksPlugin;
@@ -384,6 +385,24 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         if s != sort {
                             actions.push(Action::Sort(status, s));
                         }
+                        if !cards.is_empty() {
+                            let key = egui::Id::unique(("tasks-copy-col", status));
+                            let text = if just_copied(ui, key) { "✓" } else { "⧉" };
+                            let b = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(text).size(12.5).color(p.muted),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text(format!(
+                                    "Copy all {} cards in this column for Claude, ready to paste",
+                                    cards.len()
+                                ));
+                            if b.clicked() {
+                                copy(ui, key, claude_prompt(&cards));
+                            }
+                        }
                     });
                 });
                 ui.add_space(2.0);
@@ -449,6 +468,29 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 struct CardInfo {
     selected: bool,
     conflict: bool,
+}
+
+const COPY_HINT: &str = "Copy for Claude: the task number, title and description with \
+                         \"Lös …, hör av dig om du behöver input\", ready to paste";
+
+/// Put `text` on the clipboard and remember when, so the button can say "Copied".
+fn copy(ui: &egui::Ui, key: egui::Id, text: String) {
+    ui.ctx().copy_text(text);
+    let now = ui.input(|i| i.time);
+    ui.ctx().data_mut(|d| d.insert_temp(key, now));
+}
+
+/// True for 1.5 s after [`copy`] with the same key.
+fn just_copied(ui: &egui::Ui, key: egui::Id) -> bool {
+    let now = ui.input(|i| i.time);
+    match ui.ctx().data(|d| d.get_temp::<f64>(key)) {
+        Some(t) if now - t < 1.5 => {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+            true
+        }
+        _ => false,
+    }
 }
 
 fn card_id(t: &Task) -> egui::Id {
@@ -628,6 +670,20 @@ fn card(
     if resp.clicked() {
         actions.push(Action::Select(t.id));
     }
+    resp.context_menu(|ui| {
+        if ui
+            .button("⧉ Copy for Claude")
+            .on_hover_text(COPY_HINT)
+            .clicked()
+        {
+            copy(
+                ui,
+                egui::Id::unique(("tasks-copy", t.id)),
+                claude_prompt(&[t]),
+            );
+            ui.close();
+        }
+    });
 
     // Tags sit on top of the card: click filters, right-click picks a colour.
     for (r, tag) in chips {
@@ -796,6 +852,15 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("✕").on_hover_text("Close").clicked() {
                         plugin.ui.selected = None;
+                    }
+                    let key = egui::Id::unique(("tasks-copy", id));
+                    let label = if just_copied(ui, key) {
+                        "✓ Copied"
+                    } else {
+                        "⧉ Copy for Claude"
+                    };
+                    if ui.button(label).on_hover_text(COPY_HINT).clicked() {
+                        copy(ui, key, claude_prompt(&[&task]));
                     }
                 });
             });
