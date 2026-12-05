@@ -4,6 +4,7 @@
 //! hubba                 open the window
 //! hubba mcp             run the MCP server on stdin/stdout (for AI agents)
 //! hubba tools           print every agent tool as JSON
+//! hubba connect-claude  add hubba to Claude Desktop and Claude Code
 //! hubba --data-dir DIR  use another data folder (also: HUBBA_DATA_DIR)
 //! ```
 
@@ -11,6 +12,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod claude;
+mod claude_ui;
 mod guard;
 mod instance;
 mod mcp;
@@ -30,6 +33,7 @@ USAGE:
     hubba [--data-dir DIR]          open the app
     hubba mcp [--data-dir DIR]      run the MCP server (stdio) for AI agents
     hubba tools [--data-dir DIR]    list all agent tools as JSON
+    hubba connect-claude            add hubba to Claude Desktop and Claude Code
     hubba where                     print where your data is stored
 
 The data folder can also be set with the HUBBA_DATA_DIR environment variable.";
@@ -38,6 +42,11 @@ fn default_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("HUBBA_DATA_DIR") {
         return dir.into();
     }
+    standard_data_dir()
+}
+
+/// The data folder when nothing else is asked for (no flag, no environment variable).
+pub fn standard_data_dir() -> PathBuf {
     directories::ProjectDirs::from("", "", "hubba")
         .map(|d| d.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("hubba-data"))
@@ -107,6 +116,23 @@ fn main() {
                 "{}",
                 serde_json::to_string_pretty(&tools).unwrap_or_default()
             );
+        }
+        Some("connect-claude") => {
+            let launch = match claude::Launch::current(&data_dir, &standard_data_dir()) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("hubba: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let report = claude::connect_all(&launch);
+            for (ok, line) in &report.lines {
+                println!("{} {line}", if *ok { "ok " } else { "!! " });
+            }
+            println!("\nBy hand:\n  {}", launch.claude_code_command());
+            if !report.ok() {
+                std::process::exit(1);
+            }
         }
         Some("where") => println!("{}", data_dir.display()),
         Some(other) => {

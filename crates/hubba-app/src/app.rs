@@ -42,6 +42,7 @@ pub struct HubApp {
     tray: Option<Tray>,
     /// Set by "Quit hubba": let the next close go through instead of hiding.
     quitting: Option<Instant>,
+    claude: crate::claude_ui::ClaudePanel,
 }
 
 pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> eframe::Result {
@@ -98,6 +99,7 @@ impl HubApp {
             requests,
             tray,
             quitting: None,
+            claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
         }
     }
 
@@ -325,6 +327,8 @@ impl HubApp {
                     self.hits_for = None;
                 }
 
+                ui.add_space(16.0);
+                self.claude.ui(ui, p);
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Appearance");
                 ui.horizontal(|ui| self.theme_controls(ui, p));
