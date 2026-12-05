@@ -172,6 +172,8 @@ pub enum Command {
     SendClipboard(String),
     Cancel(TransferKey),
     SetClipboardSync(bool),
+    /// Turn task sync with one paired device on or off.
+    SetSyncTasks(String, bool),
     SetName(String),
     SetDownloadDir(String),
     /// Connect to an address typed by the user ("192.168.1.20" or "host:port").
@@ -215,6 +217,8 @@ pub struct DeviceView {
     pub commands_allowed: Option<bool>,
     /// Its own scripts we can run there.
     pub scripts: Vec<ScriptInfo>,
+    /// Tasks are kept the same with this device (paired devices only).
+    pub sync_tasks: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -785,7 +789,7 @@ impl Core {
             return;
         }
         for (peer, link) in &self.links {
-            if !self.shared.is_paired(peer) {
+            if !self.syncs_with(peer) {
                 continue;
             }
             let recv = self.sync_recv.get(peer);
@@ -1105,7 +1109,14 @@ impl Core {
                     .collect();
                 self.remote_commands.insert(peer, (allowed, scripts));
             }
-            Msg::SyncDoc { doc, data } if paired && data.len() <= wire::MAX_SYNC_DOC => {
+            Msg::SyncRequest if self.syncs_with(&peer) => {
+                self.sync_sent.remove(&peer);
+                self.sync_recv.remove(&peer);
+                self.push_sync();
+            }
+            Msg::SyncDoc { doc, data }
+                if self.syncs_with(&peer) && data.len() <= wire::MAX_SYNC_DOC =>
+            {
                 self.sync_recv
                     .entry(peer.clone())
                     .or_default()
@@ -1284,6 +1295,20 @@ impl Core {
                     }
                 }
             }
+            Command::SetSyncTasks(id, on) => {
+                self.settings.update(|s| {
+                    if let Some(d) = s.paired_mut(&id) {
+                        d.sync_tasks = on;
+                    }
+                });
+                // Turned back on: swap copies again (theirs was ignored while off).
+                if on {
+                    self.sync_sent.remove(&id);
+                    self.sync_recv.remove(&id);
+                    self.send_to(&id, Msg::SyncRequest);
+                    self.push_sync();
+                }
+            }
             Command::SetClipboardSync(on) => {
                 self.settings.update(|s| s.clipboard_sync = on);
                 self.update_clipboard_active();
@@ -1449,6 +1474,11 @@ impl Core {
         });
     }
 
+    /// Paired, and task sync with it isn't switched off.
+    fn syncs_with(&self, id: &str) -> bool {
+        self.settings.get().paired(id).is_some_and(|d| d.sync_tasks)
+    }
+
     fn add_paired(&mut self, id: &str) {
         self.pairing.remove(id);
         let name = self.name_of(id);
@@ -1466,6 +1496,7 @@ impl Core {
                     last_addr: addr,
                     paired_at: now_unix(),
                     last_seen: now_unix(),
+                    sync_tasks: true,
                 });
             }
         });
@@ -1564,6 +1595,7 @@ impl Core {
                     .get(&id)
                     .map(|r| r.1.clone())
                     .unwrap_or_default(),
+                sync_tasks: p.is_some_and(|d| d.sync_tasks),
                 id,
             });
         }

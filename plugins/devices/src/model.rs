@@ -57,6 +57,13 @@ pub struct PairedDevice {
     pub paired_at: i64,
     #[serde(default)]
     pub last_seen: i64,
+    /// Keep tasks the same on this device and that one. On unless the person turns it off.
+    #[serde(default = "yes")]
+    pub sync_tasks: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Settings {
