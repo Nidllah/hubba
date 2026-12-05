@@ -97,7 +97,7 @@ pub fn handle(plugins: &mut [Box<dyn Plugin>], msg: &Value) -> Option<Value> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "hubba", "version": env!("CARGO_PKG_VERSION"), "pluginApi": hubba_core::API_VERSION},
+                "serverInfo": {"name": "hubba", "version": crate::updater::version_label(), "pluginApi": hubba_core::API_VERSION},
                 "instructions": "hubba is the user's personal hub app. Use hubba_search to find things across all plugins. Task tools (tasks_*) manage a Jira-style board of coding tasks: To do / In progress / Done. When you work on a task, set it in_progress, add notes about what you did, and mark it done when finished."
             }))
         }

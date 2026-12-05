@@ -73,7 +73,7 @@ fn main() {
                 return;
             }
             "-V" | "--version" => {
-                println!("hubba {}", env!("CARGO_PKG_VERSION"));
+                println!("hubba {}", updater::version_label());
                 return;
             }
             _ if command.is_none() => command = Some(a),

@@ -204,7 +204,10 @@ impl HubApp {
     fn update_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
         use crate::updater::State;
         let (text, action) = match self.updater.state() {
-            State::Available { build, .. } => (format!("⬆ Update to build {build}"), 1),
+            State::Available { build, .. } => (
+                format!("⬆ Update to {}", crate::updater::version_for(Some(build))),
+                1,
+            ),
             State::Downloading { .. } => ("Downloading update…".to_owned(), 0),
             State::Installed { .. } => ("↻ Restart to finish update".to_owned(), 2),
             _ => return,
@@ -303,6 +306,8 @@ impl HubApp {
                 hubba_core::theme::section_label(ui, p, "Appearance");
                 ui.horizontal(|ui| self.theme_controls(ui, p));
                 ui.add_space(16.0);
+                self.whats_new(ui, p);
+                ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "About");
                 ui.label(
                     RichText::new(format!(
@@ -314,6 +319,39 @@ impl HubApp {
                 );
                 self.update_settings(ui, p);
             });
+    }
+
+    /// Short "What's new" from the release notes on GitHub: the running version, plus
+    /// what the available update brings.
+    fn whats_new(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        use crate::updater::{version_for, version_label, State};
+        let releases = format!("https://github.com/{}/releases", crate::updater::REPO);
+        if let State::Available { build, notes, .. } = self.updater.state() {
+            hubba_core::theme::section_label(
+                ui,
+                p,
+                &format!("Coming in {}", version_for(Some(build))),
+            );
+            notes_card(ui, p, &notes);
+            ui.add_space(10.0);
+        }
+        hubba_core::theme::section_label(ui, p, &format!("What's new in {}", version_label()));
+        match self.updater.current_notes() {
+            Some(n) if !n.is_empty() => notes_card(ui, p, &n),
+            Some(_) => {
+                ui.label(RichText::new("No notes for this version.").color(p.muted));
+            }
+            None if crate::updater::current_build().is_some() => {
+                ui.label(RichText::new("Loading…").color(p.muted));
+            }
+            None => {
+                ui.label(
+                    RichText::new("This is a local build, so there are no release notes.")
+                        .color(p.muted),
+                );
+            }
+        }
+        ui.hyperlink_to("All versions and changes", releases);
     }
 
     fn update_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -334,13 +372,14 @@ impl HubApp {
             {
                 self.updater.check();
             }
+            let v = |b: u64| crate::updater::version_for(Some(b));
             let msg = match &state {
                 State::Checking => "Checking…".to_owned(),
                 State::UpToDate => "You have the latest version.".to_owned(),
-                State::Available { build, .. } => format!("Build {build} is available."),
-                State::Downloading { build } => format!("Downloading build {build}…"),
+                State::Available { build, .. } => format!("Version {} is available.", v(*build)),
+                State::Downloading { build } => format!("Downloading {}…", v(*build)),
                 State::Installed { build } => {
-                    format!("Build {build} installed. Restart to use it.")
+                    format!("Version {} installed. Restart to use it.", v(*build))
                 }
                 State::Failed(e) => format!("Update failed: {e}"),
                 _ => String::new(),
@@ -606,4 +645,14 @@ fn nav_row(
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
+}
+
+/// Release-note lines in a card.
+fn notes_card(ui: &mut egui::Ui, p: &Palette, lines: &[String]) {
+    hubba_core::theme::card(p, false).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for l in lines {
+            ui.add(egui::Label::new(l).wrap());
+        }
+    });
 }
