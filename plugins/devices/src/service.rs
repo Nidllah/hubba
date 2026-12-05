@@ -848,6 +848,7 @@ impl Core {
                         Msg::Clipboard {
                             text,
                             at_ms: now_ms(),
+                            manual: true,
                         },
                     );
                     self.notice(format!("Sent the clipboard to {name}."));
@@ -972,9 +973,9 @@ impl Core {
                     self.notice(format!("{} removed the pairing.", self.name_of(&peer)));
                 }
             }
-            Msg::Clipboard { text, .. }
+            Msg::Clipboard { text, manual, .. }
                 if paired
-                    && self.settings.get().clipboard_sync
+                    && (manual || self.settings.get().clipboard_sync)
                     && text.len() <= wire::MAX_CLIPBOARD
                     && text != self.last_clip =>
             {
@@ -997,6 +998,7 @@ impl Core {
         let msg = Msg::Clipboard {
             text,
             at_ms: now_ms(),
+            manual: false,
         };
         for (id, l) in &self.links {
             if self.shared.is_paired(id) {
@@ -1126,6 +1128,7 @@ impl Core {
                         Msg::Clipboard {
                             text,
                             at_ms: now_ms(),
+                            manual: true,
                         },
                     );
                 }

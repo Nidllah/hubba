@@ -77,10 +77,14 @@ pub enum Msg {
     PairReject,
     /// "I no longer trust you." Both sides forget each other.
     Unpair,
-    /// New clipboard text. `at_ms` is when it was copied (ms since 1970).
+    /// New clipboard text. `at_ms` is when it was copied (ms since 1970). `manual`: the
+    /// user pressed "Send clipboard" (or an agent sent it), so it is applied even when
+    /// automatic clipboard sharing is off on the receiving side.
     Clipboard {
         text: String,
         at_ms: i64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        manual: bool,
     },
     /// "I want to send you this file."
     FileOffer {
@@ -191,6 +195,7 @@ mod tests {
         let mut buf = encode_msg(&Msg::Clipboard {
             text: "hej".into(),
             at_ms: 5,
+            manual: false,
         });
         buf.extend(encode_chunk(7, b"abc"));
         // Feed it one byte at a time, like a slow network.
@@ -207,7 +212,8 @@ mod tests {
             vec![
                 Frame::Msg(Msg::Clipboard {
                     text: "hej".into(),
-                    at_ms: 5
+                    at_ms: 5,
+                    manual: false,
                 }),
                 Frame::Chunk {
                     id: 7,
