@@ -12,6 +12,7 @@
 //!   number, the later one gets the next free number.
 //! - Deleted on one device but changed on another: the task is kept, with a conflict.
 //! - Notes are only ever added, so they are simply combined.
+//! - Tag colours: the newest choice wins (no conflict; it's only a colour).
 //!
 //! [`stamp`] records local changes (it compares each field with the hash in its clock, so
 //! it also catches changes made by agents through `hubba mcp`). [`merge`] takes in
@@ -236,6 +237,17 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
                 local.conflicts.push(c);
                 changed = true;
             }
+        }
+    }
+    for (tag, rc) in remote.tag_colors {
+        let newer = match local.tag_colors.get(&tag) {
+            None => true,
+            // Same second on two devices: pick the same one everywhere.
+            Some(lc) => (rc.at, rc.color) > (lc.at, lc.color),
+        };
+        if newer {
+            local.tag_colors.insert(tag, rc);
+            changed = true;
         }
     }
     changed |= renumber(&mut all);
@@ -658,6 +670,28 @@ mod tests {
         sync(&mut a, &ma, &mut b, &mb);
         assert_eq!(a.get(1).unwrap().notes.len(), 2);
         assert!(a.conflicts.is_empty());
+    }
+
+    #[test]
+    fn tag_colors_newest_wins() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.set_tag_color("HA", Some(0x111111));
+        a.tag_colors.get_mut("ha").unwrap().at = 100;
+        b.set_tag_color("ha", Some(0x222222));
+        b.tag_colors.get_mut("ha").unwrap().at = 200;
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.tag_color("ha"), 0x222222);
+        assert_eq!(b.tag_color("ha"), 0x222222);
+        // Back to automatic also reaches the other device.
+        b.tag_colors.insert(
+            "ha".into(),
+            crate::model::TagColor {
+                color: None,
+                at: 300,
+            },
+        );
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(a.tag_colors["ha"].color.is_none());
     }
 
     #[test]

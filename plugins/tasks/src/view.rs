@@ -1,0 +1,96 @@
+//! How the board is shown on this computer: the tag filter and each column's order.
+//! Saved as `view.json` (not synced: each computer keeps its own view).
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{tag_key, Sort, Status};
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct View {
+    /// Only cards that have all of these tags are shown. Empty = all cards.
+    #[serde(default)]
+    pub filter: Vec<String>,
+    /// Order per column; a missing column uses [`Sort::default_for`].
+    #[serde(default)]
+    pub sort_todo: Option<Sort>,
+    #[serde(default)]
+    pub sort_in_progress: Option<Sort>,
+    #[serde(default)]
+    pub sort_done: Option<Sort>,
+}
+
+impl View {
+    fn slot(&mut self, s: Status) -> &mut Option<Sort> {
+        match s {
+            Status::Todo => &mut self.sort_todo,
+            Status::InProgress => &mut self.sort_in_progress,
+            Status::Done => &mut self.sort_done,
+        }
+    }
+
+    pub fn sort(&self, s: Status) -> Sort {
+        let v = match s {
+            Status::Todo => self.sort_todo,
+            Status::InProgress => self.sort_in_progress,
+            Status::Done => self.sort_done,
+        };
+        v.unwrap_or(Sort::default_for(s))
+    }
+
+    pub fn set_sort(&mut self, s: Status, sort: Sort) {
+        *self.slot(s) = Some(sort);
+    }
+
+    pub fn is_filtered_by(&self, tag: &str) -> bool {
+        self.filter.iter().any(|t| tag_key(t) == tag_key(tag))
+    }
+
+    /// A plain click on a tag: show only that tag, or everything if it was the only one.
+    pub fn click_tag(&mut self, tag: &str) {
+        if self.filter.len() == 1 && self.is_filtered_by(tag) {
+            self.filter.clear();
+        } else {
+            self.filter = vec![tag.to_owned()];
+        }
+    }
+
+    /// Ctrl+click on a tag: add it to the filter, or take it out.
+    pub fn toggle_tag(&mut self, tag: &str) {
+        if self.is_filtered_by(tag) {
+            self.filter.retain(|t| tag_key(t) != tag_key(tag));
+        } else {
+            self.filter.push(tag.to_owned());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicks_on_tags() {
+        let mut v = View::default();
+        v.click_tag("issue");
+        assert_eq!(v.filter, ["issue"]);
+        v.toggle_tag("HA");
+        assert_eq!(v.filter, ["issue", "HA"]);
+        v.toggle_tag("ha");
+        assert_eq!(v.filter, ["issue"]);
+        v.click_tag("Issue");
+        assert!(v.filter.is_empty(), "clicking the only filter clears it");
+        v.toggle_tag("ui");
+        v.toggle_tag("agent");
+        v.click_tag("ui");
+        assert_eq!(v.filter, ["ui"], "a plain click keeps just that tag");
+    }
+
+    #[test]
+    fn sort_defaults() {
+        let mut v = View::default();
+        assert_eq!(v.sort(Status::Todo), Sort::Priority);
+        assert_eq!(v.sort(Status::Done), Sort::Finished);
+        v.set_sort(Status::Done, Sort::Oldest);
+        assert_eq!(v.sort(Status::Done), Sort::Oldest);
+    }
+}
