@@ -18,13 +18,16 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            file: hubba.exe
+            file: target/release/hubba.exe
             asset: hubba-windows-x64.exe
+          # Built against an old glibc (2.31) with zig so it runs on older Linux
+          # distributions too, not only on the newest one GitHub builds on.
           - os: ubuntu-latest
-            file: hubba
+            file: target/x86_64-unknown-linux-gnu/release/hubba
             asset: hubba-linux-x64
+            zig_target: x86_64-unknown-linux-gnu.2.31
           - os: macos-latest
-            file: hubba
+            file: target/release/hubba
             asset: hubba-macos-arm64
     runs-on: ${{ matrix.os }}
     env:
@@ -37,10 +40,23 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev
       - run: cargo test --release
-      - run: cargo build --release
+      - name: Build
+        if: ${{ !matrix.zig_target }}
+        run: cargo build --release
+      - uses: mlugg/setup-zig@v2
+        if: ${{ matrix.zig_target }}
+        with:
+          version: 0.13.0
+      - uses: taiki-e/install-action@v2
+        if: ${{ matrix.zig_target }}
+        with:
+          tool: cargo-zigbuild
+      - name: Build (portable Linux)
+        if: ${{ matrix.zig_target }}
+        run: cargo zigbuild --release --target ${{ matrix.zig_target }}
       - name: Rename
         shell: bash
-        run: mkdir dist && cp "target/release/${{ matrix.file }}" "dist/${{ matrix.asset }}"
+        run: mkdir dist && cp "${{ matrix.file }}" "dist/${{ matrix.asset }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
