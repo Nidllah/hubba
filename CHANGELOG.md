@@ -1,0 +1,51 @@
+# Changelog
+
+Alla versioner av hubba, nyast först. Hela texten för varje version finns på
+[Releases-sidan](https://github.com/Nidllah/hubba/releases) och i appen under
+Settings → What's new.
+
+Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
+KDE Connect kan (då blir det 1.0).
+
+## 0.2.7 (2026-12-05)
+
+- **Tydligare uppgiftstavla:** färgade taggar som går att klicka för att filtrera,
+  sortering per kolumn, nedtonade Done-kort och hela kortet följer med när du drar (#19).
+- **Notiser** när en fil eller ett skickat urklipp kommer fram, med en ruta för att
+  stänga av dem (#20).
+- **Enheter visar vilken hubba-version** den andra datorn kör, och säger till om
+  någon av dem behöver uppdateras (#16).
+- **Uppdateringen fungerar på långsamt nät:** ingen tidsgräns, fortsätter där den
+  slutade om den bryts, och visar procent (#17). Den försöker också igen själv när
+  nätet hackar (#15).
+- **Settings-sidan går att scrolla**, så hela "What's new" syns, och Updates ligger överst (#18).
+- Versionen du kör syns längst ned i vänstra hörnet (#21).
+
+## 0.2.6 (2026-12-05)
+
+- Versioner släpps när Filip säger "släpp", med samlade anteckningar (#8, #13).
+- Tasks synkas mellan valda datorer, Refresh-knapp och nätverksadress på Enheter (#7).
+- **Connect to Claude** i Settings, och Claude kan göra allt du kan göra i hubba via MCP (#9, #12).
+- hubba fortsätter köra i systemfältet när fönstret stängs, och har fått sin ikon (#10).
+- Kör kommandon på en annan dator: lås, vila, starta om, stäng av och egna skript (#11).
+
+## 0.1.5 (2026-12-05)
+
+- Tasks synkas automatiskt mellan parkopplade datorer, och inget går förlorat vid
+  konflikter (#6).
+
+## 0.1.4 (2026-12-05)
+
+- Versionsnummer som 0.1.4 i stället för "build 4", och "What's new" i Settings (#4).
+
+## Build 3 (2026-12-05)
+
+- Enheter: parkoppla datorer över wifi, delat urklipp och skicka filer (#3).
+
+## Build 2 (2026-12-05)
+
+- Linux-versionen startar även på äldre distributioner, t.ex. Linux Mint 22 (#2).
+
+## Build 1 (2026-12-05)
+
+- Första versionen: plugins, sökning, uppgiftstavla, MCP-server och självuppdatering (#1).
