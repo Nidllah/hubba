@@ -8,7 +8,9 @@ use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
-use crate::model::{parse_tags, Board, Note, Priority, Sort, Status, Task, TAG_COLORS};
+use crate::model::{
+    parse_tags, tag_key, Board, Note, Priority, Sort, Status, TagInfo, Task, TAG_COLORS,
+};
 use crate::view::View;
 use crate::TasksPlugin;
 
@@ -30,7 +32,8 @@ struct Draft {
     id: Option<u64>,
     title: String,
     description: String,
-    tags: String,
+    /// The "new tag" field in the tag picker's "+ Add" list.
+    new_tag: String,
     new_note: String,
 }
 
@@ -45,7 +48,7 @@ impl Draft {
             id: Some(t.id),
             title: t.title.clone(),
             description: t.description.clone(),
-            tags: t.tags.join(", "),
+            new_tag: String::new(),
             new_note: keep_note,
         };
     }
@@ -654,6 +657,120 @@ fn card(
     ui.add_space(2.0);
 }
 
+/// The task's tags as coloured chips with ✕ (click removes), then "+ Add", which opens a
+/// list of the board's other tags (click adds, the list stays open) and a field for a new
+/// tag. Returns the task's new tag list when it changed.
+fn tag_picker(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    task: &Task,
+    all: &[TagInfo],
+    new_tag: &mut String,
+) -> Option<Vec<String>> {
+    let has = |name: &str| task.tags.iter().any(|t| tag_key(t) == tag_key(name));
+    let color = |name: &str| {
+        all.iter()
+            .find(|t| tag_key(&t.name) == tag_key(name))
+            .map_or(TAG_COLORS[0].1, |t| t.color)
+    };
+    let mut out = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for tag in &task.tags {
+            let resp = tag_button(ui, p, &format!("{tag}  ✕"), color(tag))
+                .on_hover_text("Click to remove");
+            if resp.clicked() {
+                let mut v = task.tags.clone();
+                v.retain(|x| tag_key(x) != tag_key(tag));
+                out = Some(v);
+            }
+        }
+
+        let add = egui::Button::new(RichText::new("+ Add").size(12.0).color(p.accent))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0, p.line))
+            .corner_radius(CornerRadius::same(99));
+        let add = ui.add(add).on_hover_text("Add a tag");
+        // A fixed id, so the list stays open when a tag is added and the button moves.
+        egui::Popup::menu(&add)
+            .id(egui::Id::unique("hubba-tasks-add-tag"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_max_width(220.0);
+                let others: Vec<&TagInfo> = all.iter().filter(|t| !has(&t.name)).collect();
+                if !others.is_empty() {
+                    ui.label(
+                        RichText::new("Click a tag to add it")
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        for t in others {
+                            if tag_button(ui, p, &t.name, t.color).clicked() {
+                                let mut v = task.tags.clone();
+                                v.push(t.name.clone());
+                                out = Some(v);
+                            }
+                        }
+                    });
+                    ui.separator();
+                }
+                let field = ui.add(
+                    TextEdit::singleline(new_tag)
+                        .hint_text("New tag, Enter to add")
+                        .desired_width(210.0),
+                );
+                if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    let mut v = task.tags.clone();
+                    for t in parse_tags(new_tag) {
+                        if !v.iter().any(|x| tag_key(x) == tag_key(&t)) {
+                            v.push(t);
+                        }
+                    }
+                    if v != task.tags {
+                        out = Some(v);
+                    }
+                    new_tag.clear();
+                    field.request_focus();
+                }
+            });
+    });
+    out
+}
+
+/// A clickable coloured tag chip (stronger colour on hover).
+fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32) -> egui::Response {
+    let c = rgb(color);
+    let id = ui.make_persistent_id(("tag-button", text));
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let alpha = match (p.dark, hovered) {
+        (true, false) => 50,
+        (true, true) => 85,
+        (false, false) => 40,
+        (false, true) => 70,
+    };
+    let fg = tag_text(p, color);
+    let rect = Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).size(12.0).color(fg))
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .selectable(false),
+            )
+        })
+        .response
+        .rect;
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let Some(id) = plugin.ui.selected else { return };
     let Some(task) = plugin.board().get(id).cloned() else {
@@ -666,6 +783,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.external_change = false;
     }
     let conflict = plugin.board().has_conflict(&task);
+    let all_tags = plugin.board().tags();
     let draft = &mut plugin.ui.draft;
     let store = &mut plugin.store;
     let open_conflict = &mut plugin.ui.conflict;
@@ -777,24 +895,18 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         });
                     }
                     ui.end_row();
-
-                    ui.label(RichText::new("Tags").color(p.muted));
-                    let tags = ui.add(
-                        TextEdit::singleline(&mut draft.tags)
-                            .hint_text("rust, ui, agent")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if tags.changed() {
-                        let v = parse_tags(&draft.tags);
-                        store.update(|b| {
-                            b.get_mut(id).map(|t| {
-                                t.tags = v;
-                                t.touch();
-                            })
-                        });
-                    }
-                    ui.end_row();
                 });
+            ui.add_space(8.0);
+            ui.label(RichText::new("Tags").color(p.muted));
+            ui.add_space(2.0);
+            if let Some(tags) = tag_picker(ui, p, &task, &all_tags, &mut draft.new_tag) {
+                store.update(|b| {
+                    b.get_mut(id).map(|t| {
+                        t.tags = tags;
+                        t.touch();
+                    })
+                });
+            }
 
             ui.add_space(12.0);
             theme::section_label(ui, p, "Description");
