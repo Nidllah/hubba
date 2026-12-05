@@ -10,7 +10,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
     ui.label(
         RichText::new(
-            "Tag colours. Tags get a colour automatically (issue red, feature blue); pick \
+            "Tags get a colour automatically (issue red, feature blue); pick \
              another here or by right-clicking a tag on the board.",
         )
         .color(p.muted),

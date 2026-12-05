@@ -13,6 +13,36 @@ use hubba_core::{JsonStore, Plugin, PluginContext};
 use crate::settings::{Settings, ACCENTS};
 use crate::tray::{Request, Requests, Tray};
 
+/// The sections in the Settings page's menu, top to bottom.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SettingsSection {
+    General,
+    Appearance,
+    Ai,
+    Plugins,
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Appearance,
+        Self::Ai,
+        Self::Plugins,
+        Self::About,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Ai => "AI",
+            Self::Plugins => "Plugins",
+            Self::About => "About",
+        }
+    }
+}
+
 struct Hit {
     plugin: usize,
     item_id: String,
@@ -43,6 +73,7 @@ pub struct HubApp {
     /// Set by "Quit hubba": let the next close go through instead of hiding.
     quitting: Option<Instant>,
     claude: crate::claude_ui::ClaudePanel,
+    settings_section: SettingsSection,
     data_dir: std::path::PathBuf,
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
@@ -103,6 +134,7 @@ impl HubApp {
             tray,
             quitting: None,
             claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
+            settings_section: SettingsSection::General,
             data_dir: ctx.data_dir().to_path_buf(),
             uninstall_error: None,
         }
@@ -307,84 +339,69 @@ impl HubApp {
         }
     }
 
-    /// The built-in settings page: switch plugins on/off, theme.
+    /// The built-in settings page: a small menu of sections on the left, the chosen
+    /// section on the right (scrolls on its own).
     fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        // The page grows (plugins, "What's new" of every release…), so it scrolls.
-        egui::ScrollArea::vertical()
-            .id_salt("settings_page")
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.settings_page_inner(ui, p));
-    }
-
-    fn settings_page_inner(&mut self, ui: &mut egui::Ui, p: &Palette) {
         Frame::new()
             .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
-                ui.set_max_width(720.0);
                 ui.label(RichText::new("Settings").size(22.0).strong());
                 ui.add_space(16.0);
-                // First on the page, so it is always within reach.
-                hubba_core::theme::section_label(ui, p, "Updates");
-                self.update_settings(ui, p);
-                ui.add_space(16.0);
-                hubba_core::theme::section_label(ui, p, "Plugins");
-                ui.label(
-                    RichText::new(
-                        "Switched-off plugins are hidden from the sidebar and search, and agents \
-                         can't use their tools. Their data is kept.",
-                    )
-                    .color(p.muted),
-                );
-                ui.add_space(6.0);
-                let mut toggled = None;
-                for (i, plugin) in self.plugins.iter().enumerate() {
-                    let on = self.settings.get().is_enabled(plugin.id());
-                    hubba_core::theme::card(p, false).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(plugin.icon()).size(18.0));
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(150.0);
+                        for s in SettingsSection::ALL {
+                            if settings_menu_item(ui, p, s.name(), self.settings_section == s) {
+                                self.settings_section = s;
+                            }
+                        }
+                    });
+                    ui.add_space(20.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("settings_section", self.settings_section.name()))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                             ui.vertical(|ui| {
-                                ui.label(RichText::new(plugin.name()).strong());
-                                let d = plugin.description();
-                                if !d.is_empty() {
-                                    ui.label(RichText::new(d).size(12.5).color(p.muted));
-                                }
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let mut v = on;
-                                if ui.checkbox(&mut v, if on { "On" } else { "Off" }).changed() {
-                                    toggled = Some((i, v));
-                                }
+                                ui.set_max_width(640.0);
+                                self.settings_section_ui(ui, p);
                             });
                         });
-                    });
-                    ui.add_space(2.0);
-                }
-                if let Some((i, v)) = toggled {
-                    let id = self.plugins[i].id();
-                    self.settings.update(|s| s.set_enabled(id, v));
-                    self.hits_for = None;
-                }
+                });
+            });
+    }
 
-                for plugin in self.plugins.iter_mut() {
-                    if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
-                        ui.add_space(16.0);
-                        hubba_core::theme::section_label(ui, p, plugin.name());
-                        plugin.settings_ui(ui);
-                    }
-                }
-
-                ui.add_space(16.0);
-                self.claude.ui(ui, p);
-                ui.add_space(16.0);
-                hubba_core::theme::section_label(ui, p, "Appearance");
-                ui.horizontal(|ui| self.theme_controls(ui, p));
+    fn settings_section_ui(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        match self.settings_section {
+            SettingsSection::General => {
+                // First, so it is always within reach.
+                hubba_core::theme::section_label(ui, p, "Updates");
+                self.update_settings(ui, p);
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Window");
                 self.window_settings(ui, p);
                 ui.add_space(16.0);
                 self.whats_new(ui, p);
-                ui.add_space(16.0);
+            }
+            SettingsSection::Appearance => {
+                hubba_core::theme::section_label(ui, p, "Theme");
+                ui.horizontal(|ui| self.theme_controls(ui, p));
+                for plugin in self.plugins.iter_mut() {
+                    if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
+                        ui.add_space(16.0);
+                        egui::CollapsingHeader::new(
+                            RichText::new(plugin.settings_title()).strong(),
+                        )
+                        .id_salt(("plugin_settings", plugin.id()))
+                        .default_open(false)
+                        .show(ui, |ui| plugin.settings_ui(ui));
+                    }
+                }
+            }
+            SettingsSection::Ai => {
+                self.claude.ui(ui, p);
+            }
+            SettingsSection::Plugins => self.plugin_toggles(ui, p),
+            SettingsSection::About => {
                 hubba_core::theme::section_label(ui, p, "About");
                 ui.label(
                     RichText::new(format!(
@@ -398,7 +415,49 @@ impl HubApp {
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Uninstall");
                 self.uninstall_settings(ui, p);
+            }
+        }
+    }
+
+    fn plugin_toggles(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        hubba_core::theme::section_label(ui, p, "Plugins");
+        ui.label(
+            RichText::new(
+                "Switched-off plugins are hidden from the sidebar and search, and agents \
+                 can't use their tools. Their data is kept.",
+            )
+            .color(p.muted),
+        );
+        ui.add_space(6.0);
+        let mut toggled = None;
+        for (i, plugin) in self.plugins.iter().enumerate() {
+            let on = self.settings.get().is_enabled(plugin.id());
+            hubba_core::theme::card(p, false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(plugin.icon()).size(18.0));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(plugin.name()).strong());
+                        let d = plugin.description();
+                        if !d.is_empty() {
+                            ui.label(RichText::new(d).size(12.5).color(p.muted));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut v = on;
+                        if ui.checkbox(&mut v, if on { "On" } else { "Off" }).changed() {
+                            toggled = Some((i, v));
+                        }
+                    });
+                });
             });
+            ui.add_space(2.0);
+        }
+        if let Some((i, v)) = toggled {
+            let id = self.plugins[i].id();
+            self.settings.update(|s| s.set_enabled(id, v));
+            self.hits_for = None;
+        }
     }
 
     /// Opens the separate "Uninstall hubba" window (`hubba uninstall`), which asks first
@@ -853,4 +912,32 @@ fn notes_card(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[String]) {
             }
         }
     });
+}
+
+/// One row in the Settings page's section menu. Returns true when clicked.
+fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> bool {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+    let bg = if on {
+        p.chip
+    } else if resp.hovered() {
+        p.chip.gamma_multiply(0.6)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    if on {
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
+    }
+    painter.text(
+        rect.left_center() + egui::vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(14.0),
+        if on { p.text } else { p.muted },
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }

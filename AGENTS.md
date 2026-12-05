@@ -208,7 +208,7 @@ cargo run -- tools        # see its agent tools
 | `open_item` | user picked one of your search results | select/show that item |
 | `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON or an error string |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
-| `has_settings` / `settings_ui` | Settings page, while the plugin is on | optional section under the plugin's name; still give each setting an agent tool |
+| `has_settings` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, folded away under the Appearance section with `settings_title` (default: the plugin's name); still give each setting an agent tool |
 
 ## Stability rules the app enforces
 
