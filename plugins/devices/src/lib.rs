@@ -304,8 +304,14 @@ mod end_to_end {
     #[test]
     fn pair_and_send_a_file() {
         let (da, db) = (temp("a"), temp("b"));
-        let a = Service::start(&PluginContext::new(da.join("data"))).unwrap();
-        let b = Service::start(&PluginContext::new(db.join("data"))).unwrap();
+        let (ctx_a, ctx_b) = (
+            PluginContext::new(da.join("data")),
+            PluginContext::new(db.join("data")),
+        );
+        // Something to sync, published before the devices even meet.
+        ctx_a.sync_hub().publish("tasks", "{\"from\":\"a\"}".into());
+        let a = Service::start(&ctx_a).unwrap();
+        let b = Service::start(&ctx_b).unwrap();
         a.send(Command::SetName("Alpha".into()));
         b.send(Command::SetName("Beta".into()));
         b.send(Command::SetDownloadDir(
@@ -353,6 +359,21 @@ mod end_to_end {
             sa.devices.iter().any(|d| d.id == b_id && d.paired)
                 && sb.devices.iter().any(|d| d.id == a_id && d.paired)
         });
+
+        // Synced data reaches the other device once paired, with the sender's name.
+        let start = Instant::now();
+        let got = loop {
+            a.heartbeat();
+            b.heartbeat();
+            let inbox = ctx_b.sync_hub().take_inbox("tasks");
+            if let Some(i) = inbox.into_iter().next() {
+                break i;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "sync timed out");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(got.data, "{\"from\":\"a\"}");
+        assert_eq!(got.from, "Alpha");
 
         // Send a 3 MB file (several chunks) from A to B.
         let src = da.join("big file.bin");

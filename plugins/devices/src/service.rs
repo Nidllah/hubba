@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use hubba_core::sync::{hash64, SyncHub};
 use hubba_core::time::now_unix;
 use hubba_core::{egui, JsonStore, PluginContext};
 
@@ -264,6 +265,8 @@ impl Service {
         let tls = TlsConfigs::new(&identity)?;
         let settings: JsonStore<Settings> = ctx.store(crate::ID, "devices.json");
         let (events, rx) = mpsc::channel();
+        let hub = ctx.sync_hub();
+        hub.set_device_name(&settings.get().display_name());
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             identity,
@@ -322,6 +325,10 @@ impl Service {
             problems: Vec::new(),
             notices: Vec::new(),
             last_clipboard_from: None,
+            hub,
+            sync_sent: HashMap::new(),
+            sync_recv: HashMap::new(),
+            sync_too_big: false,
         };
         spawn("hubba-devices", move || core.run(rx));
         Ok(Self {
@@ -617,6 +624,12 @@ struct Core {
     problems: Vec<String>,
     notices: Vec<(i64, String)>,
     last_clipboard_from: Option<(String, i64)>,
+    /// Plugins' data to keep the same on all paired devices.
+    hub: Arc<SyncHub>,
+    /// Per device: hash of each document we last sent / received on the current link.
+    sync_sent: HashMap<String, HashMap<String, u64>>,
+    sync_recv: HashMap<String, HashMap<String, u64>>,
+    sync_too_big: bool,
 }
 
 const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
@@ -721,8 +734,46 @@ impl Core {
         self.connecting
             .retain(|_, t| t.elapsed() < Duration::from_secs(15));
         self.auto_connect();
+        self.push_sync();
         if changed {
             self.publish();
+        }
+    }
+
+    /// Send each synced document to every connected paired device that doesn't have
+    /// this exact version yet.
+    fn push_sync(&mut self) {
+        let docs = self.hub.shared_docs();
+        if docs.is_empty() {
+            return;
+        }
+        for (peer, link) in &self.links {
+            if !self.shared.is_paired(peer) {
+                continue;
+            }
+            let recv = self.sync_recv.get(peer);
+            let sent = self.sync_sent.entry(peer.clone()).or_default();
+            for d in &docs {
+                let theirs = recv.and_then(|r| r.get(&d.doc)) == Some(&d.hash);
+                if theirs || sent.get(&d.doc) == Some(&d.hash) {
+                    continue;
+                }
+                if d.data.len() > wire::MAX_SYNC_DOC {
+                    if !self.sync_too_big {
+                        self.sync_too_big = true;
+                        self.problems
+                            .push(format!("Your {} are too big to sync (over 3 MB).", d.doc));
+                    }
+                    continue;
+                }
+                let msg = Msg::SyncDoc {
+                    doc: d.doc.clone(),
+                    data: d.data.to_string(),
+                };
+                if link.tx.send(LinkCmd::Send(msg)).is_ok() {
+                    sent.insert(d.doc.clone(), d.hash);
+                }
+            }
         }
     }
 
@@ -786,6 +837,8 @@ impl Core {
             Event::Down { conn, peer } => {
                 if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
                     self.links.remove(&peer);
+                    self.sync_sent.remove(&peer);
+                    self.sync_recv.remove(&peer);
                     for t in &mut self.transfers {
                         if t.key.peer == peer && !t.state.finished() {
                             t.state = TransferState::Waiting;
@@ -924,6 +977,9 @@ impl Core {
             let _ = tx.send(LinkCmd::Send(Msg::PairRequest));
             self.pairing.insert(peer.clone(), (false, Instant::now()));
         }
+        // A new link starts from scratch: send everything again.
+        self.sync_sent.remove(&peer);
+        self.sync_recv.remove(&peer);
         self.links.insert(
             peer,
             LinkInfo {
@@ -936,6 +992,7 @@ impl Core {
             },
         );
         self.update_clipboard_active();
+        self.push_sync();
     }
 
     fn on_msg(&mut self, peer: String, msg: Msg) {
@@ -982,6 +1039,13 @@ impl Core {
                 self.last_clip = text.clone();
                 let _ = self.clip_tx.send(ClipReq::Set(text));
                 self.last_clipboard_from = Some((self.name_of(&peer), now_unix()));
+            }
+            Msg::SyncDoc { doc, data } if paired && data.len() <= wire::MAX_SYNC_DOC => {
+                self.sync_recv
+                    .entry(peer.clone())
+                    .or_default()
+                    .insert(doc.clone(), hash64(data.as_bytes()));
+                self.hub.deliver(&doc, &self.name_of(&peer), data);
             }
             _ => {}
         }
@@ -1165,6 +1229,8 @@ impl Core {
                 if let Ok(mut n) = self.shared.name.write() {
                     *n = self.settings.get().display_name();
                 }
+                self.hub
+                    .set_device_name(&self.settings.get().display_name());
                 self.shared.rescan.store(true, Ordering::Relaxed);
             }
             Command::SetDownloadDir(dir) => {
@@ -1214,6 +1280,7 @@ impl Core {
         }
         self.notice(format!("Paired with {name}."));
         self.update_clipboard_active();
+        self.push_sync();
     }
 
     fn remove_paired(&mut self, id: &str) {

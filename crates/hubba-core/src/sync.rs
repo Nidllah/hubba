@@ -1,0 +1,305 @@
+//! Building blocks for syncing plugin data between devices.
+//!
+//! The devices plugin owns the network; plugins that want their data on every device
+//! (tasks first) hand a JSON copy of it to the [`SyncHub`] and merge what other devices
+//! send back. The hub is shared by every plugin in the window through
+//! [`crate::PluginContext::sync_hub`]. Nothing here touches the network.
+//!
+//! Merging uses [`Clock`]s: each synced field remembers which device changed it and a
+//! version vector, so "changed here *and* there since the last sync" (a conflict) can be
+//! told apart from "changed in one place" (just take the newer one).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::hash::{BuildHasher, Hasher};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+
+/// 64-bit FNV-1a. Stable across runs and machines (unlike `std`'s hasher).
+pub fn hash64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// A new random id, 16 hex characters.
+pub fn new_uid() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    h.write_u32(std::process::id());
+    format!("{:016x}", h.finish())
+}
+
+/// The computer's name, for showing where a change was made.
+pub fn host_name() -> String {
+    let from_env = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok();
+    let from_file = || {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|s| s.trim().to_owned())
+    };
+    from_env
+        .filter(|s| !s.trim().is_empty())
+        .or_else(from_file)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "this computer".into())
+}
+
+// ---------------------------------------------------------------------------------------
+// Version vectors
+
+/// Device id -> counter. "a happened before b" when every counter in a is <= b's.
+pub type VersionVector = BTreeMap<String, u64>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Causality {
+    Same,
+    /// The first one is older: the second has seen it.
+    Before,
+    /// The first one is newer.
+    After,
+    /// Changed on two devices without either seeing the other's change.
+    Concurrent,
+}
+
+pub fn compare(a: &VersionVector, b: &VersionVector) -> Causality {
+    let mut a_more = false;
+    let mut b_more = false;
+    for k in a.keys().chain(b.keys()) {
+        let x = a.get(k).copied().unwrap_or(0);
+        let y = b.get(k).copied().unwrap_or(0);
+        a_more |= x > y;
+        b_more |= y > x;
+    }
+    match (a_more, b_more) {
+        (false, false) => Causality::Same,
+        (false, true) => Causality::Before,
+        (true, false) => Causality::After,
+        (true, true) => Causality::Concurrent,
+    }
+}
+
+/// The smallest vector that has seen both.
+pub fn join(a: &VersionVector, b: &VersionVector) -> VersionVector {
+    let mut v = a.clone();
+    for (k, n) in b {
+        let e = v.entry(k.clone()).or_insert(0);
+        *e = (*e).max(*n);
+    }
+    v
+}
+
+/// `a` has seen everything `b` has.
+pub fn covers(a: &VersionVector, b: &VersionVector) -> bool {
+    matches!(compare(b, a), Causality::Same | Causality::Before)
+}
+
+/// When and where a synced field was last changed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Clock {
+    pub vv: VersionVector,
+    /// Unix seconds of the change.
+    pub at: i64,
+    /// Replica id of the device that made the change.
+    pub by: String,
+    /// That device's name when it made the change (for people).
+    pub name: String,
+    /// Hash of the value the change produced (see [`hash64`]).
+    pub h: u64,
+}
+
+impl Clock {
+    /// Which of two concurrent changes is applied: the newest, ties broken by device.
+    pub fn wins_over(&self, other: &Clock) -> bool {
+        (self.at, &self.by, self.h) > (other.at, &other.by, other.h)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The hub between plugins and the network
+
+/// A plugin's data as it is on this device right now.
+#[derive(Clone, Debug)]
+pub struct SharedDoc {
+    pub doc: String,
+    pub hash: u64,
+    pub data: Arc<str>,
+}
+
+/// Data another device sent.
+#[derive(Clone, Debug)]
+pub struct Incoming {
+    /// Device name, for messages.
+    pub from: String,
+    pub data: String,
+}
+
+#[derive(Default)]
+struct Inner {
+    device_name: Option<String>,
+    replica: Option<String>,
+    docs: BTreeMap<String, SharedDoc>,
+    inbox: BTreeMap<String, Vec<Incoming>>,
+}
+
+/// Shared by all plugins in one process. Cheap to call often.
+pub struct SyncHub {
+    data_dir: PathBuf,
+    inner: Mutex<Inner>,
+    version: AtomicU64,
+}
+
+impl fmt::Debug for SyncHub {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncHub")
+            .field("version", &self.version())
+            .finish()
+    }
+}
+
+impl SyncHub {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            inner: Mutex::new(Inner::default()),
+            version: AtomicU64::new(0),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// This installation's id for version vectors: random, made once, kept in the data
+    /// folder (not synced). Every process using the same data folder gets the same id.
+    pub fn replica_id(&self) -> String {
+        let mut inner = self.lock();
+        if let Some(r) = &inner.replica {
+            return r.clone();
+        }
+        let path = self.data_dir.join("replica-id");
+        let id = std::fs::read_to_string(&path)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 8 && s.chars().all(|c| c.is_ascii_hexdigit()))
+            .unwrap_or_else(|| {
+                let id = new_uid();
+                let _ = std::fs::create_dir_all(&self.data_dir);
+                let _ = std::fs::write(&path, &id);
+                id
+            });
+        inner.replica = Some(id.clone());
+        id
+    }
+
+    /// The name other devices see for this one.
+    pub fn device_name(&self) -> String {
+        self.lock().device_name.clone().unwrap_or_else(host_name)
+    }
+
+    pub fn set_device_name(&self, name: &str) {
+        self.lock().device_name = Some(name.to_owned());
+    }
+
+    /// Changes every time a plugin publishes new data.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    /// Offer this device's current copy of `doc` to other devices.
+    pub fn publish(&self, doc: &str, data: String) {
+        let hash = hash64(data.as_bytes());
+        let mut inner = self.lock();
+        if inner.docs.get(doc).is_some_and(|d| d.hash == hash) {
+            return;
+        }
+        inner.docs.insert(
+            doc.to_owned(),
+            SharedDoc {
+                doc: doc.to_owned(),
+                hash,
+                data: data.into(),
+            },
+        );
+        self.version.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Everything plugins have published.
+    pub fn shared_docs(&self) -> Vec<SharedDoc> {
+        self.lock().docs.values().cloned().collect()
+    }
+
+    /// The network got `doc` from another device.
+    pub fn deliver(&self, doc: &str, from: &str, data: String) {
+        self.lock()
+            .inbox
+            .entry(doc.to_owned())
+            .or_default()
+            .push(Incoming {
+                from: from.to_owned(),
+                data,
+            });
+    }
+
+    /// What other devices sent for `doc` since the last call.
+    pub fn take_inbox(&self, doc: &str) -> Vec<Incoming> {
+        self.lock().inbox.remove(doc).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vv(p: &[(&str, u64)]) -> VersionVector {
+        p.iter().map(|(k, n)| (k.to_string(), *n)).collect()
+    }
+
+    #[test]
+    fn causality() {
+        let a = vv(&[("x", 1)]);
+        let b = vv(&[("x", 1), ("y", 1)]);
+        let c = vv(&[("x", 2)]);
+        assert_eq!(compare(&a, &a), Causality::Same);
+        assert_eq!(compare(&a, &b), Causality::Before);
+        assert_eq!(compare(&b, &a), Causality::After);
+        assert_eq!(compare(&b, &c), Causality::Concurrent);
+        assert_eq!(join(&b, &c), vv(&[("x", 2), ("y", 1)]));
+        assert!(covers(&b, &a));
+        assert!(!covers(&a, &b));
+        assert_eq!(compare(&VersionVector::new(), &a), Causality::Before);
+    }
+
+    #[test]
+    fn hub_publish_and_inbox() {
+        let dir = std::env::temp_dir().join(format!("hubba-hub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hub = SyncHub::new(&dir);
+        let id = hub.replica_id();
+        assert_eq!(SyncHub::new(&dir).replica_id(), id, "kept on disk");
+        let v = hub.version();
+        hub.publish("tasks", "{}".into());
+        hub.publish("tasks", "{}".into());
+        assert_eq!(hub.version(), v + 1, "same data is not a new version");
+        hub.deliver("tasks", "Desk", "{\"a\":1}".into());
+        assert_eq!(hub.take_inbox("tasks").len(), 1);
+        assert!(hub.take_inbox("tasks").is_empty());
+        assert_ne!(new_uid(), new_uid());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

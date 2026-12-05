@@ -47,6 +47,7 @@ pub struct JsonStore<T> {
     history: bool,
     /// Unix time of the newest history copy, once known.
     last_history: Option<i64>,
+    generation: u64,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
@@ -76,6 +77,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             stamp,
             history: true,
             last_history: None,
+            generation: 0,
         }
     }
 
@@ -142,6 +144,12 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         &self.data
     }
 
+    /// Goes up every time the value is saved or reloaded, so callers can skip work when
+    /// nothing changed.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The file this store writes to.
     pub fn path(&self) -> &Path {
         &self.path
@@ -169,6 +177,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             Ok(Some((data, st))) => {
                 self.data = data;
                 self.stamp = st;
+                self.generation += 1;
                 true
             }
             // Half-written by someone else or broken: keep what we have, try again later.
@@ -193,6 +202,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         fs::write(&tmp, json)?;
         fs::rename(&tmp, &self.path)?;
         self.stamp = stamp(&self.path);
+        self.generation += 1;
         Ok(())
     }
 }

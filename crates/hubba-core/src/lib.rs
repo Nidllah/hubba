@@ -7,6 +7,7 @@
 //! - [`JsonStore`]: simple, safe, local JSON storage that picks up changes made by
 //!   other processes (for example the MCP server writing while the window is open).
 //! - [`search`]: the fuzzy, word-order-independent matcher used by the global search bar.
+//! - [`sync`]: hand data to other devices (via the devices plugin) and merge theirs.
 //! - [`theme`]: colours and small widgets so plugins look like the rest of the app.
 //!
 //! Plugins depend only on this crate. `egui` and `serde_json` are re-exported so plugins
@@ -15,6 +16,7 @@
 pub mod plugin;
 pub mod search;
 pub mod storage;
+pub mod sync;
 pub mod theme;
 pub mod time;
 

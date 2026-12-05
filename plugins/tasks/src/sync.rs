@@ -1,0 +1,683 @@
+//! Keeping the task board the same on every paired device.
+//!
+//! The rules (decided with Filip):
+//!
+//! - Every task has a `uid` that is the same everywhere, and each field (title,
+//!   description, status, priority, tags, number) remembers when and where it was last
+//!   changed ([`Clock`]).
+//! - A field changed on one device: the change is taken everywhere.
+//! - The same field changed on two devices before they could sync: the newest change is
+//!   applied, and a [`Conflict`] keeps both versions until someone picks one.
+//! - Tasks made on two devices are never a conflict: both are kept. If both got the same
+//!   number, the later one gets the next free number.
+//! - Deleted on one device but changed on another: the task is kept, with a conflict.
+//! - Notes are only ever added, so they are simply combined.
+//!
+//! [`stamp`] records local changes (it compares each field with the hash in its clock, so
+//! it also catches changes made by agents through `hubba mcp`). [`merge`] takes in
+//! another device's board. Both are pure functions on [`Board`], so they are easy to test.
+
+use std::collections::{HashMap, HashSet};
+
+use hubba_core::serde_json::{self, json, Value};
+use hubba_core::sync::{compare, covers, hash64, join, new_uid, Causality, Clock, VersionVector};
+use hubba_core::time::now_unix;
+
+use crate::model::{Board, Conflict, Note, Task, Version};
+
+/// Name of the synced document.
+pub const DOC: &str = "tasks";
+/// Fields with their own clock. "id" is the task number ("T-5").
+pub const FIELDS: [&str; 6] = ["title", "description", "status", "priority", "tags", "id"];
+/// Pseudo-field for "this task is deleted".
+pub const DELETED: &str = "deleted";
+
+/// This device, for clocks.
+#[derive(Clone, Debug)]
+pub struct Me {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn get(t: &Task, field: &str) -> Value {
+    match field {
+        "title" => json!(t.title),
+        "description" => json!(t.description),
+        "status" => json!(t.status),
+        "priority" => json!(t.priority),
+        "tags" => json!(t.tags),
+        "id" => json!(t.id),
+        _ => Value::Null,
+    }
+}
+
+pub fn set(t: &mut Task, field: &str, v: &Value) {
+    match field {
+        "title" => {
+            if let Some(s) = v.as_str() {
+                t.title = s.to_owned();
+            }
+        }
+        "description" => {
+            if let Some(s) = v.as_str() {
+                t.description = s.to_owned();
+            }
+        }
+        "status" => {
+            if let Ok(s) = serde_json::from_value(v.clone()) {
+                t.status = s;
+            }
+        }
+        "priority" => {
+            if let Ok(p) = serde_json::from_value(v.clone()) {
+                t.priority = p;
+            }
+        }
+        "tags" => {
+            if let Ok(tags) = serde_json::from_value(v.clone()) {
+                t.tags = tags;
+            }
+        }
+        "id" => {
+            if let Some(n) = v.as_u64() {
+                t.id = n;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn value_hash(v: &Value) -> u64 {
+    hash64(v.to_string().as_bytes())
+}
+
+fn deleted_clock(t: &Task) -> Clock {
+    t.clocks.get(DELETED).cloned().unwrap_or_else(|| Clock {
+        h: value_hash(&json!(false)),
+        ..Clock::default()
+    })
+}
+
+fn all_clocks(t: &Task) -> VersionVector {
+    t.clocks
+        .values()
+        .fold(VersionVector::new(), |acc, c| join(&acc, &c.vv))
+}
+
+fn conflict_id(uid: &str, field: &str, a: u64, b: u64) -> String {
+    let (lo, hi) = (a.min(b), a.max(b));
+    format!(
+        "{:016x}",
+        hash64(format!("{uid}/{field}/{lo}/{hi}").as_bytes())
+    )
+}
+
+/// Record local changes: give new tasks a uid and bump the clock of every field whose
+/// value changed since it was last stamped. Returns `true` if anything changed.
+pub fn stamp(b: &mut Board, me: &Me) -> bool {
+    let now = now_unix();
+    let mut counter = b
+        .tasks
+        .iter()
+        .chain(&b.deleted)
+        .flat_map(|t| t.clocks.values())
+        .filter_map(|c| c.vv.get(&me.id).copied())
+        .max()
+        .unwrap_or(0);
+    let mut changed = false;
+    let live = b.tasks.iter_mut().map(|t| (t, false));
+    let gone = b.deleted.iter_mut().map(|t| (t, true));
+    for (t, deleted) in live.chain(gone) {
+        if t.uid.is_empty() {
+            t.uid = new_uid();
+            changed = true;
+        }
+        for f in FIELDS {
+            let h = value_hash(&get(t, f));
+            let old = t.clocks.get(f);
+            if old.is_some_and(|c| c.h == h) {
+                continue;
+            }
+            counter += 1;
+            let mut vv = old.map(|c| c.vv.clone()).unwrap_or_default();
+            vv.insert(me.id.clone(), counter);
+            // `updated_at` is when the person made the change; fall back to now if it
+            // wasn't moved (e.g. a task renumbered by sync).
+            let at = match old {
+                Some(c) if t.updated_at <= c.at => now.max(c.at),
+                _ => t.updated_at,
+            };
+            let clock = Clock {
+                vv,
+                at,
+                by: me.id.clone(),
+                name: me.name.clone(),
+                h,
+            };
+            t.clocks.insert(f.to_owned(), clock);
+            changed = true;
+        }
+        let h = value_hash(&json!(deleted));
+        if deleted_clock(t).h != h {
+            // A deletion has seen every change made to the task so far; a change it
+            // hasn't seen (made elsewhere at the same time) turns it into a conflict.
+            counter += 1;
+            let mut vv = all_clocks(t);
+            vv.insert(me.id.clone(), counter);
+            let clock = Clock {
+                vv,
+                at: now,
+                by: me.id.clone(),
+                name: me.name.clone(),
+                h,
+            };
+            t.clocks.insert(DELETED.to_owned(), clock);
+            changed = true;
+        }
+    }
+    // Conflicts of tasks that are gone need no answer any more.
+    let gone: HashSet<&str> = b.deleted.iter().map(|t| t.uid.as_str()).collect();
+    for c in &mut b.conflicts {
+        if !c.resolved && gone.contains(c.task.as_str()) {
+            c.resolved = true;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Take in another device's board. Returns `true` if `local` changed.
+/// Run [`stamp`] on `local` first, and again afterwards (renumbered tasks).
+pub fn merge(local: &mut Board, remote: Board) -> bool {
+    let mut changed = false;
+    let mut all: Vec<(Task, bool)> = std::mem::take(&mut local.tasks)
+        .into_iter()
+        .map(|t| (t, false))
+        .chain(
+            std::mem::take(&mut local.deleted)
+                .into_iter()
+                .map(|t| (t, true)),
+        )
+        .collect();
+    let mut pos: HashMap<String, usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, (t, _))| !t.uid.is_empty())
+        .map(|(i, (t, _))| (t.uid.clone(), i))
+        .collect();
+    let mut found = Vec::new();
+    let theirs = remote.tasks.into_iter().map(|t| (t, false));
+    let theirs_gone = remote.deleted.into_iter().map(|t| (t, true));
+    for (rt, rdel) in theirs.chain(theirs_gone) {
+        if rt.uid.is_empty() {
+            continue;
+        }
+        match pos.get(&rt.uid) {
+            None => {
+                pos.insert(rt.uid.clone(), all.len());
+                all.push((rt, rdel));
+                changed = true;
+            }
+            Some(&i) => {
+                let (lt, ldel) = &mut all[i];
+                changed |= merge_task(lt, ldel, &rt, rdel, &mut found);
+            }
+        }
+    }
+    for c in remote.conflicts.into_iter().chain(found) {
+        match local.conflicts.iter_mut().find(|x| x.id == c.id) {
+            Some(x) => {
+                if c.resolved && !x.resolved {
+                    x.resolved = true;
+                    changed = true;
+                }
+            }
+            None => {
+                local.conflicts.push(c);
+                changed = true;
+            }
+        }
+    }
+    changed |= renumber(&mut all);
+    for (t, deleted) in all {
+        if deleted {
+            local.deleted.push(t);
+        } else {
+            local.tasks.push(t);
+        }
+    }
+    local.next_id = local.next_id.max(local.max_id());
+    changed
+}
+
+fn merge_task(
+    lt: &mut Task,
+    ldel: &mut bool,
+    rt: &Task,
+    rdel: bool,
+    found: &mut Vec<Conflict>,
+) -> bool {
+    let mut changed = false;
+    for f in FIELDS {
+        let Some(r) = rt.clocks.get(f) else { continue };
+        let Some(l) = lt.clocks.get(f).cloned() else {
+            set(lt, f, &get(rt, f));
+            lt.clocks.insert(f.to_owned(), r.clone());
+            changed = true;
+            continue;
+        };
+        match compare(&l.vv, &r.vv) {
+            Causality::Same | Causality::After => {}
+            Causality::Before => {
+                set(lt, f, &get(rt, f));
+                lt.clocks.insert(f.to_owned(), r.clone());
+                changed = true;
+            }
+            Causality::Concurrent => {
+                let remote_wins = r.wins_over(&l);
+                let mut clock = if remote_wins { r.clone() } else { l.clone() };
+                clock.vv = join(&l.vv, &r.vv);
+                if l.h != r.h {
+                    let (lv, rv) = (get(lt, f), get(rt, f));
+                    // Two different numbers are not worth asking about: the newest wins.
+                    if f != "id" {
+                        let ((wv, wc), (ov, oc)) = if remote_wins {
+                            ((rv.clone(), r), (lv, &l))
+                        } else {
+                            ((lv, &l), (rv.clone(), r))
+                        };
+                        found.push(Conflict {
+                            id: conflict_id(&lt.uid, f, l.h, r.h),
+                            task: lt.uid.clone(),
+                            field: f.to_owned(),
+                            versions: [version(wv, wc), version(ov, oc)],
+                            resolved: false,
+                        });
+                    }
+                    if remote_wins {
+                        set(lt, f, &rv);
+                    }
+                }
+                lt.clocks.insert(f.to_owned(), clock);
+                changed = true;
+            }
+        }
+    }
+
+    for n in &rt.notes {
+        if !lt.notes.iter().any(|x| same_note(x, n)) {
+            lt.notes.push(n.clone());
+            lt.notes.sort_by_key(|n| n.at);
+            changed = true;
+        }
+    }
+    if rt.created_at < lt.created_at {
+        lt.created_at = rt.created_at;
+        changed = true;
+    }
+    if rt.updated_at > lt.updated_at {
+        lt.updated_at = rt.updated_at;
+        changed = true;
+    }
+
+    // Deleted or not.
+    let (lc, rc) = (deleted_clock(lt), deleted_clock(rt));
+    match compare(&lc.vv, &rc.vv) {
+        Causality::Same | Causality::After => {}
+        Causality::Before => {
+            *ldel = rdel;
+            lt.clocks.insert(DELETED.to_owned(), rc);
+            changed = true;
+        }
+        Causality::Concurrent => {
+            let mut c = if rc.wins_over(&lc) {
+                rc.clone()
+            } else {
+                lc.clone()
+            };
+            c.vv = join(&lc.vv, &rc.vv);
+            if lc.h != rc.h {
+                // Deleted on one side, brought back on the other: keep it.
+                c.h = value_hash(&json!(false));
+                *ldel = false;
+            } else {
+                *ldel = rdel;
+            }
+            lt.clocks.insert(DELETED.to_owned(), c);
+            changed = true;
+        }
+    }
+    if *ldel {
+        let d = deleted_clock(lt);
+        let unseen = FIELDS
+            .iter()
+            .filter(|f| **f != "id")
+            .filter_map(|f| lt.clocks.get(*f))
+            .filter(|c| !covers(&d.vv, &c.vv))
+            .max_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)))
+            .cloned();
+        if let Some(e) = unseen {
+            // Someone changed the task while someone else deleted it: keep it and ask.
+            let restored = Clock {
+                vv: all_clocks(lt),
+                at: d.at.max(e.at),
+                by: d.by.clone(),
+                name: d.name.clone(),
+                h: value_hash(&json!(false)),
+            };
+            lt.clocks.insert(DELETED.to_owned(), restored);
+            *ldel = false;
+            found.push(Conflict {
+                id: conflict_id(&lt.uid, DELETED, d.at as u64, hash64(d.by.as_bytes())),
+                task: lt.uid.clone(),
+                field: DELETED.to_owned(),
+                versions: [version(json!("changed"), &e), version(json!("deleted"), &d)],
+                resolved: false,
+            });
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn version(value: Value, c: &Clock) -> Version {
+    Version {
+        value,
+        at: c.at,
+        name: c.name.clone(),
+    }
+}
+
+fn same_note(a: &Note, b: &Note) -> bool {
+    a.at == b.at && a.author == b.author && a.text == b.text
+}
+
+/// Two tasks with the same number: the one made later gets the next free number.
+fn renumber(all: &mut [(Task, bool)]) -> bool {
+    let mut changed = false;
+    loop {
+        let mut seen: HashMap<u64, usize> = HashMap::new();
+        let mut clash = None;
+        for (i, (t, _)) in all.iter().enumerate() {
+            if let Some(&j) = seen.get(&t.id) {
+                clash = Some((i, j));
+                break;
+            }
+            seen.insert(t.id, i);
+        }
+        let Some((i, j)) = clash else { break };
+        let key = |k: usize| (all[k].0.created_at, all[k].0.uid.clone());
+        let later = if key(i) > key(j) { i } else { j };
+        let next = all.iter().map(|(t, _)| t.id).max().unwrap_or(0) + 1;
+        all[later].0.id = next;
+        changed = true;
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------------------
+// Answering conflicts
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// The version in use now (the newest). For a delete conflict: keep the task.
+    Current,
+    /// The other version. For a delete conflict: delete the task.
+    Other,
+    /// Keep both: the other version becomes a new task.
+    Both,
+}
+
+impl Keep {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "current" | "this" | "newest" | "applied" => Some(Keep::Current),
+            "other" | "older" => Some(Keep::Other),
+            "both" => Some(Keep::Both),
+            _ => None,
+        }
+    }
+}
+
+/// Settle every open conflict of the task with this number. Returns a short summary.
+pub fn resolve(b: &mut Board, id: u64, keep: Keep) -> Result<String, String> {
+    let t = b.get(id).ok_or_else(|| format!("no task T-{id}"))?.clone();
+    let open: Vec<Conflict> = b.open_conflicts(Some(&t.uid)).cloned().collect();
+    if open.is_empty() {
+        return Err(format!("{} has no conflicts", t.key()));
+    }
+    let deleted = open.iter().any(|c| c.field == DELETED);
+    let summary = match (keep, deleted) {
+        (Keep::Other, true) => {
+            b.remove(id);
+            format!("Deleted {}", t.key())
+        }
+        (_, true) | (Keep::Current, false) => format!("Kept {} as it is", t.key()),
+        (Keep::Other, false) => {
+            if let Some(task) = b.get_mut(id) {
+                for c in &open {
+                    set(task, &c.field, &c.versions[1].value);
+                }
+                task.touch();
+            }
+            format!("{} now has the other version", t.key())
+        }
+        (Keep::Both, false) => {
+            let mut copy = t.clone();
+            for c in &open {
+                set(&mut copy, &c.field, &c.versions[1].value);
+            }
+            let from = &open[0].versions[1].name;
+            let new = b.create(&copy.title);
+            new.description = copy.description;
+            new.status = copy.status;
+            new.priority = copy.priority;
+            new.tags = copy.tags;
+            new.notes.push(Note {
+                at: now_unix(),
+                author: "hubba".into(),
+                text: format!(
+                    "The other version of {} (from {from}), kept when both were edited at the same time.",
+                    t.key()
+                ),
+            });
+            format!("Kept both: the other version is now {}", new.key())
+        }
+    };
+    for c in &mut b.conflicts {
+        if c.task == t.uid {
+            c.resolved = true;
+        }
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Status;
+
+    fn me(id: &str) -> Me {
+        Me {
+            id: id.into(),
+            name: id.to_uppercase(),
+        }
+    }
+
+    /// Two devices exchange boards until nothing changes (like the real link does).
+    fn sync(a: &mut Board, ma: &Me, b: &mut Board, mb: &Me) {
+        for _ in 0..5 {
+            stamp(a, ma);
+            stamp(b, mb);
+            let ca = merge(a, b.clone());
+            stamp(a, ma);
+            let cb = merge(b, a.clone());
+            stamp(b, mb);
+            if !ca && !cb {
+                break;
+            }
+        }
+        let strip = |x: &Board| {
+            let mut v: Vec<String> = x
+                .tasks
+                .iter()
+                .map(|t| format!("{} {} {:?} {}", t.id, t.title, t.status, t.notes.len()))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(strip(a), strip(b), "both devices end up the same");
+    }
+
+    fn setup() -> (Board, Me, Board, Me) {
+        let (ma, mb) = (me("a"), me("b"));
+        let mut a = Board::default();
+        a.create("Shared task");
+        stamp(&mut a, &ma);
+        let mut b = Board::default();
+        sync(&mut a, &ma, &mut b, &mb);
+        (a, ma, b, mb)
+    }
+
+    #[test]
+    fn new_tasks_on_both_sides_are_kept_and_renumbered() {
+        let (ma, mb) = (me("a"), me("b"));
+        let mut a = Board::default();
+        let mut b = Board::default();
+        a.create("Made on A").created_at = 100;
+        b.create("Made on B").created_at = 200;
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.tasks.len(), 2);
+        let on_b = a.tasks.iter().find(|t| t.title == "Made on B").unwrap();
+        assert_eq!(on_b.id, 2, "the later one gets the next number");
+        assert!(a.conflicts.is_empty());
+        assert_eq!(b.create("next").id, 3);
+    }
+
+    #[test]
+    fn one_sided_change_is_taken() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.get_mut(1).unwrap().status = Status::Done;
+        a.get_mut(1).unwrap().updated_at += 5;
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(b.get(1).unwrap().status, Status::Done);
+        assert!(b.conflicts.is_empty());
+    }
+
+    #[test]
+    fn same_field_on_both_is_a_conflict_newest_wins() {
+        let (mut a, ma, mut b, mb) = setup();
+        let t = a.get_mut(1).unwrap();
+        t.description = "from A".into();
+        t.updated_at += 10;
+        let t = b.get_mut(1).unwrap();
+        t.description = "from B".into();
+        t.updated_at += 20;
+        // Different fields changed at the same time merge without a conflict.
+        a.get_mut(1).unwrap().priority = crate::model::Priority::High;
+        sync(&mut a, &ma, &mut b, &mb);
+        for x in [&a, &b] {
+            let t = x.get(1).unwrap();
+            assert_eq!(t.description, "from B");
+            assert_eq!(t.priority, crate::model::Priority::High);
+            assert_eq!(x.conflicts.len(), 1, "one conflict, same on both");
+            let c = &x.conflicts[0];
+            assert_eq!(c.versions[0].value, json!("from B"));
+            assert_eq!(c.versions[1].value, json!("from A"));
+            assert_eq!(c.versions[1].name, "A");
+        }
+        // A picks the other (older) version; B follows.
+        resolve(&mut a, 1, Keep::Other).unwrap();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(b.get(1).unwrap().description, "from A");
+        assert!(b.conflicts.iter().all(|c| c.resolved));
+    }
+
+    #[test]
+    fn keep_both_makes_a_copy() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.get_mut(1).unwrap().title = "A title".into();
+        a.get_mut(1).unwrap().updated_at += 10;
+        b.get_mut(1).unwrap().title = "B title".into();
+        b.get_mut(1).unwrap().updated_at += 20;
+        sync(&mut a, &ma, &mut b, &mb);
+        let msg = resolve(&mut b, 1, Keep::Both).unwrap();
+        assert!(msg.contains("T-2"), "{msg}");
+        sync(&mut a, &ma, &mut b, &mb);
+        let titles: Vec<&str> = a.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert!(titles.contains(&"A title") && titles.contains(&"B title"));
+        assert_eq!(a.open_conflicts(None).count(), 0);
+    }
+
+    #[test]
+    fn delete_reaches_other_device() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.remove(1);
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(b.tasks.is_empty());
+        assert_eq!(b.deleted.len(), 1, "kept as deleted, never lost");
+    }
+
+    #[test]
+    fn delete_versus_edit_keeps_the_task() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.remove(1);
+        let t = b.get_mut(1).unwrap();
+        t.title = "Still needed".into();
+        t.updated_at += 30;
+        b.get_mut(1).unwrap().notes.push(Note {
+            at: 1,
+            author: "me".into(),
+            text: "important".into(),
+        });
+        sync(&mut a, &ma, &mut b, &mb);
+        for x in [&a, &b] {
+            let t = x.get(1).expect("task kept on both");
+            assert_eq!(t.title, "Still needed");
+            assert_eq!(t.notes.len(), 1);
+            let open: Vec<_> = x.open_conflicts(Some(&t.uid)).collect();
+            assert_eq!(open.len(), 1);
+            assert_eq!(open[0].field, DELETED);
+        }
+        // B decides to delete after all.
+        resolve(&mut b, 1, Keep::Other).unwrap();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(a.tasks.is_empty() && b.tasks.is_empty());
+    }
+
+    #[test]
+    fn notes_are_combined() {
+        let (mut a, ma, mut b, mb) = setup();
+        let note = |text: &str, at| Note {
+            at,
+            author: "me".into(),
+            text: text.into(),
+        };
+        a.get_mut(1).unwrap().notes.push(note("from A", 1));
+        b.get_mut(1).unwrap().notes.push(note("from B", 2));
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.get(1).unwrap().notes.len(), 2);
+        assert!(a.conflicts.is_empty());
+    }
+
+    #[test]
+    fn three_devices_converge() {
+        let (ma, mb, mc) = (me("a"), me("b"), me("c"));
+        let (mut a, mut b, mut c) = (Board::default(), Board::default(), Board::default());
+        a.create("one");
+        sync(&mut a, &ma, &mut b, &mb);
+        sync(&mut b, &mb, &mut c, &mc);
+        c.get_mut(1).unwrap().title = "changed on C".into();
+        c.get_mut(1).unwrap().updated_at += 5;
+        sync(&mut b, &mb, &mut c, &mc);
+        a.get_mut(1).unwrap().status = Status::Done;
+        sync(&mut a, &ma, &mut b, &mb);
+        sync(&mut b, &mb, &mut c, &mc);
+        for x in [&a, &b, &c] {
+            let t = x.get(1).unwrap();
+            assert_eq!(t.title, "changed on C");
+            assert_eq!(t.status, Status::Done);
+            assert!(x.conflicts.is_empty());
+        }
+    }
+}
