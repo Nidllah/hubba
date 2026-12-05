@@ -19,6 +19,32 @@ use serde::{Deserialize, Serialize};
 
 /// Version of this protocol. Sent in [`Msg::Hello`].
 pub const PROTOCOL: u32 = 1;
+
+/// The hubba version we tell other devices about, like "0.2.6" (or "0.2.0-dev" for a
+/// build that wasn't made by the release pipeline).
+pub fn app_version() -> String {
+    let mut parts = env!("CARGO_PKG_VERSION").split('.');
+    let major = parts.next().unwrap_or("0");
+    let minor = parts.next().unwrap_or("0");
+    match option_env!("HUBBA_BUILD").filter(|b| b.parse::<u64>().is_ok()) {
+        Some(build) => format!("{major}.{minor}.{build}"),
+        None => format!("{major}.{minor}.0-dev"),
+    }
+}
+
+/// The release number at the end of a version from [`app_version`], if it has one.
+pub fn build_of(version: &str) -> Option<u64> {
+    version.rsplit('.').next()?.parse().ok()
+}
+
+/// What the other side said about itself in [`Msg::Hello`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PeerHello {
+    pub name: String,
+    pub proto: u32,
+    /// Its hubba version, e.g. "0.2.6". Older versions sent "0.1.0" here.
+    pub app: String,
+}
 pub const DISCOVERY_PORT: u16 = 41820;
 /// First port tried for the link listener; the next few are tried if it is taken.
 pub const LINK_PORT: u16 = 41821;
@@ -260,6 +286,17 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn versions_and_builds() {
+        assert_eq!(build_of("0.2.6"), Some(6));
+        assert_eq!(build_of("0.2.0-dev"), None);
+        assert_eq!(build_of("0.1.0"), Some(0));
+        assert!(app_version().starts_with(&format!(
+            "{}.",
+            env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0
+        )));
     }
 
     #[test]

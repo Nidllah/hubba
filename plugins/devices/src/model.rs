@@ -210,6 +210,13 @@ pub struct SnapshotDevice {
     pub pairing: String,
     #[serde(default)]
     pub pairing_code: String,
+    /// Its hubba version, e.g. "0.2.6" (empty while not connected).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_version: String,
+    /// Compared to this computer: "same", "older", "newer", or "too_old"/"too_new" when
+    /// the versions can't talk fully and one side must be updated.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version_compat: String,
 }
 
 /// A file transfer, for agents.
