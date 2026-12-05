@@ -75,6 +75,46 @@ impl Settings {
 pub struct Outbox {
     #[serde(default)]
     pub requests: Vec<OutboxItem>,
+    /// Everything else an agent can ask for (pairing, settings, …).
+    #[serde(default)]
+    pub actions: Vec<Action>,
+}
+
+/// One request from an agent, done by the window's network service.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Action {
+    SendClipboard {
+        device_id: String,
+    },
+    Pair {
+        device_id: String,
+    },
+    RejectPair {
+        device_id: String,
+    },
+    Unpair {
+        device_id: String,
+    },
+    SetName {
+        name: String,
+    },
+    SetDownloadDir {
+        dir: String,
+    },
+    SetClipboardSync {
+        on: bool,
+    },
+    ConnectTo {
+        address: String,
+    },
+    Rescan,
+    Cancel {
+        device_id: String,
+        tid: u64,
+        incoming: bool,
+    },
+    ClearFinished,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -88,13 +128,16 @@ pub struct OutboxItem {
 
 /// `status.json`: who is connected right now, for agents. Written by the window.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
 pub struct Snapshot {
-    #[serde(default)]
     pub running: bool,
-    #[serde(default)]
     pub updated: i64,
-    #[serde(default)]
+    pub my_name: String,
+    pub my_id: String,
     pub devices: Vec<SnapshotDevice>,
+    pub transfers: Vec<SnapshotTransfer>,
+    /// Problems shown on the Devices page (port taken, no clipboard…).
+    pub problems: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -104,6 +147,29 @@ pub struct SnapshotDevice {
     pub paired: bool,
     pub connected: bool,
     pub address: String,
+    /// "outgoing" (we asked) or "incoming" (they asked), with the code shown on both
+    /// screens. Empty when no pairing is going on.
+    #[serde(default)]
+    pub pairing: String,
+    #[serde(default)]
+    pub pairing_code: String,
+}
+
+/// A file transfer, for agents.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SnapshotTransfer {
+    pub device_id: String,
+    pub device: String,
+    pub tid: u64,
+    pub incoming: bool,
+    pub name: String,
+    pub size: u64,
+    pub done: u64,
+    /// waiting, running, done, failed, cancelled
+    pub state: String,
+    /// Where a received file was saved, or why it failed.
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// The computer's own name, e.g. "filip-laptop".

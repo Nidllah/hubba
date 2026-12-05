@@ -27,7 +27,9 @@ use hubba_core::{egui, JsonStore, PluginContext};
 
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
 use crate::link::{self, LinkCmd};
-use crate::model::{now_ms, Outbox, PairedDevice, Settings, Snapshot, SnapshotDevice};
+use crate::model::{
+    now_ms, Action, Outbox, PairedDevice, Settings, Snapshot, SnapshotDevice, SnapshotTransfer,
+};
 use crate::wire::{self, Announce, Msg};
 
 // ---------------------------------------------------------------------------------------
@@ -239,6 +241,74 @@ pub struct Status {
     pub notices: Vec<(i64, String)>,
     /// Last clipboard text that came from another device: (device name, unix time).
     pub last_clipboard_from: Option<(String, i64)>,
+}
+
+/// An agent's request (from `outbox.json`) as a command.
+fn action_command(a: Action) -> Command {
+    match a {
+        Action::SendClipboard { device_id } => Command::SendClipboard(device_id),
+        Action::Pair { device_id } => Command::Pair(device_id),
+        Action::RejectPair { device_id } => Command::RejectPair(device_id),
+        Action::Unpair { device_id } => Command::Unpair(device_id),
+        Action::SetName { name } => Command::SetName(name),
+        Action::SetDownloadDir { dir } => Command::SetDownloadDir(dir),
+        Action::SetClipboardSync { on } => Command::SetClipboardSync(on),
+        Action::ConnectTo { address } => Command::ConnectTo(address),
+        Action::Rescan => Command::Rescan,
+        Action::Cancel {
+            device_id,
+            tid,
+            incoming,
+        } => Command::Cancel(TransferKey {
+            peer: device_id,
+            tid,
+            incoming,
+        }),
+        Action::ClearFinished => Command::ClearFinished,
+    }
+}
+
+fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
+    let (pairing, code) = match &d.pairing {
+        Pairing::None => ("", String::new()),
+        Pairing::Outgoing { code } => ("outgoing", code.clone()),
+        Pairing::Incoming { code } => ("incoming", code.clone()),
+    };
+    SnapshotDevice {
+        id: d.id.clone(),
+        name: d.name.clone(),
+        paired: d.paired,
+        connected: d.connected,
+        address: d.address.clone(),
+        pairing: pairing.into(),
+        pairing_code: code,
+    }
+}
+
+fn snapshot_transfer(t: &TransferView) -> SnapshotTransfer {
+    let (state, detail) = match &t.state {
+        TransferState::Waiting => ("waiting", String::new()),
+        TransferState::Running => ("running", String::new()),
+        TransferState::Done(p) => ("done", p.to_string_lossy().into_owned()),
+        TransferState::Failed(e) => ("failed", e.clone()),
+        TransferState::Cancelled => ("cancelled", String::new()),
+    };
+    SnapshotTransfer {
+        device_id: t.key.peer.clone(),
+        device: t.peer_name.clone(),
+        tid: t.key.tid,
+        incoming: t.key.incoming,
+        name: t.name.clone(),
+        size: t.size,
+        // Progress changes constantly; round it so status.json isn't rewritten per chunk.
+        done: if t.state == TransferState::Running {
+            t.done / (1 << 20) * (1 << 20)
+        } else {
+            t.done
+        },
+        state: state.into(),
+        detail,
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -687,6 +757,7 @@ impl Core {
         self.outbox.reload_if_changed();
         if !self.outbox.get().requests.is_empty() {
             let reqs = self.outbox.update(|o| std::mem::take(&mut o.requests));
+            changed = true;
             for r in reqs {
                 if let Some(f) = r.file {
                     self.command(Command::SendFiles(r.device_id.clone(), vec![f.into()]));
@@ -694,6 +765,12 @@ impl Core {
                 if let Some(t) = r.text {
                     self.command(Command::SendText(r.device_id.clone(), t));
                 }
+            }
+        }
+        if !self.outbox.get().actions.is_empty() {
+            let actions = self.outbox.update(|o| std::mem::take(&mut o.actions));
+            for a in actions {
+                self.command(action_command(a));
             }
             changed = true;
         }
@@ -1376,16 +1453,11 @@ impl Core {
         let snapshot = Snapshot {
             running: true,
             updated: 0,
-            devices: devices
-                .iter()
-                .map(|d| SnapshotDevice {
-                    id: d.id.clone(),
-                    name: d.name.clone(),
-                    paired: d.paired,
-                    connected: d.connected,
-                    address: d.address.clone(),
-                })
-                .collect(),
+            my_name: self.shared.my_name(),
+            my_id: self.shared.identity.fingerprint.clone(),
+            devices: devices.iter().map(snapshot_device).collect(),
+            transfers: self.transfers.iter().map(snapshot_transfer).collect(),
+            problems: self.problems.clone(),
         };
         let mut old = self.snapshot.get().clone();
         old.updated = 0;
