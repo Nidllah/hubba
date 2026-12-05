@@ -43,6 +43,9 @@ pub struct HubApp {
     /// Set by "Quit hubba": let the next close go through instead of hiding.
     quitting: Option<Instant>,
     claude: crate::claude_ui::ClaudePanel,
+    data_dir: std::path::PathBuf,
+    /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
+    uninstall_error: Option<String>,
 }
 
 pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> eframe::Result {
@@ -100,6 +103,8 @@ impl HubApp {
             tray,
             quitting: None,
             claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
+            data_dir: ctx.data_dir().to_path_buf(),
+            uninstall_error: None,
         }
     }
 
@@ -381,7 +386,38 @@ impl HubApp {
                     ))
                     .color(p.muted),
                 );
+                ui.add_space(16.0);
+                hubba_core::theme::section_label(ui, p, "Uninstall");
+                self.uninstall_settings(ui, p);
             });
+    }
+
+    /// Opens the separate "Uninstall hubba" window (`hubba uninstall`), which asks first
+    /// and quits this window before removing anything.
+    fn uninstall_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        ui.label(
+            RichText::new(
+                "Remove hubba from this computer. You'll be asked first, and can choose \
+                 whether your data is kept.",
+            )
+            .color(p.muted),
+        );
+        ui.add_space(6.0);
+        if ui.button("Uninstall hubba…").clicked() {
+            let started = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg("uninstall")
+                    .arg("--data-dir")
+                    .arg(&self.data_dir)
+                    .spawn()
+            });
+            self.uninstall_error = started
+                .err()
+                .map(|e| format!("Couldn't open the uninstall window: {e}"));
+        }
+        if let Some(e) = &self.uninstall_error {
+            ui.label(RichText::new(e).size(12.5).color(p.warning));
+        }
     }
 
     fn window_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {

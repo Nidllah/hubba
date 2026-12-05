@@ -28,6 +28,8 @@ crates/hubba-app/      The binary `hubba`
   src/plugins.rs         THE LIST OF PLUGINS (add yours here)
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
   src/instance.rs        One window per data folder: a second start shows the first
+  src/uninstall.rs       `hubba uninstall`: what is removed, Windows "Installed apps" entry
+  src/uninstall_ui.rs    The small "Uninstall hubba" window (asks first)
   assets/                App icon (PNG) for the window and the tray
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
@@ -70,6 +72,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    done. Tool names are `snake_case`; they are exposed over MCP as `<plugin id>_<name>`.
    App-level features (not in a plugin, e.g. Settings) get a `hubba_*` tool in
    `crates/hubba-app/src/mcp.rs`. Check with `cargo run -- tools`.
+   Deliberate exceptions, decided by the owner: accepting a device pairing and
+   uninstalling hubba stay human-only (no agent tool).
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
 7. **Every pull request starts with a `## Nytt för dig` section** (Swedish; `## Release
