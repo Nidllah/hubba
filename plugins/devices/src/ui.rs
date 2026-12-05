@@ -2,6 +2,7 @@
 //! Only draws and sends commands; all decisions are in `service.rs`.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use hubba_core::egui::{
     self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText,
@@ -22,6 +23,27 @@ pub struct UiState {
     address: String,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
+    /// "Refresh" was clicked: show that we're looking until then.
+    searching_until: Option<Instant>,
+    /// This computer's addresses on the network, and when they were read.
+    addresses: Option<(Instant, Vec<String>)>,
+}
+
+/// This computer's IPv4 addresses on the local network (for "Connect by address").
+fn local_addresses() -> Vec<String> {
+    let mut v: Vec<String> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(a) if !a.ip.is_loopback() && !a.ip.is_link_local() => {
+                Some(a.ip.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 pub fn not_running(ui: &mut egui::Ui, error: Option<&str>) {
@@ -101,7 +123,11 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Not showing up? Connect by address:").color(p.muted));
+            ui.label(RichText::new("Not showing up? Connect by address:").color(p.muted))
+                .on_hover_text(
+                    "Use the address shown at the bottom of the Devices page on the other \
+                     computer. If that doesn't work either, check the firewall (see the README).",
+                );
             ui.add(
                 TextEdit::singleline(&mut st_ui.address)
                     .hint_text("192.168.1.20")
@@ -109,9 +135,6 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
             );
             if ui.button("Connect").clicked() && !st_ui.address.trim().is_empty() {
                 send(Command::ConnectTo(std::mem::take(&mut st_ui.address)));
-            }
-            if ui.button("Search again").clicked() {
-                send(Command::Rescan);
             }
         });
 
@@ -148,9 +171,26 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
                 open_path(&st.download_dir);
             }
         });
+        let stale = st_ui
+            .addresses
+            .as_ref()
+            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(10));
+        if stale {
+            st_ui.addresses = Some((Instant::now(), local_addresses()));
+        }
+        let addrs = st_ui
+            .addresses
+            .as_ref()
+            .map(|(_, a)| a.join(", "))
+            .unwrap_or_default();
         ui.label(
             RichText::new(format!(
-                "This computer's id: {} · port {}",
+                "This computer's address: {} · id {} · port {}",
+                if addrs.is_empty() {
+                    "none (not on a network?)"
+                } else {
+                    addrs.as_str()
+                },
                 crate::crypto::short_id(&st.my_id),
                 st.port
             ))
@@ -191,6 +231,23 @@ fn header(
             });
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let searching = st_ui.searching_until.is_some_and(|t| Instant::now() < t);
+            if searching {
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                ui.add_enabled(false, Button::new("Searching…"));
+                ui.spinner();
+            } else if ui
+                .add(Button::new("⟳  Refresh").min_size(egui::vec2(0.0, 30.0)))
+                .on_hover_text(
+                    "Look for your other computers again and reconnect to paired ones. \
+                     Use it if a computer with hubba open doesn't show up.",
+                )
+                .clicked()
+            {
+                send(Command::Rescan);
+                st_ui.searching_until = Some(Instant::now() + Duration::from_secs(4));
+            }
+            ui.add_space(12.0);
             let mut on = st.clipboard_sync;
             if ui
                 .checkbox(&mut on, "Share clipboard")
