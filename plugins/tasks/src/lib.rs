@@ -4,12 +4,15 @@
 //! and **Done**, each with a description, priority, tags and a log of notes.
 //! Agents can do everything the UI can through the MCP tools in [`TasksPlugin::tools`].
 //!
-//! Files: `model.rs` (data + rules, no UI), `ui.rs` (the board), this file (glue).
+//! Files: `model.rs` (data + rules, no UI), `view.rs` (filter + sort on this computer),
+//! `ui.rs` (the board), `settings_ui.rs` (tag colours in Settings), this file (glue).
 
 mod conflict_ui;
 mod model;
+mod settings_ui;
 mod sync;
 mod ui;
+mod view;
 
 use std::sync::Arc;
 
@@ -19,13 +22,15 @@ use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
 use hubba_core::{JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 
-pub use model::{Board, Conflict, Note, Priority, Status, Task, Version};
+pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
 pub use sync::Keep;
+pub use view::View;
 
 pub const ID: &str = "tasks";
 
 pub struct TasksPlugin {
     store: JsonStore<Board>,
+    view: JsonStore<View>,
     ui: ui::UiState,
     /// Only in the window: keeps the board the same on paired devices.
     sync: Option<SyncState>,
@@ -50,6 +55,7 @@ impl TasksPlugin {
         });
         Self {
             store: ctx.store(ID, "tasks.json"),
+            view: ctx.store(ID, "view.json"),
             ui: ui::UiState::default(),
             sync,
         }
@@ -116,6 +122,14 @@ fn task_json(t: &Task) -> Value {
     v
 }
 
+fn view_json(v: &View) -> Value {
+    let sort: hubba_core::serde_json::Map<String, Value> = Status::ALL
+        .iter()
+        .map(|s| (s.as_str().to_owned(), json!(v.sort(*s).as_str())))
+        .collect();
+    json!({ "filter": v.filter, "sort": sort })
+}
+
 fn id_arg(a: &Value) -> Result<u64, String> {
     match a.get("id") {
         Some(Value::Number(n)) => n
@@ -177,6 +191,7 @@ impl Plugin for TasksPlugin {
     }
 
     fn refresh(&mut self) {
+        self.view.reload_if_changed();
         if self.store.reload_if_changed() {
             self.ui.external_change = true;
         }
@@ -220,9 +235,10 @@ impl Plugin for TasksPlugin {
         vec![
             ToolSpec::new(
                 "list_tasks",
-                "List tasks on the board (without notes). Optionally filter by status, tag, or a fuzzy text query.",
+                "List tasks on the board (without notes). Optionally filter by status, tag(s), or a fuzzy text query.",
                 json!({"type": "object", "properties": {
                     "status": status, "tag": {"type": "string"},
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "Only tasks that have all of these tags"},
                     "query": {"type": "string", "description": "Fuzzy search, word order doesn't matter"}
                 }}),
             ),
@@ -269,6 +285,33 @@ impl Plugin for TasksPlugin {
                 }, "required": ["id", "keep"]}),
             ),
             ToolSpec::new(
+                "list_tags",
+                "Every tag used on the board with how many tasks have it and its colour (custom = picked by the person; otherwise automatic: issue/bug red, feature blue). Also returns the colours you can pick.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "set_tag_color",
+                "Change the colour of a tag on the board (synced to paired devices). color: a name from list_tags' `colors`, \"#rrggbb\", or \"auto\" to go back to the automatic colour.",
+                json!({"type": "object", "properties": {
+                    "tag": {"type": "string"}, "color": {"type": "string"}
+                }, "required": ["tag", "color"]}),
+            ),
+            ToolSpec::new(
+                "get_board_view",
+                "How the board is shown on this computer: the tag filter (only cards with all these tags are shown) and each column's sort order.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "set_board_view",
+                "Change how the board is shown on this computer. filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (high first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). Only what you pass changes.",
+                json!({"type": "object", "properties": {
+                    "filter": tags,
+                    "sort": {"type": "object", "properties": {
+                        "todo": {"type": "string"}, "in_progress": {"type": "string"}, "done": {"type": "string"}
+                    }}
+                }}),
+            ),
+            ToolSpec::new(
                 "delete_task",
                 "Delete a task permanently. Prefer setting status to `done` unless asked to delete.",
                 json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
@@ -287,6 +330,7 @@ impl Plugin for TasksPlugin {
                     None => None,
                 };
                 let tag = args::str(&a, "tag").map(hubba_core::search::normalize);
+                let all_tags = args::string_list(&a, "tags").unwrap_or_default();
                 let matcher = args::str(&a, "query").map(hubba_core::search::Matcher::new);
                 let items = self.search_items();
                 let list: Vec<Value> = self
@@ -302,6 +346,7 @@ impl Plugin for TasksPlugin {
                                 .any(|x| hubba_core::search::normalize(x) == *g)
                         })
                     })
+                    .filter(|(t, _)| t.has_tags(&all_tags))
                     .filter(|(_, it)| {
                         matcher
                             .as_ref()
@@ -384,6 +429,62 @@ impl Plugin for TasksPlugin {
                     .update(|b| sync::resolve(b, id, keep))
                     .map(|msg| json!({ "result": msg }))
             }
+            "list_tags" => {
+                let tags: Vec<Value> = self
+                    .board()
+                    .tags()
+                    .into_iter()
+                    .map(|t| {
+                        json!({
+                            "tag": t.name, "tasks": t.count,
+                            "color": model::color_name(t.color), "custom": t.custom
+                        })
+                    })
+                    .collect();
+                let colors: Vec<&str> = model::TAG_COLORS.iter().map(|(n, _)| *n).collect();
+                Ok(json!({ "tags": tags, "colors": colors }))
+            }
+            "set_tag_color" => {
+                let tag = args::required_str(&a, "tag")?.to_owned();
+                if model::tag_key(&tag).is_empty() {
+                    return Err("`tag` can't be empty".into());
+                }
+                let color = model::parse_color(args::required_str(&a, "color")?)?;
+                let c = self.store.update(|b| {
+                    b.set_tag_color(&tag, color);
+                    b.tag_color(&tag)
+                });
+                Ok(json!({ "tag": tag, "color": model::color_name(c), "custom": color.is_some() }))
+            }
+            "get_board_view" => Ok(view_json(self.view.get())),
+            "set_board_view" => {
+                let filter = match a.get("filter") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(
+                        args::string_list(&a, "filter").ok_or("`filter` must be a list of tags")?,
+                    ),
+                };
+                let mut sorts = Vec::new();
+                if let Some(o) = a.get("sort").and_then(Value::as_object) {
+                    for (col, v) in o {
+                        let status =
+                            Status::parse(col).ok_or_else(|| format!("unknown column `{col}`"))?;
+                        let v = v.as_str().unwrap_or_default();
+                        let sort = Sort::parse(v).ok_or_else(|| format!("unknown sort `{v}`"))?;
+                        sorts.push((status, sort));
+                    }
+                }
+                let v = self.view.update(|v| {
+                    if let Some(f) = filter {
+                        v.filter = f;
+                    }
+                    for (s, sort) in sorts {
+                        v.set_sort(s, sort);
+                    }
+                    v.clone()
+                });
+                Ok(view_json(&v))
+            }
             "delete_task" => {
                 let id = id_arg(&a)?;
                 self.store
@@ -397,6 +498,14 @@ impl Plugin for TasksPlugin {
 
     fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         ui::show(self, ui);
+    }
+
+    fn has_settings(&self) -> bool {
+        true
+    }
+
+    fn settings_ui(&mut self, ui: &mut hubba_core::egui::Ui) {
+        settings_ui::show(self, ui);
     }
 }
 
@@ -439,6 +548,35 @@ mod tests {
         assert_eq!(task.notes[0].author, "agent");
 
         assert!(p.call_tool("update_task", json!({"id": 99})).is_err());
+        // Tags, colours and the board view.
+        let tags = p.call_tool("list_tags", json!({})).unwrap();
+        assert_eq!(tags["tags"][0]["tag"], "HA");
+        assert_eq!(tags["tags"][0]["custom"], false);
+        let c = p
+            .call_tool("set_tag_color", json!({"tag": "ha", "color": "pink"}))
+            .unwrap();
+        assert_eq!(c["color"], "pink");
+        assert!(p
+            .call_tool("set_tag_color", json!({"tag": "ha", "color": "plaid"}))
+            .is_err());
+        let v = p
+            .call_tool(
+                "set_board_view",
+                json!({"filter": ["HA"], "sort": {"done": "oldest"}}),
+            )
+            .unwrap();
+        assert_eq!(v["sort"]["done"], "oldest");
+        assert_eq!(v["sort"]["todo"], "priority");
+        let v = p.call_tool("get_board_view", json!({})).unwrap();
+        assert_eq!(v["filter"], json!(["HA"]));
+        assert!(p
+            .call_tool("set_board_view", json!({"sort": {"todo": "random"}}))
+            .is_err());
+        let list = p
+            .call_tool("list_tasks", json!({"tags": ["ha", "nope"]}))
+            .unwrap();
+        assert_eq!(list["tasks"].as_array().unwrap().len(), 0);
+
         p.call_tool("delete_task", json!({"id": "T-1"})).unwrap();
         assert!(p.board().tasks.is_empty());
         let _ = std::fs::remove_dir_all(&dir);

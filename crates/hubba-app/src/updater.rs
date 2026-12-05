@@ -64,6 +64,9 @@ pub enum State {
     },
     Downloading {
         build: u64,
+        /// Bytes so far and in all (0 while not known yet).
+        done: u64,
+        total: u64,
     },
     /// New binary is in place; restart to use it.
     Installed {
@@ -138,10 +141,23 @@ impl Updater {
         let State::Available { build, url, .. } = self.state() else {
             return;
         };
-        self.set(State::Downloading { build });
+        self.set(State::Downloading {
+            build,
+            done: 0,
+            total: 0,
+        });
         let me = self.clone();
         std::thread::spawn(move || {
-            me.set(match download_and_replace(&url) {
+            let mut last = std::time::Instant::now();
+            let me2 = me.clone();
+            let progress = move |done: u64, total: u64| {
+                // A few updates a second are plenty for the progress text.
+                if last.elapsed() >= Duration::from_millis(250) || done == total {
+                    last = std::time::Instant::now();
+                    me2.set(State::Downloading { build, done, total });
+                }
+            };
+            me.set(match download_and_replace(&url, progress) {
                 Ok(()) => State::Installed { build },
                 Err(e) => State::Failed(e),
             });
@@ -197,9 +213,24 @@ pub fn notes_lines(body: &str) -> Vec<String> {
         .collect()
 }
 
+/// For small API calls: the whole request must be done within a minute.
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
+    agent_with(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))))
+}
+
+/// For the download: no limit on the total time (a slow connection can take many
+/// minutes for the binary), only on getting connected and on the line going silent.
+fn download_agent() -> ureq::Agent {
+    agent_with(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(Duration::from_secs(60))),
+    )
+}
+
+fn agent_with(builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> ureq::Agent {
+    builder
         // Trust the same certificates as the OS (works behind company proxies too).
         .tls_config(
             ureq::tls::TlsConfig::builder()
@@ -291,24 +322,27 @@ fn latest_release() -> Result<Option<(u64, String, Vec<String>)>, String> {
     Ok(url.map(|u| (build, u, notes)))
 }
 
-fn download_and_replace(url: &str) -> Result<(), String> {
-    let bytes = with_retries(|| {
-        agent()
-            .get(url)
-            .header("User-Agent", "hubba-updater")
-            .call()?
-            .body_mut()
-            .with_config()
-            .limit(300 * 1024 * 1024)
-            .read_to_vec()
-    })
-    .map_err(|e| friendly("The download failed", &e))?;
-    if bytes.len() < 1024 * 1024 {
-        return Err("downloaded file is too small, not installing it".into());
+/// "42%" (or "3.1 MB" while the size isn't known yet) for the progress text.
+pub fn percent(done: u64, total: u64) -> String {
+    match (done * 100).checked_div(total) {
+        Some(p) => format!("{}%", p.min(100)),
+        None => format!("{:.1} MB", done as f64 / 1_048_576.0),
     }
+}
+
+/// Largest binary we accept.
+const MAX_DOWNLOAD: u64 = 300 * 1024 * 1024;
+
+fn download_and_replace(url: &str, progress: impl FnMut(u64, u64)) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let tmp = exe.with_extension("update.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("could not save update: {e}"))?;
+    let size = download_to(url, &tmp, progress).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    if size < 1024 * 1024 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("downloaded file is too small, not installing it".into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -317,6 +351,75 @@ fn download_and_replace(url: &str) -> Result<(), String> {
     let r = self_replace::self_replace(&tmp).map_err(|e| format!("could not install update: {e}"));
     let _ = std::fs::remove_file(&tmp);
     r
+}
+
+/// Download `url` into `path`, reporting (bytes so far, total). When the connection
+/// drops it tries again a few times and continues where it stopped (HTTP Range), so a
+/// shaky connection still gets there. Returns the size of the file.
+fn download_to(
+    url: &str,
+    path: &std::path::Path,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    use std::io::{Read, Seek, Write};
+    let agent = download_agent();
+    let mut file =
+        std::fs::File::create(path).map_err(|e| format!("could not save update: {e}"))?;
+    let mut done: u64 = 0;
+    let mut total: u64 = 0;
+    let mut failures = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let mut req = agent.get(url).header("User-Agent", "hubba-updater");
+        if done > 0 {
+            req = req.header("Range", &format!("bytes={done}-"));
+        }
+        let result = req.call().and_then(|mut resp| {
+            let len = resp.body().content_length();
+            if done > 0 && resp.status() != 206 {
+                // The server sent the whole file again: start over.
+                done = 0;
+                file.set_len(0).map_err(ureq::Error::Io)?;
+                file.rewind().map_err(ureq::Error::Io)?;
+            }
+            if let Some(len) = len {
+                total = done + len;
+            }
+            if total > MAX_DOWNLOAD {
+                return Err(ureq::Error::BodyExceedsLimit(MAX_DOWNLOAD));
+            }
+            let mut reader = resp.body_mut().as_reader();
+            loop {
+                let n = reader.read(&mut buf).map_err(ureq::Error::Io)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                file.write_all(&buf[..n]).map_err(ureq::Error::Io)?;
+                done += n as u64;
+                if done > MAX_DOWNLOAD {
+                    return Err(ureq::Error::BodyExceedsLimit(MAX_DOWNLOAD));
+                }
+                progress(done, total);
+            }
+        });
+        match result {
+            Ok(()) if total == 0 || done == total => break,
+            // Ended early without an error: continue from where it stopped.
+            Ok(()) => failures += 1,
+            Err(e) if is_transient(&e) && failures < 5 => failures += 1,
+            Err(e) => return Err(friendly("The download failed", &e)),
+        }
+        if failures > 5 {
+            return Err(
+                "The download kept stopping. Check your internet connection and try again.".into(),
+            );
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    file.flush()
+        .map_err(|e| format!("could not save update: {e}"))?;
+    progress(done, done);
+    Ok(done)
 }
 
 /// Start the (new) binary again and quit this one.
@@ -331,6 +434,61 @@ pub fn restart() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn percent_text() {
+        assert_eq!(super::percent(50, 200), "25%");
+        assert_eq!(super::percent(1_048_576, 0), "1.0 MB");
+    }
+
+    /// A local server that cuts every connection after 1 MB: the download must continue
+    /// where it stopped (Range) and end up with exactly the right bytes.
+    #[test]
+    fn download_resumes_after_drops() {
+        use std::io::{BufRead, BufReader, Write};
+        let data: Vec<u8> = (0..3_500_000u32).map(|i| (i % 251) as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = data.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut start = 0usize;
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        start = r.trim().trim_end_matches('-').parse().unwrap();
+                    }
+                }
+                let rest = &served[start..];
+                let status = if start > 0 {
+                    "206 Partial Content"
+                } else {
+                    "200 OK"
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    rest.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&rest[..rest.len().min(1_000_000)]);
+            }
+        });
+        let path = std::env::temp_dir().join(format!("hubba-dl-test-{port}"));
+        let mut last = (0, 0);
+        let size = super::download_to(&format!("http://127.0.0.1:{port}/x"), &path, |d, t| {
+            last = (d, t)
+        })
+        .unwrap();
+        assert_eq!(size, data.len() as u64);
+        assert_eq!(last, (size, size));
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     #[ignore = "needs internet"]
     fn ask_github() {

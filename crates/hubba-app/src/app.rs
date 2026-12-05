@@ -233,7 +233,13 @@ impl HubApp {
                 format!("⬆ Update to {}", crate::updater::version_for(Some(build))),
                 1,
             ),
-            State::Downloading { .. } => ("Downloading update…".to_owned(), 0),
+            State::Downloading { done, total, .. } => (
+                format!(
+                    "Downloading update… {}",
+                    crate::updater::percent(done, total)
+                ),
+                0,
+            ),
             State::Installed { .. } => ("↻ Restart to finish update".to_owned(), 2),
             _ => return,
         };
@@ -333,6 +339,14 @@ impl HubApp {
                     let id = self.plugins[i].id();
                     self.settings.update(|s| s.set_enabled(id, v));
                     self.hits_for = None;
+                }
+
+                for plugin in self.plugins.iter_mut() {
+                    if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
+                        ui.add_space(16.0);
+                        hubba_core::theme::section_label(ui, p, plugin.name());
+                        plugin.settings_ui(ui);
+                    }
                 }
 
                 ui.add_space(16.0);
@@ -435,7 +449,11 @@ impl HubApp {
                 State::Checking => "Checking…".to_owned(),
                 State::UpToDate => "You have the latest version.".to_owned(),
                 State::Available { build, .. } => format!("Version {} is available.", v(*build)),
-                State::Downloading { build } => format!("Downloading {}…", v(*build)),
+                State::Downloading { build, done, total } => format!(
+                    "Downloading {}… {}",
+                    v(*build),
+                    crate::updater::percent(*done, *total)
+                ),
                 State::Installed { build } => {
                     format!("Version {} installed. Restart to use it.", v(*build))
                 }

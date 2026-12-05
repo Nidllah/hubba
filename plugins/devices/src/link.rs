@@ -166,7 +166,7 @@ fn run(
     setup_socket(&sock);
     let _ = sock.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
     let mut tls = Tls { conn, sock };
-    let Some((peer_id, peer_name, mut inbuf)) = handshake(&shared, &mut tls) else {
+    let Some((peer_id, hello, mut inbuf)) = handshake(&shared, &mut tls) else {
         if expect.is_some() {
             let _ = shared.events.send(Event::ConnectFailed { addr, expect });
         }
@@ -186,7 +186,7 @@ fn run(
     let _ = shared.events.send(Event::Up {
         conn: conn_id,
         peer: peer_id.clone(),
-        name: peer_name,
+        hello,
         addr,
         outgoing: matches!(tls.conn, rustls::Connection::Client(_)),
         tx,
@@ -213,7 +213,7 @@ fn run(
 
 /// TLS handshake, then both sides say hello. Returns the peer's id and name, and any
 /// bytes that arrived after the hello.
-fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, String, Vec<u8>)> {
+fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello, Vec<u8>)> {
     while tls.conn.is_handshaking() {
         tls.conn.complete_io(&mut tls.sock).ok()?;
     }
@@ -225,7 +225,7 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, String, Vec<u8>)
     let hello = Msg::Hello {
         name: shared.my_name(),
         proto: wire::PROTOCOL,
-        app: env!("CARGO_PKG_VERSION").into(),
+        app: wire::app_version(),
     };
     tls.send_msg(&hello).ok()?;
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
@@ -233,8 +233,13 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, String, Vec<u8>)
     loop {
         if let Some(frame) = wire::next_frame(&mut inbuf).ok()? {
             return match frame {
-                Frame::Msg(Msg::Hello { name, .. }) => {
-                    Some((peer_id, wire::clean_name(&name), inbuf))
+                Frame::Msg(Msg::Hello { name, proto, app }) => {
+                    let hello = wire::PeerHello {
+                        name: wire::clean_name(&name),
+                        proto,
+                        app: wire::clean_name(&app),
+                    };
+                    Some((peer_id, hello, inbuf))
                 }
                 _ => None,
             };

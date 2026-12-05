@@ -169,6 +169,15 @@ pub trait Plugin {
 
     /// Draw the plugin's page. Called every frame while the plugin is selected.
     fn ui(&mut self, ui: &mut egui::Ui);
+
+    /// Whether the plugin has a section on the Settings page (see [`Self::settings_ui`]).
+    fn has_settings(&self) -> bool {
+        false
+    }
+
+    /// Draw the plugin's section on the Settings page, under a heading with its name.
+    /// Only called when the plugin is on and [`Self::has_settings`] is true.
+    fn settings_ui(&mut self, _ui: &mut egui::Ui) {}
 }
 
 /// Helpers for reading tool arguments.
