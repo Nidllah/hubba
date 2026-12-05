@@ -213,23 +213,59 @@ fn agent() -> ureq::Agent {
 /// A release from the GitHub API (`latest` or `tags/<tag>`), `None` if there is none.
 fn get_release(which: &str) -> Result<Option<serde_json::Value>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/{which}");
-    let mut resp = match agent()
-        .get(&url)
-        .header("User-Agent", "hubba-updater")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-    {
-        Ok(r) => r,
+    let body = with_retries(|| {
+        agent()
+            .get(&url)
+            .header("User-Agent", "hubba-updater")
+            .header("Accept", "application/vnd.github+json")
+            .call()?
+            .body_mut()
+            .read_to_string()
+    });
+    let body = match body {
+        Ok(b) => b,
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        Err(e) => return Err(format!("could not reach GitHub: {e}")),
+        Err(e) => return Err(friendly("Could not reach GitHub", &e)),
     };
-    let body = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
     serde_json::from_str(&body)
         .map(Some)
         .map_err(|e| e.to_string())
+}
+
+/// Run a network request, trying again (after 1 s, then 3 s) when the connection
+/// drops or times out. Wifi hiccups and half-closed connections are common, so one
+/// failed try should not show an error. HTTP errors like 404 are not retried.
+fn with_retries<T>(mut f: impl FnMut() -> Result<T, ureq::Error>) -> Result<T, ureq::Error> {
+    let waits = [1, 3];
+    let mut attempt = 0;
+    loop {
+        match f() {
+            Err(e) if is_transient(&e) && attempt < waits.len() => {
+                std::thread::sleep(Duration::from_secs(waits[attempt]));
+                attempt += 1;
+            }
+            r => return r,
+        }
+    }
+}
+
+fn is_transient(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::StatusCode(code) => *code >= 500 || *code == 429,
+        ureq::Error::Io(_)
+        | ureq::Error::Timeout(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::Protocol(_)
+        | ureq::Error::Tls(_)
+        | ureq::Error::Rustls(_) => true,
+        _ => false,
+    }
+}
+
+/// An error message a person can act on, with the technical reason after it.
+fn friendly(what: &str, e: &ureq::Error) -> String {
+    format!("{what}. Check your internet connection and press Check again. ({e})")
 }
 
 /// (build number, download url, notes) of the newest release with a binary for this OS.
@@ -256,16 +292,17 @@ fn latest_release() -> Result<Option<(u64, String, Vec<String>)>, String> {
 }
 
 fn download_and_replace(url: &str) -> Result<(), String> {
-    let bytes = agent()
-        .get(url)
-        .header("User-Agent", "hubba-updater")
-        .call()
-        .map_err(|e| format!("download failed: {e}"))?
-        .body_mut()
-        .with_config()
-        .limit(300 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| format!("download failed: {e}"))?;
+    let bytes = with_retries(|| {
+        agent()
+            .get(url)
+            .header("User-Agent", "hubba-updater")
+            .call()?
+            .body_mut()
+            .with_config()
+            .limit(300 * 1024 * 1024)
+            .read_to_vec()
+    })
+    .map_err(|e| friendly("The download failed", &e))?;
     if bytes.len() < 1024 * 1024 {
         return Err("downloaded file is too small, not installing it".into());
     }
