@@ -162,10 +162,15 @@ cargo build --release
 server, so an agent can, for example, list your tasks, create new ones, move them to
 *In progress* and write notes about what it did, while the app is open.
 
-With Claude Code:
+The easy way: open **Settings → Claude → Connect to Claude**. hubba adds itself to
+Claude Desktop and Claude Code (only its own entry; a copy of the old Claude Desktop
+settings is kept). Restart Claude Desktop afterwards. From a terminal:
+`hubba connect-claude`.
+
+By hand, with Claude Code:
 
 ```
-claude mcp add hubba -- /full/path/to/hubba mcp
+claude mcp add --scope user hubba -- /full/path/to/hubba mcp
 ```
 
 Other MCP clients: run the command `hubba mcp` (stdio transport).
@@ -177,6 +182,7 @@ See all tools with `hubba tools`.
 hubba                   open the app
 hubba mcp               run the MCP server for agents
 hubba tools             list all agent tools
+hubba connect-claude    add hubba to Claude Desktop and Claude Code
 hubba where             show where data is stored
 hubba --data-dir DIR    use another data folder (or set HUBBA_DATA_DIR)
 ```
