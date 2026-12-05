@@ -63,11 +63,11 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    update…). Tool names are `snake_case`; they are exposed over MCP as `<plugin id>_<name>`.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
-7. **Every pull request has a `## Release notes` section** in its description: short,
-   plain-language bullets about what's new or fixed for the person using hubba (not
-   file names or internals). When the PR is merged, that section becomes the notes of
-   the published release, so it is what people read about the update. The PR template
-   has the section ready.
+7. **Every pull request starts with a `## Nytt för dig` section** (Swedish; `## Release
+   notes` also works) in its description: short, plain-language bullets about what's new or fixed for the person using hubba (not
+   file names or internals). When the next version is released, the sections of all
+   PRs merged since the previous version are combined into its notes, so it is what
+   people read about the update. The PR template has the section ready.
 8. Before you finish: `cargo fmt`, `cargo clippy --all-targets` (no warnings),
    `cargo test`.
 
@@ -222,7 +222,13 @@ cargo run -- tools        # see its agent tools
 ## Versions
 
 Versions look like `0.1.7`: `MAJOR.MINOR` come from `version` in the root `Cargo.toml`,
-and `PATCH` is the CI build number (every merge to `main` makes a new release).
+and `PATCH` is the release number.
+
+**Releasing.** Merging to `main` does not publish anything. Small PRs are merged one at
+a time, each tested by CI against the current `main`. A version is published only when
+the owner asks for it ("släpp"): run the *Release* workflow on `main` (GitHub → Actions
+→ Release → Run workflow, or `gh workflow run release.yml --ref main`). It builds all
+platforms and writes combined notes from every PR merged since the last version.
 
 - Stay on `0.x` until **1.0**, which means full KDE Connect-level features (syncing and
   talking between your own computers).
