@@ -1,11 +1,15 @@
 name: Release
 
-# Every push to main publishes a release "build-<N>" with one binary per OS.
-# Installed copies of hubba see it and offer "Update to build N".
+# Publishes a new version of hubba: release "build-<N>" with one binary per OS.
+# Installed copies of hubba see it and offer "Update to <version>".
+#
+# It does NOT run on every merge. Pull requests are merged to main one by one (each
+# tested against main by CI), and a version is published only when someone starts this
+# workflow: GitHub -> Actions -> Release -> "Run workflow" (on main), or
+#   gh workflow run release.yml --ref main
+# The notes combine the "Release notes" of every PR merged since the previous version.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +17,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: true
       matrix:
@@ -74,24 +79,38 @@ jobs:
       - name: Write release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          MSG: ${{ github.event.head_commit.message }}
+          REPO: ${{ github.repository }}
         run: |
-          # Notes come from the "## Release notes" section of the merged pull request
-          # (see AGENTS.md). Without one, the PR title (or commit message) is used.
-          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
-            --jq '.[0] // {} | {number, title, body}' > pr.json || echo '{}' > pr.json
+          # Notes = the "## Release notes" section of every PR merged into main since the
+          # previous release (see AGENTS.md). A PR without that section adds its title.
           python3 - <<'PY'
-          import json, os, re
-          pr = json.load(open("pr.json"))
-          body = (pr.get("body") or "").replace("\r\n", "\n")
-          m = re.search(r"^##\s*Release notes\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
-          notes = m.group(1).strip() if m else ""
-          if not notes:
-              title = pr.get("title") or os.environ.get("MSG", "").splitlines()[0]
-              notes = f"- {title}"
-          out = "## What's new\n\n" + notes + "\n"
-          if pr.get("number"):
-              out += f"\nDetails: #{pr['number']}\n"
+          import json, os, re, subprocess
+
+          def gh(path):
+              r = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+              return json.loads(r.stdout) if r.returncode == 0 else None
+
+          repo = os.environ["REPO"]
+          last = gh(f"repos/{repo}/releases/latest")
+          since = (last or {}).get("published_at") or ""
+          prs = []
+          for page in range(1, 6):
+              batch = gh(f"repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}") or []
+              prs += [p for p in batch if p.get("merged_at") and p["merged_at"] > since]
+              if len(batch) < 100:
+                  break
+          prs.sort(key=lambda p: p["merged_at"])
+
+          parts = []
+          for p in prs:
+              body = (p.get("body") or "").replace("\r\n", "\n")
+              m = re.search(r"^##\s*Release notes\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
+              notes = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S).strip() if m else ""
+              notes = "\n".join(l for l in notes.splitlines() if l.strip() not in ("-", "*"))
+              parts.append(notes.strip() or f"- {p['title']}")
+          out = "## What's new\n\n" + ("\n".join(parts) if parts else "- Small fixes and improvements.") + "\n"
+          if prs:
+              out += "\nDetails: " + ", ".join(f"#{p['number']}" for p in prs) + "\n"
           open("notes.md", "w").write(out)
           PY
           cat notes.md

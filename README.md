@@ -20,8 +20,8 @@ lost), weather, Home Assistant, notes.
 
 ## Install
 
-Every change merged into `main` is built automatically and published as a
-[release](https://github.com/Nidllah/hubba/releases). Install once; after that hubba
+New versions are published as [releases](https://github.com/Nidllah/hubba/releases),
+each bundling several improvements. Install once; after that hubba
 checks for new versions itself and shows **Update to 0.1.N** at the bottom of the
 sidebar. One click downloads it, then **Restart** to finish.
 
