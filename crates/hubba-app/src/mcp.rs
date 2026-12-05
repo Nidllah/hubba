@@ -3,7 +3,7 @@
 //! Run `hubba mcp`. It speaks JSON-RPC 2.0 over stdin/stdout, one message per line
 //! (the MCP "stdio" transport). Every plugin's tools are offered as
 //! `<plugin id>_<tool name>`, e.g. `tasks_create_task`, plus the app's own `hubba_*` tools
-//! (search, plugins on/off, settings).
+//! (search, plugins on/off, settings, the window).
 //!
 //! The server reads and writes the same data files as the window, so you can keep the
 //! app open while an agent works: changes show up within a second.
@@ -48,7 +48,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings and version: theme (dark/light), accent colour, automatic update checks, data folder.",
+            "description": "hubba's app settings and version: theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, data folder.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -57,8 +57,16 @@ fn hub_tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "theme": {"type": "string", "enum": ["dark", "light"]},
                 "accent": {"type": "string", "enum": accents},
-                "check_updates": {"type": "boolean", "description": "Look for new versions automatically"}
+                "check_updates": {"type": "boolean", "description": "Look for new versions automatically"},
+                "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"}
             }}
+        }),
+        json!({
+            "name": "hubba_window",
+            "description": "Show, hide or quit the hubba window. `show` brings it to the front (also from the tray), `hide` puts it in the tray (hubba keeps running, devices and sync keep working), `quit` closes hubba completely. Fails if the window isn't running.",
+            "inputSchema": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["show", "hide", "quit"]}
+            }, "required": ["action"]}
         }),
     ]
 }
@@ -157,6 +165,7 @@ impl Server {
             "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),
             "hubba_get_settings" => return Ok(self.get_settings()),
             "hubba_update_settings" => return self.update_settings(&args),
+            "hubba_window" => return self.window(&args),
             _ => {}
         }
         for p in self.enabled() {
@@ -232,6 +241,7 @@ impl Server {
             "theme": if s.dark { "dark" } else { "light" },
             "accent": accent,
             "check_updates": s.check_updates,
+            "close_to_tray": s.close_to_tray,
             "version": crate::updater::version_label(),
             "data_dir": self.data_dir,
         })
@@ -255,7 +265,11 @@ impl Server {
             None => None,
         };
         let check = a.get("check_updates").and_then(Value::as_bool);
+        let tray = a.get("close_to_tray").and_then(Value::as_bool);
         self.settings.update(|s| {
+            if let Some(t) = tray {
+                s.close_to_tray = t;
+            }
             if let Some(d) = dark {
                 s.dark = d;
             }
@@ -267,6 +281,23 @@ impl Server {
             }
         });
         Ok(self.get_settings())
+    }
+
+    /// Show, hide or quit the running window (through the same local port a second start uses).
+    fn window(&self, a: &Value) -> Result<Value, String> {
+        use crate::tray::Request;
+        let action = args::str(a, "action").unwrap_or("");
+        let r = match action {
+            "show" => Request::Show,
+            "hide" => Request::Hide,
+            "quit" => Request::Quit,
+            _ => return Err("`action` must be show, hide or quit".into()),
+        };
+        if crate::instance::send(&self.data_dir, r) {
+            Ok(json!({ "done": action }))
+        } else {
+            Err("the hubba window isn't running; the user can start hubba from the app menu".into())
+        }
     }
 
     /// Handle one JSON-RPC message. Returns the response, or `None` for notifications.
@@ -502,6 +533,15 @@ mod tests {
         assert_eq!(s["theme"], "light");
         assert_eq!(s["accent"], "Teal");
         assert_eq!(s["check_updates"], false);
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"close_to_tray": false}),
+        );
+        assert_eq!(r["structuredContent"]["close_to_tray"], false);
+        // No window is running in a test.
+        let r = tool(&mut server, "hubba_window", json!({"action": "show"}));
+        assert_eq!(r["isError"], true);
         let r = tool(
             &mut server,
             "hubba_update_settings",
