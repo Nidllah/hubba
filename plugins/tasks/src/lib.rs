@@ -1,0 +1,334 @@
+//! # Tasks plugin
+//!
+//! A Jira-style board for coding work: tasks move between **To do**, **In progress**
+//! and **Done**, each with a description, priority, tags and a log of notes.
+//! Agents can do everything the UI can through the MCP tools in [`TasksPlugin::tools`].
+//!
+//! Files: `model.rs` (data + rules, no UI), `ui.rs` (the board), this file (glue).
+
+mod model;
+mod ui;
+
+use hubba_core::plugin::args;
+use hubba_core::serde_json::{json, Value};
+use hubba_core::{JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+
+pub use model::{Board, Note, Priority, Status, Task};
+
+pub const ID: &str = "tasks";
+
+pub struct TasksPlugin {
+    store: JsonStore<Board>,
+    ui: ui::UiState,
+}
+
+impl TasksPlugin {
+    pub fn new(ctx: &PluginContext) -> Self {
+        Self {
+            store: ctx.store(ID, "tasks.json"),
+            ui: ui::UiState::default(),
+        }
+    }
+
+    pub fn board(&self) -> &Board {
+        self.store.get()
+    }
+}
+
+/// How a task looks to an agent: the stored fields plus its human key ("T-12").
+fn task_json(t: &Task) -> Value {
+    let mut v = hubba_core::serde_json::to_value(t).unwrap_or_default();
+    v["key"] = json!(t.key());
+    v
+}
+
+fn id_arg(a: &Value) -> Result<u64, String> {
+    match a.get("id") {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| "`id` must be a positive number".into()),
+        Some(Value::String(s)) => model::parse_id(s).ok_or_else(|| format!("bad task id `{s}`")),
+        _ => Err("missing `id` (e.g. \"T-12\" or 12)".into()),
+    }
+}
+
+fn apply_fields(t: &mut Task, a: &Value) -> Result<(), String> {
+    if let Some(title) = args::str(a, "title") {
+        if title.trim().is_empty() {
+            return Err("title can't be empty".into());
+        }
+        t.title = title.trim().into();
+    }
+    if let Some(d) = args::str(a, "description") {
+        t.description = d.into();
+    }
+    if let Some(s) = args::str(a, "status") {
+        t.status = Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?;
+    }
+    if let Some(p) = args::str(a, "priority") {
+        t.priority = Priority::parse(p).ok_or_else(|| format!("unknown priority `{p}`"))?;
+    }
+    if let Some(tags) = args::string_list(a, "tags") {
+        t.tags = tags;
+    }
+    t.touch();
+    Ok(())
+}
+
+impl Plugin for TasksPlugin {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn name(&self) -> &'static str {
+        "Tasks"
+    }
+
+    fn description(&self) -> &'static str {
+        "Jira-style board for coding tasks: To do, In progress, Done, with notes."
+    }
+
+    fn icon(&self) -> &'static str {
+        "☑"
+    }
+
+    fn badge(&self) -> Option<String> {
+        let open = self
+            .board()
+            .tasks
+            .iter()
+            .filter(|t| t.status != Status::Done)
+            .count();
+        Some(open.to_string())
+    }
+
+    fn refresh(&mut self) {
+        if self.store.reload_if_changed() {
+            self.ui.external_change = true;
+        }
+    }
+
+    fn search_items(&self) -> Vec<SearchItem> {
+        self.board()
+            .tasks
+            .iter()
+            .map(|t| SearchItem {
+                id: t.id.to_string(),
+                title: t.title.clone(),
+                subtitle: format!("{} · {}", t.key(), t.status.label()),
+                keywords: format!(
+                    "{} {} {}",
+                    t.tags.join(" "),
+                    t.description,
+                    t.notes
+                        .iter()
+                        .map(|n| n.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            })
+            .collect()
+    }
+
+    fn open_item(&mut self, item_id: &str) {
+        if let Ok(id) = item_id.parse() {
+            self.ui.selected = Some(id);
+        }
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        let status = json!({"type": "string", "enum": ["todo", "in_progress", "done"]});
+        let priority = json!({"type": "string", "enum": ["low", "medium", "high"]});
+        let id =
+            json!({"type": ["string", "integer"], "description": "Task id, e.g. \"T-12\" or 12"});
+        let tags = json!({"type": "array", "items": {"type": "string"}});
+        vec![
+            ToolSpec::new(
+                "list_tasks",
+                "List tasks on the board (without notes). Optionally filter by status, tag, or a fuzzy text query.",
+                json!({"type": "object", "properties": {
+                    "status": status, "tag": {"type": "string"},
+                    "query": {"type": "string", "description": "Fuzzy search, word order doesn't matter"}
+                }}),
+            ),
+            ToolSpec::new(
+                "get_task",
+                "Get one task with its full description and note log.",
+                json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+            ),
+            ToolSpec::new(
+                "create_task",
+                "Create a task. Starts in `todo` unless a status is given.",
+                json!({"type": "object", "properties": {
+                    "title": {"type": "string"}, "description": {"type": "string"},
+                    "status": status, "priority": priority, "tags": tags
+                }, "required": ["title"]}),
+            ),
+            ToolSpec::new(
+                "update_task",
+                "Change fields of a task. Only the fields you pass are changed. Use this to move a task between columns (status).",
+                json!({"type": "object", "properties": {
+                    "id": id, "title": {"type": "string"}, "description": {"type": "string"},
+                    "status": status, "priority": priority, "tags": tags
+                }, "required": ["id"]}),
+            ),
+            ToolSpec::new(
+                "add_note",
+                "Append a note to a task's log, e.g. what you did, found, or what's left. Notes are shown with author and time.",
+                json!({"type": "object", "properties": {
+                    "id": id, "text": {"type": "string"},
+                    "author": {"type": "string", "description": "Who is writing, e.g. your agent name. Default: \"agent\""}
+                }, "required": ["id", "text"]}),
+            ),
+            ToolSpec::new(
+                "delete_task",
+                "Delete a task permanently. Prefer setting status to `done` unless asked to delete.",
+                json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+            ),
+        ]
+    }
+
+    fn call_tool(&mut self, name: &str, a: Value) -> ToolResult {
+        self.store.reload_if_changed();
+        match name {
+            "list_tasks" => {
+                let status = match args::str(&a, "status") {
+                    Some(s) => {
+                        Some(Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?)
+                    }
+                    None => None,
+                };
+                let tag = args::str(&a, "tag").map(hubba_core::search::normalize);
+                let matcher = args::str(&a, "query").map(hubba_core::search::Matcher::new);
+                let items = self.search_items();
+                let list: Vec<Value> = self
+                    .board()
+                    .tasks
+                    .iter()
+                    .zip(items.iter())
+                    .filter(|(t, _)| status.is_none_or(|s| t.status == s))
+                    .filter(|(t, _)| {
+                        tag.as_ref().is_none_or(|g| {
+                            t.tags
+                                .iter()
+                                .any(|x| hubba_core::search::normalize(x) == *g)
+                        })
+                    })
+                    .filter(|(_, it)| {
+                        matcher
+                            .as_ref()
+                            .is_none_or(|m| m.is_empty() || m.score_item(it).is_some())
+                    })
+                    .map(|(t, _)| {
+                        json!({
+                            "key": t.key(), "id": t.id, "title": t.title,
+                            "status": t.status.as_str(), "priority": t.priority.as_str(),
+                            "tags": t.tags, "notes": t.notes.len(), "updated_at": t.updated_at
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "tasks": list }))
+            }
+            "get_task" => {
+                let id = id_arg(&a)?;
+                self.board()
+                    .get(id)
+                    .map(task_json)
+                    .ok_or_else(|| format!("no task T-{id}"))
+            }
+            "create_task" => {
+                let title = args::required_str(&a, "title")?.to_owned();
+                if title.trim().is_empty() {
+                    return Err("title can't be empty".into());
+                }
+                // Check the arguments before anything is saved.
+                apply_fields(Board::default().create("probe"), &a)?;
+                self.store.update(|b| {
+                    let t = b.create(&title);
+                    apply_fields(t, &a)?;
+                    Ok(task_json(t))
+                })
+            }
+            "update_task" => {
+                let id = id_arg(&a)?;
+                self.store.update(|b| {
+                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    apply_fields(t, &a)?;
+                    Ok(task_json(t))
+                })
+            }
+            "add_note" => {
+                let id = id_arg(&a)?;
+                let text = args::required_str(&a, "text")?.trim().to_owned();
+                let author = args::str(&a, "author").unwrap_or("agent").to_owned();
+                self.store.update(|b| {
+                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    t.notes.push(Note {
+                        at: hubba_core::time::now_unix(),
+                        author,
+                        text,
+                    });
+                    t.touch();
+                    Ok(task_json(t))
+                })
+            }
+            "delete_task" => {
+                let id = id_arg(&a)?;
+                self.store
+                    .update(|b| b.remove(id))
+                    .map(|t| json!({ "deleted": t.key() }))
+                    .ok_or_else(|| format!("no task T-{id}"))
+            }
+            _ => Err(format!("unknown tool: {name}")),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
+        ui::show(self, ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_tools_round_trip() {
+        let dir = std::env::temp_dir().join(format!("hubba-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = PluginContext::new(&dir);
+        let mut p = TasksPlugin::new(&ctx);
+
+        let t = p
+            .call_tool(
+                "create_task",
+                json!({"title": "Larm för kattlåda", "tags": ["HA"], "priority": "high"}),
+            )
+            .unwrap();
+        assert_eq!(t["key"], "T-1");
+        p.call_tool("update_task", json!({"id": "T-1", "status": "in progress"}))
+            .unwrap();
+        p.call_tool("add_note", json!({"id": 1, "text": "Sensor works"}))
+            .unwrap();
+
+        let list = p
+            .call_tool("list_tasks", json!({"query": "låda katt"}))
+            .unwrap();
+        assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+        let list = p
+            .call_tool("list_tasks", json!({"status": "done"}))
+            .unwrap();
+        assert_eq!(list["tasks"].as_array().unwrap().len(), 0);
+
+        // A second instance (like the MCP server next to the open window) sees the same data.
+        let p2 = TasksPlugin::new(&ctx);
+        let task = p2.board().get(1).unwrap();
+        assert_eq!(task.status, Status::InProgress);
+        assert_eq!(task.notes[0].author, "agent");
+
+        assert!(p.call_tool("update_task", json!({"id": 99})).is_err());
+        p.call_tool("delete_task", json!({"id": "T-1"})).unwrap();
+        assert!(p.board().tasks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,168 @@
+//! The plugin API.
+//!
+//! A plugin is a Rust type that implements [`Plugin`]. The app owns a list of plugins
+//! (see `crates/hubba-app/src/plugins.rs`) and asks each one to:
+//!
+//! - draw its page when it is selected in the sidebar ([`Plugin::ui`]),
+//! - offer things to the global search bar ([`Plugin::search_items`]),
+//! - offer tools that AI agents can call over MCP ([`Plugin::tools`] / [`Plugin::call_tool`]).
+//!
+//! ## Designed to move to WebAssembly later
+//!
+//! Everything except [`Plugin::ui`] is plain data in and plain data out (strings and JSON).
+//! That is on purpose: the same shape can later be expressed as a WebAssembly component
+//! interface, so plugins could be loaded at runtime without recompiling the app.
+//! Keep new trait methods data-only too.
+
+use std::path::{Path, PathBuf};
+
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
+
+use crate::storage::JsonStore;
+
+/// What the app gives a plugin when it is created.
+#[derive(Clone, Debug)]
+pub struct PluginContext {
+    data_dir: PathBuf,
+}
+
+impl PluginContext {
+    /// `data_dir` is the app's data folder. Each plugin gets its own subfolder.
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+        }
+    }
+
+    /// The app's data folder (shared by all plugins). Prefer [`Self::plugin_dir`].
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The folder where `plugin_id` should keep its files, e.g. `<data>/plugins/tasks/`.
+    pub fn plugin_dir(&self, plugin_id: &str) -> PathBuf {
+        self.data_dir.join("plugins").join(plugin_id)
+    }
+
+    /// Open (or create) a JSON file owned by `plugin_id`.
+    ///
+    /// ```ignore
+    /// let store: JsonStore<MyData> = ctx.store("weather", "settings.json");
+    /// ```
+    pub fn store<T>(&self, plugin_id: &str, file_name: &str) -> JsonStore<T>
+    where
+        T: Serialize + DeserializeOwned + Default,
+    {
+        JsonStore::open(self.plugin_dir(plugin_id).join(file_name))
+    }
+}
+
+/// Something a plugin offers to the global search bar.
+#[derive(Clone, Debug, Default)]
+pub struct SearchItem {
+    /// Plugin-defined id, handed back to [`Plugin::open_item`] when the user picks it.
+    pub id: String,
+    /// Main text. Matched with the highest weight.
+    pub title: String,
+    /// Shown under/next to the title, e.g. "In progress". Also searchable.
+    pub subtitle: String,
+    /// Extra searchable text that is not shown (descriptions, tags, notes…).
+    pub keywords: String,
+}
+
+/// A tool an AI agent can call (exposed over MCP as `<plugin_id>_<name>`).
+#[derive(Clone, Debug, Serialize)]
+pub struct ToolSpec {
+    /// Short snake_case name, unique within the plugin. Example: `create_task`.
+    pub name: String,
+    /// What the tool does, written for an AI agent. Be concrete.
+    pub description: String,
+    /// JSON Schema for the arguments (an object schema).
+    pub input_schema: Value,
+}
+
+impl ToolSpec {
+    pub fn new(name: &str, description: &str, input_schema: Value) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input_schema,
+        }
+    }
+}
+
+/// Result of a tool call: JSON on success, a human-readable message on error.
+pub type ToolResult = Result<Value, String>;
+
+/// The trait every feature implements. See `AGENTS.md` for a step-by-step guide.
+pub trait Plugin {
+    /// Stable, short, lowercase id. Used for the data folder and tool names. Never change it.
+    fn id(&self) -> &'static str;
+
+    /// Name shown in the sidebar.
+    fn name(&self) -> &'static str;
+
+    /// Icon shown in the sidebar: a short string (a symbol from `theme::icons` or a letter).
+    fn icon(&self) -> &'static str {
+        "•"
+    }
+
+    /// One sentence about what the plugin does (shown in Settings).
+    fn description(&self) -> &'static str {
+        ""
+    }
+
+    /// Small text shown to the right in the sidebar, e.g. a count. `None` hides it.
+    fn badge(&self) -> Option<String> {
+        None
+    }
+
+    /// Called about once a second and before every tool call. Reload data that may have
+    /// been changed by another process (see [`JsonStore::reload_if_changed`]).
+    fn refresh(&mut self) {}
+
+    /// Everything this plugin wants to be findable from the global search bar.
+    fn search_items(&self) -> Vec<SearchItem> {
+        Vec::new()
+    }
+
+    /// The user picked one of this plugin's search results. The app has already switched
+    /// to this plugin's page; show the item.
+    fn open_item(&mut self, _item_id: &str) {}
+
+    /// Tools for AI agents (MCP). Return an empty list if the plugin has none.
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    /// Run one of the tools from [`Self::tools`]. `args` is a JSON object.
+    fn call_tool(&mut self, name: &str, _args: Value) -> ToolResult {
+        Err(format!("unknown tool: {name}"))
+    }
+
+    /// Draw the plugin's page. Called every frame while the plugin is selected.
+    fn ui(&mut self, ui: &mut egui::Ui);
+}
+
+/// Helpers for reading tool arguments.
+pub mod args {
+    use serde_json::Value;
+
+    pub fn str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+        args.get(key).and_then(Value::as_str)
+    }
+
+    pub fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+        str(args, key).ok_or_else(|| format!("missing required string argument `{key}`"))
+    }
+
+    pub fn string_list(args: &Value, key: &str) -> Option<Vec<String>> {
+        args.get(key).and_then(Value::as_array).map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+    }
+}

@@ -1,2 +1,160 @@
 # hubba
-overview hub
+
+A personal hub app for Linux, Windows and macOS, written in Rust.
+Everything in it is a **plugin**: the core is a blank slate with a sidebar, a global
+search bar, local storage and an MCP server, so you (or an AI agent) can keep adding
+features.
+
+**Plugins so far**
+
+- **Tasks**: a Jira-style board for coding work. Tasks move between *To do*,
+  *In progress* and *Done* (drag the cards), with priority, tags, a description and a log
+  of notes. Agents can read and update tasks over MCP.
+
+**Planned**: weather, Home Assistant, notes, and later syncing between your own
+computers over wifi (like KDE Connect).
+
+## Install
+
+Every change merged into `main` is built automatically and published as a
+[release](https://github.com/Nidllah/hubba/releases). Install once; after that hubba
+checks for new versions itself and shows **Update to build N** at the bottom of the
+sidebar. One click downloads it, then **Restart** to finish.
+
+**Windows** (PowerShell):
+
+```
+irm https://raw.githubusercontent.com/Nidllah/hubba/main/install.ps1 | iex
+```
+
+It installs to `%LOCALAPPDATA%\Programs\hubba` and adds hubba to the Start menu.
+
+**Linux (x64) and macOS (Apple Silicon)**:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Nidllah/hubba/main/install.sh | sh
+```
+
+Then open hubba from your app menu, or run `hubba` in a terminal.
+
+### Updates
+
+You don't need to run the install command again. hubba checks for a new version when
+it starts and every few hours. When there is one:
+
+1. **Update to build N** appears at the bottom of the sidebar. Click it.
+2. When the download is done, click **Restart to finish update**.
+
+You can also check by hand under **Settings → About**, or turn automatic checks off
+there. Your data is never touched by an update.
+
+### Uninstall
+
+- **Windows:** delete `%LOCALAPPDATA%\Programs\hubba` and the *hubba* entry in the Start menu.
+- **Linux/macOS:** delete `~/.local/bin/hubba` (and `~/.local/share/applications/hubba.desktop` on Linux).
+
+Your data stays in the folder shown by `hubba where` until you delete it.
+
+### Other computers
+
+No ready-made build for your computer (for example Linux on ARM or an Intel Mac)?
+Build it yourself; see [Building](#building).
+
+## Features
+
+- **Fuzzy search everywhere** (`Ctrl+K`, `⌘K` on Mac). Word order doesn't matter, words
+  are found inside other words, accents are optional and small typos are forgiven:
+  `katt låda`, `låda katt` and `lada och katt` all find "Kattlåda".
+- **Dark and light theme** with a choice of accent colour (bottom of the sidebar).
+- **Local data**, stored as plain JSON files (run `hubba where` to see the folder).
+- **Agent-friendly**: `hubba mcp` exposes every plugin's tools to AI agents.
+
+## Building
+
+You need Rust (stable, 1.88 or newer). Install it from <https://rustup.rs>.
+
+```
+git clone https://github.com/Nidllah/hubba
+cd hubba
+cargo run --release
+```
+
+The finished program ends up in `target/release/hubba` (`hubba.exe` on Windows).
+You can copy it anywhere.
+
+### Linux
+
+Install a C compiler and the libraries the window needs, then build:
+
+```
+# Debian / Ubuntu
+sudo apt install build-essential libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+# Fedora
+sudo dnf install gcc libxkbcommon-devel wayland-devel mesa-libGL-devel
+# Arch
+sudo pacman -S base-devel libxkbcommon wayland mesa
+
+cargo build --release
+```
+
+Works on both X11 and Wayland.
+
+### Windows
+
+1. Install the "Desktop development with C++" workload from
+   [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
+2. Install Rust from <https://rustup.rs>.
+3. In a terminal: `cargo build --release`. The app is `target\release\hubba.exe`.
+
+### macOS
+
+```
+xcode-select --install
+cargo build --release
+```
+
+## Using it with AI agents (MCP)
+
+[MCP](https://modelcontextprotocol.io) lets AI agents use tools. hubba includes an MCP
+server, so an agent can, for example, list your tasks, create new ones, move them to
+*In progress* and write notes about what it did, while the app is open.
+
+With Claude Code:
+
+```
+claude mcp add hubba -- /full/path/to/hubba mcp
+```
+
+Other MCP clients: run the command `hubba mcp` (stdio transport).
+See all tools with `hubba tools`.
+
+## Command line
+
+```
+hubba                   open the app
+hubba mcp               run the MCP server for agents
+hubba tools             list all agent tools
+hubba where             show where data is stored
+hubba --data-dir DIR    use another data folder (or set HUBBA_DATA_DIR)
+```
+
+## Adding plugins
+
+See [AGENTS.md](AGENTS.md). It is written so you can hand it to an AI agent and say
+"add a weather plugin".
+
+## How it's built (short version)
+
+- **GUI: [egui](https://github.com/emilk/egui)/eframe.** Pure Rust, one small binary,
+  same look on Linux, Windows and macOS, and very easy for agents to write UI for
+  (the UI is plain Rust code, no separate HTML/CSS or markup files).
+- **Plugins are Rust crates compiled into the app**, behind the `Plugin` trait in
+  `crates/hubba-core`. The trait is kept data-in/data-out so plugins can later be loaded
+  at runtime as WebAssembly without rewriting them.
+- **Storage:** JSON files written atomically. The window notices changes made by other
+  processes (like the MCP server) within a second. All storage goes through one place,
+  which is where syncing between computers will plug in later.
+
+## License
+
+Apache-2.0

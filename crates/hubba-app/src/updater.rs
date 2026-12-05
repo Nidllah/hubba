@@ -1,0 +1,227 @@
+//! Self-update from GitHub Releases.
+//!
+//! Every merge to `main` makes CI publish a release tagged `build-<N>` with one binary per
+//! OS (see `.github/workflows/release.yml`). A build made by CI knows its own number
+//! (`HUBBA_BUILD`, set at compile time). The app asks GitHub for the latest release in the
+//! background; if it is newer, the sidebar shows "Update available". Clicking it downloads
+//! the new binary, swaps it in place of the running one and restarts.
+//!
+//! Builds made on your own machine (`cargo run`) have no build number and never update.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const REPO: &str = "Nidllah/hubba";
+
+/// This binary's build number, if it was built by CI.
+pub fn current_build() -> Option<u64> {
+    option_env!("HUBBA_BUILD").and_then(|s| s.parse().ok())
+}
+
+/// Human-readable version, e.g. "0.1.0 (build 12)" or "0.1.0 (dev)".
+pub fn version_label() -> String {
+    match current_build() {
+        Some(b) => format!("{} (build {b})", env!("CARGO_PKG_VERSION")),
+        None => format!("{} (dev)", env!("CARGO_PKG_VERSION")),
+    }
+}
+
+/// Name of the release file for this OS/CPU. Must match release.yml.
+pub fn asset_name() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("hubba-windows-x64.exe"),
+        ("linux", "x86_64") => Some("hubba-linux-x64"),
+        ("macos", "aarch64") => Some("hubba-macos-arm64"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// Not a CI build, or no binary for this OS.
+    Unsupported,
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        build: u64,
+        url: String,
+    },
+    Downloading {
+        build: u64,
+    },
+    /// New binary is in place; restart to use it.
+    Installed {
+        build: u64,
+    },
+    Failed(String),
+}
+
+/// Shared update status; work happens on background threads so the UI never waits.
+#[derive(Clone)]
+pub struct Updater {
+    state: Arc<Mutex<State>>,
+    ctx: egui::Context,
+}
+
+use eframe::egui;
+
+impl Updater {
+    pub fn new(ctx: egui::Context) -> Self {
+        let state = if current_build().is_some() && asset_name().is_some() {
+            State::Idle
+        } else {
+            State::Unsupported
+        };
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            ctx,
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state.lock().map(|s| s.clone()).unwrap_or(State::Idle)
+    }
+
+    fn set(&self, s: State) {
+        if let Ok(mut g) = self.state.lock() {
+            *g = s;
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Ask GitHub if there is a newer build. Returns immediately.
+    pub fn check(&self) {
+        if matches!(
+            self.state(),
+            State::Unsupported
+                | State::Checking
+                | State::Downloading { .. }
+                | State::Installed { .. }
+        ) {
+            return;
+        }
+        self.set(State::Checking);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let result = latest_release();
+            me.set(match result {
+                Ok(Some((build, url))) if Some(build) > current_build() => {
+                    State::Available { build, url }
+                }
+                Ok(_) => State::UpToDate,
+                Err(e) => State::Failed(e),
+            });
+        });
+    }
+
+    /// Download and install the available update. Returns immediately.
+    pub fn install(&self) {
+        let State::Available { build, url } = self.state() else {
+            return;
+        };
+        self.set(State::Downloading { build });
+        let me = self.clone();
+        std::thread::spawn(move || {
+            me.set(match download_and_replace(&url) {
+                Ok(()) => State::Installed { build },
+                Err(e) => State::Failed(e),
+            });
+        });
+    }
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        // Trust the same certificates as the OS (works behind company proxies too).
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into()
+}
+
+/// (build number, download url) of the newest release that has a binary for this OS.
+fn latest_release() -> Result<Option<(u64, String)>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let mut resp = match agent()
+        .get(&url)
+        .header("User-Agent", "hubba-updater")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+    {
+        Ok(r) => r,
+        // No release published yet.
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        Err(e) => return Err(format!("could not reach GitHub: {e}")),
+    };
+    let body = resp
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let Some(build) = v["tag_name"]
+        .as_str()
+        .and_then(|t| t.strip_prefix("build-"))
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return Ok(None);
+    };
+    let want = asset_name().unwrap_or_default();
+    let url = v["assets"].as_array().and_then(|a| {
+        a.iter()
+            .find(|x| x["name"] == want)
+            .and_then(|x| x["browser_download_url"].as_str())
+            .map(str::to_owned)
+    });
+    Ok(url.map(|u| (build, u)))
+}
+
+fn download_and_replace(url: &str) -> Result<(), String> {
+    let bytes = agent()
+        .get(url)
+        .header("User-Agent", "hubba-updater")
+        .call()
+        .map_err(|e| format!("download failed: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(300 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| format!("download failed: {e}"))?;
+    if bytes.len() < 1024 * 1024 {
+        return Err("downloaded file is too small, not installing it".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let tmp = exe.with_extension("update.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("could not save update: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+    }
+    let r = self_replace::self_replace(&tmp).map_err(|e| format!("could not install update: {e}"));
+    let _ = std::fs::remove_file(&tmp);
+    r
+}
+
+/// Start the (new) binary again and quit this one.
+pub fn restart() {
+    if let Ok(exe) = std::env::current_exe() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if std::process::Command::new(exe).args(args).spawn().is_ok() {
+            std::process::exit(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "needs internet"]
+    fn ask_github() {
+        println!("{:?}", super::latest_release());
+    }
+}

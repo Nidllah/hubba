@@ -1,0 +1,206 @@
+# AGENTS.md: building on hubba with an AI agent
+
+This file is for AI coding agents (Claude Code, Codex, Cursor, …) and for people
+working with them. It explains how the app is put together and how to add a plugin.
+`CLAUDE.md` points here.
+
+## The idea in one paragraph
+
+hubba is a blank-slate desktop app. **Every feature is a plugin.** The core only
+provides a window with a sidebar, a global fuzzy search bar, local storage, and an MCP
+server so agents can use the app. Plugins are ordinary Rust crates compiled into the app.
+They implement one trait, `hubba_core::Plugin`.
+
+## Layout
+
+```
+crates/hubba-core/     The plugin API. Plugins depend only on this.
+  src/plugin.rs          Plugin trait, PluginContext, SearchItem, ToolSpec
+  src/search.rs          Fuzzy, word-order-independent search (with tests)
+  src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
+  src/theme.rs           Palette + small widgets (card, chip, section_label)
+crates/hubba-app/      The binary `hubba`
+  src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba where`
+  src/app.rs             Window: sidebar, search bar, central plugin area
+  src/mcp.rs             MCP server (JSON-RPC over stdio)
+  src/plugins.rs         THE LIST OF PLUGINS (add yours here)
+plugins/tasks/         The first plugin: Jira-style task board
+  src/model.rs           Data and rules, no UI (easy to test)
+  src/ui.rs              The board UI
+  src/lib.rs             Plugin impl + agent tools
+```
+
+## Rules for agents
+
+1. **Keep plugins self-contained.** A plugin lives in `plugins/<id>/` and depends on
+   `hubba-core` (and whatever crates it needs). It must not depend on another plugin or
+   on `hubba-app`.
+2. **Don't change `hubba-core`'s `Plugin` trait casually.** Every plugin implements it.
+   If you must add a method, give it a default implementation so existing plugins still
+   compile. Keep methods data-in/data-out (strings, JSON) so the API can later move to
+   WebAssembly plugins.
+3. **Store data only through `ctx.store(...)` (`JsonStore`).** Never write files
+   elsewhere. This keeps data in one folder, lets the window and the MCP server share it,
+   and is where sync between computers will hook in later.
+4. **Separate data from UI.** Put data types and operations in `model.rs` with unit tests;
+   `ui.rs` only draws and calls those operations; agent tools call the same operations.
+5. **Offer agent tools** for anything a person can do in the UI (list, get, create,
+   update…). Tool names are `snake_case`; they are exposed over MCP as `<plugin id>_<name>`.
+6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
+   `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
+7. Before you finish: `cargo fmt`, `cargo clippy --all-targets` (no warnings),
+   `cargo test`.
+
+## Adding a plugin, step by step
+
+Example: a "weather" plugin.
+
+**1. Create the crate**
+
+```
+plugins/weather/
+  Cargo.toml
+  src/lib.rs
+```
+
+`plugins/weather/Cargo.toml`:
+
+```toml
+[package]
+name = "hubba-weather"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hubba-core.workspace = true
+serde.workspace = true
+```
+
+**2. Implement the trait** (`plugins/weather/src/lib.rs`), minimal version:
+
+```rust
+use hubba_core::egui;
+use hubba_core::serde_json::{json, Value};
+use hubba_core::{theme, JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+use serde::{Deserialize, Serialize};
+
+pub const ID: &str = "weather";
+
+#[derive(Serialize, Deserialize, Default)]
+struct Settings {
+    city: String,
+}
+
+pub struct WeatherPlugin {
+    settings: JsonStore<Settings>,
+}
+
+impl WeatherPlugin {
+    pub fn new(ctx: &PluginContext) -> Self {
+        Self { settings: ctx.store(ID, "settings.json") }
+    }
+}
+
+impl Plugin for WeatherPlugin {
+    fn id(&self) -> &'static str { ID }
+    fn name(&self) -> &'static str { "Weather" }
+    fn icon(&self) -> &'static str { "☀" }
+
+    fn refresh(&mut self) {
+        self.settings.reload_if_changed();
+    }
+
+    fn search_items(&self) -> Vec<SearchItem> {
+        vec![SearchItem { id: "city".into(), title: format!("Weather in {}", self.settings.get().city), ..Default::default() }]
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec::new(
+            "set_city",
+            "Set which city the weather is shown for.",
+            json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}),
+        )]
+    }
+
+    fn call_tool(&mut self, name: &str, args: Value) -> ToolResult {
+        match name {
+            "set_city" => {
+                let city = hubba_core::plugin::args::required_str(&args, "city")?.to_owned();
+                self.settings.update(|s| s.city = city.clone());
+                Ok(json!({ "city": city }))
+            }
+            _ => Err(format!("unknown tool: {name}")),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui.ctx());
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 20)).show(ui, |ui| {
+            ui.label(egui::RichText::new("Weather").size(22.0).strong());
+            theme::section_label(ui, &p, "City");
+            let mut city = self.settings.get().city.clone();
+            if ui.text_edit_singleline(&mut city).changed() {
+                self.settings.update(|s| s.city = city);
+            }
+        });
+    }
+}
+```
+
+**3. Register it**
+
+- Root `Cargo.toml`: add `"plugins/weather"` to `members` and
+  `hubba-weather = { path = "plugins/weather" }` under `[workspace.dependencies]`.
+- `crates/hubba-app/Cargo.toml`: add `hubba-weather.workspace = true`.
+- `crates/hubba-app/src/plugins.rs`: add `Box::new(hubba_weather::WeatherPlugin::new(ctx)),`.
+
+**4. Check it**
+
+```
+cargo test && cargo clippy --all-targets
+cargo run                 # see it in the sidebar
+cargo run -- tools        # see its agent tools
+```
+
+## Notes on the trait
+
+| Method | When it is called | Notes |
+|---|---|---|
+| `id`, `name`, `icon` | always | `id` is permanent (folder name, tool prefix) |
+| `description` | Settings page | one sentence |
+| `badge` | every frame | short text in the sidebar, e.g. a count |
+| `refresh` | ~1×/s and before each tool call | call `store.reload_if_changed()` |
+| `search_items` | when the search query changes | keep it cheap; return everything findable |
+| `open_item` | user picked one of your search results | select/show that item |
+| `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON or an error string |
+| `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
+
+## Stability rules the app enforces
+
+- **On/off per plugin.** The user can switch any plugin off in Settings. A switched-off
+  plugin is not drawn, not searched, not refreshed and its tools are hidden from agents.
+  Its data stays. Don't assume your plugin is always running.
+- **Crash isolation.** If a plugin panics in `ui`, `refresh`, `search_items` or
+  `call_tool`, the app catches it, shows "<plugin> stopped working" with a *Try again*
+  button, and keeps running. Still: return `Err(...)` from tools instead of panicking,
+  and never `unwrap()` on data from disk or from agents.
+- **API version.** `hubba_core::API_VERSION` (now 1) changes only when the `Plugin` trait
+  changes in a way that breaks plugins. New trait methods get default implementations so
+  existing plugins keep compiling.
+- **Speed.** `ui` runs every frame: don't do file or network work there. Load in `new`,
+  pick up changes in `refresh`, and do slow work (network) on a background thread.
+
+## MCP (how agents use the running app's data)
+
+`hubba mcp` starts an MCP server on stdin/stdout. It shares the data folder with the
+window. Register it with an agent, for example Claude Code:
+
+```
+claude mcp add hubba -- /path/to/hubba mcp
+```
+
+Tools: `hubba_search` (all plugins) plus each plugin's tools, e.g. `tasks_list_tasks`,
+`tasks_create_task`, `tasks_update_task`, `tasks_add_note`.
+
+To try things without touching real data, set `HUBBA_DATA_DIR=/tmp/hubba-test`.
