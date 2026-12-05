@@ -91,9 +91,34 @@ impl Tls {
         self.send(&wire::encode_msg(msg))
     }
 
+    /// Move decrypted bytes rustls already holds into `inbuf`. Returns `false` once the
+    /// other side has closed the connection.
+    fn drain(&mut self, inbuf: &mut Vec<u8>) -> io::Result<bool> {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match self.conn.reader().read(&mut buf) {
+                Ok(0) => return Ok(false),
+                Ok(n) => inbuf.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// Read what has arrived into `inbuf`. Waits up to the socket's read timeout unless
-    /// `dont_wait`. Returns `false` when the other side closed the connection.
+    /// `dont_wait` (or unless data is already waiting). Returns `false` when the other
+    /// side closed the connection.
     fn read_some(&mut self, inbuf: &mut Vec<u8>, dont_wait: bool) -> io::Result<bool> {
+        // Data can arrive together with the end of the TLS handshake and already sit
+        // decrypted inside rustls. Take that first, or we'd wait on the socket for bytes
+        // that have already been read.
+        let before = inbuf.len();
+        if !self.drain(inbuf)? {
+            return Ok(false);
+        }
+        if inbuf.len() > before {
+            return Ok(true);
+        }
         if dont_wait {
             self.sock.set_nonblocking(true)?;
         }
@@ -104,16 +129,10 @@ impl Tls {
         match r {
             Ok(0) => return Ok(false),
             Ok(_) => {
-                let state = self.conn.process_new_packets().map_err(io::Error::other)?;
-                let n = state.plaintext_bytes_to_read();
-                let closed = state.peer_has_closed();
-                if n > 0 {
-                    let start = inbuf.len();
-                    inbuf.resize(start + n, 0);
-                    self.conn.reader().read_exact(&mut inbuf[start..])?;
-                }
+                self.conn.process_new_packets().map_err(io::Error::other)?;
+                let open = self.drain(inbuf)?;
                 self.flush()?;
-                if closed {
+                if !open {
                     return Ok(false);
                 }
             }
