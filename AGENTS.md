@@ -28,6 +28,13 @@ plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
   src/ui.rs              The board UI
   src/lib.rs             Plugin impl + agent tools
+plugins/devices/       Pair computers over wifi: clipboard + file transfer
+  src/wire.rs            The network protocol (frames, messages, discovery packet)
+  src/crypto.rs          Keys, TLS settings, device ids, pairing code
+  src/link.rs            One encrypted connection (one thread), file streaming
+  src/service.rs         Background threads + all decisions (pairing, clipboard…)
+  src/model.rs           Saved data and helpers
+  src/ui.rs              The Devices page
 ```
 
 ## Rules for agents
@@ -195,6 +202,14 @@ cargo run -- tools        # see its agent tools
   existing plugins keep compiling.
 - **Speed.** `ui` runs every frame: don't do file or network work there. Load in `new`,
   pick up changes in `refresh`, and do slow work (network) on a background thread.
+- **Background services** (network listeners, watchers) may only start when
+  `ctx.background_services()` is true. The window sets it; `hubba mcp` doesn't, so a
+  service runs in exactly one process. Start lazily from `refresh`, and stop when
+  `refresh` stops being called for a few seconds (that's how "switched off" looks from
+  inside a plugin; see `plugins/devices/src/service.rs`). Agent tools that need the
+  service can drop requests in a JSON file the service polls (`outbox.json` there).
+- **History.** `JsonStore` keeps old versions of each file in `.history/` (one copy per
+  10 min at most). Use `.without_history()` for machine state and secrets.
 
 ## Versions
 

@@ -8,6 +8,7 @@ use hubba_core::{Plugin, PluginContext};
 pub fn all(ctx: &PluginContext) -> Vec<Box<dyn Plugin>> {
     vec![
         Box::new(hubba_tasks::TasksPlugin::new(ctx)),
+        Box::new(hubba_devices::DevicesPlugin::new(ctx)),
         // Box::new(hubba_weather::WeatherPlugin::new(ctx)),
     ]
 }

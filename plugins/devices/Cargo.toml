@@ -1,0 +1,18 @@
+[package]
+name = "hubba-devices"
+description = "Pair your own computers over wifi: shared clipboard and file transfer, end-to-end encrypted."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hubba-core.workspace = true
+serde.workspace = true
+directories.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+aws-lc-rs = "1"
+socket2 = { version = "0.6", features = ["all"] }
+if-addrs = "0.15"
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }

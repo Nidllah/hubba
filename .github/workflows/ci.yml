@@ -27,6 +27,23 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
+        if: runner.os != 'Linux'
+      # Linux test builds use the same old glibc (2.31) as releases, so a PR's build
+      # can be tried on any reasonably recent distribution (e.g. Linux Mint).
+      - uses: mlugg/setup-zig@v2
+        if: runner.os == 'Linux'
+        with:
+          version: 0.13.0
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-zigbuild
+      - name: Build (portable Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
+          mkdir -p target/release
+          cp target/x86_64-unknown-linux-gnu/release/hubba target/release/hubba
       - uses: actions/upload-artifact@v4
         with:
           name: hubba-${{ runner.os }}

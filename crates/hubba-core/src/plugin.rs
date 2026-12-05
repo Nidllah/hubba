@@ -25,6 +25,7 @@ use crate::storage::JsonStore;
 #[derive(Clone, Debug)]
 pub struct PluginContext {
     data_dir: PathBuf,
+    background_services: bool,
 }
 
 impl PluginContext {
@@ -32,7 +33,21 @@ impl PluginContext {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            background_services: false,
         }
+    }
+
+    /// Allow plugins to run background services (network listeners, watchers…).
+    /// The window turns this on; `hubba mcp` and `hubba tools` leave it off, so a
+    /// plugin's network service runs in exactly one process.
+    pub fn with_background_services(mut self, on: bool) -> Self {
+        self.background_services = on;
+        self
+    }
+
+    /// `true` inside the window. Start background threads only when this is set.
+    pub fn background_services(&self) -> bool {
+        self.background_services
     }
 
     /// The app's data folder (shared by all plugins). Prefer [`Self::plugin_dir`].

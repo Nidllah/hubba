@@ -1,0 +1,254 @@
+//! Saved data and small helpers, no networking and no UI.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// `devices.json`: settings and the list of paired devices.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    /// This computer's name as others see it. Empty: use the computer's own name.
+    pub name: String,
+    /// Share the clipboard with connected paired devices.
+    pub clipboard_sync: bool,
+    /// Where received files go. Empty: `Downloads/hubba`.
+    pub download_dir: String,
+    pub paired: Vec<PairedDevice>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            clipboard_sync: true,
+            download_dir: String::new(),
+            paired: Vec::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PairedDevice {
+    /// Fingerprint of its certificate (see `crypto`).
+    pub id: String,
+    pub name: String,
+    /// Last address it was reached at ("192.168.1.20:41821"); tried directly when
+    /// broadcasts don't get through.
+    #[serde(default)]
+    pub last_addr: String,
+    #[serde(default)]
+    pub paired_at: i64,
+    #[serde(default)]
+    pub last_seen: i64,
+}
+
+impl Settings {
+    pub fn paired(&self, id: &str) -> Option<&PairedDevice> {
+        self.paired.iter().find(|d| d.id == id)
+    }
+
+    pub fn paired_mut(&mut self, id: &str) -> Option<&mut PairedDevice> {
+        self.paired.iter_mut().find(|d| d.id == id)
+    }
+
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            hostname()
+        } else {
+            self.name.trim().to_owned()
+        }
+    }
+
+    pub fn download_dir(&self) -> PathBuf {
+        if self.download_dir.trim().is_empty() {
+            default_download_dir()
+        } else {
+            PathBuf::from(self.download_dir.trim())
+        }
+    }
+}
+
+/// `outbox.json`: requests from agents (the MCP server runs in another process and
+/// can't reach the network service directly). The window picks them up within a second.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Outbox {
+    #[serde(default)]
+    pub requests: Vec<OutboxItem>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct OutboxItem {
+    pub device_id: String,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// `status.json`: who is connected right now, for agents. Written by the window.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub devices: Vec<SnapshotDevice>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SnapshotDevice {
+    pub id: String,
+    pub name: String,
+    pub paired: bool,
+    pub connected: bool,
+    pub address: String,
+}
+
+/// The computer's own name, e.g. "filip-laptop".
+pub fn hostname() -> String {
+    let from_env = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok();
+    let from_file = || {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|s| s.trim().to_owned())
+    };
+    from_env
+        .filter(|s| !s.trim().is_empty())
+        .or_else(from_file)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "hubba".into())
+}
+
+pub fn default_download_dir() -> PathBuf {
+    directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(Path::to_path_buf))
+        .or_else(|| directories::UserDirs::new().map(|u| u.home_dir().join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("hubba")
+}
+
+/// A file name from another device, made safe: no folders, no tricks like `..`,
+/// nothing Windows can't store.
+pub fn safe_file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = last
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' ']);
+    let cleaned: String = cleaned.chars().take(200).collect();
+    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4);
+    if cleaned.is_empty() || reserved {
+        format!("file-{}", hubba_core::time::now_unix())
+    } else {
+        cleaned
+    }
+}
+
+/// `dir/name`, or `dir/name (2)`, `dir/name (3)`… if that already exists.
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (2..)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .expect("some number is free")
+}
+
+/// Where a file being received is kept until it is complete. The name is stable for
+/// the same file from the same device, so a broken transfer can continue later.
+pub fn part_path(dir: &Path, sender: &str, name: &str, size: u64) -> PathBuf {
+    let key = crate::crypto::hex(&crate::crypto::sha256(
+        format!("{sender}:{name}:{size}").as_bytes(),
+    ));
+    dir.join(format!(".{}.hubba-part", &key[..16]))
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// "1.4 MB", "820 KB".
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1000.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{bytes} B")
+    } else if v < 10.0 {
+        format!("{v:.1} {}", UNITS[u])
+    } else {
+        format!("{v:.0} {}", UNITS[u])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_are_made_safe() {
+        assert_eq!(safe_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_file_name("C:\\Users\\x\\bild.png"), "bild.png");
+        assert_eq!(safe_file_name("a:b?.txt"), "a_b_.txt");
+        assert_eq!(safe_file_name(".hidden"), "hidden");
+        assert!(safe_file_name("..").starts_with("file-"));
+        assert!(safe_file_name("CON.txt").starts_with("file-"));
+        assert_eq!(safe_file_name("rapport.pdf"), "rapport.pdf");
+    }
+
+    #[test]
+    fn unique_paths() {
+        let dir = std::env::temp_dir().join(format!("hubba-uniq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unique_path(&dir, "a.txt"), dir.join("a.txt"));
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        assert_eq!(unique_path(&dir, "a.txt"), dir.join("a (2).txt"));
+        std::fs::write(dir.join("noext"), "x").unwrap();
+        assert_eq!(unique_path(&dir, "noext"), dir.join("noext (2)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(1_400_000), "1.4 MB");
+        assert_eq!(human_size(820_000), "820 KB");
+    }
+
+    #[test]
+    fn part_path_is_stable() {
+        let d = Path::new("/x");
+        assert_eq!(part_path(d, "a", "f", 1), part_path(d, "a", "f", 1));
+        assert_ne!(part_path(d, "a", "f", 1), part_path(d, "b", "f", 1));
+    }
+}
