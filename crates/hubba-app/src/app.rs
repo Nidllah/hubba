@@ -282,6 +282,14 @@ impl HubApp {
 
     /// The built-in settings page: switch plugins on/off, theme.
     fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        // The page grows (plugins, "What's new" of every release…), so it scrolls.
+        egui::ScrollArea::vertical()
+            .id_salt("settings_page")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.settings_page_inner(ui, p));
+    }
+
+    fn settings_page_inner(&mut self, ui: &mut egui::Ui, p: &Palette) {
         Frame::new()
             .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
