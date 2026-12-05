@@ -84,6 +84,10 @@ impl Plugin for TasksPlugin {
         "Tasks"
     }
 
+    fn description(&self) -> &'static str {
+        "Jira-style board for coding tasks: To do, In progress, Done, with notes."
+    }
+
     fn icon(&self) -> &'static str {
         "☑"
     }

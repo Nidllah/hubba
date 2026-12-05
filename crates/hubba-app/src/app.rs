@@ -10,31 +10,7 @@ use hubba_core::search::Matcher;
 use hubba_core::theme::{hex, Palette};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 
-const ACCENTS: [(u32, &str); 4] = [
-    (0x5b6cff, "Indigo"),
-    (0x0ea5a4, "Teal"),
-    (0xe8734a, "Orange"),
-    (0xa855f7, "Purple"),
-];
-
-/// App-wide settings, saved in `<data>/settings.json`.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-#[serde(default)]
-struct Settings {
-    dark: bool,
-    accent: u32,
-    last_plugin: String,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            dark: true,
-            accent: ACCENTS[0].0,
-            last_plugin: String::new(),
-        }
-    }
-}
+use crate::settings::{Settings, ACCENTS};
 
 struct Hit {
     plugin: usize,
@@ -46,6 +22,8 @@ struct Hit {
 pub struct HubApp {
     plugins: Vec<Box<dyn Plugin>>,
     selected: usize,
+    /// The settings page is open instead of a plugin.
+    show_settings: bool,
     settings: JsonStore<Settings>,
     query: String,
     hits: Vec<Hit>,
@@ -53,6 +31,8 @@ pub struct HubApp {
     highlighted: usize,
     last_refresh: Instant,
     applied_palette: Option<Palette>,
+    /// Plugins that panicked, with the message. They are not drawn until "Try again".
+    crashed: std::collections::HashMap<&'static str, String>,
 }
 
 pub fn run(ctx: PluginContext) -> eframe::Result {
@@ -74,7 +54,7 @@ pub fn run(ctx: PluginContext) -> eframe::Result {
 impl HubApp {
     fn new(ctx: PluginContext) -> Self {
         let plugins = crate::plugins::all(&ctx);
-        let settings: JsonStore<Settings> = JsonStore::open(ctx.data_dir().join("settings.json"));
+        let settings = crate::settings::open(&ctx);
         let selected = plugins
             .iter()
             .position(|p| p.id() == settings.get().last_plugin)
@@ -82,6 +62,7 @@ impl HubApp {
         Self {
             plugins,
             selected,
+            show_settings: false,
             settings,
             query: String::new(),
             hits: Vec::new(),
@@ -89,6 +70,7 @@ impl HubApp {
             highlighted: 0,
             last_refresh: Instant::now(),
             applied_palette: None,
+            crashed: Default::default(),
         }
     }
 
@@ -101,8 +83,13 @@ impl HubApp {
         }
     }
 
+    fn enabled(&self, i: usize) -> bool {
+        self.settings.get().is_enabled(self.plugins[i].id())
+    }
+
     fn select(&mut self, i: usize) {
         self.selected = i;
+        self.show_settings = false;
         let id = self.plugins[i].id().to_owned();
         if self.settings.get().last_plugin != id {
             self.settings.update(|s| s.last_plugin = id);
@@ -115,9 +102,16 @@ impl HubApp {
         }
         self.hits_for = Some(self.query.clone());
         self.highlighted = 0;
+        self.hits.clear();
+        if self.query.trim().is_empty() {
+            return;
+        }
         let m = Matcher::new(&self.query);
         let mut scored: Vec<(i32, Hit)> = Vec::new();
         for (pi, p) in self.plugins.iter().enumerate() {
+            if !self.settings.get().is_enabled(p.id()) {
+                continue;
+            }
             // The plugin itself is findable by name ("tasks" opens the board).
             if let Some(s) = m.score_text(p.name()) {
                 scored.push((
@@ -130,7 +124,8 @@ impl HubApp {
                     },
                 ));
             }
-            for it in p.search_items() {
+            let items = crate::guard::guard(|| p.search_items()).unwrap_or_default();
+            for it in items {
                 if let Some(s) = m.score_item(&it) {
                     scored.push((
                         s,
@@ -178,46 +173,11 @@ impl HubApp {
 
         let mut clicked = None;
         for (i, plugin) in self.plugins.iter().enumerate() {
-            let on = i == self.selected;
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
-            let bg = if on {
-                p.chip
-            } else if resp.hovered() {
-                p.chip.gamma_multiply(0.6)
-            } else {
-                Color32::TRANSPARENT
-            };
-            ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
-            let fg = if on { p.text } else { p.muted };
-            let left = rect.left_center() + egui::vec2(12.0, 0.0);
-            ui.painter().text(
-                left,
-                egui::Align2::LEFT_CENTER,
-                plugin.icon(),
-                egui::FontId::proportional(16.0),
-                fg,
-            );
-            ui.painter().text(
-                left + egui::vec2(26.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                plugin.name(),
-                egui::FontId::proportional(14.0),
-                fg,
-            );
-            if let Some(b) = plugin.badge() {
-                ui.painter().text(
-                    rect.right_center() - egui::vec2(12.0, 0.0),
-                    egui::Align2::RIGHT_CENTER,
-                    b,
-                    egui::FontId::proportional(12.0),
-                    p.muted,
-                );
+            if !self.settings.get().is_enabled(plugin.id()) {
+                continue;
             }
-            if resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
+            let on = i == self.selected && !self.show_settings;
+            if nav_row(ui, p, plugin.icon(), plugin.name(), plugin.badge(), on) {
                 clicked = Some(i);
             }
         }
@@ -227,7 +187,17 @@ impl HubApp {
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal(|ui| self.theme_controls(ui, p));
+            ui.add_space(6.0);
+            if nav_row(ui, p, "⚙", "Settings", None, self.show_settings) {
+                self.show_settings = true;
+            }
+        });
+    }
+
+    fn theme_controls(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        {
+            {
                 let dark = self.settings.get().dark;
                 if ui
                     .button(if dark { "☀ Light" } else { "🌙 Dark" })
@@ -249,8 +219,104 @@ impl HubApp {
                         self.settings.update(|s| s.accent = c);
                     }
                 }
+            }
+        }
+    }
+
+    /// The built-in settings page: switch plugins on/off, theme.
+    fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        Frame::new()
+            .inner_margin(Margin::symmetric(24, 20))
+            .show(ui, |ui| {
+                ui.set_max_width(720.0);
+                ui.label(RichText::new("Settings").size(22.0).strong());
+                ui.add_space(16.0);
+                hubba_core::theme::section_label(ui, p, "Plugins");
+                ui.label(
+                    RichText::new(
+                        "Switched-off plugins are hidden from the sidebar and search, and agents \
+                         can't use their tools. Their data is kept.",
+                    )
+                    .color(p.muted),
+                );
+                ui.add_space(6.0);
+                let mut toggled = None;
+                for (i, plugin) in self.plugins.iter().enumerate() {
+                    let on = self.settings.get().is_enabled(plugin.id());
+                    hubba_core::theme::card(p, false).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(plugin.icon()).size(18.0));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(plugin.name()).strong());
+                                let d = plugin.description();
+                                if !d.is_empty() {
+                                    ui.label(RichText::new(d).size(12.5).color(p.muted));
+                                }
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let mut v = on;
+                                if ui.checkbox(&mut v, if on { "On" } else { "Off" }).changed() {
+                                    toggled = Some((i, v));
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(2.0);
+                }
+                if let Some((i, v)) = toggled {
+                    let id = self.plugins[i].id();
+                    self.settings.update(|s| s.set_enabled(id, v));
+                    self.hits_for = None;
+                }
+
+                ui.add_space(16.0);
+                hubba_core::theme::section_label(ui, p, "Appearance");
+                ui.horizontal(|ui| self.theme_controls(ui, p));
+                ui.add_space(16.0);
+                hubba_core::theme::section_label(ui, p, "About");
+                ui.label(
+                    RichText::new(format!(
+                        "hubba {} · plugin API v{}",
+                        env!("CARGO_PKG_VERSION"),
+                        hubba_core::API_VERSION
+                    ))
+                    .color(p.muted),
+                );
             });
-        });
+    }
+
+    /// Draw the selected plugin, or an error card if it crashed.
+    fn plugin_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let plugin = &mut self.plugins[self.selected];
+        let id = plugin.id();
+        if let Some(err) = self.crashed.get(id) {
+            let mut retry = false;
+            Frame::new()
+                .inner_margin(Margin::symmetric(24, 20))
+                .show(ui, |ui| {
+                    hubba_core::theme::card(p, false).show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("{} stopped working", plugin.name()))
+                                .size(18.0)
+                                .strong(),
+                        );
+                        ui.label(RichText::new(err).monospace().color(p.warning));
+                        ui.label(
+                            RichText::new("The rest of hubba is fine. Your data is safe.")
+                                .color(p.muted),
+                        );
+                        retry = ui.button("Try again").clicked();
+                    });
+                });
+            if retry {
+                self.crashed.remove(id);
+            }
+            return;
+        }
+        if let Err(e) = crate::guard::guard(|| plugin.ui(ui)) {
+            self.crashed.insert(id, e);
+        }
     }
 
     fn search_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -366,7 +432,12 @@ impl eframe::App for HubApp {
         // Pick up changes made outside the window (agents via MCP, future sync).
         if self.last_refresh.elapsed() >= Duration::from_secs(1) {
             for plugin in &mut self.plugins {
-                plugin.refresh();
+                let id = plugin.id();
+                if self.settings.get().is_enabled(id) && !self.crashed.contains_key(id) {
+                    if let Err(e) = crate::guard::guard(|| plugin.refresh()) {
+                        self.crashed.insert(id, e);
+                    }
+                }
             }
             self.settings.reload_if_changed();
             self.hits_for = None;
@@ -398,13 +469,64 @@ impl eframe::App for HubApp {
         egui::CentralPanel::no_frame()
             .frame(Frame::new().fill(p.bg))
             .show(ui, |ui| {
-                if let Some(plugin) = self.plugins.get_mut(self.selected) {
-                    plugin.ui(ui);
+                if self.show_settings {
+                    self.settings_page(ui, &p);
+                } else if self.selected < self.plugins.len() && self.enabled(self.selected) {
+                    self.plugin_page(ui, &p);
                 } else {
                     ui.centered_and_justified(|ui| {
-                        ui.label("No plugins yet. See AGENTS.md to add one.")
+                        ui.label("Pick a plugin in the sidebar, or switch one on in Settings.")
                     });
                 }
             });
     }
+}
+
+/// One row in the sidebar (icon, name, optional badge). Returns true when clicked.
+fn nav_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: &str,
+    name: &str,
+    badge: Option<String>,
+    on: bool,
+) -> bool {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
+    let bg = if on {
+        p.chip
+    } else if resp.hovered() {
+        p.chip.gamma_multiply(0.6)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    let fg = if on { p.text } else { p.muted };
+    let left = rect.left_center() + egui::vec2(12.0, 0.0);
+    let painter = ui.painter();
+    painter.text(
+        left,
+        egui::Align2::LEFT_CENTER,
+        icon,
+        egui::FontId::proportional(16.0),
+        fg,
+    );
+    painter.text(
+        left + egui::vec2(26.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(14.0),
+        fg,
+    );
+    if let Some(b) = badge {
+        painter.text(
+            rect.right_center() - egui::vec2(12.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            b,
+            egui::FontId::proportional(12.0),
+            p.muted,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }

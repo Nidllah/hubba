@@ -127,7 +127,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut moved: Option<(u64, Status)> = None;
     let mut clicked: Option<u64> = None;
     let selected = plugin.ui.selected;
-    let board = plugin.board().clone();
+    let board = plugin.board();
 
     ui.columns(Status::ALL.len(), |cols| {
         for (col, status) in cols.iter_mut().zip(Status::ALL) {

@@ -108,6 +108,11 @@ pub trait Plugin {
         "•"
     }
 
+    /// One sentence about what the plugin does (shown in Settings).
+    fn description(&self) -> &'static str {
+        ""
+    }
+
     /// Small text shown to the right in the sidebar, e.g. a count. `None` hides it.
     fn badge(&self) -> Option<String> {
         None

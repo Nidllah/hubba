@@ -10,7 +10,7 @@
 use std::io::{self, BufRead, Write};
 
 use hubba_core::search::Matcher;
-use hubba_core::Plugin;
+use hubba_core::{Plugin, PluginContext};
 use serde_json::{json, Value};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -66,7 +66,9 @@ fn call_tool(plugins: &mut [Box<dyn Plugin>], name: &str, args: Value) -> Result
     for p in plugins.iter_mut() {
         if let Some(tool) = name.strip_prefix(p.id()).and_then(|r| r.strip_prefix('_')) {
             if p.tools().iter().any(|t| t.name == tool) {
-                return p.call_tool(tool, args);
+                let id = p.id();
+                return crate::guard::guard(|| p.call_tool(tool, args))
+                    .unwrap_or_else(|e| Err(format!("plugin `{id}` crashed: {e}")));
             }
         }
     }
@@ -74,6 +76,7 @@ fn call_tool(plugins: &mut [Box<dyn Plugin>], name: &str, args: Value) -> Result
 }
 
 /// Handle one JSON-RPC message. Returns the response, or `None` for notifications.
+/// `plugins` must hold only the enabled plugins.
 pub fn handle(plugins: &mut [Box<dyn Plugin>], msg: &Value) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -94,7 +97,7 @@ pub fn handle(plugins: &mut [Box<dyn Plugin>], msg: &Value) -> Option<Value> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "hubba", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "hubba", "version": env!("CARGO_PKG_VERSION"), "pluginApi": hubba_core::API_VERSION},
                 "instructions": "hubba is the user's personal hub app. Use hubba_search to find things across all plugins. Task tools (tasks_*) manage a Jira-style board of coding tasks: To do / In progress / Done. When you work on a task, set it in_progress, add notes about what you did, and mark it done when finished."
             }))
         }
@@ -127,7 +130,11 @@ pub fn handle(plugins: &mut [Box<dyn Plugin>], msg: &Value) -> Option<Value> {
     })
 }
 
-pub fn serve(mut plugins: Vec<Box<dyn Plugin>>) {
+/// Serve until stdin closes. Plugins switched off in Settings are left out; the settings
+/// file is re-read before every message, so switching a plugin off applies right away.
+pub fn serve(ctx: &PluginContext) {
+    let mut settings = crate::settings::open(ctx);
+    let mut all = crate::plugins::all(ctx);
     let stdin = io::stdin();
     let mut out = io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -135,6 +142,11 @@ pub fn serve(mut plugins: Vec<Box<dyn Plugin>>) {
         if line.trim().is_empty() {
             continue;
         }
+        settings.reload_if_changed();
+        let s = settings.get();
+        let (mut plugins, off): (Vec<_>, Vec<_>) = std::mem::take(&mut all)
+            .into_iter()
+            .partition(|p| s.is_enabled(p.id()));
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
                 let r: Vec<Value> = batch
@@ -148,6 +160,7 @@ pub fn serve(mut plugins: Vec<Box<dyn Plugin>>) {
                 json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}}),
             ),
         };
+        all = plugins.into_iter().chain(off).collect();
         if let Some(r) = reply {
             let _ = writeln!(out, "{r}");
             let _ = out.flush();
@@ -158,7 +171,6 @@ pub fn serve(mut plugins: Vec<Box<dyn Plugin>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hubba_core::PluginContext;
 
     #[test]
     fn mcp_session() {

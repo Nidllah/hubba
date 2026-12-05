@@ -168,12 +168,28 @@ cargo run -- tools        # see its agent tools
 | Method | When it is called | Notes |
 |---|---|---|
 | `id`, `name`, `icon` | always | `id` is permanent (folder name, tool prefix) |
+| `description` | Settings page | one sentence |
 | `badge` | every frame | short text in the sidebar, e.g. a count |
 | `refresh` | ~1×/s and before each tool call | call `store.reload_if_changed()` |
 | `search_items` | when the search query changes | keep it cheap; return everything findable |
 | `open_item` | user picked one of your search results | select/show that item |
 | `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON or an error string |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
+
+## Stability rules the app enforces
+
+- **On/off per plugin.** The user can switch any plugin off in Settings. A switched-off
+  plugin is not drawn, not searched, not refreshed and its tools are hidden from agents.
+  Its data stays. Don't assume your plugin is always running.
+- **Crash isolation.** If a plugin panics in `ui`, `refresh`, `search_items` or
+  `call_tool`, the app catches it, shows "<plugin> stopped working" with a *Try again*
+  button, and keeps running. Still: return `Err(...)` from tools instead of panicking,
+  and never `unwrap()` on data from disk or from agents.
+- **API version.** `hubba_core::API_VERSION` (now 1) changes only when the `Plugin` trait
+  changes in a way that breaks plugins. New trait methods get default implementations so
+  existing plugins keep compiling.
+- **Speed.** `ui` runs every frame: don't do file or network work there. Load in `new`,
+  pick up changes in `refresh`, and do slow work (network) on a background thread.
 
 ## MCP (how agents use the running app's data)
 

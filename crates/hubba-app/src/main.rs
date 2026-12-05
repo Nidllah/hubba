@@ -8,8 +8,10 @@
 //! ```
 
 mod app;
+mod guard;
 mod mcp;
 mod plugins;
+mod settings;
 
 use std::path::PathBuf;
 
@@ -67,7 +69,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("mcp") => mcp::serve(plugins::all(&ctx)),
+        Some("mcp") => mcp::serve(&ctx),
         Some("tools") => {
             let tools = mcp::tool_list(&plugins::all(&ctx));
             println!(

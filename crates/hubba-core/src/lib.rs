@@ -18,6 +18,12 @@ pub mod storage;
 pub mod theme;
 pub mod time;
 
+/// Version of the plugin API (the [`Plugin`] trait and the types it uses).
+///
+/// Bump it only for a change that breaks existing plugins, and note the change in
+/// `AGENTS.md`. Adding a trait method *with a default implementation* is not breaking.
+pub const API_VERSION: u32 = 1;
+
 pub use egui;
 pub use serde_json;
 
