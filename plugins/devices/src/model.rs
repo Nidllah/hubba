@@ -112,6 +112,10 @@ pub enum Action {
     SetClipboardSync {
         on: bool,
     },
+    SetSyncTasks {
+        device_id: String,
+        on: bool,
+    },
     ConnectTo {
         address: String,
     },
@@ -141,6 +145,7 @@ pub struct Snapshot {
     pub updated: i64,
     pub my_name: String,
     pub my_id: String,
+    pub port: u16,
     pub devices: Vec<SnapshotDevice>,
     pub transfers: Vec<SnapshotTransfer>,
     /// Problems shown on the Devices page (port taken, no clipboard…).

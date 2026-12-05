@@ -257,6 +257,7 @@ fn action_command(a: Action) -> Command {
         Action::SetName { name } => Command::SetName(name),
         Action::SetDownloadDir { dir } => Command::SetDownloadDir(dir),
         Action::SetClipboardSync { on } => Command::SetClipboardSync(on),
+        Action::SetSyncTasks { device_id, on } => Command::SetSyncTasks(device_id, on),
         Action::ConnectTo { address } => Command::ConnectTo(address),
         Action::Rescan => Command::Rescan,
         Action::Cancel {
@@ -1487,6 +1488,7 @@ impl Core {
             updated: 0,
             my_name: self.shared.my_name(),
             my_id: self.shared.identity.fingerprint.clone(),
+            port: self.shared.port.load(Ordering::Relaxed) as u16,
             devices: devices.iter().map(snapshot_device).collect(),
             transfers: self.transfers.iter().map(snapshot_transfer).collect(),
             problems: self.problems.clone(),

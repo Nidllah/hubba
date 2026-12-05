@@ -176,8 +176,11 @@ impl DevicesPlugin {
                 "id": snap.my_id,
                 "clipboard_sync": st.clipboard_sync,
                 "download_folder": st.download_dir(),
+                "addresses": ui::local_addresses(),
+                "port": snap.port,
             },
             "devices": snap.devices,
+            "task_sync": st.paired.iter().map(|d| json!({"device_id": d.id, "device": d.name, "on": d.sync_tasks})).collect::<Vec<_>>(),
             "transfers": snap.transfers,
             "problems": snap.problems,
         })
@@ -323,6 +326,14 @@ impl Plugin for DevicesPlugin {
                 json!({"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}),
             ),
             ToolSpec::new(
+                "set_task_sync",
+                "Choose whether tasks are kept the same with one paired device (on by default). get_status shows the current choice under task_sync.",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "on": {"type": "boolean"}
+                }, "required": ["device", "on"]}),
+            ),
+            ToolSpec::new(
                 "cancel_transfer",
                 "Stop a file transfer. Take device_id, tid and incoming from get_status.",
                 json!({"type": "object", "properties": {
@@ -466,6 +477,19 @@ impl Plugin for DevicesPlugin {
                     .ok_or("missing required boolean argument `on`")?;
                 Ok(self.set(Action::SetClipboardSync { on }, |s| s.clipboard_sync = on))
             }
+            "set_task_sync" => {
+                let device_id = self.find_device(args::required_str(&a, "device")?)?;
+                let on = a
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing required boolean argument `on`")?;
+                let id = device_id.clone();
+                Ok(self.set(Action::SetSyncTasks { device_id, on }, |s| {
+                    if let Some(d) = s.paired_mut(&id) {
+                        d.sync_tasks = on;
+                    }
+                }))
+            }
             "cancel_transfer" => {
                 self.needs_window()?;
                 let device_id = args::required_str(&a, "device_id")?.to_owned();
@@ -530,6 +554,20 @@ mod agent_tools {
         assert_eq!(st["window_running"], false);
         assert_eq!(st["this_computer"]["name"], "Laptop");
         assert_eq!(st["this_computer"]["clipboard_sync"], false);
+        p.settings.update(|s| {
+            s.paired.push(model::PairedDevice {
+                id: "abcdef123456".into(),
+                name: "Desktop".into(),
+                last_addr: String::new(),
+                paired_at: 0,
+                last_seen: 0,
+                sync_tasks: true,
+            })
+        });
+        p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
+            .unwrap();
+        let st = p.call_tool("get_status", json!({})).unwrap();
+        assert_eq!(st["task_sync"][0]["on"], false);
         // Needs the window: a clear error instead of a silent queue.
         assert!(p.call_tool("refresh", json!({})).is_err());
         assert!(p.call_tool("nope", json!({})).is_err());
