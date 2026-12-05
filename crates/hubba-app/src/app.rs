@@ -222,12 +222,20 @@ impl HubApp {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             // bottom_up: the first thing added sits lowest, so the version is in the corner.
             ui.add_space(2.0);
-            ui.label(
-                RichText::new(format!("v{}", crate::updater::version_label()))
-                    .size(11.0)
-                    .color(p.muted),
-            )
-            .on_hover_text("Installed hubba version");
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("v{}", crate::updater::version_label()))
+                        .size(11.0)
+                        .color(p.muted),
+                )
+                .on_hover_text("Installed hubba version");
+                ui.label(RichText::new("·").size(11.0).color(p.muted));
+                ui.hyperlink_to(
+                    RichText::new("GitHub").size(11.0).color(p.muted),
+                    crate::updater::repo_url(),
+                )
+                .on_hover_text("Open hubba's page on GitHub");
+            });
             ui.add_space(6.0);
             ui.horizontal(|ui| self.theme_controls(ui, p));
             ui.add_space(6.0);
@@ -386,6 +394,7 @@ impl HubApp {
                     ))
                     .color(p.muted),
                 );
+                ui.hyperlink_to("hubba on GitHub", crate::updater::repo_url());
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Uninstall");
                 self.uninstall_settings(ui, p);
@@ -444,7 +453,7 @@ impl HubApp {
     /// what the available update brings.
     fn whats_new(&mut self, ui: &mut egui::Ui, p: &Palette) {
         use crate::updater::{version_for, version_label, State};
-        let releases = format!("https://github.com/{}/releases", crate::updater::REPO);
+        let releases = format!("{}/releases", crate::updater::repo_url());
         if let State::Available { build, notes, .. } = self.updater.state() {
             hubba_core::theme::section_label(
                 ui,
