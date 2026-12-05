@@ -1,0 +1,12 @@
+[package]
+name = "hubba-core"
+description = "The plugin API, search and storage shared by the hubba app and all plugins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true

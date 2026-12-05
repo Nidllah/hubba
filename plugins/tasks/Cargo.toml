@@ -1,0 +1,11 @@
+[package]
+name = "hubba-tasks"
+description = "Jira-style task board for coding work (Todo / In progress / Done, notes per task)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hubba-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
