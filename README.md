@@ -14,16 +14,7 @@ features.
 **Planned**: weather, Home Assistant, notes, and later syncing between your own
 computers over wifi (like KDE Connect).
 
-## Features
-
-- **Fuzzy search everywhere** (`Ctrl+K`, `⌘K` on Mac). Word order doesn't matter, words
-  are found inside other words, accents are optional and small typos are forgiven:
-  `katt låda`, `låda katt` and `lada och katt` all find "Kattlåda".
-- **Dark and light theme** with a choice of accent colour (bottom of the sidebar).
-- **Local data**, stored as plain JSON files (run `hubba where` to see the folder).
-- **Agent-friendly**: `hubba mcp` exposes every plugin's tools to AI agents.
-
-## Installing
+## Install
 
 Every change merged into `main` is built automatically and published as a
 [release](https://github.com/Nidllah/hubba/releases). Install once; after that hubba
@@ -44,7 +35,39 @@ It installs to `%LOCALAPPDATA%\Programs\hubba` and adds hubba to the Start menu.
 curl -fsSL https://raw.githubusercontent.com/Nidllah/hubba/main/install.sh | sh
 ```
 
-Updates can be turned off under Settings. Your data is never touched by an update.
+Then open hubba from your app menu, or run `hubba` in a terminal.
+
+### Updates
+
+You don't need to run the install command again. hubba checks for a new version when
+it starts and every few hours. When there is one:
+
+1. **Update to build N** appears at the bottom of the sidebar. Click it.
+2. When the download is done, click **Restart to finish update**.
+
+You can also check by hand under **Settings → About**, or turn automatic checks off
+there. Your data is never touched by an update.
+
+### Uninstall
+
+- **Windows:** delete `%LOCALAPPDATA%\Programs\hubba` and the *hubba* entry in the Start menu.
+- **Linux/macOS:** delete `~/.local/bin/hubba` (and `~/.local/share/applications/hubba.desktop` on Linux).
+
+Your data stays in the folder shown by `hubba where` until you delete it.
+
+### Other computers
+
+No ready-made build for your computer (for example Linux on ARM or an Intel Mac)?
+Build it yourself; see [Building](#building).
+
+## Features
+
+- **Fuzzy search everywhere** (`Ctrl+K`, `⌘K` on Mac). Word order doesn't matter, words
+  are found inside other words, accents are optional and small typos are forgiven:
+  `katt låda`, `låda katt` and `lada och katt` all find "Kattlåda".
+- **Dark and light theme** with a choice of accent colour (bottom of the sidebar).
+- **Local data**, stored as plain JSON files (run `hubba where` to see the folder).
+- **Agent-friendly**: `hubba mcp` exposes every plugin's tools to AI agents.
 
 ## Building
 
