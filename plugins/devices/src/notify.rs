@@ -1,0 +1,273 @@
+//! System notifications on this computer: "Received photo.jpg from Laptop".
+//!
+//! One background thread shows them, so the network service never waits on the
+//! desktop. Files that arrive close together (a folder's worth) are grouped into one
+//! notification. Clicking a file notification shows the file in its folder (on Windows
+//! and Linux; macOS shows the notification only).
+//!
+//! - Windows: a toast from the app id `hubba` (registered under
+//!   `HKCU\Software\Classes\AppUserModelId` so it shows "hubba" as the sender).
+//! - Linux: the freedesktop notification service over D-Bus (Cinnamon, KDE, GNOME…).
+//! - macOS: Notification Center.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+/// Files that arrive within this time of each other share one notification.
+const GROUP_WAIT: Duration = Duration::from_millis(1500);
+
+enum Note {
+    File {
+        from: String,
+        name: String,
+        path: PathBuf,
+    },
+    Clipboard {
+        from: String,
+    },
+}
+
+/// What to show: a title, a line of text, and the file to show when clicked.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    title: String,
+    body: String,
+    reveal: Option<PathBuf>,
+}
+
+/// A file from another device was saved here.
+pub fn file_received(from: &str, name: &str, path: PathBuf) {
+    send(Note::File {
+        from: from.to_owned(),
+        name: name.to_owned(),
+        path,
+    });
+}
+
+/// Another device sent its clipboard here on purpose ("Send clipboard").
+pub fn clipboard_received(from: &str) {
+    send(Note::Clipboard {
+        from: from.to_owned(),
+    });
+}
+
+fn send(note: Note) {
+    static TX: OnceLock<Mutex<Sender<Note>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = channel::<Note>();
+        let _ = std::thread::Builder::new()
+            .name("hubba-notify".into())
+            .spawn(move || {
+                let mut files: Vec<(String, String, PathBuf)> = Vec::new();
+                loop {
+                    let wait = if files.is_empty() {
+                        Duration::from_secs(3600)
+                    } else {
+                        GROUP_WAIT
+                    };
+                    match rx.recv_timeout(wait) {
+                        Ok(Note::File { from, name, path }) => files.push((from, name, path)),
+                        Ok(Note::Clipboard { from }) => show(&clipboard_text(&from)),
+                        Err(RecvTimeoutError::Timeout) => {
+                            if let Some(s) = files_text(&files) {
+                                show(&s);
+                            }
+                            files.clear();
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+        Mutex::new(tx)
+    });
+    if let Ok(tx) = tx.lock() {
+        let _ = tx.send(note);
+    }
+}
+
+fn clipboard_text(from: &str) -> Shown {
+    Shown {
+        title: "Clipboard received".into(),
+        body: format!("From {from}. Paste it anywhere."),
+        reveal: None,
+    }
+}
+
+/// One notification for a group of received files.
+fn files_text(files: &[(String, String, PathBuf)]) -> Option<Shown> {
+    let (first_from, first_name, last_path) =
+        (&files.first()?.0, &files.first()?.1, &files.last()?.2);
+    let from = if files.iter().all(|f| &f.0 == first_from) {
+        first_from.clone()
+    } else {
+        "your devices".into()
+    };
+    let (title, click) = if files.len() == 1 {
+        (
+            format!("Received {first_name}"),
+            "Click to show it in its folder.",
+        )
+    } else {
+        (
+            format!("Received {} files", files.len()),
+            "Click to open the folder.",
+        )
+    };
+    Some(Shown {
+        title,
+        body: format!("From {from}. {click}"),
+        reveal: Some(last_path.clone()),
+    })
+}
+
+/// Open a file or folder with the system's default program.
+pub fn open_path(path: &Path) {
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = r {
+        eprintln!("hubba devices: could not open {}: {e}", path.display());
+    }
+}
+
+/// Open the folder a file is in, with the file selected where the system can do that.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn show_in_folder(file: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let r = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", file.display()))
+            .spawn();
+        if r.is_ok() {
+            return;
+        }
+    }
+    if let Some(dir) = file.parent() {
+        open_path(dir);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn show(s: &Shown) {
+    use tauri_winrt_notification::Toast;
+    let app_id = if register_app_id() {
+        "hubba"
+    } else {
+        Toast::POWERSHELL_APP_ID
+    };
+    let mut toast = Toast::new(app_id).title(&s.title).text1(&s.body);
+    if let Some(path) = s.reveal.clone() {
+        toast = toast.on_activated(move |_| {
+            show_in_folder(&path);
+            Ok(())
+        });
+    }
+    if let Err(e) = toast.show() {
+        eprintln!("hubba devices: could not show a notification: {e}");
+    }
+}
+
+/// Windows shows toasts only for app ids it knows. An app that isn't installed from the
+/// Store registers its id (and the name to show) under HKCU once.
+#[cfg(target_os = "windows")]
+fn register_app_id() -> bool {
+    use std::os::windows::process::CommandExt;
+    static DONE: OnceLock<bool> = OnceLock::new();
+    *DONE.get_or_init(|| {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("reg")
+            .args([
+                "add",
+                r"HKCU\Software\Classes\AppUserModelId\hubba",
+                "/v",
+                "DisplayName",
+                "/t",
+                "REG_SZ",
+                "/d",
+                "hubba",
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show(s: &Shown) {
+    let mut n = notify_rust::Notification::new();
+    n.appname("hubba").summary(&s.title).body(&s.body);
+    #[cfg(not(target_os = "macos"))]
+    {
+        n.icon(if s.reveal.is_some() {
+            "document-save"
+        } else {
+            "edit-paste"
+        });
+        if s.reveal.is_some() {
+            // "default" is what a click on the notification itself does.
+            n.action("default", "Show in folder");
+        }
+    }
+    match n.show() {
+        #[cfg(not(target_os = "macos"))]
+        Ok(handle) => {
+            if let Some(path) = s.reveal.clone() {
+                // Waiting for the click blocks, so it gets its own short-lived thread.
+                let _ = std::thread::Builder::new()
+                    .name("hubba-notify-click".into())
+                    .spawn(move || {
+                        handle.wait_for_action(|action| {
+                            if action == "default" {
+                                show_in_folder(&path);
+                            }
+                        })
+                    });
+            }
+        }
+        #[cfg(target_os = "macos")]
+        Ok(_) => {}
+        Err(e) => eprintln!("hubba devices: could not show a notification: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(from: &str, name: &str) -> (String, String, PathBuf) {
+        (from.into(), name.into(), PathBuf::from("/dl").join(name))
+    }
+
+    #[test]
+    fn one_file() {
+        let s = files_text(&[f("Laptop", "photo.jpg")]).unwrap();
+        assert_eq!(s.title, "Received photo.jpg");
+        assert!(s.body.starts_with("From Laptop."));
+        assert_eq!(s.reveal, Some(PathBuf::from("/dl/photo.jpg")));
+    }
+
+    #[test]
+    fn many_files_become_one_notification() {
+        let s = files_text(&[f("Laptop", "a.txt"), f("Laptop", "b.txt")]).unwrap();
+        assert_eq!(s.title, "Received 2 files");
+        assert!(s.body.starts_with("From Laptop."));
+        assert_eq!(s.reveal, Some(PathBuf::from("/dl/b.txt")));
+        let s = files_text(&[f("Laptop", "a"), f("Desktop", "b")]).unwrap();
+        assert!(s.body.starts_with("From your devices."));
+        assert!(files_text(&[]).is_none());
+    }
+
+    #[test]
+    fn clipboard() {
+        let s = clipboard_text("Desktop");
+        assert_eq!(s.title, "Clipboard received");
+        assert_eq!(s.reveal, None);
+    }
+}

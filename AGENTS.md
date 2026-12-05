@@ -41,6 +41,7 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/link.rs            One encrypted connection (one thread), file streaming
   src/service.rs         Background threads + all decisions (pairing, clipboard…)
   src/model.rs           Saved data and helpers
+  src/notify.rs          System notifications when a file or sent clipboard arrives
   src/ui.rs              The Devices page
 ```
 

@@ -173,6 +173,8 @@ pub enum Command {
     SendClipboard(String),
     Cancel(TransferKey),
     SetClipboardSync(bool),
+    /// Show a notification when a file or a sent clipboard arrives.
+    SetNotifyOnReceive(bool),
     /// Turn task sync with one paired device on or off.
     SetSyncTasks(String, bool),
     SetName(String),
@@ -256,6 +258,7 @@ pub struct Status {
     pub my_id: String,
     pub port: u16,
     pub clipboard_sync: bool,
+    pub notify_on_receive: bool,
     pub download_dir: PathBuf,
     pub devices: Vec<DeviceView>,
     pub transfers: Vec<TransferView>,
@@ -279,6 +282,7 @@ fn action_command(a: Action) -> Command {
         Action::SetName { name } => Command::SetName(name),
         Action::SetDownloadDir { dir } => Command::SetDownloadDir(dir),
         Action::SetClipboardSync { on } => Command::SetClipboardSync(on),
+        Action::SetNotifyOnReceive { on } => Command::SetNotifyOnReceive(on),
         Action::SetSyncTasks { device_id, on } => Command::SetSyncTasks(device_id, on),
         Action::ConnectTo { address } => Command::ConnectTo(address),
         Action::Rescan => Command::Rescan,
@@ -1172,7 +1176,12 @@ impl Core {
             {
                 self.last_clip = text.clone();
                 let _ = self.clip_tx.send(ClipReq::Set(text));
-                self.last_clipboard_from = Some((self.name_of(&peer), now_unix()));
+                let from = self.name_of(&peer);
+                // Only a clipboard someone sent on purpose; automatic sharing stays quiet.
+                if manual && self.settings.get().notify_on_receive {
+                    crate::notify::clipboard_received(&from);
+                }
+                self.last_clipboard_from = Some((from, now_unix()));
             }
             Msg::RunCommand { id, action } if paired => self.run_for(peer, id, &action),
             Msg::CommandResult { id, ok, message } => {
@@ -1267,6 +1276,12 @@ impl Core {
         t.done = u.done;
         if u.state.finished() {
             t.finished_at = now_unix();
+        }
+        if let TransferState::Done(path) = &u.state {
+            let first = !matches!(t.state, TransferState::Done(_));
+            if first && u.key.incoming && self.settings.get().notify_on_receive {
+                crate::notify::file_received(&t.peer_name, &t.name, path.clone());
+            }
         }
         t.state = u.state;
         // Keep the list short: drop the oldest finished ones.
@@ -1396,6 +1411,9 @@ impl Core {
             Command::SetClipboardSync(on) => {
                 self.settings.update(|s| s.clipboard_sync = on);
                 self.update_clipboard_active();
+            }
+            Command::SetNotifyOnReceive(on) => {
+                self.settings.update(|s| s.notify_on_receive = on);
             }
             Command::SetName(name) => {
                 let name = wire::clean_name(&name);
@@ -1715,6 +1733,7 @@ impl Core {
             my_id: self.shared.identity.fingerprint.clone(),
             port: self.shared.port.load(Ordering::Relaxed) as u16,
             clipboard_sync: self.settings.get().clipboard_sync,
+            notify_on_receive: self.settings.get().notify_on_receive,
             download_dir: self.shared.download_dir(),
             devices,
             transfers: self.transfers.clone(),
