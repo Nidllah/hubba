@@ -175,7 +175,13 @@ pub trait Plugin {
         false
     }
 
-    /// Draw the plugin's section on the Settings page, under a heading with its name.
+    /// Title of the plugin's settings on the Settings page (Appearance section, folded
+    /// away until clicked). Defaults to the plugin's name.
+    fn settings_title(&self) -> &'static str {
+        self.name()
+    }
+
+    /// Draw the plugin's settings on the Settings page, under [`Self::settings_title`].
     /// Only called when the plugin is on and [`Self::has_settings`] is true.
     fn settings_ui(&mut self, _ui: &mut egui::Ui) {}
 }

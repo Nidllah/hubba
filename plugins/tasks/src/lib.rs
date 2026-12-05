@@ -504,6 +504,10 @@ impl Plugin for TasksPlugin {
         true
     }
 
+    fn settings_title(&self) -> &'static str {
+        "Tag colours"
+    }
+
     fn settings_ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         settings_ui::show(self, ui);
     }
