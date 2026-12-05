@@ -15,9 +15,11 @@ mod app;
 mod claude;
 mod claude_ui;
 mod guard;
+mod instance;
 mod mcp;
 mod plugins;
 mod settings;
+mod tray;
 mod updater;
 
 use std::path::PathBuf;
@@ -97,7 +99,12 @@ fn main() {
 
     match command.as_deref() {
         None | Some("gui") => {
-            if let Err(err) = app::run(ctx.with_background_services(true)) {
+            // Already open (maybe hidden in the tray)? Then bring that window back instead.
+            let listener = match instance::claim(&data_dir) {
+                instance::Claim::Shown => return,
+                instance::Claim::Mine(listener) => listener,
+            };
+            if let Err(err) = app::run(ctx.with_background_services(true), listener) {
                 eprintln!("hubba: {err}");
                 std::process::exit(1);
             }

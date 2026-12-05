@@ -26,6 +26,9 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/plugins.rs         THE LIST OF PLUGINS (add yours here)
+  src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
+  src/instance.rs        One window per data folder: a second start shows the first
+  assets/                App icon (PNG) for the window and the tray
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
   src/ui.rs              The board UI
@@ -251,7 +254,7 @@ claude mcp add --scope user hubba -- /path/to/hubba mcp
 ```
 
 Tools: the app's own `hubba_search` (all plugins), `hubba_list_plugins`,
-`hubba_set_plugin_enabled`, `hubba_get_settings`, `hubba_update_settings`, plus each
+`hubba_set_plugin_enabled`, `hubba_get_settings`, `hubba_update_settings`, `hubba_window` (show/hide/quit), plus each
 switched-on plugin's tools, e.g. `tasks_list_tasks`, `tasks_resolve_conflict`,
 `devices_get_status`, `devices_send_file`. When a plugin is switched on or off the server
 sends `notifications/tools/list_changed`. Device tools that need the network are carried

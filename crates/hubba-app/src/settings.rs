@@ -20,6 +20,9 @@ pub struct Settings {
     pub disabled: Vec<String>,
     /// Look for new versions on GitHub at startup and every few hours.
     pub check_updates: bool,
+    /// Closing the window keeps hubba running in the tray (devices and sync keep working).
+    /// Off: closing the window quits hubba.
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +33,7 @@ impl Default for Settings {
             last_plugin: String::new(),
             disabled: Vec::new(),
             check_updates: true,
+            close_to_tray: true,
         }
     }
 }

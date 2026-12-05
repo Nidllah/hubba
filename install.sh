@@ -16,13 +16,22 @@ mv "$dir/hubba.tmp" "$dir/hubba"
 
 if [ "$(uname -s)" = Linux ]; then
   apps="$HOME/.local/share/applications"
+  icons="$HOME/.local/share/icons/hicolor"
   mkdir -p "$apps"
+  # The app icon for the menu and the taskbar (best effort: no icon is no reason to fail).
+  for size in 32 48 64 128 256 512; do
+    mkdir -p "$icons/${size}x${size}/apps"
+    curl -fsSL "https://raw.githubusercontent.com/Nidllah/hubba/main/crates/hubba-app/assets/icon-$size.png" \
+      -o "$icons/${size}x${size}/apps/hubba.png" || true
+  done
   cat > "$apps/hubba.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=hubba
 Comment=Your personal hub
 Exec=$dir/hubba
+Icon=hubba
+StartupWMClass=hubba
 Terminal=false
 Categories=Utility;
 DESKTOP

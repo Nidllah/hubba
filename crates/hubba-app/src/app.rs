@@ -11,6 +11,7 @@ use hubba_core::theme::{hex, Palette};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 
 use crate::settings::{Settings, ACCENTS};
+use crate::tray::{Request, Requests, Tray};
 
 struct Hit {
     plugin: usize,
@@ -35,14 +36,24 @@ pub struct HubApp {
     crashed: std::collections::HashMap<&'static str, String>,
     updater: crate::updater::Updater,
     last_update_check: Option<Instant>,
+    /// "Open hubba" / "Quit hubba" from the tray or from a second start.
+    requests: Requests,
+    /// `None` when the desktop has no tray: then closing the window quits.
+    tray: Option<Tray>,
+    /// Set by "Quit hubba": let the next close go through instead of hiding.
+    quitting: Option<Instant>,
     claude: crate::claude_ui::ClaudePanel,
 }
 
-pub fn run(ctx: PluginContext) -> eframe::Result {
+pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("hubba")
+        .with_app_id("hubba");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("hubba")
-            .with_app_id("hubba")
+        viewport: viewport
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([860.0, 560.0]),
         ..Default::default()
@@ -50,7 +61,13 @@ pub fn run(ctx: PluginContext) -> eframe::Result {
     eframe::run_native(
         "hubba",
         options,
-        Box::new(move |cc| Ok(Box::new(HubApp::new(ctx, cc.egui_ctx.clone())))),
+        Box::new(move |cc| {
+            let app = HubApp::new(ctx, cc.egui_ctx.clone());
+            if let Some(listener) = listener {
+                crate::instance::listen(listener, app.requests.sender());
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -58,6 +75,9 @@ impl HubApp {
     fn new(ctx: PluginContext, egui_ctx: egui::Context) -> Self {
         let plugins = crate::plugins::all(&ctx);
         let settings = crate::settings::open(&ctx);
+        let requests = Requests::new(egui_ctx.clone());
+        // Created here, on the main thread, after the event loop started (macOS needs both).
+        let tray = Tray::start(requests.sender());
         let selected = plugins
             .iter()
             .position(|p| p.id() == settings.get().last_plugin)
@@ -76,6 +96,9 @@ impl HubApp {
             crashed: Default::default(),
             updater: crate::updater::Updater::new(egui_ctx),
             last_update_check: None,
+            requests,
+            tray,
+            quitting: None,
             claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
         }
     }
@@ -310,6 +333,9 @@ impl HubApp {
                 hubba_core::theme::section_label(ui, p, "Appearance");
                 ui.horizontal(|ui| self.theme_controls(ui, p));
                 ui.add_space(16.0);
+                hubba_core::theme::section_label(ui, p, "Window");
+                self.window_settings(ui, p);
+                ui.add_space(16.0);
                 self.whats_new(ui, p);
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "About");
@@ -323,6 +349,26 @@ impl HubApp {
                 );
                 self.update_settings(ui, p);
             });
+    }
+
+    fn window_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let mut v = self.settings.get().close_to_tray;
+        if ui
+            .checkbox(
+                &mut v,
+                "Keep hubba running in the tray when the window is closed",
+            )
+            .changed()
+        {
+            self.settings.update(|s| s.close_to_tray = v);
+        }
+        let note = if self.tray.is_some() {
+            "Devices stay connected and sync keeps working. Open hubba again from the tray \
+             icon or by starting it; quit it from the tray menu."
+        } else {
+            "This desktop has no tray, so closing the window quits hubba."
+        };
+        ui.label(RichText::new(note).size(12.5).color(p.muted));
     }
 
     /// Short "What's new" from the release notes on GitHub: the running version, plus
@@ -535,14 +581,10 @@ impl HubApp {
 }
 
 impl eframe::App for HubApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let p = self.palette();
-        if self.applied_palette != Some(p) {
-            p.apply(ui.ctx());
-            self.applied_palette = Some(p);
-        }
-
-        // Pick up changes made outside the window (agents via MCP, future sync).
+    /// Runs before every frame, and also about once a second while the window is hidden in
+    /// the tray, so plugins (devices, sync) keep working without a visible window.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Pick up changes made outside the window (agents via MCP, other devices).
         if self.last_refresh.elapsed() >= Duration::from_secs(1) {
             for plugin in &mut self.plugins {
                 let id = plugin.id();
@@ -556,13 +598,58 @@ impl eframe::App for HubApp {
             self.hits_for = None;
             self.last_refresh = Instant::now();
         }
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        ctx.request_repaint_after(Duration::from_secs(1));
         let due = self
             .last_update_check
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600));
         if due && self.settings.get().check_updates {
             self.last_update_check = Some(Instant::now());
             self.updater.check();
+        }
+
+        while let Some(r) = self.requests.poll() {
+            match r {
+                Request::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                Request::Hide if self.tray.is_some() => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+                Request::Hide => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                Request::Quit => {
+                    self.quitting = Some(Instant::now());
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        // Safety net: if the window didn't close within a few seconds of "Quit", exit anyway.
+        if self
+            .quitting
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(3))
+        {
+            std::process::exit(0);
+        }
+
+        // Closing the window hides it to the tray instead, unless the user quit from the
+        // tray, turned this off, or there is no tray to come back from.
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close
+            && self.quitting.is_none()
+            && self.tray.is_some()
+            && self.settings.get().close_to_tray
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let p = self.palette();
+        if self.applied_palette != Some(p) {
+            p.apply(ui.ctx());
+            self.applied_palette = Some(p);
         }
 
         egui::Panel::left("hubba-sidebar")
