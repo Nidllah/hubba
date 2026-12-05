@@ -81,7 +81,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # Notes = the "## Release notes" section of every PR merged into main since the
+          # Notes = the "## Nytt för dig" (or "## Release notes") section of every PR merged into main since the
           # previous release (see AGENTS.md). A PR without that section adds its title.
           python3 - <<'PY'
           import json, os, re, subprocess
@@ -104,7 +104,7 @@ jobs:
           parts = []
           for p in prs:
               body = (p.get("body") or "").replace("\r\n", "\n")
-              m = re.search(r"^##\s*Release notes\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
+              m = re.search(r"^##\s*(?:Release notes|Nytt för dig)\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
               notes = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S).strip() if m else ""
               notes = "\n".join(l for l in notes.splitlines() if l.strip() not in ("-", "*"))
               parts.append(notes.strip() or f"- {p['title']}")

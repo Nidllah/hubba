@@ -55,8 +55,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    update…). Tool names are `snake_case`; they are exposed over MCP as `<plugin id>_<name>`.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
-7. **Every pull request has a `## Release notes` section** in its description: short,
-   plain-language bullets about what's new or fixed for the person using hubba (not
+7. **Every pull request starts with a `## Nytt för dig` section** (Swedish; `## Release
+   notes` also works) in its description: short, plain-language bullets about what's new or fixed for the person using hubba (not
    file names or internals). When the next version is released, the sections of all
    PRs merged since the previous version are combined into its notes, so it is what
    people read about the update. The PR template has the section ready.

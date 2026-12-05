@@ -1,7 +1,7 @@
-## Release notes
+## Nytt för dig
 
-<!-- Plain-language bullet points for people using hubba: what's new, what got fixed.
-     This section is copied into the GitHub release when the PR is merged. -->
+<!-- Plain-language bullets (Swedish is fine) for the person using hubba: what's new,
+     what got fixed. Copied into the notes of the next released version. -->
 - 
 
 ## What changed (technical)
