@@ -210,12 +210,24 @@ fn header(
     }
 }
 
-fn device_icon(ui: &mut egui::Ui, p: &Palette) {
-    Frame::new()
+/// The computer icon. `online`: `Some(true)` adds a green dot (connected), `Some(false)`
+/// a grey one (paired but not reachable), `None` no dot.
+fn device_icon(ui: &mut egui::Ui, p: &Palette, online: Option<bool>) {
+    let r = Frame::new()
         .fill(p.chip)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| ui.label(RichText::new("💻").size(16.0)));
+        .show(ui, |ui| ui.label(RichText::new("💻").size(16.0)))
+        .response;
+    if let Some(on) = online {
+        let center = r.rect.right_bottom() - egui::vec2(3.0, 3.0);
+        let fill = if on { p.success } else { p.muted };
+        ui.painter()
+            .circle(center, 6.0, fill, Stroke::new(2.5, p.panel));
+    }
+    if online == Some(true) {
+        r.on_hover_text("Connected");
+    }
 }
 
 fn paired_card(
@@ -229,7 +241,7 @@ fn paired_card(
     theme::card(p, selected).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            device_icon(ui, p);
+            device_icon(ui, p, Some(d.connected));
             ui.vertical(|ui| {
                 ui.label(RichText::new(&d.name).strong());
                 let (text, color) = if d.connected {
@@ -355,7 +367,7 @@ fn found_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Comma
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                device_icon(ui, p);
+                device_icon(ui, p, None);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(&d.name).strong());
                     ui.label(
