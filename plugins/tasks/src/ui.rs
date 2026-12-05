@@ -8,7 +8,8 @@ use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
-use crate::model::{parse_tags, Note, Priority, Status, Task};
+use crate::model::{parse_tags, Board, Note, Priority, Sort, Status, Task, TAG_COLORS};
+use crate::view::View;
 use crate::TasksPlugin;
 
 #[derive(Default)]
@@ -119,7 +120,20 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Tasks").size(22.0).strong());
-        ui.label(RichText::new(format!("{} tasks", plugin.board().tasks.len())).color(p.muted));
+        let total = plugin.board().tasks.len();
+        let filter = &plugin.view.get().filter;
+        let count = if filter.is_empty() {
+            format!("{total} tasks")
+        } else {
+            let shown = plugin
+                .board()
+                .tasks
+                .iter()
+                .filter(|t| t.has_tags(filter))
+                .count();
+            format!("{shown} of {total} tasks")
+        };
+        ui.label(RichText::new(count).color(p.muted));
         let first = plugin
             .board()
             .tasks
@@ -168,125 +182,476 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     });
 }
 
+/// Something the person did on the board this frame, applied after drawing.
+enum Action {
+    Select(u64),
+    Move(u64, Status),
+    /// A tag was clicked; `true` = with Ctrl (add to the filter).
+    Tag(String, bool),
+    TagColor(String, Option<u32>),
+    Sort(Status, Sort),
+    ClearFilter,
+}
+
+/// Colours of the board: darker columns and lighter cards, so cards stand out.
+struct Look {
+    column: Color32,
+    card: Color32,
+    card_hover: Color32,
+    card_line: Color32,
+    shadow: Color32,
+}
+
+fn look(p: &Palette) -> Look {
+    if p.dark {
+        Look {
+            column: theme::hex(0x111318),
+            card: theme::hex(0x1e232d),
+            card_hover: theme::hex(0x252b37),
+            card_line: theme::hex(0x343b4a),
+            shadow: Color32::from_black_alpha(110),
+        }
+    } else {
+        Look {
+            column: theme::hex(0xe8ebf0),
+            card: Color32::WHITE,
+            card_hover: theme::hex(0xfafbfd),
+            card_line: theme::hex(0xd3d8e0),
+            shadow: Color32::from_black_alpha(28),
+        }
+    }
+}
+
+fn rgb(c: u32) -> Color32 {
+    theme::hex(c)
+}
+
+/// The tag's text colour: lighter than the tag colour in dark mode, darker in light mode.
+fn tag_text(p: &Palette, c: u32) -> Color32 {
+    let c = rgb(c);
+    if p.dark {
+        c.lerp_to_gamma(Color32::WHITE, 0.35)
+    } else {
+        c.lerp_to_gamma(Color32::BLACK, 0.3)
+    }
+}
+
+/// A coloured tag. `active` = part of the filter (gets a ring). Returns its rect.
+pub(crate) fn tag_chip(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    text: &str,
+    color: u32,
+    active: bool,
+) -> egui::Rect {
+    let c = rgb(color);
+    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), if p.dark { 50 } else { 40 });
+    let fg = tag_text(p, color);
+    Frame::new()
+        .fill(fill)
+        .stroke(if active {
+            Stroke::new(1.5, fg)
+        } else {
+            Stroke::NONE
+        })
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| ui.label(RichText::new(text).size(11.5).color(fg)))
+        .response
+        .rect
+}
+
+/// The tag colours as dots, plus "Automatic". Returns the choice when one is clicked.
+pub(crate) fn color_picker(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    current: u32,
+    custom: bool,
+) -> Option<Option<u32>> {
+    let mut pick = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (name, c) in TAG_COLORS {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
+            let on = custom && c == current;
+            ui.painter().circle_filled(
+                r.center(),
+                if resp.hovered() || on { 9.0 } else { 7.5 },
+                rgb(c),
+            );
+            if on {
+                ui.painter()
+                    .circle_stroke(r.center(), 9.5, Stroke::new(1.5, p.text));
+            }
+            if resp.on_hover_text(name).clicked() {
+                pick = Some(Some(c));
+            }
+        }
+        let auto = egui::Button::new(RichText::new("Automatic").size(12.0).color(if custom {
+            p.muted
+        } else {
+            p.accent
+        }))
+        .frame(false);
+        if ui
+            .add(auto)
+            .on_hover_text("Go back to the automatic colour")
+            .clicked()
+        {
+            pick = Some(None);
+        }
+    });
+    pick
+}
+
 fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    let mut moved: Option<(u64, Status)> = None;
-    let mut clicked: Option<u64> = None;
+    let mut actions: Vec<Action> = Vec::new();
     let selected = plugin.ui.selected;
     let board = plugin.board();
+    let view = plugin.view.get();
+    let lk = look(p);
+
+    if !view.filter.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new("Showing only").color(p.muted));
+            for tag in &view.filter {
+                let r = tag_chip(ui, p, tag, board.tag_color(tag), true);
+                let resp = ui
+                    .interact(
+                        r,
+                        egui::Id::unique(("hubba-filter-tag", tag)),
+                        Sense::click(),
+                    )
+                    .on_hover_text("Click to remove from the filter");
+                if resp.clicked() {
+                    actions.push(Action::Tag(tag.clone(), true));
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            if ui
+                .add(egui::Button::new(RichText::new("Clear filter").color(p.accent)).frame(false))
+                .clicked()
+            {
+                actions.push(Action::ClearFilter);
+            }
+        });
+        ui.add_space(8.0);
+    }
 
     ui.columns(Status::ALL.len(), |cols| {
         for (col, status) in cols.iter_mut().zip(Status::ALL) {
             let frame = Frame::new()
-                .fill(p.column)
+                .fill(lk.column)
+                .stroke(Stroke::new(1.0, p.line))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(12));
-            let (_, dropped) = col.dnd_drop_zone::<u64, _>(frame, |ui| {
+            let sort = view.sort(status);
+            let cards = board.column(status, sort, &view.filter);
+            // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
+            let mut prepared = frame.begin(col);
+            {
+                let ui = &mut prepared.content_ui;
                 ui.set_min_height(ui.available_height().max(200.0));
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
                     ui.painter()
                         .circle_filled(r.center(), 4.0, status_color(p, status));
                     ui.label(RichText::new(status.label()).strong());
-                    ui.label(RichText::new(board.count(status).to_string()).color(p.muted));
+                    ui.label(RichText::new(cards.len().to_string()).color(p.muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // A small text button, so it fits narrow columns too.
+                        let text = if ui.available_width() < 120.0 {
+                            "⇅".to_owned()
+                        } else {
+                            format!("{} ⏷", sort.label(status))
+                        };
+                        let btn = ui
+                            .add(
+                                egui::Button::new(RichText::new(text).size(12.5).color(p.muted))
+                                    .frame(false),
+                            )
+                            .on_hover_text("Sort this column");
+                        let mut s = sort;
+                        egui::Popup::menu(&btn).show(|ui| {
+                            for x in Sort::ALL {
+                                ui.selectable_value(&mut s, x, x.label(status));
+                            }
+                        });
+                        if s != sort {
+                            actions.push(Action::Sort(status, s));
+                        }
+                    });
                 });
+                ui.add_space(2.0);
                 ScrollArea::vertical()
                     .id_salt(("tasks-col", status))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for t in board.column(status) {
-                            let conflict = board.has_conflict(t);
-                            if card(ui, p, t, selected == Some(t.id), conflict) {
-                                clicked = Some(t.id);
-                            }
+                        let empty = cards.is_empty();
+                        for t in cards {
+                            let c = CardInfo {
+                                selected: selected == Some(t.id),
+                                conflict: board.has_conflict(t),
+                            };
+                            card(ui, p, &lk, board, view, t, c, &mut actions);
+                        }
+                        if empty && board.count(status) > 0 {
+                            ui.label(RichText::new("No cards with these tags").color(p.muted));
                         }
                     });
-            });
-            if let Some(id) = dropped {
-                moved = Some((*id, status));
+            }
+            let response = prepared.allocate_space(col);
+            if egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx())
+                && response.contains_pointer()
+            {
+                prepared.frame.stroke = Stroke::new(1.5, p.accent);
+            }
+            prepared.paint(col);
+            if let Some(id) = response.dnd_release_payload::<u64>() {
+                actions.push(Action::Move(*id, status));
             }
         }
     });
 
-    if let Some((id, status)) = moved {
-        plugin.store.update(|b| {
-            if let Some(t) = b.get_mut(id) {
-                if t.status != status {
-                    t.status = status;
-                    t.touch();
-                }
+    for a in actions {
+        match a {
+            Action::Select(id) => {
+                plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
+                plugin.ui.confirm_delete = false;
             }
-        });
-    }
-    if let Some(id) = clicked {
-        plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
-        plugin.ui.confirm_delete = false;
+            Action::Move(id, status) => plugin.store.update(|b| {
+                if let Some(t) = b.get_mut(id) {
+                    if t.status != status {
+                        t.status = status;
+                        t.touch();
+                    }
+                }
+            }),
+            Action::Tag(tag, add) => plugin.view.update(|v| {
+                if add {
+                    v.toggle_tag(&tag)
+                } else {
+                    v.click_tag(&tag)
+                }
+            }),
+            Action::ClearFilter => plugin.view.update(|v| v.filter.clear()),
+            Action::Sort(s, sort) => plugin.view.update(|v| v.set_sort(s, sort)),
+            Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
+        }
     }
 }
 
-/// Draws one card. Returns true if it was clicked. Cards can be dragged to another column.
-fn card(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool, conflict: bool) -> bool {
-    let inner = theme::card(p, selected).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t.key()).monospace().size(12.0).color(p.muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+#[derive(Clone, Copy)]
+struct CardInfo {
+    selected: bool,
+    conflict: bool,
+}
+
+fn card_id(t: &Task) -> egui::Id {
+    egui::Id::unique(("hubba-task-card", t.id))
+}
+
+/// Draws the inside of a card; returns where each tag chip went.
+fn card_body(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    board: &Board,
+    view: &View,
+    t: &Task,
+    c: CardInfo,
+) -> Vec<(egui::Rect, String)> {
+    let mut chips = Vec::new();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t.key()).monospace().size(12.0).color(p.muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(t.priority.label())
+                    .size(12.0)
+                    .color(priority_color(p, t.priority)),
+            );
+            if c.conflict {
+                ui.label(RichText::new("⚠").color(p.warning))
+                    .on_hover_text("Changed on two devices: open the task to choose");
+            }
+            if !t.notes.is_empty() {
                 ui.label(
-                    RichText::new(t.priority.label())
+                    RichText::new(format!("💬 {}", t.notes.len()))
                         .size(12.0)
-                        .color(priority_color(p, t.priority)),
+                        .color(p.muted),
                 );
-                if conflict {
-                    ui.label(RichText::new("⚠").color(p.warning))
-                        .on_hover_text("Changed on two devices: open the task to choose");
-                }
-                if !t.notes.is_empty() {
-                    ui.label(
-                        RichText::new(format!("💬 {}", t.notes.len()))
-                            .size(12.0)
-                            .color(p.muted),
-                    );
-                }
-            });
+            }
         });
-        // Columns use a "justified" layout; switch to a plain one so wrapped text isn't stretched.
-        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-            ui.add(egui::Label::new(RichText::new(&t.title).size(14.5)).wrap());
-        });
-        if !t.tags.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for tag in &t.tags {
-                    theme::chip(ui, p, tag);
-                }
-            });
-        }
     });
-    let resp = ui.interact(
-        inner.response.rect,
-        egui::Id::unique(("hubba-task-card", t.id)),
-        Sense::click_and_drag(),
-    );
+    // Columns use a "justified" layout; switch to a plain one so wrapped text isn't stretched.
+    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        let mut title = RichText::new(&t.title).size(14.5);
+        if t.status == Status::Done {
+            title = title.strikethrough();
+        }
+        ui.add(egui::Label::new(title).wrap());
+    });
+    if !t.tags.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for tag in &t.tags {
+                let r = tag_chip(ui, p, tag, board.tag_color(tag), view.is_filtered_by(tag));
+                chips.push((r, tag.clone()));
+            }
+        });
+    }
+    chips
+}
+
+/// The card's frame: lighter than the column, with an edge, a shadow and (for issues
+/// and features) a coloured stripe on the left.
+fn card_frame(p: &Palette, lk: &Look, selected: bool, hovered: bool, lifted: bool) -> Frame {
+    Frame::new()
+        .fill(if hovered { lk.card_hover } else { lk.card })
+        .stroke(Stroke::new(
+            if selected || lifted { 1.5 } else { 1.0 },
+            if selected || lifted {
+                p.accent
+            } else {
+                lk.card_line
+            },
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin {
+            left: 14,
+            right: 12,
+            top: 10,
+            bottom: 10,
+        })
+        .shadow(egui::Shadow {
+            offset: if lifted { [0, 10] } else { [0, 2] },
+            blur: if lifted { 28 } else { 6 },
+            spread: 0,
+            color: if lifted {
+                lk.shadow.gamma_multiply(1.6)
+            } else {
+                lk.shadow
+            },
+        })
+}
+
+fn paint_stripe(ui: &egui::Ui, board: &Board, t: &Task, rect: egui::Rect) {
+    if let Some(kind) = t.kind() {
+        let stripe = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 4.0, rect.max.y));
+        let r = CornerRadius {
+            nw: 10,
+            sw: 10,
+            ne: 0,
+            se: 0,
+        };
+        ui.painter()
+            .rect_filled(stripe, r, rgb(board.tag_color(kind.tag())));
+    }
+}
+
+/// Draws one card and records clicks, tag clicks, tag colour changes and drags.
+#[allow(clippy::too_many_arguments)]
+fn card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lk: &Look,
+    board: &Board,
+    view: &View,
+    t: &Task,
+    c: CardInfo,
+    actions: &mut Vec<Action>,
+) {
+    let id = card_id(t);
+    let dragging = ui.ctx().is_being_dragged(id);
+    let hovered = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(id.with("hover")))
+        .unwrap_or(false);
+    let inner = ui.scope(|ui| {
+        if dragging {
+            // The card is "lifted" and follows the mouse; a faint copy marks where it was.
+            ui.multiply_opacity(0.3);
+        } else if t.status == Status::Done {
+            ui.multiply_opacity(0.6);
+        }
+        let inner = card_frame(p, lk, c.selected, hovered, false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            card_body(ui, p, board, view, t, c)
+        });
+        paint_stripe(ui, board, t, inner.response.rect);
+        inner
+    });
+    let chips = inner.inner.inner;
+    let rect = inner.inner.response.rect;
+
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id.with("hover"), resp.hovered()));
     resp.dnd_set_drag_payload(t.id);
+    if resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(id.with("grab"), pos - rect.min));
+        }
+    }
     if resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        // A small "ghost" of the card follows the mouse while dragging.
+        // The whole card follows the mouse, held where it was grabbed.
         if let Some(pos) = ui.ctx().pointer_interact_pos() {
-            egui::Area::new(egui::Id::unique("hubba-task-drag-ghost"))
+            let grab = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Vec2>(id.with("grab")))
+                .unwrap_or(egui::vec2(20.0, 12.0));
+            let width = rect.width();
+            egui::Area::new(egui::Id::unique("hubba-task-drag-card"))
                 .order(egui::Order::Tooltip)
-                .fixed_pos(pos + egui::vec2(12.0, 8.0))
+                .fixed_pos(pos - grab)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
-                    theme::card(p, true).show(ui, |ui| {
-                        ui.set_max_width(240.0);
-                        ui.label(RichText::new(format!("{}  {}", t.key(), t.title)).size(13.0));
+                    let inner = card_frame(p, lk, false, false, true).show(ui, |ui| {
+                        // Frame margins: 14 + 12 and the 1.5 stroke on both sides.
+                        ui.set_width(width - 29.0);
+                        if t.status == Status::Done {
+                            ui.multiply_opacity(0.85);
+                        }
+                        card_body(ui, p, board, view, t, c);
                     });
+                    paint_stripe(ui, board, t, inner.response.rect);
                 });
         }
     } else if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    if resp.clicked() {
+        actions.push(Action::Select(t.id));
+    }
+
+    // Tags sit on top of the card: click filters, right-click picks a colour.
+    for (r, tag) in chips {
+        let tr = ui.interact(r, id.with(("tag", &tag)), Sense::click());
+        if tr.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if tr.clicked() {
+            let add = ui.input(|i| i.modifiers.command);
+            actions.push(Action::Tag(tag.clone(), add));
+        }
+        let tr = tr.on_hover_text(
+            "Click: show only this tag · Ctrl+click: add to filter · Right-click: colour",
+        );
+        tr.context_menu(|ui| {
+            ui.label(RichText::new(format!("Colour of “{tag}”")).color(p.muted));
+            let custom = board
+                .tag_colors
+                .get(&crate::model::tag_key(&tag))
+                .is_some_and(|x| x.color.is_some());
+            if let Some(choice) = color_picker(ui, p, board.tag_color(&tag), custom) {
+                actions.push(Action::TagColor(tag.clone(), choice));
+                ui.close();
+            }
+        });
+    }
     ui.add_space(2.0);
-    resp.clicked()
 }
 
 fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
