@@ -302,6 +302,10 @@ impl HubApp {
                 ui.set_max_width(720.0);
                 ui.label(RichText::new("Settings").size(22.0).strong());
                 ui.add_space(16.0);
+                // First on the page, so it is always within reach.
+                hubba_core::theme::section_label(ui, p, "Updates");
+                self.update_settings(ui, p);
+                ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Plugins");
                 ui.label(
                     RichText::new(
@@ -369,7 +373,6 @@ impl HubApp {
                     ))
                     .color(p.muted),
                 );
-                self.update_settings(ui, p);
             });
     }
 
