@@ -101,14 +101,22 @@ jobs:
                   break
           prs.sort(key=lambda p: p["merged_at"])
 
+          def section(body, name):
+              m = re.search(rf"^##\s*{name}\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
+              if not m:
+                  return ""
+              text = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S)
+              return "\n".join(l for l in text.strip().splitlines() if l.strip() not in ("-", "*")).strip()
+
+          # One small heading per pull request, then its bullets. Swedish ("Nytt för dig")
+          # wins over English ("Release notes") when a PR has both.
           parts = []
           for p in prs:
               body = (p.get("body") or "").replace("\r\n", "\n")
-              m = re.search(r"^##\s*(?:Release notes|Nytt för dig)\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
-              notes = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S).strip() if m else ""
-              notes = "\n".join(l for l in notes.splitlines() if l.strip() not in ("-", "*"))
-              parts.append(notes.strip() or f"- {p['title']}")
-          out = "## What's new\n\n" + ("\n".join(parts) if parts else "- Small fixes and improvements.") + "\n"
+              notes = section(body, "Nytt för dig") or section(body, "Release notes") or f"- {p['title']}"
+              title = re.sub(r"\s*\(#\d+\)$", "", p["title"])
+              parts.append(f"### {title}\n\n{notes}\n")
+          out = "## What's new\n\n" + ("\n".join(parts) if parts else "- Small fixes and improvements.\n")
           if prs:
               out += "\nDetails: " + ", ".join(f"#{p['number']}" for p in prs) + "\n"
           open("notes.md", "w").write(out)
