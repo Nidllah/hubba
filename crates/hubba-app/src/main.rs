@@ -88,7 +88,7 @@ fn main() {
 
     match command.as_deref() {
         None | Some("gui") => {
-            if let Err(err) = app::run(ctx) {
+            if let Err(err) = app::run(ctx.with_background_services(true)) {
                 eprintln!("hubba: {err}");
                 std::process::exit(1);
             }

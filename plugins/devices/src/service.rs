@@ -1,0 +1,1392 @@
+//! The network service: runs in the background while the window is open.
+//!
+//! Threads:
+//! - **core** (this file, [`Core`]): owns all state and decisions (pairing, who is
+//!   connected, clipboard, the transfer list). Everything else talks to it through one
+//!   channel of [`Event`]s, so there are no locks around the interesting state.
+//! - **discovery**: broadcasts "here I am" on UDP and listens for others.
+//! - **listener**: accepts incoming TCP connections and starts a link thread for each.
+//! - **links** (`link.rs`): one per connected device.
+//! - **clipboard**: watches the local clipboard and sets it when another device copies.
+//!
+//! The UI reads a [`Status`] snapshot (behind a mutex, held only briefly) and sends
+//! [`Command`]s. When the plugin is switched off, the app stops calling `refresh`; the
+//! core notices the missing heartbeat and shuts everything down.
+
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use hubba_core::time::now_unix;
+use hubba_core::{egui, JsonStore, PluginContext};
+
+use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
+use crate::link::{self, LinkCmd};
+use crate::model::{now_ms, Outbox, PairedDevice, Settings, Snapshot, SnapshotDevice};
+use crate::wire::{self, Announce, Msg};
+
+// ---------------------------------------------------------------------------------------
+// Shared between threads
+
+pub struct Shared {
+    pub stop: AtomicBool,
+    pub identity: Identity,
+    pub tls: TlsConfigs,
+    pub events: Sender<Event>,
+    /// Unix seconds of the last `refresh` call from the app (see module docs).
+    pub heartbeat: AtomicI64,
+    /// Ask discovery to announce now.
+    pub rescan: AtomicBool,
+    /// Clipboard watching is only needed while a paired device is connected.
+    pub clipboard_active: AtomicBool,
+    paired: RwLock<HashSet<String>>,
+    download_dir: RwLock<PathBuf>,
+    name: RwLock<String>,
+    counter: AtomicU64,
+    port: AtomicU64,
+}
+
+impl Shared {
+    pub fn is_paired(&self, id: &str) -> bool {
+        self.paired.read().map(|p| p.contains(id)).unwrap_or(false)
+    }
+
+    pub fn download_dir(&self) -> PathBuf {
+        self.download_dir
+            .read()
+            .map(|d| d.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn my_name(&self) -> String {
+        self.name.read().map(|n| n.clone()).unwrap_or_default()
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.counter.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn announce(&self) -> Announce {
+        Announce {
+            hubba: 1,
+            id: self.identity.fingerprint.clone(),
+            name: self.my_name(),
+            port: self.port.load(Ordering::Relaxed) as u16,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Messages to the core
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TransferKey {
+    pub peer: String,
+    pub tid: u64,
+    /// `true` for files coming to this computer.
+    pub incoming: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransferState {
+    /// Waiting for the other device (to connect, or to answer).
+    Waiting,
+    Running,
+    Done(PathBuf),
+    Failed(String),
+    Cancelled,
+}
+
+impl TransferState {
+    pub fn finished(&self) -> bool {
+        matches!(
+            self,
+            TransferState::Done(_) | TransferState::Failed(_) | TransferState::Cancelled
+        )
+    }
+}
+
+pub struct TransferUpdate {
+    pub key: TransferKey,
+    pub name: String,
+    pub size: u64,
+    pub done: u64,
+    pub state: TransferState,
+}
+
+pub enum Event {
+    Up {
+        conn: u64,
+        peer: String,
+        name: String,
+        addr: SocketAddr,
+        /// We made the connection (rather than accepted it).
+        outgoing: bool,
+        tx: Sender<LinkCmd>,
+    },
+    Down {
+        conn: u64,
+        peer: String,
+    },
+    ConnectFailed {
+        addr: SocketAddr,
+        expect: Option<String>,
+    },
+    Msg {
+        peer: String,
+        msg: Msg,
+    },
+    Transfer(TransferUpdate),
+    Seen(Announce, IpAddr),
+    Clipboard(String),
+    /// The local clipboard, read because the user asked to send it to one device.
+    ClipboardFor(String, String),
+    Problem(String),
+    Cmd(Command),
+}
+
+/// What the UI (or an agent, via the outbox) can ask for.
+#[derive(Clone, Debug)]
+pub enum Command {
+    Pair(String),
+    AcceptPair(String),
+    RejectPair(String),
+    Unpair(String),
+    SendFiles(String, Vec<PathBuf>),
+    SendText(String, String),
+    /// Send what's on this computer's clipboard now to one device.
+    SendClipboard(String),
+    Cancel(TransferKey),
+    SetClipboardSync(bool),
+    SetName(String),
+    SetDownloadDir(String),
+    /// Connect to an address typed by the user ("192.168.1.20" or "host:port").
+    ConnectTo(String),
+    ClearFinished,
+    Rescan,
+}
+
+// ---------------------------------------------------------------------------------------
+// What the UI shows
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pairing {
+    None,
+    /// We asked; waiting for the other side to confirm.
+    Outgoing {
+        code: String,
+    },
+    /// They asked; our user must compare the code and accept or reject.
+    Incoming {
+        code: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct DeviceView {
+    pub id: String,
+    pub name: String,
+    pub paired: bool,
+    pub connected: bool,
+    pub address: String,
+    pub last_seen: i64,
+    pub pairing: Pairing,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransferView {
+    pub key: TransferKey,
+    pub name: String,
+    pub peer_name: String,
+    pub size: u64,
+    pub done: u64,
+    pub state: TransferState,
+    pub finished_at: i64,
+    started: Instant,
+    start_done: u64,
+}
+
+impl TransferView {
+    /// Bytes per second since the transfer (re)started.
+    pub fn speed(&self) -> f64 {
+        let secs = self.started.elapsed().as_secs_f64();
+        if secs < 0.5 {
+            0.0
+        } else {
+            (self.done.saturating_sub(self.start_done)) as f64 / secs
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub running: bool,
+    pub my_name: String,
+    pub my_id: String,
+    pub port: u16,
+    pub clipboard_sync: bool,
+    pub download_dir: PathBuf,
+    pub devices: Vec<DeviceView>,
+    pub transfers: Vec<TransferView>,
+    /// Problems worth showing (port taken, clipboard not available…), newest last.
+    pub problems: Vec<String>,
+    /// Short messages for the user ("Desktop declined pairing"), newest last.
+    pub notices: Vec<(i64, String)>,
+    /// Last clipboard text that came from another device: (device name, unix time).
+    pub last_clipboard_from: Option<(String, i64)>,
+}
+
+// ---------------------------------------------------------------------------------------
+// Starting and stopping
+
+pub struct Service {
+    shared: Arc<Shared>,
+    status: Arc<Mutex<Status>>,
+    repaint: Arc<Mutex<Option<egui::Context>>>,
+}
+
+impl Service {
+    pub fn start(ctx: &PluginContext) -> Result<Self, String> {
+        let mut id_store: JsonStore<IdentityFile> =
+            ctx.store(crate::ID, "identity.json").without_history();
+        let identity = match Identity::from_file(id_store.get()) {
+            Some(id) => id,
+            None => {
+                let id = Identity::generate()?;
+                id_store.update(|f| *f = id.to_file());
+                id
+            }
+        };
+        let tls = TlsConfigs::new(&identity)?;
+        let settings: JsonStore<Settings> = ctx.store(crate::ID, "devices.json");
+        let (events, rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            identity,
+            tls,
+            events,
+            heartbeat: AtomicI64::new(now_unix()),
+            rescan: AtomicBool::new(false),
+            clipboard_active: AtomicBool::new(false),
+            paired: RwLock::new(settings.get().paired.iter().map(|d| d.id.clone()).collect()),
+            download_dir: RwLock::new(settings.get().download_dir()),
+            name: RwLock::new(settings.get().display_name()),
+            counter: AtomicU64::new(initial_counter()),
+            port: AtomicU64::new(0),
+        });
+        let status = Arc::new(Mutex::new(Status::default()));
+        let repaint = Arc::new(Mutex::new(None));
+
+        // Listener first, so the announcement carries the right port.
+        let listener = bind_listener();
+        match &listener {
+            Ok(l) => {
+                let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
+                shared.port.store(port as u64, Ordering::Relaxed);
+            }
+            Err(e) => {
+                let _ = shared.events.send(Event::Problem(e.clone()));
+            }
+        }
+        if let Ok(l) = listener {
+            let s = shared.clone();
+            spawn("hubba-listen", move || listen(s, l));
+        }
+        let s = shared.clone();
+        spawn("hubba-discover", move || discovery(s));
+        let (clip_tx, clip_rx) = mpsc::channel();
+        let s = shared.clone();
+        spawn("hubba-clipboard", move || clipboard(s, clip_rx));
+
+        let core = Core {
+            shared: shared.clone(),
+            status: status.clone(),
+            repaint: repaint.clone(),
+            settings,
+            outbox: ctx.store(crate::ID, "outbox.json").without_history(),
+            snapshot: ctx.store(crate::ID, "status.json").without_history(),
+            links: HashMap::new(),
+            discovered: HashMap::new(),
+            pairing: HashMap::new(),
+            pair_when_up: HashSet::new(),
+            connecting: HashMap::new(),
+            backoff: HashMap::new(),
+            transfers: Vec::new(),
+            queued: HashMap::new(),
+            clip_tx,
+            last_clip: String::new(),
+            problems: Vec::new(),
+            notices: Vec::new(),
+            last_clipboard_from: None,
+        };
+        spawn("hubba-devices", move || core.run(rx));
+        Ok(Self {
+            shared,
+            status,
+            repaint,
+        })
+    }
+
+    pub fn send(&self, cmd: Command) {
+        let _ = self.shared.events.send(Event::Cmd(cmd));
+    }
+
+    /// A copy of the current state for drawing.
+    pub fn status(&self) -> Status {
+        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn heartbeat(&self) {
+        self.shared.heartbeat.store(now_unix(), Ordering::Relaxed);
+    }
+
+    pub fn set_repaint(&self, ctx: &egui::Context) {
+        if let Ok(mut r) = self.repaint.lock() {
+            if r.is_none() {
+                *r = Some(ctx.clone());
+            }
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.shared.stop.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name(name.into()).spawn(f);
+}
+
+/// Transfer ids must not repeat across restarts (the receiver keys resumable files by
+/// them), so start from a random point.
+fn initial_counter() -> u64 {
+    let mut b = [0u8; 8];
+    let _ = crate::crypto::fill_random(&mut b);
+    u64::from_be_bytes(b) >> 12
+}
+
+fn bind_listener() -> Result<TcpListener, String> {
+    for port in wire::LINK_PORT..wire::LINK_PORT + wire::LINK_PORT_TRIES {
+        if let Ok(l) = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
+            return Ok(l);
+        }
+    }
+    Err(format!(
+        "Could not open a network port ({}–{}). Another program may be using them.",
+        wire::LINK_PORT,
+        wire::LINK_PORT + wire::LINK_PORT_TRIES - 1
+    ))
+}
+
+// ---------------------------------------------------------------------------------------
+// Listener, discovery, clipboard threads
+
+fn listen(shared: Arc<Shared>, listener: TcpListener) {
+    if listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut last_from: HashMap<IpAddr, Instant> = HashMap::new();
+    while !shared.stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, addr)) => {
+                // Ignore floods from one address.
+                let now = Instant::now();
+                if last_from
+                    .get(&addr.ip())
+                    .is_some_and(|t| now.duration_since(*t) < Duration::from_millis(300))
+                {
+                    continue;
+                }
+                last_from.insert(addr.ip(), now);
+                if last_from.len() > 256 {
+                    last_from.clear();
+                }
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let s = shared.clone();
+                spawn("hubba-link", move || link::run_incoming(s, stream, addr));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
+fn discovery_socket() -> Option<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    let _ = sock.set_reuse_address(true);
+    #[cfg(all(unix, not(any(target_os = "solaris", target_os = "illumos"))))]
+    let _ = sock.set_reuse_port(true);
+    sock.set_broadcast(true).ok()?;
+    let addr: SocketAddr = (Ipv4Addr::UNSPECIFIED, wire::DISCOVERY_PORT).into();
+    sock.bind(&addr.into()).ok()?;
+    let udp: UdpSocket = sock.into();
+    udp.set_read_timeout(Some(Duration::from_millis(500)))
+        .ok()?;
+    Some(udp)
+}
+
+/// Every local IPv4 broadcast address, plus the general one.
+fn broadcast_targets() -> Vec<SocketAddr> {
+    let mut v: Vec<SocketAddr> = vec![(Ipv4Addr::BROADCAST, wire::DISCOVERY_PORT).into()];
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for i in ifaces {
+            if let if_addrs::IfAddr::V4(a) = i.addr {
+                if a.ip.is_loopback() {
+                    continue;
+                }
+                if let Some(b) = a.broadcast {
+                    let t: SocketAddr = (b, wire::DISCOVERY_PORT).into();
+                    if !v.contains(&t) {
+                        v.push(t);
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+fn discovery(shared: Arc<Shared>) {
+    let listening = discovery_socket();
+    if listening.is_none() {
+        let _ = shared.events.send(Event::Problem(format!(
+            "Can't listen for other devices on UDP port {}. They can still find this computer.",
+            wire::DISCOVERY_PORT
+        )));
+    }
+    let sender = match &listening {
+        Some(s) => s.try_clone().ok(),
+        None => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .ok()
+            .inspect(|s| {
+                let _ = s.set_broadcast(true);
+            }),
+    };
+    let Some(sender) = sender else { return };
+    // Announce quickly after start (wifi may still be connecting), then every 30 s.
+    let schedule = [0u64, 2, 5, 10, 20];
+    let started = Instant::now();
+    let mut step = 0;
+    let mut last_announce = Instant::now() - Duration::from_secs(3600);
+    let mut answered: HashMap<String, Instant> = HashMap::new();
+    let mut buf = [0u8; 2048];
+    while !shared.stop.load(Ordering::Relaxed) {
+        let due = if step < schedule.len() {
+            started.elapsed() >= Duration::from_secs(schedule[step])
+        } else {
+            last_announce.elapsed() >= Duration::from_secs(30)
+        };
+        if due || shared.rescan.swap(false, Ordering::Relaxed) {
+            step += 1;
+            last_announce = Instant::now();
+            let bytes = shared.announce().to_bytes();
+            for t in broadcast_targets() {
+                let _ = sender.send_to(&bytes, t);
+            }
+        }
+        let Some(sock) = &listening else {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        let Ok((n, from)) = sock.recv_from(&mut buf) else {
+            continue;
+        };
+        let Some(a) = Announce::parse(&buf[..n]) else {
+            continue;
+        };
+        if a.id == shared.identity.fingerprint {
+            continue;
+        }
+        // Answer a new device directly so it finds us without waiting for our next
+        // broadcast (at most every 10 s per device, so two devices can't ping-pong).
+        let fresh = answered
+            .get(&a.id)
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(10));
+        if fresh {
+            answered.insert(a.id.clone(), Instant::now());
+            let _ = sender.send_to(&shared.announce().to_bytes(), from);
+        }
+        let _ = shared.events.send(Event::Seen(a, from.ip()));
+    }
+}
+
+/// Requests to the clipboard thread.
+enum ClipReq {
+    /// Put text on the local clipboard (it came from another device).
+    Set(String),
+    /// Read the local clipboard now and send it to this device.
+    SendTo(String),
+}
+
+fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
+    let mut cb = match arboard::Clipboard::new() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = shared.events.send(Event::Problem(format!(
+                "The clipboard is not available: {e}"
+            )));
+            return;
+        }
+    };
+    // Don't send whatever happens to be on the clipboard at startup.
+    let mut last = cb.get_text().unwrap_or_default();
+    while !shared.stop.load(Ordering::Relaxed) {
+        match set_rx.recv_timeout(Duration::from_millis(400)) {
+            Ok(ClipReq::Set(text)) => {
+                if cb.set_text(text.clone()).is_ok() {
+                    last = text;
+                }
+                continue;
+            }
+            Ok(ClipReq::SendTo(peer)) => {
+                let text = cb.get_text().unwrap_or_default();
+                let _ = shared.events.send(Event::ClipboardFor(peer, text));
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if !shared.clipboard_active.load(Ordering::Relaxed) {
+            continue;
+        }
+        if let Ok(text) = cb.get_text() {
+            if text != last {
+                last = text.clone();
+                let _ = shared.events.send(Event::Clipboard(text));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The core
+
+struct LinkInfo {
+    conn: u64,
+    outgoing: bool,
+    tx: Sender<LinkCmd>,
+    addr: SocketAddr,
+    name: String,
+    since: Instant,
+}
+
+struct Discovered {
+    name: String,
+    addr: SocketAddr,
+    seen: Instant,
+}
+
+struct Core {
+    shared: Arc<Shared>,
+    status: Arc<Mutex<Status>>,
+    repaint: Arc<Mutex<Option<egui::Context>>>,
+    settings: JsonStore<Settings>,
+    outbox: JsonStore<Outbox>,
+    snapshot: JsonStore<Snapshot>,
+    links: HashMap<String, LinkInfo>,
+    discovered: HashMap<String, Discovered>,
+    /// Pairing in progress: peer id -> (incoming?, started).
+    pairing: HashMap<String, (bool, Instant)>,
+    /// The user clicked "Pair" before the link was up.
+    pair_when_up: HashSet<String>,
+    /// Connection attempts in flight, by address.
+    connecting: HashMap<SocketAddr, Instant>,
+    /// When to try a paired device again, and the current wait.
+    backoff: HashMap<String, (Instant, Duration)>,
+    transfers: Vec<TransferView>,
+    /// Files waiting to be sent, per device, until the device confirms they're saved.
+    queued: HashMap<String, Vec<(u64, PathBuf)>>,
+    clip_tx: Sender<ClipReq>,
+    /// The text we last saw on (or put on) the local clipboard.
+    last_clip: String,
+    problems: Vec<String>,
+    notices: Vec<(i64, String)>,
+    last_clipboard_from: Option<(String, i64)>,
+}
+
+const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
+const DISCOVERED_TTL: Duration = Duration::from_secs(100);
+
+impl Core {
+    fn run(mut self, rx: Receiver<Event>) {
+        self.publish();
+        let mut last_tick = Instant::now();
+        loop {
+            if self.shared.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(ev) => {
+                    self.handle(ev);
+                    // Handle a burst of events before redrawing.
+                    while let Ok(ev) = rx.try_recv() {
+                        self.handle(ev);
+                    }
+                    self.publish();
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if last_tick.elapsed() >= Duration::from_secs(1) {
+                last_tick = Instant::now();
+                self.tick();
+            }
+        }
+        self.shared.stop.store(true, Ordering::Relaxed);
+        for l in self.links.values() {
+            let _ = l.tx.send(LinkCmd::Close);
+        }
+        self.snapshot.update(|s| {
+            s.running = false;
+            for d in &mut s.devices {
+                d.connected = false;
+            }
+        });
+        if let Ok(mut st) = self.status.lock() {
+            st.running = false;
+        }
+    }
+
+    fn tick(&mut self) {
+        // The app stopped calling refresh: the plugin was switched off (or the window
+        // closed). Shut down.
+        if now_unix() - self.shared.heartbeat.load(Ordering::Relaxed) > 5 {
+            self.shared.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let mut changed = false;
+        // Agent requests.
+        self.outbox.reload_if_changed();
+        if !self.outbox.get().requests.is_empty() {
+            let reqs = self.outbox.update(|o| std::mem::take(&mut o.requests));
+            for r in reqs {
+                if let Some(f) = r.file {
+                    self.command(Command::SendFiles(r.device_id.clone(), vec![f.into()]));
+                }
+                if let Some(t) = r.text {
+                    self.command(Command::SendText(r.device_id.clone(), t));
+                }
+            }
+            changed = true;
+        }
+        // Pairing requests that nobody answered.
+        let expired: Vec<String> = self
+            .pairing
+            .iter()
+            .filter(|(_, (_, t))| t.elapsed() > PAIR_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.pairing.remove(&id);
+            self.send_to(&id, Msg::PairReject);
+            self.notice(format!("Pairing with {} timed out.", self.name_of(&id)));
+            changed = true;
+        }
+        // Forget devices we haven't heard from.
+        let before = self.discovered.len();
+        self.discovered
+            .retain(|_, d| d.seen.elapsed() < DISCOVERED_TTL);
+        changed |= before != self.discovered.len();
+        // Close connections from strangers that didn't pair.
+        let idle: Vec<String> = self
+            .links
+            .iter()
+            .filter(|(id, l)| {
+                !self.shared.is_paired(id)
+                    && !self.pairing.contains_key(*id)
+                    && l.since.elapsed() > Duration::from_secs(120)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in idle {
+            if let Some(l) = self.links.remove(&id) {
+                let _ = l.tx.send(LinkCmd::Close);
+            }
+        }
+        self.connecting
+            .retain(|_, t| t.elapsed() < Duration::from_secs(15));
+        self.auto_connect();
+        if changed {
+            self.publish();
+        }
+    }
+
+    /// Keep trying to reach paired devices that aren't connected.
+    fn auto_connect(&mut self) {
+        let targets: Vec<(String, SocketAddr)> = self
+            .settings
+            .get()
+            .paired
+            .iter()
+            .filter(|d| !self.links.contains_key(&d.id))
+            .filter_map(|d| {
+                let addr = self
+                    .discovered
+                    .get(&d.id)
+                    .map(|x| x.addr)
+                    .or_else(|| d.last_addr.parse().ok())?;
+                Some((d.id.clone(), addr))
+            })
+            .collect();
+        for (id, addr) in targets {
+            if self
+                .backoff
+                .get(&id)
+                .is_some_and(|(next, _)| Instant::now() < *next)
+            {
+                continue;
+            }
+            self.connect(addr, Some(id));
+        }
+    }
+
+    fn connect(&mut self, addr: SocketAddr, expect: Option<String>) {
+        if self.connecting.contains_key(&addr) {
+            return;
+        }
+        if let Some(id) = &expect {
+            let wait = self
+                .backoff
+                .get(id)
+                .map(|(_, w)| (*w * 2).min(Duration::from_secs(60)))
+                .unwrap_or(Duration::from_secs(3));
+            self.backoff
+                .insert(id.clone(), (Instant::now() + wait, wait));
+        }
+        self.connecting.insert(addr, Instant::now());
+        let s = self.shared.clone();
+        spawn("hubba-link", move || link::run_outgoing(s, addr, expect));
+    }
+
+    fn handle(&mut self, ev: Event) {
+        match ev {
+            Event::Up {
+                conn,
+                peer,
+                name,
+                addr,
+                outgoing,
+                tx,
+            } => self.on_up(conn, peer, name, addr, outgoing, tx),
+            Event::Down { conn, peer } => {
+                if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
+                    self.links.remove(&peer);
+                    for t in &mut self.transfers {
+                        if t.key.peer == peer && !t.state.finished() {
+                            t.state = TransferState::Waiting;
+                        }
+                    }
+                    if self.pairing.remove(&peer).is_some() {
+                        self.notice(format!(
+                            "Lost the connection to {} while pairing.",
+                            self.name_of(&peer)
+                        ));
+                    }
+                }
+                self.update_clipboard_active();
+            }
+            Event::ConnectFailed { addr, expect } => {
+                self.connecting.remove(&addr);
+                if let Some(id) = expect {
+                    if self.pair_when_up.remove(&id) {
+                        self.notice(format!("Could not reach {}.", self.name_of(&id)));
+                    }
+                }
+            }
+            Event::Msg { peer, msg } => self.on_msg(peer, msg),
+            Event::Transfer(u) => self.on_transfer(u),
+            Event::Seen(a, ip) => {
+                let addr = SocketAddr::new(ip, a.port);
+                if let Some(d) = self.settings.get().paired(&a.id) {
+                    if d.name != a.name || d.last_addr != addr.to_string() {
+                        let (id, name) = (a.id.clone(), a.name.clone());
+                        self.settings.update(|s| {
+                            if let Some(d) = s.paired_mut(&id) {
+                                d.name = name;
+                                d.last_addr = addr.to_string();
+                            }
+                        });
+                    }
+                    // It's on the network right now: try at once.
+                    self.backoff.remove(&a.id);
+                }
+                self.discovered.insert(
+                    a.id,
+                    Discovered {
+                        name: a.name,
+                        addr,
+                        seen: Instant::now(),
+                    },
+                );
+                self.auto_connect();
+            }
+            Event::Clipboard(text) => self.on_local_clipboard(text),
+            Event::ClipboardFor(peer, text) => {
+                if text.is_empty() {
+                    self.notice("The clipboard has no text to send.".into());
+                } else if text.len() > wire::MAX_CLIPBOARD {
+                    self.notice("The clipboard text is too long to send (max 1 MB).".into());
+                } else {
+                    let name = self.name_of(&peer);
+                    self.send_to(
+                        &peer,
+                        Msg::Clipboard {
+                            text,
+                            at_ms: now_ms(),
+                            manual: true,
+                        },
+                    );
+                    self.notice(format!("Sent the clipboard to {name}."));
+                }
+            }
+            Event::Problem(p) => {
+                if !self.problems.contains(&p) {
+                    self.problems.push(p);
+                }
+            }
+            Event::Cmd(c) => self.command(c),
+        }
+    }
+
+    fn on_up(
+        &mut self,
+        conn: u64,
+        peer: String,
+        name: String,
+        addr: SocketAddr,
+        outgoing: bool,
+        tx: Sender<LinkCmd>,
+    ) {
+        self.connecting.remove(&addr);
+        // Both devices may connect to each other at the same moment. Keep one link, and
+        // make both sides pick the same one: the link started by the device with the
+        // lower id. Otherwise (e.g. a reconnect after a drop) the newest link wins.
+        let me = &self.shared.identity.fingerprint;
+        let preferred = |out: bool| (out && *me < peer) || (!out && peer < *me);
+        if let Some(old) = self.links.get(&peer) {
+            if preferred(old.outgoing) && !preferred(outgoing) {
+                let _ = tx.send(LinkCmd::Close);
+                return;
+            }
+            let _ = old.tx.send(LinkCmd::Close);
+        }
+        self.backoff.remove(&peer);
+        let paired = self.shared.is_paired(&peer);
+        if paired {
+            let addr_s = SocketAddr::new(
+                addr.ip(),
+                self.discovered
+                    .get(&peer)
+                    .map(|d| d.addr.port())
+                    .unwrap_or(wire::LINK_PORT),
+            )
+            .to_string();
+            let name2 = name.clone();
+            let id2 = peer.clone();
+            self.settings.update(|s| {
+                if let Some(d) = s.paired_mut(&id2) {
+                    d.name = name2;
+                    d.last_seen = now_unix();
+                    d.last_addr = addr_s;
+                }
+            });
+            // Send the files that were waiting for this device.
+            for (tid, path) in self.queued.get(&peer).cloned().unwrap_or_default() {
+                let _ = tx.send(LinkCmd::SendFile { tid, path });
+            }
+        }
+        if !self.discovered.contains_key(&peer) {
+            self.discovered.insert(
+                peer.clone(),
+                Discovered {
+                    name: name.clone(),
+                    addr,
+                    seen: Instant::now(),
+                },
+            );
+        }
+        if self.pair_when_up.remove(&peer) && !paired {
+            let _ = tx.send(LinkCmd::Send(Msg::PairRequest));
+            self.pairing.insert(peer.clone(), (false, Instant::now()));
+        }
+        self.links.insert(
+            peer,
+            LinkInfo {
+                conn,
+                outgoing,
+                tx,
+                addr,
+                name,
+                since: Instant::now(),
+            },
+        );
+        self.update_clipboard_active();
+    }
+
+    fn on_msg(&mut self, peer: String, msg: Msg) {
+        let paired = self.shared.is_paired(&peer);
+        match msg {
+            Msg::PairRequest => {
+                if paired {
+                    // Same key as before: they lost our pairing (reinstall, unpaired
+                    // while offline). Their identity is proven, so accept again.
+                    self.send_to(&peer, Msg::PairAccept);
+                } else if matches!(self.pairing.get(&peer), Some((false, _))) {
+                    // We both clicked "Pair": that's agreement.
+                    self.send_to(&peer, Msg::PairAccept);
+                    self.add_paired(&peer);
+                } else {
+                    self.pairing.insert(peer, (true, Instant::now()));
+                }
+            }
+            Msg::PairAccept => {
+                if matches!(self.pairing.get(&peer), Some((false, _))) {
+                    self.add_paired(&peer);
+                }
+            }
+            Msg::PairReject => {
+                if self.pairing.remove(&peer).is_some() {
+                    self.notice(format!(
+                        "{} did not accept the pairing.",
+                        self.name_of(&peer)
+                    ));
+                }
+            }
+            Msg::Unpair => {
+                if paired {
+                    self.remove_paired(&peer);
+                    self.notice(format!("{} removed the pairing.", self.name_of(&peer)));
+                }
+            }
+            Msg::Clipboard { text, manual, .. }
+                if paired
+                    && (manual || self.settings.get().clipboard_sync)
+                    && text.len() <= wire::MAX_CLIPBOARD
+                    && text != self.last_clip =>
+            {
+                self.last_clip = text.clone();
+                let _ = self.clip_tx.send(ClipReq::Set(text));
+                self.last_clipboard_from = Some((self.name_of(&peer), now_unix()));
+            }
+            _ => {}
+        }
+    }
+
+    fn on_local_clipboard(&mut self, text: String) {
+        if text == self.last_clip || text.is_empty() || text.len() > wire::MAX_CLIPBOARD {
+            return;
+        }
+        self.last_clip = text.clone();
+        if !self.settings.get().clipboard_sync {
+            return;
+        }
+        let msg = Msg::Clipboard {
+            text,
+            at_ms: now_ms(),
+            manual: false,
+        };
+        for (id, l) in &self.links {
+            if self.shared.is_paired(id) {
+                let _ = l.tx.send(LinkCmd::Send(msg.clone()));
+            }
+        }
+    }
+
+    fn on_transfer(&mut self, u: TransferUpdate) {
+        let peer_name = self.name_of(&u.key.peer);
+        if u.state.finished() && !u.key.incoming {
+            if let Some(q) = self.queued.get_mut(&u.key.peer) {
+                q.retain(|(tid, _)| *tid != u.key.tid);
+            }
+        }
+        let i = match self.transfers.iter().position(|t| t.key == u.key) {
+            Some(i) => i,
+            None => {
+                self.transfers.push(TransferView {
+                    key: u.key.clone(),
+                    name: u.name.clone(),
+                    peer_name,
+                    size: u.size,
+                    done: u.done,
+                    state: TransferState::Waiting,
+                    finished_at: 0,
+                    started: Instant::now(),
+                    start_done: u.done,
+                });
+                self.transfers.len() - 1
+            }
+        };
+        let t = &mut self.transfers[i];
+        if t.state != TransferState::Running && u.state == TransferState::Running {
+            t.started = Instant::now();
+            t.start_done = u.done;
+        }
+        t.name = u.name;
+        if u.size > 0 {
+            t.size = u.size;
+        }
+        t.done = u.done;
+        if u.state.finished() {
+            t.finished_at = now_unix();
+        }
+        t.state = u.state;
+        // Keep the list short: drop the oldest finished ones.
+        while self.transfers.len() > 40 {
+            match self.transfers.iter().position(|t| t.state.finished()) {
+                Some(i) => {
+                    self.transfers.remove(i);
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn command(&mut self, c: Command) {
+        match c {
+            Command::Pair(id) => {
+                if self.shared.is_paired(&id) {
+                    return;
+                }
+                if self.links.contains_key(&id) {
+                    self.send_to(&id, Msg::PairRequest);
+                    self.pairing.insert(id, (false, Instant::now()));
+                } else if let Some(addr) = self.discovered.get(&id).map(|d| d.addr) {
+                    self.pair_when_up.insert(id.clone());
+                    self.connect(addr, Some(id));
+                }
+            }
+            Command::AcceptPair(id) => {
+                if matches!(self.pairing.get(&id), Some((true, _))) {
+                    self.send_to(&id, Msg::PairAccept);
+                    self.add_paired(&id);
+                }
+            }
+            Command::RejectPair(id) => {
+                if self.pairing.remove(&id).is_some() {
+                    self.send_to(&id, Msg::PairReject);
+                }
+                self.pair_when_up.remove(&id);
+            }
+            Command::Unpair(id) => {
+                self.send_to(&id, Msg::Unpair);
+                self.remove_paired(&id);
+            }
+            Command::SendFiles(id, paths) => {
+                if !self.shared.is_paired(&id) {
+                    return;
+                }
+                let peer_name = self.name_of(&id);
+                for path in paths {
+                    let tid = self.shared.next_id();
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.queued
+                        .entry(id.clone())
+                        .or_default()
+                        .push((tid, path.clone()));
+                    self.transfers.push(TransferView {
+                        key: TransferKey {
+                            peer: id.clone(),
+                            tid,
+                            incoming: false,
+                        },
+                        name,
+                        peer_name: peer_name.clone(),
+                        size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                        done: 0,
+                        state: TransferState::Waiting,
+                        finished_at: 0,
+                        started: Instant::now(),
+                        start_done: 0,
+                    });
+                    if let Some(l) = self.links.get(&id) {
+                        let _ = l.tx.send(LinkCmd::SendFile { tid, path });
+                    }
+                }
+            }
+            Command::SendText(id, text) => {
+                if self.shared.is_paired(&id) && text.len() <= wire::MAX_CLIPBOARD {
+                    self.send_to(
+                        &id,
+                        Msg::Clipboard {
+                            text,
+                            at_ms: now_ms(),
+                            manual: true,
+                        },
+                    );
+                }
+            }
+            Command::SendClipboard(id) => {
+                if self.shared.is_paired(&id) && self.links.contains_key(&id) {
+                    let _ = self.clip_tx.send(ClipReq::SendTo(id));
+                }
+            }
+            Command::Cancel(key) => {
+                if let Some(q) = self.queued.get_mut(&key.peer) {
+                    q.retain(|(tid, _)| *tid != key.tid);
+                }
+                if let Some(l) = self.links.get(&key.peer) {
+                    let _ = l.tx.send(LinkCmd::Cancel {
+                        tid: key.tid,
+                        incoming: key.incoming,
+                    });
+                }
+                if let Some(t) = self.transfers.iter_mut().find(|t| t.key == key) {
+                    if !t.state.finished() {
+                        t.state = TransferState::Cancelled;
+                        t.finished_at = now_unix();
+                    }
+                }
+            }
+            Command::SetClipboardSync(on) => {
+                self.settings.update(|s| s.clipboard_sync = on);
+                self.update_clipboard_active();
+            }
+            Command::SetName(name) => {
+                let name = wire::clean_name(&name);
+                self.settings.update(|s| s.name = name);
+                if let Ok(mut n) = self.shared.name.write() {
+                    *n = self.settings.get().display_name();
+                }
+                self.shared.rescan.store(true, Ordering::Relaxed);
+            }
+            Command::SetDownloadDir(dir) => {
+                self.settings.update(|s| s.download_dir = dir);
+                if let Ok(mut d) = self.shared.download_dir.write() {
+                    *d = self.settings.get().download_dir();
+                }
+            }
+            Command::ConnectTo(text) => match parse_address(&text) {
+                Some(addr) => {
+                    self.connecting.remove(&addr);
+                    self.connect(addr, None);
+                }
+                None => self.notice(format!("\"{text}\" is not an address like 192.168.1.20.")),
+            },
+            Command::ClearFinished => self.transfers.retain(|t| !t.state.finished()),
+            Command::Rescan => {
+                self.shared.rescan.store(true, Ordering::Relaxed);
+                self.backoff.clear();
+                self.auto_connect();
+            }
+        }
+    }
+
+    fn add_paired(&mut self, id: &str) {
+        self.pairing.remove(id);
+        let name = self.name_of(id);
+        let addr = self
+            .discovered
+            .get(id)
+            .map(|d| d.addr.to_string())
+            .unwrap_or_default();
+        let id2 = id.to_owned();
+        self.settings.update(|s| {
+            if s.paired(&id2).is_none() {
+                s.paired.push(PairedDevice {
+                    id: id2.clone(),
+                    name: name.clone(),
+                    last_addr: addr,
+                    paired_at: now_unix(),
+                    last_seen: now_unix(),
+                });
+            }
+        });
+        if let Ok(mut p) = self.shared.paired.write() {
+            p.insert(id.to_owned());
+        }
+        self.notice(format!("Paired with {name}."));
+        self.update_clipboard_active();
+    }
+
+    fn remove_paired(&mut self, id: &str) {
+        let id2 = id.to_owned();
+        self.settings.update(|s| s.paired.retain(|d| d.id != id2));
+        if let Ok(mut p) = self.shared.paired.write() {
+            p.remove(id);
+        }
+        self.queued.remove(id);
+        self.pairing.remove(id);
+        self.update_clipboard_active();
+    }
+
+    fn send_to(&self, id: &str, msg: Msg) {
+        if let Some(l) = self.links.get(id) {
+            let _ = l.tx.send(LinkCmd::Send(msg));
+        }
+    }
+
+    fn name_of(&self, id: &str) -> String {
+        self.links
+            .get(id)
+            .map(|l| l.name.clone())
+            .or_else(|| self.discovered.get(id).map(|d| d.name.clone()))
+            .or_else(|| self.settings.get().paired(id).map(|d| d.name.clone()))
+            .unwrap_or_else(|| crate::crypto::short_id(id))
+    }
+
+    fn notice(&mut self, text: String) {
+        self.notices.push((now_unix(), text));
+        if self.notices.len() > 5 {
+            self.notices.remove(0);
+        }
+    }
+
+    fn update_clipboard_active(&self) {
+        let any = self.settings.get().clipboard_sync
+            && self.links.keys().any(|id| self.shared.is_paired(id));
+        self.shared.clipboard_active.store(any, Ordering::Relaxed);
+    }
+
+    fn devices(&self) -> Vec<DeviceView> {
+        let mut out = Vec::new();
+        let my_id = &self.shared.identity.fingerprint;
+        let mut seen = HashSet::new();
+        let paired = self.settings.get().paired.clone();
+        let ids = paired
+            .iter()
+            .map(|d| d.id.clone())
+            .chain(self.links.keys().cloned())
+            .chain(self.discovered.keys().cloned());
+        for id in ids {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let p = paired.iter().find(|d| d.id == id);
+            let link = self.links.get(&id);
+            let pairing = match self.pairing.get(&id) {
+                Some((true, _)) => Pairing::Incoming {
+                    code: pairing_code(my_id, &id),
+                },
+                Some((false, _)) => Pairing::Outgoing {
+                    code: pairing_code(my_id, &id),
+                },
+                None if self.pair_when_up.contains(&id) => Pairing::Outgoing {
+                    code: pairing_code(my_id, &id),
+                },
+                None => Pairing::None,
+            };
+            out.push(DeviceView {
+                name: self.name_of(&id),
+                paired: p.is_some(),
+                connected: link.is_some(),
+                address: link
+                    .map(|l| l.addr.ip().to_string())
+                    .or_else(|| self.discovered.get(&id).map(|d| d.addr.ip().to_string()))
+                    .unwrap_or_default(),
+                last_seen: if link.is_some() {
+                    now_unix()
+                } else {
+                    p.map(|d| d.last_seen).unwrap_or(0)
+                },
+                pairing,
+                id,
+            });
+        }
+        out
+    }
+
+    /// Copy the state to the UI and to `status.json` (for agents).
+    fn publish(&mut self) {
+        let devices = self.devices();
+        let snapshot = Snapshot {
+            running: true,
+            updated: 0,
+            devices: devices
+                .iter()
+                .map(|d| SnapshotDevice {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    paired: d.paired,
+                    connected: d.connected,
+                    address: d.address.clone(),
+                })
+                .collect(),
+        };
+        let mut old = self.snapshot.get().clone();
+        old.updated = 0;
+        if old != snapshot {
+            self.snapshot.update(|s| {
+                *s = snapshot;
+                s.updated = now_unix();
+            });
+        }
+        let st = Status {
+            running: true,
+            my_name: self.shared.my_name(),
+            my_id: self.shared.identity.fingerprint.clone(),
+            port: self.shared.port.load(Ordering::Relaxed) as u16,
+            clipboard_sync: self.settings.get().clipboard_sync,
+            download_dir: self.shared.download_dir(),
+            devices,
+            transfers: self.transfers.clone(),
+            problems: self.problems.clone(),
+            notices: self.notices.clone(),
+            last_clipboard_from: self.last_clipboard_from.clone(),
+        };
+        if let Ok(mut s) = self.status.lock() {
+            *s = st;
+        }
+        if let Ok(r) = self.repaint.lock() {
+            if let Some(ctx) = r.as_ref() {
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+/// "192.168.1.20", "192.168.1.20:41821" or "laptop.local".
+pub fn parse_address(text: &str) -> Option<SocketAddr> {
+    use std::net::ToSocketAddrs;
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Ok(a) = t.parse::<SocketAddr>() {
+        return Some(a);
+    }
+    if let Ok(ip) = t.parse::<IpAddr>() {
+        return Some(SocketAddr::new(ip, wire::LINK_PORT));
+    }
+    let with_port = if t.contains(':') {
+        t.to_owned()
+    } else {
+        format!("{t}:{}", wire::LINK_PORT)
+    };
+    with_port.to_socket_addrs().ok()?.find(|a| a.is_ipv4())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(
+            parse_address("192.168.1.20"),
+            Some("192.168.1.20:41821".parse().unwrap())
+        );
+        assert_eq!(
+            parse_address(" 10.0.0.2:5000 "),
+            Some("10.0.0.2:5000".parse().unwrap())
+        );
+        assert_eq!(parse_address(""), None);
+    }
+}
