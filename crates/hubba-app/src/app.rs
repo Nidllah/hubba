@@ -415,12 +415,12 @@ impl HubApp {
                 p,
                 &format!("Coming in {}", version_for(Some(build))),
             );
-            notes_card(ui, p, &notes);
+            notes_card(ui, p, "coming", &notes);
             ui.add_space(10.0);
         }
         hubba_core::theme::section_label(ui, p, &format!("What's new in {}", version_label()));
         match self.updater.current_notes() {
-            Some(n) if !n.is_empty() => notes_card(ui, p, &n),
+            Some(n) if !n.is_empty() => notes_card(ui, p, "current", &n),
             Some(_) => {
                 ui.label(RichText::new("No notes for this version.").color(p.muted));
             }
@@ -776,11 +776,36 @@ fn nav_row(
 }
 
 /// Release-note lines in a card.
-fn notes_card(ui: &mut egui::Ui, p: &Palette, lines: &[String]) {
+/// How many lines of release notes show before "Show all".
+const NOTES_PREVIEW: usize = 5;
+
+/// Release notes in a card: the first few lines, and a button to show (or hide) the rest.
+/// `key` keeps each card's open/closed state apart.
+fn notes_card(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[String]) {
+    let id = egui::Id::unique(("notes_open", key));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     hubba_core::theme::card(p, false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        for l in lines {
+        let shown = if open {
+            lines.len()
+        } else {
+            lines.len().min(NOTES_PREVIEW)
+        };
+        for l in &lines[..shown] {
             ui.add(egui::Label::new(l).wrap());
+        }
+        let hidden = lines.len() - lines.len().min(NOTES_PREVIEW);
+        if hidden > 0 {
+            ui.add_space(4.0);
+            let text = if open {
+                "Show less".to_owned()
+            } else {
+                format!("Show all ({hidden} more)")
+            };
+            if ui.link(RichText::new(text).color(p.accent)).clicked() {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(id, open));
+            }
         }
     });
 }
