@@ -59,6 +59,17 @@ pub fn send(data_dir: &Path, r: Request) -> bool {
         .is_some_and(|port| ask(port, r))
 }
 
+/// Is a hubba window listening for this data folder? (Only connects, asks nothing.)
+pub fn is_running(data_dir: &Path) -> bool {
+    std::fs::read_to_string(data_dir.join(PORT_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .is_some_and(|port| {
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+        })
+}
+
 fn line_for(r: Request) -> &'static str {
     match r {
         Request::Show => HELLO,

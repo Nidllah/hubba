@@ -70,10 +70,16 @@ features between your own computers.
 
 ### Uninstall
 
-- **Windows:** delete `%LOCALAPPDATA%\Programs\hubba` and the *hubba* entry in the Start menu.
-- **Linux/macOS:** delete `~/.local/bin/hubba` (and `~/.local/share/applications/hubba.desktop` on Linux).
+Any of these opens a small window that asks first:
 
-Your data stays in the folder shown by `hubba where` until you delete it.
+- **Windows:** *Settings → Apps → Installed apps → hubba → Uninstall*, like any other program.
+- **In hubba:** *Settings → Uninstall → Uninstall hubba…* (all systems).
+- **Terminal:** `hubba uninstall`. Without a window: `hubba uninstall --yes` (keeps your
+  data) or `hubba uninstall --yes --delete-data`.
+
+It removes the program, its Start menu / app-menu entry and hubba's entry in Claude
+Desktop and Claude Code. Your data (the folder shown by `hubba where`) is kept unless you
+tick *Also delete my data*, so a new install finds everything again.
 
 ### Other computers
 
@@ -185,6 +191,7 @@ hubba mcp               run the MCP server for agents
 hubba tools             list all agent tools
 hubba connect-claude    add hubba to Claude Desktop and Claude Code
 hubba where             show where data is stored
+hubba uninstall         remove hubba (asks first; --yes [--delete-data] skips the window)
 hubba --data-dir DIR    use another data folder (or set HUBBA_DATA_DIR)
 ```
 
