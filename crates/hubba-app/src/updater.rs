@@ -59,6 +59,8 @@ pub enum State {
     Available {
         build: u64,
         url: String,
+        /// "What's new" of that version, as plain lines.
+        notes: Vec<String>,
     },
     Downloading {
         build: u64,
@@ -74,6 +76,8 @@ pub enum State {
 #[derive(Clone)]
 pub struct Updater {
     state: Arc<Mutex<State>>,
+    /// "What's new" of the running version: None = not asked yet, Some(None) = fetching.
+    current_notes: Arc<Mutex<Option<Option<Vec<String>>>>>,
     ctx: egui::Context,
 }
 
@@ -88,6 +92,7 @@ impl Updater {
         };
         Self {
             state: Arc::new(Mutex::new(state)),
+            current_notes: Arc::new(Mutex::new(None)),
             ctx,
         }
     }
@@ -119,8 +124,8 @@ impl Updater {
         std::thread::spawn(move || {
             let result = latest_release();
             me.set(match result {
-                Ok(Some((build, url))) if Some(build) > current_build() => {
-                    State::Available { build, url }
+                Ok(Some((build, url, notes))) if Some(build) > current_build() => {
+                    State::Available { build, url, notes }
                 }
                 Ok(_) => State::UpToDate,
                 Err(e) => State::Failed(e),
@@ -130,7 +135,7 @@ impl Updater {
 
     /// Download and install the available update. Returns immediately.
     pub fn install(&self) {
-        let State::Available { build, url } = self.state() else {
+        let State::Available { build, url, .. } = self.state() else {
             return;
         };
         self.set(State::Downloading { build });
@@ -142,6 +147,54 @@ impl Updater {
             });
         });
     }
+}
+
+impl Updater {
+    /// "What's new" for the version that is running. Starts a background fetch the first
+    /// time it is called and returns `None` until it has arrived.
+    pub fn current_notes(&self) -> Option<Vec<String>> {
+        let build = current_build()?;
+        let mut guard = self.current_notes.lock().ok()?;
+        if let Some(n) = guard.as_ref() {
+            return n.clone();
+        }
+        *guard = Some(None); // fetching; don't start twice
+        drop(guard);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let notes = get_release(&format!("tags/build-{build}"))
+                .ok()
+                .flatten()
+                .map(|v| notes_lines(v["body"].as_str().unwrap_or_default()))
+                .unwrap_or_default();
+            if let Ok(mut g) = me.current_notes.lock() {
+                *g = Some(Some(notes));
+            }
+            me.ctx.request_repaint();
+        });
+        None
+    }
+}
+
+/// Turn release notes (Markdown) into plain lines for the Settings page:
+/// bullets become "• …", headings, links to the PR and Markdown marks are dropped.
+pub fn notes_lines(body: &str) -> Vec<String> {
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("Details:"))
+        .map(|l| {
+            // Older releases only say "Automatic build of <commit>: <title>".
+            let l = match l.strip_prefix("Automatic build of ") {
+                Some(rest) => rest.split_once(": ").map_or(rest, |(_, t)| t),
+                None => l,
+            };
+            let l = l.replace("**", "").replace('`', "");
+            match l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+                Some(rest) => format!("• {rest}"),
+                None => l,
+            }
+        })
+        .collect()
 }
 
 fn agent() -> ureq::Agent {
@@ -157,9 +210,9 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-/// (build number, download url) of the newest release that has a binary for this OS.
-fn latest_release() -> Result<Option<(u64, String)>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+/// A release from the GitHub API (`latest` or `tags/<tag>`), `None` if there is none.
+fn get_release(which: &str) -> Result<Option<serde_json::Value>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/{which}");
     let mut resp = match agent()
         .get(&url)
         .header("User-Agent", "hubba-updater")
@@ -167,7 +220,6 @@ fn latest_release() -> Result<Option<(u64, String)>, String> {
         .call()
     {
         Ok(r) => r,
-        // No release published yet.
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
         Err(e) => return Err(format!("could not reach GitHub: {e}")),
     };
@@ -175,7 +227,16 @@ fn latest_release() -> Result<Option<(u64, String)>, String> {
         .body_mut()
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    serde_json::from_str(&body)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// (build number, download url, notes) of the newest release with a binary for this OS.
+fn latest_release() -> Result<Option<(u64, String, Vec<String>)>, String> {
+    let Some(v) = get_release("latest")? else {
+        return Ok(None);
+    };
     let Some(build) = v["tag_name"]
         .as_str()
         .and_then(|t| t.strip_prefix("build-"))
@@ -190,7 +251,8 @@ fn latest_release() -> Result<Option<(u64, String)>, String> {
             .and_then(|x| x["browser_download_url"].as_str())
             .map(str::to_owned)
     });
-    Ok(url.map(|u| (build, u)))
+    let notes = notes_lines(v["body"].as_str().unwrap_or_default());
+    Ok(url.map(|u| (build, u, notes)))
 }
 
 fn download_and_replace(url: &str) -> Result<(), String> {
@@ -241,6 +303,19 @@ mod tests {
 
 #[cfg(test)]
 mod version_tests {
+    #[test]
+    fn release_notes_become_plain_lines() {
+        let body = "## What's new\n\n- **Linux** now starts on `Mint`\n- Second\n\nDetails: #2\n";
+        assert_eq!(
+            super::notes_lines(body),
+            vec!["• Linux now starts on Mint", "• Second"]
+        );
+        assert_eq!(
+            super::notes_lines("Automatic build of abc123: Fix Linux (#2)"),
+            vec!["Fix Linux (#2)"]
+        );
+    }
+
     #[test]
     fn versions() {
         let major = env!("CARGO_PKG_VERSION_MAJOR");
