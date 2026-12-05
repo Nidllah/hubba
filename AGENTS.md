@@ -44,6 +44,7 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/service.rs         Background threads + all decisions (pairing, clipboard…)
   src/model.rs           Saved data and helpers
   src/notify.rs          System notifications when a file or sent clipboard arrives
+  src/links.rs           "Open link there": check web links, open them in the browser
   src/ui.rs              The Devices page
 ```
 
@@ -262,7 +263,7 @@ claude mcp add --scope user hubba -- /path/to/hubba mcp
 Tools: the app's own `hubba_search` (all plugins), `hubba_list_plugins`,
 `hubba_set_plugin_enabled`, `hubba_get_settings`, `hubba_update_settings`, `hubba_window` (show/hide/quit), plus each
 switched-on plugin's tools, e.g. `tasks_list_tasks`, `tasks_resolve_conflict`,
-`devices_get_status`, `devices_send_file`. When a plugin is switched on or off the server
+`devices_get_status`, `devices_send_file`, `devices_open_link`. When a plugin is switched on or off the server
 sends `notifications/tools/list_changed`. Device tools that need the network are carried
 out by the open window (through `outbox.json`); `devices_get_status` reads `status.json`.
 

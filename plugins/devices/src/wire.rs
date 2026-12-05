@@ -166,6 +166,17 @@ pub enum Msg {
     Commands {
         allowed: bool,
         scripts: Vec<ScriptInfo>,
+        /// The sender opens links from paired devices ([`Msg::OpenLink`]). Missing
+        /// (older versions): it can't open links.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        links: Option<bool>,
+    },
+    /// "Open this web link in your browser" (http/https only). Answered with
+    /// [`Msg::CommandResult`] using the same `id`. Only accepted from paired devices, and
+    /// only if the receiver allows it.
+    OpenLink {
+        id: u64,
+        url: String,
     },
     /// "Please send me your synced documents again" (sent when sync with a device is
     /// switched back on, since what it sent while sync was off was ignored).
