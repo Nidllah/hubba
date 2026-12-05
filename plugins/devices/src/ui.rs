@@ -280,11 +280,27 @@ fn paired_card(
                     {
                         st_ui.confirm_unpair = Some(d.id.clone());
                     }
-                    let btn =
-                        Button::new(RichText::new("Send files…").color(Color32::WHITE).strong())
-                            .fill(p.accent);
-                    let r = ui.add_enabled(d.connected, btn);
-                    if r.clicked() {
+                    let clip = Button::new(RichText::new("📋  Send clipboard").strong());
+                    if ui
+                        .add_enabled(d.connected, clip)
+                        .on_hover_text(
+                            "Put what you copied on this computer on that device's clipboard",
+                        )
+                        .clicked()
+                    {
+                        send(Command::SendClipboard(d.id.clone()));
+                    }
+                    let files = Button::new(
+                        RichText::new("📁  Send files…")
+                            .color(Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(p.accent);
+                    if ui
+                        .add_enabled(d.connected, files)
+                        .on_hover_text("Pick files to send (or drop them on the window)")
+                        .clicked()
+                    {
                         if let Some(files) = rfd::FileDialog::new().pick_files() {
                             send(Command::SendFiles(d.id.clone(), files));
                         }

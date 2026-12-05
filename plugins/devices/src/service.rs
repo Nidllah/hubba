@@ -143,6 +143,8 @@ pub enum Event {
     Transfer(TransferUpdate),
     Seen(Announce, IpAddr),
     Clipboard(String),
+    /// The local clipboard, read because the user asked to send it to one device.
+    ClipboardFor(String, String),
     Problem(String),
     Cmd(Command),
 }
@@ -156,6 +158,8 @@ pub enum Command {
     Unpair(String),
     SendFiles(String, Vec<PathBuf>),
     SendText(String, String),
+    /// Send what's on this computer's clipboard now to one device.
+    SendClipboard(String),
     Cancel(TransferKey),
     SetClipboardSync(bool),
     SetName(String),
@@ -521,7 +525,15 @@ fn discovery(shared: Arc<Shared>) {
     }
 }
 
-fn clipboard(shared: Arc<Shared>, set_rx: Receiver<String>) {
+/// Requests to the clipboard thread.
+enum ClipReq {
+    /// Put text on the local clipboard (it came from another device).
+    Set(String),
+    /// Read the local clipboard now and send it to this device.
+    SendTo(String),
+}
+
+fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
     let mut cb = match arboard::Clipboard::new() {
         Ok(c) => c,
         Err(e) => {
@@ -535,10 +547,15 @@ fn clipboard(shared: Arc<Shared>, set_rx: Receiver<String>) {
     let mut last = cb.get_text().unwrap_or_default();
     while !shared.stop.load(Ordering::Relaxed) {
         match set_rx.recv_timeout(Duration::from_millis(400)) {
-            Ok(text) => {
+            Ok(ClipReq::Set(text)) => {
                 if cb.set_text(text.clone()).is_ok() {
                     last = text;
                 }
+                continue;
+            }
+            Ok(ClipReq::SendTo(peer)) => {
+                let text = cb.get_text().unwrap_or_default();
+                let _ = shared.events.send(Event::ClipboardFor(peer, text));
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -594,7 +611,7 @@ struct Core {
     transfers: Vec<TransferView>,
     /// Files waiting to be sent, per device, until the device confirms they're saved.
     queued: HashMap<String, Vec<(u64, PathBuf)>>,
-    clip_tx: Sender<String>,
+    clip_tx: Sender<ClipReq>,
     /// The text we last saw on (or put on) the local clipboard.
     last_clip: String,
     problems: Vec<String>,
@@ -819,6 +836,23 @@ impl Core {
                 self.auto_connect();
             }
             Event::Clipboard(text) => self.on_local_clipboard(text),
+            Event::ClipboardFor(peer, text) => {
+                if text.is_empty() {
+                    self.notice("The clipboard has no text to send.".into());
+                } else if text.len() > wire::MAX_CLIPBOARD {
+                    self.notice("The clipboard text is too long to send (max 1 MB).".into());
+                } else {
+                    let name = self.name_of(&peer);
+                    self.send_to(
+                        &peer,
+                        Msg::Clipboard {
+                            text,
+                            at_ms: now_ms(),
+                        },
+                    );
+                    self.notice(format!("Sent the clipboard to {name}."));
+                }
+            }
             Event::Problem(p) => {
                 if !self.problems.contains(&p) {
                     self.problems.push(p);
@@ -945,7 +979,7 @@ impl Core {
                     && text != self.last_clip =>
             {
                 self.last_clip = text.clone();
-                let _ = self.clip_tx.send(text);
+                let _ = self.clip_tx.send(ClipReq::Set(text));
                 self.last_clipboard_from = Some((self.name_of(&peer), now_unix()));
             }
             _ => {}
@@ -1094,6 +1128,11 @@ impl Core {
                             at_ms: now_ms(),
                         },
                     );
+                }
+            }
+            Command::SendClipboard(id) => {
+                if self.shared.is_paired(&id) && self.links.contains_key(&id) {
+                    let _ = self.clip_tx.send(ClipReq::SendTo(id));
                 }
             }
             Command::Cancel(key) => {
