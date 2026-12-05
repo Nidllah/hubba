@@ -15,6 +15,20 @@ pub struct Settings {
     /// Where received files go. Empty: `Downloads/hubba`.
     pub download_dir: String,
     pub paired: Vec<PairedDevice>,
+    /// Paired devices may run commands here (lock, sleep, restart, shut down, scripts).
+    pub allow_commands: bool,
+    /// Your own commands that paired devices can run on this computer.
+    pub scripts: Vec<Script>,
+}
+
+/// A command the user set up on this computer; paired devices get a button for it.
+/// Only the name and id are ever sent to other devices, never the command itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Script {
+    pub id: String,
+    pub name: String,
+    /// Run with `cmd /C` on Windows and `sh -c` elsewhere.
+    pub command: String,
 }
 
 impl Default for Settings {
@@ -24,6 +38,8 @@ impl Default for Settings {
             clipboard_sync: true,
             download_dir: String::new(),
             paired: Vec::new(),
+            allow_commands: true,
+            scripts: Vec::new(),
         }
     }
 }
@@ -84,6 +100,10 @@ pub struct OutboxItem {
     pub file: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    /// A command to run on the device: "lock", "sleep", "restart", "shutdown" or
+    /// "script:<id>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 /// `status.json`: who is connected right now, for agents. Written by the window.
@@ -95,6 +115,18 @@ pub struct Snapshot {
     pub updated: i64,
     #[serde(default)]
     pub devices: Vec<SnapshotDevice>,
+    /// Latest results of commands sent to other devices, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_results: Vec<CommandResult>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CommandResult {
+    pub at: i64,
+    pub device: String,
+    pub command: String,
+    pub ok: bool,
+    pub message: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -104,6 +136,12 @@ pub struct SnapshotDevice {
     pub paired: bool,
     pub connected: bool,
     pub address: String,
+    /// The device lets us run commands on it (None: not known yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands_allowed: Option<bool>,
+    /// Its own scripts we can run there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<crate::wire::ScriptInfo>,
 }
 
 /// The computer's own name, e.g. "filip-laptop".

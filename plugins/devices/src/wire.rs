@@ -122,11 +122,37 @@ pub enum Msg {
         doc: String,
         data: String,
     },
+    /// "Run this on your computer." `action` is "lock", "sleep", "restart", "shutdown"
+    /// or "script:<id>" (one of the receiver's own scripts, see [`Msg::Commands`]).
+    /// Only accepted from paired devices, and only if the receiver allows commands.
+    RunCommand {
+        id: u64,
+        action: String,
+    },
+    /// The answer to [`Msg::RunCommand`].
+    CommandResult {
+        id: u64,
+        ok: bool,
+        message: String,
+    },
+    /// What the sender lets paired devices run on it. Sent when a link comes up and
+    /// whenever it changes.
+    Commands {
+        allowed: bool,
+        scripts: Vec<ScriptInfo>,
+    },
     Ping,
     Pong,
     /// Anything a newer version sends that we don't know.
     #[serde(other)]
     Unknown,
+}
+
+/// A script as other devices see it: a button label, never the command itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ScriptInfo {
+    pub id: String,
+    pub name: String,
 }
 
 /// One decoded frame.

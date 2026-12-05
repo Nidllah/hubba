@@ -10,7 +10,8 @@ use hubba_core::egui::{
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::relative;
 
-use crate::model::human_size;
+use crate::commands::{self, Action};
+use crate::model::{human_size, Script};
 use crate::service::{Command, DeviceView, Pairing, Service, Status, TransferState, TransferView};
 
 #[derive(Default)]
@@ -22,6 +23,8 @@ pub struct UiState {
     address: String,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
+    /// "Add a command" form: name and what to run.
+    new_script: (String, String),
 }
 
 pub fn not_running(ui: &mut egui::Ui, error: Option<&str>) {
@@ -87,6 +90,9 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
         if !paired.is_empty() {
             drop_zone(ui, &p, st_ui, &paired, &send);
         }
+
+        ui.add_space(18.0);
+        my_commands(ui, &p, &st, st_ui, &send);
 
         ui.add_space(18.0);
         theme::section_label(ui, &p, "Found on this network");
@@ -308,6 +314,145 @@ fn paired_card(
                 }
             });
         });
+        if d.connected {
+            command_row(ui, p, d, send);
+        }
+    });
+}
+
+/// Buttons that run something on that device: lock, sleep, restart, shut down, and the
+/// scripts it offers. No extra confirmation, on purpose.
+fn command_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Command)) {
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Run there:").size(12.5).color(p.muted));
+        if d.commands_allowed == Some(false) {
+            ui.label(
+                RichText::new("commands are turned off on that computer")
+                    .size(12.5)
+                    .color(p.muted),
+            );
+            return;
+        }
+        // Older hubba versions don't know commands yet.
+        let enabled = d.commands_allowed == Some(true);
+        let hover = if enabled {
+            ""
+        } else {
+            "Update hubba on that computer to use commands"
+        };
+        let mut actions: Vec<(Action, String)> = Action::BUILT_IN
+            .iter()
+            .map(|a| (a.clone(), a.label().to_owned()))
+            .collect();
+        actions.extend(
+            d.scripts
+                .iter()
+                .map(|s| (Action::Script(s.id.clone()), s.name.clone())),
+        );
+        for (action, label) in actions {
+            let b = Button::new(RichText::new(format!("{}  {label}", action.icon())).size(12.5));
+            let mut r = ui.add_enabled(enabled, b);
+            if !hover.is_empty() {
+                r = r.on_disabled_hover_text(hover);
+            }
+            if r.clicked() {
+                send(Command::RunOn(d.id.clone(), action));
+            }
+        }
+    });
+}
+
+/// "Commands on this computer": allow paired devices to run commands here, and the
+/// user's own scripts (which become buttons on the other devices).
+fn my_commands(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    theme::section_label(ui, p, "Commands on this computer");
+    ui.add_space(4.0);
+    let mut allow = st.allow_commands;
+    if ui
+        .checkbox(
+            &mut allow,
+            "Let my paired devices lock, sleep, restart or shut down this computer, and run my scripts",
+        )
+        .changed()
+    {
+        send(Command::SetAllowCommands(allow));
+    }
+    if !st.allow_commands {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "Your own commands. They show up as buttons on your other computers; only the \
+             name is sent, the command itself stays here.",
+        )
+        .size(12.5)
+        .color(p.muted),
+    );
+    ui.add_space(4.0);
+    let mut remove = None;
+    for (i, s) in st.scripts.iter().enumerate() {
+        theme::card(p, false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("▶").color(p.muted));
+                ui.label(RichText::new(&s.name).strong());
+                ui.label(
+                    RichText::new(&s.command)
+                        .monospace()
+                        .size(12.0)
+                        .color(p.muted),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(i) = remove {
+        let mut list = st.scripts.clone();
+        list.remove(i);
+        send(Command::SetScripts(list));
+    }
+    ui.horizontal_wrapped(|ui| {
+        let (name, cmd) = &mut st_ui.new_script;
+        ui.add(
+            TextEdit::singleline(name)
+                .hint_text("Name, e.g. Mute sound")
+                .desired_width(170.0),
+        );
+        let example = if cfg!(windows) {
+            "Command, e.g. start spotify:"
+        } else {
+            "Command, e.g. pactl set-sink-mute @DEFAULT_SINK@ 1"
+        };
+        ui.add(
+            TextEdit::singleline(cmd)
+                .hint_text(example)
+                .desired_width(360.0)
+                .font(egui::TextStyle::Monospace),
+        );
+        let ready = !name.trim().is_empty() && !cmd.trim().is_empty();
+        if ui.add_enabled(ready, Button::new("Add")).clicked() {
+            let mut list = st.scripts.clone();
+            list.push(Script {
+                id: commands::new_script_id(&list),
+                name: crate::wire::clean_name(name),
+                command: cmd.trim().to_owned(),
+            });
+            send(Command::SetScripts(list));
+            st_ui.new_script = Default::default();
+        }
     });
 }
 
