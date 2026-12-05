@@ -33,6 +33,8 @@ pub struct HubApp {
     applied_palette: Option<Palette>,
     /// Plugins that panicked, with the message. They are not drawn until "Try again".
     crashed: std::collections::HashMap<&'static str, String>,
+    updater: crate::updater::Updater,
+    last_update_check: Option<Instant>,
 }
 
 pub fn run(ctx: PluginContext) -> eframe::Result {
@@ -47,12 +49,12 @@ pub fn run(ctx: PluginContext) -> eframe::Result {
     eframe::run_native(
         "hubba",
         options,
-        Box::new(move |_cc| Ok(Box::new(HubApp::new(ctx)))),
+        Box::new(move |cc| Ok(Box::new(HubApp::new(ctx, cc.egui_ctx.clone())))),
     )
 }
 
 impl HubApp {
-    fn new(ctx: PluginContext) -> Self {
+    fn new(ctx: PluginContext, egui_ctx: egui::Context) -> Self {
         let plugins = crate::plugins::all(&ctx);
         let settings = crate::settings::open(&ctx);
         let selected = plugins
@@ -71,6 +73,8 @@ impl HubApp {
             last_refresh: Instant::now(),
             applied_palette: None,
             crashed: Default::default(),
+            updater: crate::updater::Updater::new(egui_ctx),
+            last_update_check: None,
         }
     }
 
@@ -192,7 +196,32 @@ impl HubApp {
             if nav_row(ui, p, "⚙", "Settings", None, self.show_settings) {
                 self.show_settings = true;
             }
+            self.update_banner(ui, p);
         });
+    }
+
+    /// "Update available" / "Restart" button in the sidebar, only when there is something to do.
+    fn update_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        use crate::updater::State;
+        let (text, action) = match self.updater.state() {
+            State::Available { build, .. } => (format!("⬆ Update to build {build}"), 1),
+            State::Downloading { .. } => ("Downloading update…".to_owned(), 0),
+            State::Installed { .. } => ("↻ Restart to finish update".to_owned(), 2),
+            _ => return,
+        };
+        ui.add_space(4.0);
+        let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
+            .fill(p.accent)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(ui.available_width(), 34.0));
+        if ui.add_enabled(action != 0, btn).clicked() {
+            match action {
+                1 => self.updater.install(),
+                2 => crate::updater::restart(),
+                _ => {}
+            }
+        }
+        ui.add_space(4.0);
     }
 
     fn theme_controls(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -278,12 +307,53 @@ impl HubApp {
                 ui.label(
                     RichText::new(format!(
                         "hubba {} · plugin API v{}",
-                        env!("CARGO_PKG_VERSION"),
+                        crate::updater::version_label(),
                         hubba_core::API_VERSION
                     ))
                     .color(p.muted),
                 );
+                self.update_settings(ui, p);
             });
+    }
+
+    fn update_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        use crate::updater::State;
+        let state = self.updater.state();
+        if state == State::Unsupported {
+            ui.label(
+                RichText::new("Updates: this is a local build, so it doesn't update itself.")
+                    .color(p.muted),
+            );
+            return;
+        }
+        ui.horizontal(|ui| {
+            let busy = matches!(state, State::Checking | State::Downloading { .. });
+            if ui
+                .add_enabled(!busy, egui::Button::new("Check for updates"))
+                .clicked()
+            {
+                self.updater.check();
+            }
+            let msg = match &state {
+                State::Checking => "Checking…".to_owned(),
+                State::UpToDate => "You have the latest version.".to_owned(),
+                State::Available { build, .. } => format!("Build {build} is available."),
+                State::Downloading { build } => format!("Downloading build {build}…"),
+                State::Installed { build } => {
+                    format!("Build {build} installed. Restart to use it.")
+                }
+                State::Failed(e) => format!("Update failed: {e}"),
+                _ => String::new(),
+            };
+            ui.label(RichText::new(msg).color(p.muted));
+        });
+        let mut auto = self.settings.get().check_updates;
+        if ui
+            .checkbox(&mut auto, "Check for updates automatically")
+            .changed()
+        {
+            self.settings.update(|s| s.check_updates = auto);
+        }
     }
 
     /// Draw the selected plugin, or an error card if it crashed.
@@ -444,6 +514,13 @@ impl eframe::App for HubApp {
             self.last_refresh = Instant::now();
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let due = self
+            .last_update_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600));
+        if due && self.settings.get().check_updates {
+            self.last_update_check = Some(Instant::now());
+            self.updater.check();
+        }
 
         egui::Panel::left("hubba-sidebar")
             .resizable(false)

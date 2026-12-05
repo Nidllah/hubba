@@ -7,11 +7,15 @@
 //! hubba --data-dir DIR  use another data folder (also: HUBBA_DATA_DIR)
 //! ```
 
+// On Windows, release builds open without a black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod guard;
 mod mcp;
 mod plugins;
 mod settings;
+mod updater;
 
 use std::path::PathBuf;
 
@@ -37,7 +41,27 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("hubba-data"))
 }
 
+/// With `windows_subsystem = "windows"` there is no console, so `hubba tools` typed in a
+/// terminal would print nothing. Re-attach to the terminal it was started from, if any.
+/// Not for `hubba mcp`: agents talk to it over pipes, which must stay untouched.
+#[cfg(windows)]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: plain Win32 call with a constant argument; failure is harmless.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().len() > 1 && std::env::args().nth(1).as_deref() != Some("mcp") {
+        attach_parent_console();
+    }
     let mut args = std::env::args().skip(1);
     let mut command: Option<String> = None;
     let mut data_dir = None;

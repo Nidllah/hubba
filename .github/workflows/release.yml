@@ -1,0 +1,67 @@
+name: Release
+
+# Every push to main publishes a release "build-<N>" with one binary per OS.
+# Installed copies of hubba see it and offer "Update to build N".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            file: hubba.exe
+            asset: hubba-windows-x64.exe
+          - os: ubuntu-latest
+            file: hubba
+            asset: hubba-linux-x64
+          - os: macos-latest
+            file: hubba
+            asset: hubba-macos-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      HUBBA_BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Rename
+        shell: bash
+        run: mkdir dist && cp "target/release/${{ matrix.file }}" "dist/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          gh release create "build-${{ github.run_number }}" dist/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "hubba build ${{ github.run_number }}" \
+            --notes "Automatic build of ${{ github.sha }}: $(printf '%s' "$MSG" | head -1)" \
+            --latest

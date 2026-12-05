@@ -23,6 +23,29 @@ computers over wifi (like KDE Connect).
 - **Local data**, stored as plain JSON files (run `hubba where` to see the folder).
 - **Agent-friendly**: `hubba mcp` exposes every plugin's tools to AI agents.
 
+## Installing
+
+Every change merged into `main` is built automatically and published as a
+[release](https://github.com/Nidllah/hubba/releases). Install once; after that hubba
+checks for new versions itself and shows **Update to build N** at the bottom of the
+sidebar. One click downloads it, then **Restart** to finish.
+
+**Windows** (PowerShell):
+
+```
+irm https://raw.githubusercontent.com/Nidllah/hubba/main/install.ps1 | iex
+```
+
+It installs to `%LOCALAPPDATA%\Programs\hubba` and adds hubba to the Start menu.
+
+**Linux (x64) and macOS (Apple Silicon)**:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Nidllah/hubba/main/install.sh | sh
+```
+
+Updates can be turned off under Settings. Your data is never touched by an update.
+
 ## Building
 
 You need Rust (stable, 1.88 or newer). Install it from <https://rustup.rs>.

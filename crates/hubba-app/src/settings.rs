@@ -18,6 +18,8 @@ pub struct Settings {
     /// Ids of plugins the user switched off. A switched-off plugin is hidden from the
     /// sidebar and search, and its tools are not offered to agents. Its data is kept.
     pub disabled: Vec<String>,
+    /// Look for new versions on GitHub at startup and every few hours.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
             accent: ACCENTS[0].0,
             last_plugin: String::new(),
             disabled: Vec::new(),
+            check_updates: true,
         }
     }
 }
