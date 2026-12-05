@@ -27,5 +27,22 @@ Terminal=false
 Categories=Utility;
 DESKTOP
 fi
+# Check that it actually runs on this system before saying it's installed.
+if ! "$dir/hubba" --version >/dev/null 2>&1; then
+  echo "hubba was downloaded but can't start on this system:"
+  "$dir/hubba" --version || true
+  echo "Please report this at https://github.com/Nidllah/hubba/issues"
+  exit 1
+fi
+
 echo "Installed to $dir/hubba. It updates itself from now on."
-case ":$PATH:" in *":$dir:"*) ;; *) echo "Tip: add $dir to your PATH to run 'hubba' from a terminal." ;; esac
+echo "Open it from your app menu (search for \"hubba\")."
+case ":$PATH:" in
+  *":$dir:"*) echo "Or type: hubba" ;;
+  *)
+    # Most distributions add ~/.local/bin to PATH at login once the folder exists,
+    # so after the first install the command works from the next login on.
+    echo "To start it from a terminal right now, type: $dir/hubba"
+    echo "(After you log out and in again, typing 'hubba' works too.)"
+    ;;
+esac
