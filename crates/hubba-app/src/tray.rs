@@ -19,6 +19,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 pub enum Request {
     /// Show the window and bring it to the front.
     Show,
+    /// Hide the window to the tray (minimize it if there is no tray).
+    Hide,
     /// Quit hubba for real.
     Quit,
 }

@@ -33,7 +33,7 @@ pub fn claim(data_dir: &Path) -> Claim {
         .ok()
         .and_then(|s| s.trim().parse::<u16>().ok())
     {
-        if ask_to_show(port) {
+        if ask(port, Request::Show) {
             return Claim::Shown;
         }
     }
@@ -51,20 +51,37 @@ pub fn claim(data_dir: &Path) -> Claim {
     Claim::Mine(Some(listener))
 }
 
-fn ask_to_show(port: u16) -> bool {
+/// Send a request to the running window. `false` if no hubba window is running.
+pub fn send(data_dir: &Path, r: Request) -> bool {
+    std::fs::read_to_string(data_dir.join(PORT_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .is_some_and(|port| ask(port, r))
+}
+
+fn line_for(r: Request) -> &'static str {
+    match r {
+        Request::Show => HELLO,
+        Request::Hide => "hubba hide",
+        Request::Quit => "hubba quit",
+    }
+}
+
+fn ask(port: u16, r: Request) -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
         return false;
     };
     let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-    if writeln!(s, "{HELLO}").is_err() {
+    if writeln!(s, "{}", line_for(r)).is_err() {
         return false;
     }
     let mut reply = String::new();
     BufReader::new(s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
 }
 
-/// Answer `hubba show` from later starts, on a background thread, for as long as the app runs.
+/// Answer `hubba show` from later starts (and `hide` / `quit` from agents via `hubba mcp`),
+/// on a background thread, for as long as the app runs.
 pub fn listen(listener: TcpListener, requests: RequestSender) {
     let _ = std::thread::Builder::new()
         .name("hubba-instance".into())
@@ -75,10 +92,16 @@ pub fn listen(listener: TcpListener, requests: RequestSender) {
                 let Ok(mut reader) = stream.try_clone().map(BufReader::new) else {
                     continue;
                 };
-                if reader.read_line(&mut line).is_ok() && line.trim() == HELLO {
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let r = [Request::Show, Request::Hide, Request::Quit]
+                    .into_iter()
+                    .find(|r| line.trim() == line_for(*r));
+                if let Some(r) = r {
                     let mut s = stream;
                     let _ = writeln!(s, "ok");
-                    requests.send(Request::Show);
+                    requests.send(r);
                 }
             }
         });
@@ -110,6 +133,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(got, Some(Request::Show));
+
+        // Agents can hide the window too.
+        assert!(send(&dir, Request::Hide));
+        let mut got = None;
+        for _ in 0..50 {
+            got = requests.poll();
+            if got.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(got, Some(Request::Hide));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

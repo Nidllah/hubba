@@ -610,6 +610,10 @@ impl eframe::App for HubApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
+                Request::Hide if self.tray.is_some() => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+                Request::Hide => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Request::Quit => {
                     self.quitting = Some(Instant::now());
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

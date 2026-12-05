@@ -2,12 +2,15 @@
 //!
 //! Run `hubba mcp`. It speaks JSON-RPC 2.0 over stdin/stdout, one message per line
 //! (the MCP "stdio" transport). Every plugin's tools are offered as
-//! `<plugin id>_<tool name>`, e.g. `tasks_create_task`, plus a global `hubba_search`.
+//! `<plugin id>_<tool name>`, e.g. `tasks_create_task`, plus the app's own `hubba_search`,
+//! `hubba_window` and `hubba_set_close_to_tray`.
 //!
 //! The server reads and writes the same data files as the window, so you can keep the
 //! app open while an agent works: changes show up within a second.
 
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use hubba_core::search::Matcher;
 use hubba_core::{Plugin, PluginContext};
@@ -15,16 +18,35 @@ use serde_json::{json, Value};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// The data folder of this server, for the app's own tools (set by [`serve`]).
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
 /// Every tool from every plugin, in MCP's `tools/list` shape.
 pub fn tool_list(plugins: &[Box<dyn Plugin>]) -> Vec<Value> {
-    let mut tools = vec![json!({
-        "name": "hubba_search",
-        "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine.",
-        "inputSchema": {"type": "object", "properties": {
-            "query": {"type": "string"},
-            "limit": {"type": "integer", "description": "Max results, default 20"}
-        }, "required": ["query"]}
-    })];
+    let mut tools = vec![
+        json!({
+            "name": "hubba_search",
+            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "description": "Max results, default 20"}
+            }, "required": ["query"]}
+        }),
+        json!({
+            "name": "hubba_window",
+            "description": "Show, hide or quit the hubba window. `show` brings it to the front (also from the tray), `hide` puts it in the tray (hubba keeps running, devices and sync keep working), `quit` closes hubba completely. Fails if the window isn't running.",
+            "inputSchema": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["show", "hide", "quit"]}
+            }, "required": ["action"]}
+        }),
+        json!({
+            "name": "hubba_set_close_to_tray",
+            "description": "Choose what closing the hubba window does: on = keep running in the tray (default), off = quit hubba.",
+            "inputSchema": {"type": "object", "properties": {
+                "on": {"type": "boolean"}
+            }, "required": ["on"]}
+        }),
+    ];
     for p in plugins {
         for t in p.tools() {
             tools.push(json!({
@@ -56,12 +78,46 @@ fn search(plugins: &[Box<dyn Plugin>], args: &Value) -> Result<Value, String> {
     Ok(json!({"results": hits.into_iter().take(limit).map(|h| h.1).collect::<Vec<_>>()}))
 }
 
+fn data_dir() -> Result<&'static PathBuf, String> {
+    DATA_DIR.get().ok_or_else(|| "no data folder".to_owned())
+}
+
+fn window(args: &Value) -> Result<Value, String> {
+    use crate::tray::Request;
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    let r = match action {
+        "show" => Request::Show,
+        "hide" => Request::Hide,
+        "quit" => Request::Quit,
+        _ => return Err("`action` must be show, hide or quit".into()),
+    };
+    if crate::instance::send(data_dir()?, r) {
+        Ok(json!({"done": action}))
+    } else {
+        Err("the hubba window isn't running; the user can start hubba from the app menu".into())
+    }
+}
+
+fn set_close_to_tray(args: &Value) -> Result<Value, String> {
+    let on = args
+        .get("on")
+        .and_then(Value::as_bool)
+        .ok_or("missing `on` (true or false)")?;
+    let mut settings: hubba_core::JsonStore<crate::settings::Settings> =
+        hubba_core::JsonStore::open(data_dir()?.join("settings.json"));
+    settings.update(|s| s.close_to_tray = on);
+    Ok(json!({"close_to_tray": on}))
+}
+
 fn call_tool(plugins: &mut [Box<dyn Plugin>], name: &str, args: Value) -> Result<Value, String> {
     for p in plugins.iter_mut() {
         p.refresh();
     }
-    if name == "hubba_search" {
-        return search(plugins, &args);
+    match name {
+        "hubba_search" => return search(plugins, &args),
+        "hubba_window" => return window(&args),
+        "hubba_set_close_to_tray" => return set_close_to_tray(&args),
+        _ => {}
     }
     for p in plugins.iter_mut() {
         if let Some(tool) = name.strip_prefix(p.id()).and_then(|r| r.strip_prefix('_')) {
@@ -133,6 +189,7 @@ pub fn handle(plugins: &mut [Box<dyn Plugin>], msg: &Value) -> Option<Value> {
 /// Serve until stdin closes. Plugins switched off in Settings are left out; the settings
 /// file is re-read before every message, so switching a plugin off applies right away.
 pub fn serve(ctx: &PluginContext) {
+    let _ = DATA_DIR.set(ctx.data_dir().to_path_buf());
     let mut settings = crate::settings::open(ctx);
     let mut all = crate::plugins::all(ctx);
     let stdin = io::stdin();
@@ -230,6 +287,31 @@ mod tests {
         assert_eq!(r["result"]["isError"], true);
         let r = call(&mut plugins, "bogus/method", json!({}));
         assert_eq!(r["error"]["code"], -32601);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_tools() {
+        let dir = std::env::temp_dir().join(format!("hubba-mcp-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = PluginContext::new(&dir);
+        let _ = DATA_DIR.set(ctx.data_dir().to_path_buf());
+        let mut plugins = crate::plugins::all(&ctx);
+        let names: Vec<String> = tool_list(&plugins)
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "hubba_window"));
+
+        call_tool(
+            &mut plugins,
+            "hubba_set_close_to_tray",
+            json!({"on": false}),
+        )
+        .unwrap();
+        assert!(!crate::settings::open(&ctx).get().close_to_tray);
+        // No window is running in a test.
+        assert!(call_tool(&mut plugins, "hubba_window", json!({"action": "show"})).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
