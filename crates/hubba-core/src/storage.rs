@@ -7,6 +7,12 @@
 //!
 //! All data goes through here, which is also the natural place to hook in syncing
 //! between computers later.
+//!
+//! **History.** Before a file is overwritten, the old version is copied to
+//! `<folder>/.history/<file name>/<unix time>.json` (at most one copy per
+//! [`HISTORY_EVERY_SECS`], the newest [`HISTORY_KEEP`] are kept). So even a bad edit, a
+//! bug or a sync mistake can be undone by hand. Turn it off with
+//! [`JsonStore::without_history`] for files that only hold machine state.
 
 use std::fs;
 use std::io;
@@ -29,10 +35,18 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
+/// Keep at most one history copy per this many seconds.
+pub const HISTORY_EVERY_SECS: i64 = 10 * 60;
+/// How many history copies to keep per file.
+pub const HISTORY_KEEP: usize = 300;
+
 pub struct JsonStore<T> {
     path: PathBuf,
     data: T,
     stamp: Option<Stamp>,
+    history: bool,
+    /// Unix time of the newest history copy, once known.
+    last_history: Option<i64>,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
@@ -56,7 +70,60 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
                 (T::default(), None)
             }
         };
-        Self { path, data, stamp }
+        Self {
+            path,
+            data,
+            stamp,
+            history: true,
+            last_history: None,
+        }
+    }
+
+    /// Don't keep old versions of this file (for caches, status files, secrets).
+    pub fn without_history(mut self) -> Self {
+        self.history = false;
+        self
+    }
+
+    /// Where old versions of this file are kept.
+    pub fn history_dir(&self) -> PathBuf {
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(".history")
+            .join(name)
+    }
+
+    /// Copy the file as it is on disk now into the history folder, if it's time.
+    fn keep_history(&mut self) -> io::Result<()> {
+        if !self.history || !self.path.exists() {
+            return Ok(());
+        }
+        let dir = self.history_dir();
+        let now = crate::time::now_unix();
+        let last = match self.last_history {
+            Some(t) => t,
+            None => history_entries(&dir).last().map(|(t, _)| *t).unwrap_or(0),
+        };
+        if now - last < HISTORY_EVERY_SECS {
+            self.last_history = Some(last);
+            return Ok(());
+        }
+        fs::create_dir_all(&dir)?;
+        fs::copy(&self.path, dir.join(format!("{now}.json")))?;
+        self.last_history = Some(now);
+        let entries = history_entries(&dir);
+        if entries.len() > HISTORY_KEEP {
+            for (_, p) in &entries[..entries.len() - HISTORY_KEEP] {
+                let _ = fs::remove_file(p);
+            }
+        }
+        Ok(())
     }
 
     fn read(path: &Path) -> io::Result<Option<(T, Option<Stamp>)>> {
@@ -115,12 +182,35 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             fs::create_dir_all(dir)?;
         }
         let json = serde_json::to_string_pretty(&self.data).map_err(io::Error::other)?;
+        if let Err(err) = self.keep_history() {
+            // Never let history get in the way of saving.
+            eprintln!(
+                "hubba: could not keep history of {}: {err}",
+                self.path.display()
+            );
+        }
         let tmp = self.path.with_extension("json.tmp");
         fs::write(&tmp, json)?;
         fs::rename(&tmp, &self.path)?;
         self.stamp = stamp(&self.path);
         Ok(())
     }
+}
+
+/// History copies in `dir`, oldest first, as (unix time, path).
+fn history_entries(dir: &Path) -> Vec<(i64, PathBuf)> {
+    let mut v: Vec<(i64, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let t = p.file_stem()?.to_str()?.parse().ok()?;
+            Some((t, p))
+        })
+        .collect();
+    v.sort();
+    v
 }
 
 #[cfg(test)]
@@ -154,6 +244,27 @@ mod tests {
         b.update(|d| d.n = 1234);
         assert!(a.reload_if_changed());
         assert_eq!(a.get().n, 1234);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_versions_are_kept() {
+        let dir = temp_dir("history");
+        let path = dir.join("data.json");
+        let mut a: JsonStore<Data> = JsonStore::open(&path);
+        a.update(|d| d.n = 1); // nothing to keep yet: the file didn't exist
+        assert!(!a.history_dir().exists());
+        a.update(|d| d.n = 2); // version 1 is kept
+        a.update(|d| d.n = 3); // too soon after the last copy: not kept
+        let kept = history_entries(&a.history_dir());
+        assert_eq!(kept.len(), 1);
+        let old: Data = serde_json::from_str(&fs::read_to_string(&kept[0].1).unwrap()).unwrap();
+        assert_eq!(old.n, 1);
+
+        let mut b: JsonStore<Data> = JsonStore::open(dir.join("state.json")).without_history();
+        b.update(|d| d.n = 1);
+        b.update(|d| d.n = 2);
+        assert!(!b.history_dir().exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

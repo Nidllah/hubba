@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hubba-core", "crates/hubba-app", "plugins/tasks"]
+members = ["crates/hubba-core", "crates/hubba-app", "plugins/tasks", "plugins/devices"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,7 @@ self-replace = "1.5"
 
 hubba-core = { path = "crates/hubba-core" }
 hubba-tasks = { path = "plugins/tasks" }
+hubba-devices = { path = "plugins/devices" }
 
 [profile.release]
 opt-level = 3

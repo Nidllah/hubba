@@ -1,0 +1,752 @@
+//! One encrypted connection to one other device, run on its own thread.
+//!
+//! The thread owns the socket and the TLS state. It:
+//! - sends what the service asks it to ([`LinkCmd`]),
+//! - streams files (one at a time, in order, resuming where a broken transfer stopped),
+//! - receives files straight to disk and checks them with SHA-256,
+//! - hands every other message to the service ([`Event::Msg`]),
+//! - sends a ping when quiet and gives up when the other side goes silent.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::ServerName;
+
+use crate::crypto::{fingerprint, hex};
+use crate::model::{part_path, safe_file_name, unique_path};
+use crate::service::{Event, Shared, TransferKey, TransferState, TransferUpdate};
+use crate::wire::{self, Frame, Msg};
+
+/// What the service can ask a link to do.
+pub enum LinkCmd {
+    Send(Msg),
+    SendFile { tid: u64, path: PathBuf },
+    Cancel { tid: u64, incoming: bool },
+    Close,
+}
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_AFTER: Duration = Duration::from_secs(15);
+const DEAD_AFTER: Duration = Duration::from_secs(45);
+const IDLE_WAIT: Duration = Duration::from_millis(40);
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+
+/// Connect to `addr` and run the link. Blocks until the link ends; call on a new thread.
+pub fn run_outgoing(shared: Arc<Shared>, addr: SocketAddr, expect: Option<String>) {
+    let stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(4)) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = shared.events.send(Event::ConnectFailed { addr, expect });
+            return;
+        }
+    };
+    let server_name = ServerName::IpAddress(addr.ip().into());
+    let conn = match rustls::ClientConnection::new(shared.tls.client.clone(), server_name) {
+        Ok(c) => rustls::Connection::Client(c),
+        Err(_) => return,
+    };
+    run(shared, stream, conn, addr, expect);
+}
+
+/// Run a link for a connection someone made to us. Call on a new thread.
+pub fn run_incoming(shared: Arc<Shared>, stream: TcpStream, addr: SocketAddr) {
+    let conn = match rustls::ServerConnection::new(shared.tls.server.clone()) {
+        Ok(c) => rustls::Connection::Server(c),
+        Err(_) => return,
+    };
+    run(shared, stream, conn, addr, None);
+}
+
+struct Tls {
+    conn: rustls::Connection,
+    sock: TcpStream,
+}
+
+impl Tls {
+    fn flush(&mut self) -> io::Result<()> {
+        while self.conn.wants_write() {
+            self.conn.write_tls(&mut self.sock)?;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let n = self.conn.writer().write(rest)?;
+            rest = &rest[n..];
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn send_msg(&mut self, msg: &Msg) -> io::Result<()> {
+        self.send(&wire::encode_msg(msg))
+    }
+
+    /// Read what has arrived into `inbuf`. Waits up to the socket's read timeout unless
+    /// `dont_wait`. Returns `false` when the other side closed the connection.
+    fn read_some(&mut self, inbuf: &mut Vec<u8>, dont_wait: bool) -> io::Result<bool> {
+        if dont_wait {
+            self.sock.set_nonblocking(true)?;
+        }
+        let r = self.conn.read_tls(&mut self.sock);
+        if dont_wait {
+            self.sock.set_nonblocking(false)?;
+        }
+        match r {
+            Ok(0) => return Ok(false),
+            Ok(_) => {
+                let state = self.conn.process_new_packets().map_err(io::Error::other)?;
+                let n = state.plaintext_bytes_to_read();
+                let closed = state.peer_has_closed();
+                if n > 0 {
+                    let start = inbuf.len();
+                    inbuf.resize(start + n, 0);
+                    self.conn.reader().read_exact(&mut inbuf[start..])?;
+                }
+                self.flush()?;
+                if closed {
+                    return Ok(false);
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(true)
+    }
+}
+
+fn setup_socket(sock: &TcpStream) {
+    let _ = sock.set_nodelay(true);
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10));
+    let _ = socket2::SockRef::from(sock).set_tcp_keepalive(&ka);
+    let _ = sock.set_write_timeout(Some(Duration::from_secs(30)));
+}
+
+fn run(
+    shared: Arc<Shared>,
+    sock: TcpStream,
+    conn: rustls::Connection,
+    addr: SocketAddr,
+    expect: Option<String>,
+) {
+    setup_socket(&sock);
+    let _ = sock.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+    let mut tls = Tls { conn, sock };
+    let Some((peer_id, peer_name, mut inbuf)) = handshake(&shared, &mut tls) else {
+        if expect.is_some() {
+            let _ = shared.events.send(Event::ConnectFailed { addr, expect });
+        }
+        return;
+    };
+    if let Some(want) = &expect {
+        if *want != peer_id {
+            // Something else answers at a paired device's old address.
+            let _ = shared.events.send(Event::ConnectFailed { addr, expect });
+            return;
+        }
+    }
+    let _ = tls.sock.set_read_timeout(Some(IDLE_WAIT));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let conn_id = shared.next_id();
+    let _ = shared.events.send(Event::Up {
+        conn: conn_id,
+        peer: peer_id.clone(),
+        name: peer_name,
+        addr,
+        outgoing: matches!(tls.conn, rustls::Connection::Client(_)),
+        tx,
+    });
+    let mut link = Link {
+        shared: shared.clone(),
+        peer: peer_id.clone(),
+        out: VecDeque::new(),
+        incoming: HashMap::new(),
+        last_sent: Instant::now(),
+        last_recv: Instant::now(),
+    };
+    let why = link.run(&mut tls, &rx, &mut inbuf);
+    if let Err(e) = &why {
+        eprintln!("hubba devices: link to {addr} ended: {e}");
+    }
+    tls.conn.send_close_notify();
+    let _ = tls.flush();
+    let _ = shared.events.send(Event::Down {
+        conn: conn_id,
+        peer: peer_id,
+    });
+}
+
+/// TLS handshake, then both sides say hello. Returns the peer's id and name, and any
+/// bytes that arrived after the hello.
+fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, String, Vec<u8>)> {
+    while tls.conn.is_handshaking() {
+        tls.conn.complete_io(&mut tls.sock).ok()?;
+    }
+    let cert = tls.conn.peer_certificates()?.first()?.clone();
+    let peer_id = fingerprint(cert.as_ref());
+    if peer_id == shared.identity.fingerprint {
+        return None; // We connected to ourselves.
+    }
+    let hello = Msg::Hello {
+        name: shared.my_name(),
+        proto: wire::PROTOCOL,
+        app: env!("CARGO_PKG_VERSION").into(),
+    };
+    tls.send_msg(&hello).ok()?;
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let mut inbuf = Vec::new();
+    loop {
+        if let Some(frame) = wire::next_frame(&mut inbuf).ok()? {
+            return match frame {
+                Frame::Msg(Msg::Hello { name, .. }) => {
+                    Some((peer_id, wire::clean_name(&name), inbuf))
+                }
+                _ => None,
+            };
+        }
+        if Instant::now() > deadline || !tls.read_some(&mut inbuf, false).ok()? {
+            return None;
+        }
+    }
+}
+
+struct OutFile {
+    tid: u64,
+    path: PathBuf,
+    name: String,
+    size: u64,
+    offered: bool,
+    file: Option<File>,
+    sent: u64,
+    hasher: Option<aws_lc_rs::digest::Context>,
+    done_sent: bool,
+    last_progress: Instant,
+}
+
+struct InFile {
+    name: String,
+    size: u64,
+    received: u64,
+    file: File,
+    part: PathBuf,
+    hasher: aws_lc_rs::digest::Context,
+    last_progress: Instant,
+}
+
+struct Link {
+    shared: Arc<Shared>,
+    peer: String,
+    out: VecDeque<OutFile>,
+    incoming: HashMap<u64, InFile>,
+    last_sent: Instant,
+    last_recv: Instant,
+}
+
+impl Link {
+    fn run(
+        &mut self,
+        tls: &mut Tls,
+        rx: &Receiver<LinkCmd>,
+        inbuf: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        loop {
+            if self.shared.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            // 1. Requests from the service.
+            loop {
+                match rx.try_recv() {
+                    Ok(LinkCmd::Send(m)) => self.send(tls, &m)?,
+                    Ok(LinkCmd::SendFile { tid, path }) => self.queue_file(tid, path),
+                    Ok(LinkCmd::Cancel { tid, incoming }) => self.cancel(tls, tid, incoming)?,
+                    Ok(LinkCmd::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            // 2. Files going out.
+            let busy = self.pump_out(tls)?;
+            // 3. What came in.
+            if !tls.read_some(inbuf, busy)? {
+                return Ok(());
+            }
+            while let Some(frame) = wire::next_frame(inbuf).map_err(io::Error::other)? {
+                self.last_recv = Instant::now();
+                self.handle(tls, frame)?;
+            }
+            // 4. Keep the connection alive, and notice when it isn't.
+            if self.last_recv.elapsed() > DEAD_AFTER {
+                return Err(io::Error::other("no answer for 45 s"));
+            }
+            if self.last_sent.elapsed() > PING_AFTER {
+                self.send(tls, &Msg::Ping)?;
+            }
+        }
+    }
+
+    fn send(&mut self, tls: &mut Tls, msg: &Msg) -> io::Result<()> {
+        self.last_sent = Instant::now();
+        tls.send_msg(msg)
+    }
+
+    fn update(
+        &self,
+        tid: u64,
+        incoming: bool,
+        name: &str,
+        size: u64,
+        done: u64,
+        state: TransferState,
+    ) {
+        let _ = self.shared.events.send(Event::Transfer(TransferUpdate {
+            key: TransferKey {
+                peer: self.peer.clone(),
+                tid,
+                incoming,
+            },
+            name: name.to_owned(),
+            size,
+            done,
+            state,
+        }));
+    }
+
+    fn queue_file(&mut self, tid: u64, path: PathBuf) {
+        if self.out.iter().any(|f| f.tid == tid) {
+            return;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        self.out.push_back(OutFile {
+            tid,
+            path,
+            name,
+            size: 0,
+            offered: false,
+            file: None,
+            sent: 0,
+            hasher: None,
+            done_sent: false,
+            last_progress: Instant::now(),
+        });
+    }
+
+    /// Offer the next file, or send more of the current one. Returns `true` while
+    /// bytes are being streamed (so the read step shouldn't wait).
+    fn pump_out(&mut self, tls: &mut Tls) -> io::Result<bool> {
+        let Some(f) = self.out.front_mut() else {
+            return Ok(false);
+        };
+        if !f.offered {
+            let meta = fs::metadata(&f.path);
+            match meta {
+                Ok(m) if m.is_file() => {
+                    f.size = m.len();
+                    f.offered = true;
+                    let modified_ms = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    let offer = Msg::FileOffer {
+                        id: f.tid,
+                        name: f.name.clone(),
+                        size: f.size,
+                        modified_ms,
+                    };
+                    let (tid, name, size) = (f.tid, f.name.clone(), f.size);
+                    self.update(tid, false, &name, size, 0, TransferState::Waiting);
+                    self.send(tls, &offer)?;
+                }
+                _ => {
+                    let f = self.out.pop_front().expect("front exists");
+                    self.update(
+                        f.tid,
+                        false,
+                        &f.name,
+                        0,
+                        0,
+                        TransferState::Failed("file not found".into()),
+                    );
+                }
+            }
+            return Ok(false);
+        }
+        if f.done_sent || f.file.is_none() {
+            return Ok(false);
+        }
+        // Send up to 1 MB per round, then look at incoming messages again.
+        let mut buf = vec![0u8; wire::CHUNK];
+        for _ in 0..4 {
+            let file = f.file.as_mut().expect("checked above");
+            let n = match file.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    let (tid, name) = (f.tid, f.name.clone());
+                    self.out.pop_front();
+                    self.send(
+                        tls,
+                        &Msg::FileCancel {
+                            id: tid,
+                            reason: "could not read the file".into(),
+                        },
+                    )?;
+                    self.update(
+                        tid,
+                        false,
+                        &name,
+                        0,
+                        0,
+                        TransferState::Failed(format!("could not read the file: {e}")),
+                    );
+                    return Ok(false);
+                }
+            };
+            if n > 0 {
+                if let Some(h) = f.hasher.as_mut() {
+                    h.update(&buf[..n]);
+                }
+                f.sent += n as u64;
+                self.last_sent = Instant::now();
+                tls.send(&wire::encode_chunk(f.tid, &buf[..n]))?;
+            }
+            if n == 0 || f.sent >= f.size {
+                let sha = f
+                    .hasher
+                    .take()
+                    .map(|h| hex(h.finish().as_ref()))
+                    .unwrap_or_default();
+                f.done_sent = true;
+                let done = Msg::FileDone {
+                    id: f.tid,
+                    sha256: sha,
+                };
+                self.send(tls, &done)?;
+                return Ok(false);
+            }
+        }
+        let f = self.out.front_mut().expect("still there");
+        if f.last_progress.elapsed() > PROGRESS_EVERY {
+            f.last_progress = Instant::now();
+            let (tid, name, size, sent) = (f.tid, f.name.clone(), f.size, f.sent);
+            self.update(tid, false, &name, size, sent, TransferState::Running);
+        }
+        Ok(true)
+    }
+
+    fn cancel(&mut self, tls: &mut Tls, tid: u64, incoming: bool) -> io::Result<()> {
+        let reason = "cancelled".to_string();
+        if incoming {
+            if let Some(f) = self.incoming.remove(&tid) {
+                drop(f.file);
+                let _ = fs::remove_file(&f.part);
+                self.update(
+                    tid,
+                    true,
+                    &f.name,
+                    f.size,
+                    f.received,
+                    TransferState::Cancelled,
+                );
+            }
+        } else if let Some(i) = self.out.iter().position(|f| f.tid == tid) {
+            let f = self.out.remove(i).expect("index valid");
+            self.update(
+                tid,
+                false,
+                &f.name,
+                f.size,
+                f.sent,
+                TransferState::Cancelled,
+            );
+        }
+        self.send(tls, &Msg::FileCancel { id: tid, reason })
+    }
+
+    fn handle(&mut self, tls: &mut Tls, frame: Frame) -> io::Result<()> {
+        let msg = match frame {
+            Frame::Chunk { id, data } => return self.on_chunk(tls, id, &data),
+            Frame::Msg(m) => m,
+        };
+        match msg {
+            Msg::Ping => self.send(tls, &Msg::Pong)?,
+            Msg::Pong | Msg::Unknown | Msg::Hello { .. } => {}
+            Msg::FileOffer { id, name, size, .. } => self.on_offer(tls, id, &name, size)?,
+            Msg::FileAccept { id, offset } => self.on_accept(tls, id, offset)?,
+            Msg::FileDone { id, sha256 } => self.on_done(tls, id, &sha256)?,
+            Msg::FileSaved { id } => {
+                if let Some(i) = self.out.iter().position(|f| f.tid == id) {
+                    let f = self.out.remove(i).expect("index valid");
+                    self.update(
+                        id,
+                        false,
+                        &f.name,
+                        f.size,
+                        f.size,
+                        TransferState::Done(f.path),
+                    );
+                }
+            }
+            Msg::FileCancel { id, reason } => {
+                if let Some(i) = self.out.iter().position(|f| f.tid == id) {
+                    let f = self.out.remove(i).expect("index valid");
+                    self.update(
+                        id,
+                        false,
+                        &f.name,
+                        f.size,
+                        f.sent,
+                        TransferState::Failed(reason),
+                    );
+                } else if let Some(f) = self.incoming.remove(&id) {
+                    drop(f.file);
+                    let _ = fs::remove_file(&f.part);
+                    self.update(
+                        id,
+                        true,
+                        &f.name,
+                        f.size,
+                        f.received,
+                        TransferState::Failed(reason),
+                    );
+                }
+            }
+            other => {
+                let _ = self.shared.events.send(Event::Msg {
+                    peer: self.peer.clone(),
+                    msg: other,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn on_offer(&mut self, tls: &mut Tls, id: u64, name: &str, size: u64) -> io::Result<()> {
+        if !self.shared.is_paired(&self.peer) {
+            return self.send(
+                tls,
+                &Msg::FileCancel {
+                    id,
+                    reason: "not paired".into(),
+                },
+            );
+        }
+        let name = safe_file_name(name);
+        let dir = self.shared.download_dir();
+        let opened = (|| -> io::Result<(File, PathBuf, u64, aws_lc_rs::digest::Context)> {
+            fs::create_dir_all(&dir)?;
+            let part = part_path(&dir, &self.peer, &name, size);
+            let mut file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(&part)?;
+            let mut have = file.metadata()?.len();
+            if have > size {
+                file.set_len(0)?;
+                have = 0;
+            }
+            // Continue a broken transfer: hash what we already have.
+            let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+            file.seek(SeekFrom::Start(0))?;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut left = have;
+            while left > 0 {
+                let n = file.read(&mut buf[..(left.min(1 << 20)) as usize])?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                left -= n as u64;
+            }
+            file.seek(SeekFrom::End(0))?;
+            Ok((file, part, have, hasher))
+        })();
+        match opened {
+            Ok((file, part, have, hasher)) => {
+                self.incoming.insert(
+                    id,
+                    InFile {
+                        name: name.clone(),
+                        size,
+                        received: have,
+                        file,
+                        part,
+                        hasher,
+                        last_progress: Instant::now(),
+                    },
+                );
+                self.update(id, true, &name, size, have, TransferState::Running);
+                self.send(tls, &Msg::FileAccept { id, offset: have })
+            }
+            Err(e) => {
+                let reason = format!("could not save in {}: {e}", dir.display());
+                self.update(
+                    id,
+                    true,
+                    &name,
+                    size,
+                    0,
+                    TransferState::Failed(reason.clone()),
+                );
+                self.send(tls, &Msg::FileCancel { id, reason })
+            }
+        }
+    }
+
+    fn on_accept(&mut self, tls: &mut Tls, id: u64, offset: u64) -> io::Result<()> {
+        let Some(f) = self.out.front_mut().filter(|f| f.tid == id && f.offered) else {
+            return Ok(());
+        };
+        let opened = (|| -> io::Result<(File, aws_lc_rs::digest::Context)> {
+            let mut file = File::open(&f.path)?;
+            let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+            let mut buf = vec![0u8; 1 << 20];
+            let mut left = offset.min(f.size);
+            while left > 0 {
+                let n = file.read(&mut buf[..(left.min(1 << 20)) as usize])?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                left -= n as u64;
+            }
+            Ok((file, hasher))
+        })();
+        match opened {
+            Ok((file, hasher)) => {
+                f.sent = offset.min(f.size);
+                f.file = Some(file);
+                f.hasher = Some(hasher);
+                Ok(())
+            }
+            Err(e) => {
+                let (name, size) = (f.name.clone(), f.size);
+                self.out.pop_front();
+                self.update(
+                    id,
+                    false,
+                    &name,
+                    size,
+                    0,
+                    TransferState::Failed(format!("could not read the file: {e}")),
+                );
+                self.send(
+                    tls,
+                    &Msg::FileCancel {
+                        id,
+                        reason: "could not read the file".into(),
+                    },
+                )
+            }
+        }
+    }
+
+    fn on_chunk(&mut self, tls: &mut Tls, id: u64, data: &[u8]) -> io::Result<()> {
+        let Some(f) = self.incoming.get_mut(&id) else {
+            return Ok(());
+        };
+        let too_big = f.received + data.len() as u64 > f.size;
+        let written = if too_big {
+            Err(io::Error::other("more data than announced"))
+        } else {
+            f.file.write_all(data)
+        };
+        if let Err(e) = written {
+            let f = self.incoming.remove(&id).expect("exists");
+            drop(f.file);
+            let _ = fs::remove_file(&f.part);
+            self.update(
+                id,
+                true,
+                &f.name,
+                f.size,
+                f.received,
+                TransferState::Failed(e.to_string()),
+            );
+            return self.send(
+                tls,
+                &Msg::FileCancel {
+                    id,
+                    reason: e.to_string(),
+                },
+            );
+        }
+        f.hasher.update(data);
+        f.received += data.len() as u64;
+        if f.last_progress.elapsed() > PROGRESS_EVERY {
+            f.last_progress = Instant::now();
+            let (name, size, got) = (f.name.clone(), f.size, f.received);
+            self.update(id, true, &name, size, got, TransferState::Running);
+        }
+        Ok(())
+    }
+
+    fn on_done(&mut self, tls: &mut Tls, id: u64, sha: &str) -> io::Result<()> {
+        let Some(f) = self.incoming.remove(&id) else {
+            return Ok(());
+        };
+        let InFile {
+            name,
+            size,
+            received,
+            file,
+            part,
+            hasher,
+            ..
+        } = f;
+        let ok = received == size && hex(hasher.finish().as_ref()) == sha;
+        let saved = file.sync_all().and_then(|_| {
+            drop(file);
+            if !ok {
+                return Err(io::Error::other("the file was damaged on the way"));
+            }
+            let dir = part.parent().map(PathBuf::from).unwrap_or_default();
+            let dest = unique_path(&dir, &name);
+            fs::rename(&part, &dest)?;
+            Ok(dest)
+        });
+        match saved {
+            Ok(dest) => {
+                self.update(id, true, &name, size, size, TransferState::Done(dest));
+                self.send(tls, &Msg::FileSaved { id })
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                self.update(
+                    id,
+                    true,
+                    &name,
+                    size,
+                    received,
+                    TransferState::Failed(e.to_string()),
+                );
+                self.send(
+                    tls,
+                    &Msg::FileCancel {
+                        id,
+                        reason: e.to_string(),
+                    },
+                )
+            }
+        }
+    }
+}

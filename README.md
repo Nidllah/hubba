@@ -10,9 +10,13 @@ features.
 - **Tasks**: a Jira-style board for coding work. Tasks move between *To do*,
   *In progress* and *Done* (drag the cards), with priority, tags, a description and a log
   of notes. Agents can read and update tasks over MCP.
+- **Devices**: pair your own computers over wifi, then share the clipboard and send
+  files between them (drag them onto the window). Encrypted end to end; only computers
+  you paired by comparing a code on both screens are trusted. Broken transfers continue
+  where they stopped. See [Devices and your firewall](#devices-and-your-firewall).
 
-**Planned**: weather, Home Assistant, notes, and later syncing between your own
-computers over wifi (like KDE Connect).
+**Planned**: syncing tasks between your computers (with a conflict view, nothing is ever
+lost), weather, Home Assistant, notes.
 
 ## Install
 
@@ -67,7 +71,31 @@ Build it yourself; see [Building](#building).
   `katt låda`, `låda katt` and `lada och katt` all find "Kattlåda".
 - **Dark and light theme** with a choice of accent colour (bottom of the sidebar).
 - **Local data**, stored as plain JSON files (run `hubba where` to see the folder).
+  Before a file is changed, the old version is kept in a `.history` folder next to it
+  (at most one copy per 10 minutes, the last 300), so nothing is lost by mistake.
 - **Agent-friendly**: `hubba mcp` exposes every plugin's tools to AI agents.
+
+## Devices and your firewall
+
+The Devices plugin uses these ports on your local network:
+
+| Port | What for |
+|---|---|
+| UDP 41820 | finding other computers ("here I am" broadcasts) |
+| TCP 41821 (up to 41828 if taken) | the encrypted connection between paired computers |
+
+- **Windows:** the first time hubba runs, Windows asks whether to allow it on networks.
+  Tick **Private networks** and click **Allow**. If you clicked Cancel by mistake: Windows
+  Security → Firewall → *Allow an app through firewall* → tick hubba for Private.
+  Also make sure your home wifi is set to *Private*, not *Public*.
+- **Linux:** most desktops have no firewall on by default. With ufw:
+  `sudo ufw allow 41820/udp && sudo ufw allow 41821:41828/tcp`.
+  With firewalld: `sudo firewall-cmd --permanent --add-port=41820/udp --add-port=41821-41828/tcp && sudo firewall-cmd --reload`.
+- **macOS:** click **Allow** when asked about incoming connections.
+
+If two computers don't find each other (some routers and guest networks block
+broadcasts), type the other computer's address under *Connect by address*. Once paired,
+they remember each other's address and reconnect by themselves.
 
 ## Building
 
@@ -154,6 +182,11 @@ See [AGENTS.md](AGENTS.md). It is written so you can hand it to an AI agent and 
 - **Storage:** JSON files written atomically. The window notices changes made by other
   processes (like the MCP server) within a second. All storage goes through one place,
   which is where syncing between computers will plug in later.
+- **Devices:** our own small protocol (`plugins/devices/src/wire.rs`): UDP broadcast to
+  find each other, then TLS 1.3 with a self-signed certificate per computer. A device's
+  id is its certificate's SHA-256, and pairing shows a code made from both ids, so a
+  stranger in the middle can't pass as one of your computers. Plain threads, no async
+  runtime. The network service runs only in the window, never in `hubba mcp`.
 
 ## License
 

@@ -1,0 +1,252 @@
+//! The hubba link protocol: what goes over the network.
+//!
+//! **Discovery** (UDP, port [`DISCOVERY_PORT`]): each device broadcasts a small JSON
+//! [`Announce`] on the local network. Nothing secret is in it.
+//!
+//! **Link** (TCP, port [`LINK_PORT`], inside TLS 1.3 with both sides showing a certificate):
+//! a stream of frames. Each frame is
+//!
+//! ```text
+//! u32 length (big endian, of everything after it) | u8 kind | body
+//! kind 0: body is one JSON message (see [`Msg`])
+//! kind 1: body is u64 transfer id (big endian) + raw file bytes
+//! ```
+//!
+//! Unknown JSON messages are ignored, so newer versions can add messages (data sync,
+//! internet relay…) without breaking older ones.
+
+use serde::{Deserialize, Serialize};
+
+/// Version of this protocol. Sent in [`Msg::Hello`].
+pub const PROTOCOL: u32 = 1;
+pub const DISCOVERY_PORT: u16 = 41820;
+/// First port tried for the link listener; the next few are tried if it is taken.
+pub const LINK_PORT: u16 = 41821;
+pub const LINK_PORT_TRIES: u16 = 8;
+
+/// Largest frame we accept (file chunks are smaller than this).
+pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+/// Size of the file pieces we send.
+pub const CHUNK: usize = 256 * 1024;
+/// Largest clipboard text we send or accept.
+pub const MAX_CLIPBOARD: usize = 1024 * 1024;
+
+const KIND_MSG: u8 = 0;
+const KIND_CHUNK: u8 = 1;
+
+/// "Here I am", broadcast on the local network.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Announce {
+    /// Always `1` for this protocol version; lets us ignore other programs' packets.
+    pub hubba: u32,
+    /// The device's fingerprint (see `crypto`).
+    pub id: String,
+    pub name: String,
+    /// TCP port of the link listener.
+    pub port: u16,
+}
+
+impl Announce {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        hubba_core::serde_json::to_vec(self).unwrap_or_default()
+    }
+
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let a: Announce = hubba_core::serde_json::from_slice(bytes).ok()?;
+        let id_ok = a.id.len() == 64 && a.id.bytes().all(|b| b.is_ascii_hexdigit());
+        (a.hubba == 1 && id_ok && a.port != 0).then(|| Announce {
+            name: clean_name(&a.name),
+            ..a
+        })
+    }
+}
+
+/// Messages sent over a link.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Msg {
+    /// First message on every link, from both sides.
+    Hello {
+        name: String,
+        proto: u32,
+        app: String,
+    },
+    /// "Do you want to pair with me?" The other side shows a code and asks its user.
+    PairRequest,
+    PairAccept,
+    PairReject,
+    /// "I no longer trust you." Both sides forget each other.
+    Unpair,
+    /// New clipboard text. `at_ms` is when it was copied (ms since 1970).
+    Clipboard {
+        text: String,
+        at_ms: i64,
+    },
+    /// "I want to send you this file."
+    FileOffer {
+        id: u64,
+        name: String,
+        size: u64,
+        modified_ms: i64,
+    },
+    /// "Go ahead, start at byte `offset`" (non-zero when resuming a broken transfer).
+    FileAccept {
+        id: u64,
+        offset: u64,
+    },
+    /// All bytes sent; `sha256` of the whole file so the receiver can check it.
+    FileDone {
+        id: u64,
+        sha256: String,
+    },
+    /// Receiver checked the file and saved it.
+    FileSaved {
+        id: u64,
+    },
+    /// Either side gives up on a transfer.
+    FileCancel {
+        id: u64,
+        reason: String,
+    },
+    Ping,
+    Pong,
+    /// Anything a newer version sends that we don't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One decoded frame.
+#[derive(Debug, PartialEq)]
+pub enum Frame {
+    Msg(Msg),
+    Chunk { id: u64, data: Vec<u8> },
+}
+
+pub fn encode_msg(msg: &Msg) -> Vec<u8> {
+    let json = hubba_core::serde_json::to_vec(msg).unwrap_or_default();
+    let mut out = Vec::with_capacity(json.len() + 5);
+    out.extend_from_slice(&((json.len() + 1) as u32).to_be_bytes());
+    out.push(KIND_MSG);
+    out.extend_from_slice(&json);
+    out
+}
+
+pub fn encode_chunk(id: u64, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 13);
+    out.extend_from_slice(&((data.len() + 9) as u32).to_be_bytes());
+    out.push(KIND_CHUNK);
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// Take one complete frame off the front of `buf`, if there is one.
+pub fn next_frame(buf: &mut Vec<u8>) -> Result<Option<Frame>, String> {
+    if buf.len() < 4 {
+        return Ok(None);
+    }
+    let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+    if len == 0 || len > MAX_FRAME {
+        return Err(format!("bad frame length {len}"));
+    }
+    if buf.len() < 4 + len {
+        return Ok(None);
+    }
+    let body: Vec<u8> = buf.drain(..4 + len).skip(4).collect();
+    match body[0] {
+        KIND_MSG => {
+            // A message we can't parse at all is skipped rather than killing the link.
+            let msg = hubba_core::serde_json::from_slice(&body[1..]).unwrap_or(Msg::Unknown);
+            Ok(Some(Frame::Msg(msg)))
+        }
+        KIND_CHUNK if body.len() >= 9 => {
+            let mut id = [0u8; 8];
+            id.copy_from_slice(&body[1..9]);
+            Ok(Some(Frame::Chunk {
+                id: u64::from_be_bytes(id),
+                data: body[9..].to_vec(),
+            }))
+        }
+        k => Err(format!("unknown frame kind {k}")),
+    }
+}
+
+/// Device names come from the network: keep them short and printable.
+pub fn clean_name(name: &str) -> String {
+    let n: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    let n = n.trim();
+    if n.is_empty() {
+        "Unnamed device".into()
+    } else {
+        n.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_roundtrip_and_split() {
+        let mut buf = encode_msg(&Msg::Clipboard {
+            text: "hej".into(),
+            at_ms: 5,
+        });
+        buf.extend(encode_chunk(7, b"abc"));
+        // Feed it one byte at a time, like a slow network.
+        let mut partial = Vec::new();
+        let mut got = Vec::new();
+        for b in buf {
+            partial.push(b);
+            while let Some(f) = next_frame(&mut partial).unwrap() {
+                got.push(f);
+            }
+        }
+        assert_eq!(
+            got,
+            vec![
+                Frame::Msg(Msg::Clipboard {
+                    text: "hej".into(),
+                    at_ms: 5
+                }),
+                Frame::Chunk {
+                    id: 7,
+                    data: b"abc".to_vec()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_messages_are_tolerated() {
+        let json = br#"{"t":"sync_tasks","data":1}"#;
+        let mut buf = ((json.len() + 1) as u32).to_be_bytes().to_vec();
+        buf.push(0);
+        buf.extend_from_slice(json);
+        assert_eq!(
+            next_frame(&mut buf).unwrap(),
+            Some(Frame::Msg(Msg::Unknown))
+        );
+    }
+
+    #[test]
+    fn huge_frames_are_rejected() {
+        let mut buf = u32::MAX.to_be_bytes().to_vec();
+        buf.push(0);
+        assert!(next_frame(&mut buf).is_err());
+    }
+
+    #[test]
+    fn announce_validation() {
+        let a = Announce {
+            hubba: 1,
+            id: "ab".repeat(32),
+            name: "Laptop\n".into(),
+            port: 41821,
+        };
+        let back = Announce::parse(&a.to_bytes()).unwrap();
+        assert_eq!(back.name, "Laptop");
+        assert!(Announce::parse(b"{\"hubba\":1,\"id\":\"x\",\"name\":\"a\",\"port\":1}").is_none());
+        assert!(Announce::parse(b"garbage").is_none());
+    }
+}

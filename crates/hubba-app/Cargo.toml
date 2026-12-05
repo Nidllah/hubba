@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 hubba-core.workspace = true
 hubba-tasks.workspace = true
+hubba-devices.workspace = true
 eframe.workspace = true
 serde.workspace = true
 serde_json.workspace = true
