@@ -42,6 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
+          mkdir -p target/release
           cp target/x86_64-unknown-linux-gnu/release/hubba target/release/hubba
       - uses: actions/upload-artifact@v4
         with:
