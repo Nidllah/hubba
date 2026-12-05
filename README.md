@@ -60,6 +60,7 @@ there. Your data is never touched by an update.
 ### What's new
 
 Every version's changes are listed on the [Releases page](https://github.com/Nidllah/hubba/releases).
+A short summary of every version is in [CHANGELOG.md](CHANGELOG.md).
 
 ### Versions
 

@@ -238,6 +238,8 @@ a time, each tested by CI against the current `main`. A version is published onl
 the owner asks for it ("släpp"): run the *Release* workflow on `main` (GitHub → Actions
 → Release → Run workflow, or `gh workflow run release.yml --ref main`). It builds all
 platforms and writes combined notes from every PR merged since the last version.
+Before releasing, add a short entry for the coming version to `CHANGELOG.md` (the
+version's last number is the Release workflow's next run number).
 
 - Stay on `0.x` until **1.0**, which means full KDE Connect-level features (syncing and
   talking between your own computers).
