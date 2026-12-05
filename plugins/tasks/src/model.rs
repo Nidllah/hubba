@@ -130,6 +130,90 @@ impl Task {
     pub fn touch(&mut self) {
         self.updated_at = now_unix();
     }
+
+    /// Has every tag in `tags` (compared with [`tag_key`]). An empty list matches all.
+    pub fn has_tags(&self, tags: &[String]) -> bool {
+        tags.iter()
+            .all(|w| self.tags.iter().any(|t| tag_key(t) == tag_key(w)))
+    }
+
+    /// Issue (tag "issue" or "bug") or feature (tag "feature"); issue wins if both.
+    pub fn kind(&self) -> Option<Kind> {
+        let has = |names: &[&str]| {
+            self.tags
+                .iter()
+                .any(|t| names.contains(&tag_key(t).as_str()))
+        };
+        if has(&["issue", "bug"]) {
+            Some(Kind::Issue)
+        } else if has(&["feature"]) {
+            Some(Kind::Feature)
+        } else {
+            None
+        }
+    }
+
+    /// When the task last changed column (for "recently done"). Known once sync has
+    /// stamped it; until then, when it was last changed at all.
+    pub fn status_changed_at(&self) -> i64 {
+        self.clocks.get("status").map_or(self.updated_at, |c| c.at)
+    }
+}
+
+/// Order of the cards in a column.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    /// High first, then most recently changed.
+    #[default]
+    Priority,
+    /// Most recently changed first.
+    Recent,
+    /// Oldest (created) first.
+    Oldest,
+    /// Most recently moved into this column first (made for Done).
+    Finished,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 4] = [Sort::Priority, Sort::Recent, Sort::Oldest, Sort::Finished];
+
+    pub fn label(self, status: Status) -> &'static str {
+        match (self, status) {
+            (Sort::Priority, _) => "Priority",
+            (Sort::Recent, _) => "Last changed",
+            (Sort::Oldest, _) => "Oldest first",
+            (Sort::Finished, Status::Done) => "Recently done",
+            (Sort::Finished, _) => "Recently moved here",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Sort::Priority => "priority",
+            Sort::Recent => "recent",
+            Sort::Oldest => "oldest",
+            Sort::Finished => "finished",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+            "priority" | "prio" => Some(Sort::Priority),
+            "recent" | "last_changed" | "updated" | "newest" => Some(Sort::Recent),
+            "oldest" | "oldest_first" | "created" => Some(Sort::Oldest),
+            "finished" | "recently_done" | "done" | "moved" => Some(Sort::Finished),
+            _ => None,
+        }
+    }
+
+    /// What a column is sorted by until the person picks something else.
+    pub fn default_for(status: Status) -> Self {
+        match status {
+            Status::Done => Sort::Finished,
+            _ => Sort::Priority,
+        }
+    }
 }
 
 /// Everything the tasks plugin stores (saved as `tasks.json`).
@@ -146,6 +230,99 @@ pub struct Board {
     /// Fields that were changed on two devices before they could sync.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<Conflict>,
+    /// Colours the person picked for tags, by [`tag_key`]. Tags not in here get an
+    /// automatic colour ([`Board::tag_color`]). Synced: the newest choice wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tag_colors: BTreeMap<String, TagColor>,
+}
+
+/// A colour picked for a tag. `color: None` means "back to automatic" (kept so the
+/// reset reaches other devices).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TagColor {
+    pub color: Option<u32>,
+    /// Unix seconds of the choice.
+    pub at: i64,
+}
+
+/// The tag colours people can pick from, as `(name, 0xRRGGBB)`.
+pub const TAG_COLORS: [(&str, u32); 8] = [
+    ("red", 0xe5484d),
+    ("orange", 0xf08c3a),
+    ("yellow", 0xd9b72b),
+    ("green", 0x3fb27f),
+    ("teal", 0x2bb3b3),
+    ("blue", 0x3e9bff),
+    ("purple", 0xa371f7),
+    ("pink", 0xe05fa6),
+];
+
+pub const RED: u32 = TAG_COLORS[0].1;
+pub const BLUE: u32 = TAG_COLORS[5].1;
+
+/// How tags are compared: "Issue", "#issue" and "issue" are the same tag.
+pub fn tag_key(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').to_lowercase()
+}
+
+/// What kind of work a task is, from its tags. Decides the coloured edge on its card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Issue,
+    Feature,
+}
+
+impl Kind {
+    /// The tag that marks this kind (its colour is the card's edge colour).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Kind::Issue => "issue",
+            Kind::Feature => "feature",
+        }
+    }
+}
+
+/// Parse a colour: a name from [`TAG_COLORS`] or "#rrggbb". `Ok(None)` = "auto".
+pub fn parse_color(s: &str) -> Result<Option<u32>, String> {
+    let s = s.trim().to_lowercase();
+    if matches!(s.as_str(), "auto" | "automatic" | "default" | "") {
+        return Ok(None);
+    }
+    if let Some((_, c)) = TAG_COLORS.iter().find(|(n, _)| *n == s) {
+        return Ok(Some(*c));
+    }
+    let hex = s.trim_start_matches('#');
+    if hex.len() == 6 {
+        if let Ok(c) = u32::from_str_radix(hex, 16) {
+            return Ok(Some(c));
+        }
+    }
+    let names: Vec<&str> = TAG_COLORS.iter().map(|(n, _)| *n).collect();
+    Err(format!(
+        "unknown colour `{s}`: use {}, \"#rrggbb\" or \"auto\"",
+        names.join(", ")
+    ))
+}
+
+/// "#e5484d", or the colour's name if it is one of [`TAG_COLORS`].
+pub fn color_name(c: u32) -> String {
+    TAG_COLORS
+        .iter()
+        .find(|(_, x)| *x == c)
+        .map(|(n, _)| (*n).to_owned())
+        .unwrap_or_else(|| format!("#{c:06x}"))
+}
+
+/// One tag on the board, for the tag list and agents.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TagInfo {
+    /// As first written on a task.
+    pub name: String,
+    /// Tasks that have it.
+    pub count: usize,
+    pub color: u32,
+    /// Picked by the person (not automatic).
+    pub custom: bool,
 }
 
 /// One side of a [`Conflict`].
@@ -248,14 +425,78 @@ impl Board {
         !t.uid.is_empty() && self.open_conflicts(Some(&t.uid)).next().is_some()
     }
 
-    /// Tasks in one column, most important and most recently changed first.
-    pub fn column(&self, status: Status) -> Vec<&Task> {
-        let mut v: Vec<&Task> = self.tasks.iter().filter(|t| t.status == status).collect();
-        v.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then(b.updated_at.cmp(&a.updated_at))
-        });
+    /// Tasks in one column, in the given order, that have every tag in `filter`.
+    pub fn column(&self, status: Status, sort: Sort, filter: &[String]) -> Vec<&Task> {
+        let mut v: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == status && t.has_tags(filter))
+            .collect();
+        let recent = |a: &&Task, b: &&Task| b.updated_at.cmp(&a.updated_at);
+        match sort {
+            Sort::Priority => v.sort_by(|a, b| b.priority.cmp(&a.priority).then(recent(a, b))),
+            Sort::Recent => v.sort_by(recent),
+            Sort::Oldest => v.sort_by_key(|t| (t.created_at, t.id)),
+            Sort::Finished => v.sort_by(|a, b| {
+                b.status_changed_at()
+                    .cmp(&a.status_changed_at())
+                    .then(recent(a, b))
+            }),
+        }
+        v
+    }
+
+    /// The tag's colour: the one picked for it, else red for "issue"/"bug", blue for
+    /// "feature", else a fixed colour chosen from the tag's name.
+    pub fn tag_color(&self, tag: &str) -> u32 {
+        let key = tag_key(tag);
+        if let Some(c) = self.tag_colors.get(&key).and_then(|c| c.color) {
+            return c;
+        }
+        match key.as_str() {
+            "issue" | "bug" => RED,
+            "feature" => BLUE,
+            _ => {
+                // Red and blue are left out so issue and feature stand out.
+                let auto = [1, 2, 3, 4, 6, 7];
+                let h = hubba_core::sync::hash64(key.as_bytes());
+                TAG_COLORS[auto[(h % auto.len() as u64) as usize]].1
+            }
+        }
+    }
+
+    /// Pick a colour for a tag (`None` = automatic again).
+    pub fn set_tag_color(&mut self, tag: &str, color: Option<u32>) {
+        let key = tag_key(tag);
+        if key.is_empty() {
+            return;
+        }
+        // Stay newer than an earlier choice even if the clock went back.
+        let at = self
+            .tag_colors
+            .get(&key)
+            .map_or(now_unix(), |c| now_unix().max(c.at + 1));
+        self.tag_colors.insert(key, TagColor { color, at });
+    }
+
+    /// Every tag used on a task (deleted tasks not counted), most used first.
+    pub fn tags(&self) -> Vec<TagInfo> {
+        let mut v: Vec<TagInfo> = Vec::new();
+        for tag in self.tasks.iter().flat_map(|t| &t.tags) {
+            match v.iter_mut().find(|x| tag_key(&x.name) == tag_key(tag)) {
+                Some(x) => x.count += 1,
+                None => v.push(TagInfo {
+                    name: tag.clone(),
+                    count: 1,
+                    color: self.tag_color(tag),
+                    custom: self
+                        .tag_colors
+                        .get(&tag_key(tag))
+                        .is_some_and(|c| c.color.is_some()),
+                }),
+            }
+        }
+        v.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
         v
     }
 
@@ -289,6 +530,69 @@ mod tests {
         assert_eq!(parse_id("T-3"), Some(3));
         assert_eq!(parse_id("#3"), Some(3));
         assert_eq!(parse_id("3"), Some(3));
+    }
+
+    #[test]
+    fn tag_colors_and_kinds() {
+        let mut b = Board::default();
+        b.create("a").tags = vec!["Issue".into(), "HA".into()];
+        b.create("b").tags = vec!["feature".into(), "ha".into()];
+        assert_eq!(b.tag_color("#issue"), RED);
+        assert_eq!(b.tag_color("Feature"), BLUE);
+        let auto = b.tag_color("HA");
+        assert_eq!(auto, b.tag_color("ha"), "same colour every time");
+        assert!(auto != RED && auto != BLUE);
+        b.set_tag_color("ha", Some(0x123456));
+        assert_eq!(b.tag_color("HA"), 0x123456);
+        b.set_tag_color("HA", None);
+        assert_eq!(b.tag_color("HA"), auto);
+        let tags = b.tags();
+        assert_eq!(tags[0].name, "HA");
+        assert_eq!(tags[0].count, 2);
+        assert_eq!(b.get(1).unwrap().kind(), Some(Kind::Issue));
+        assert_eq!(b.get(2).unwrap().kind(), Some(Kind::Feature));
+        assert_eq!(parse_color("Blue"), Ok(Some(BLUE)));
+        assert_eq!(parse_color("#00ff00"), Ok(Some(0x00ff00)));
+        assert_eq!(parse_color("auto"), Ok(None));
+        assert!(parse_color("plaid").is_err());
+    }
+
+    #[test]
+    fn columns_sort_and_filter() {
+        let mut b = Board::default();
+        for (title, pr, tags, at) in [
+            ("low new", Priority::Low, vec!["issue"], 30),
+            ("high old", Priority::High, vec!["issue", "ui"], 10),
+            ("med", Priority::Medium, vec!["feature"], 20),
+        ] {
+            let t = b.create(title);
+            t.priority = pr;
+            t.tags = tags.into_iter().map(String::from).collect();
+            t.created_at = at;
+            t.updated_at = at;
+        }
+        let titles = |v: Vec<&Task>| v.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            titles(b.column(Status::Todo, Sort::Priority, &[])),
+            ["high old", "med", "low new"]
+        );
+        assert_eq!(
+            titles(b.column(Status::Todo, Sort::Recent, &[])),
+            ["low new", "med", "high old"]
+        );
+        assert_eq!(
+            titles(b.column(Status::Todo, Sort::Oldest, &[])),
+            ["high old", "med", "low new"]
+        );
+        let f = vec!["ISSUE".to_owned()];
+        assert_eq!(titles(b.column(Status::Todo, Sort::Priority, &f)).len(), 2);
+        let f = vec!["issue".to_owned(), "ui".to_owned()];
+        assert_eq!(
+            titles(b.column(Status::Todo, Sort::Priority, &f)),
+            ["high old"]
+        );
+        assert_eq!(Sort::default_for(Status::Done), Sort::Finished);
+        assert_eq!(Sort::parse("Recently done"), Some(Sort::Finished));
     }
 
     #[test]
