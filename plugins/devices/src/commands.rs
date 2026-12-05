@@ -168,11 +168,17 @@ pub fn run(action: &Action, scripts: &[Script]) -> Result<String, String> {
             .iter()
             .find(|s| &s.id == id)
             .ok_or("that script doesn't exist on this computer anymore")?;
-        let mut cmd = if cfg!(windows) {
+        #[cfg(windows)]
+        let mut cmd = {
+            // cmd.exe has its own quoting rules: pass the line exactly as typed, or
+            // quotes in it (paths with spaces) would arrive as \" and break.
+            use std::os::windows::process::CommandExt;
             let mut c = Command::new("cmd");
-            c.arg("/C").arg(&script.command);
+            c.arg("/C").raw_arg(&script.command);
             c
-        } else {
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
             let mut c = Command::new("sh");
             c.arg("-c").arg(&script.command);
             c
@@ -260,7 +266,21 @@ mod tests {
             name: "Broken".into(),
             command: "exit 3".into(),
         };
-        let scripts = vec![ok, bad];
+        let dir = std::env::temp_dir().join(format!("hubba cmd {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("ran.txt");
+        let quoted = Script {
+            id: "c".into(),
+            name: "Quoted".into(),
+            command: format!("echo hej > \"{}\"", marker.display()),
+        };
+        let scripts = vec![ok, bad, quoted];
+        assert!(run(&Action::Script("c".into()), &scripts).is_ok());
+        assert!(
+            marker.exists(),
+            "quotes in a command must reach the shell intact"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(run(&Action::Script("a".into()), &scripts).is_ok());
         assert!(run(&Action::Script("b".into()), &scripts).is_err());
         assert!(run(&Action::Script("nope".into()), &scripts).is_err());
