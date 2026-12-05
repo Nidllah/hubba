@@ -25,6 +25,9 @@ crates/hubba-app/      The binary `hubba`
   src/app.rs             Window: sidebar, search bar, central plugin area
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/plugins.rs         THE LIST OF PLUGINS (add yours here)
+  src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
+  src/instance.rs        One window per data folder: a second start shows the first
+  assets/                App icon (PNG) for the window and the tray
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
   src/ui.rs              The board UI
