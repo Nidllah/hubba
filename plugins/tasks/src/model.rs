@@ -516,6 +516,39 @@ pub fn parse_tags(s: &str) -> Vec<String> {
     v
 }
 
+/// The text "Copy for Claude" puts on the clipboard: what to do (in Swedish, how the
+/// owner talks to Claude), each task's key, title and description, and how to report back.
+pub fn claude_prompt(tasks: &[&Task]) -> String {
+    const ASK: &str = "Hör av dig om du behöver input eller är osäker på något.";
+    match tasks {
+        [] => String::new(),
+        [t] => {
+            let mut s = format!("Lös hubba-tasken {}: {}\n", t.key(), t.title.trim());
+            let d = t.description.trim();
+            if !d.is_empty() {
+                s.push_str(&format!("\n{d}\n"));
+            }
+            s.push_str(&format!(
+                "\nFlytta den till In progress när du börjar och till Done när den är klar. {ASK}"
+            ));
+            s
+        }
+        _ => {
+            let mut s = String::from("Lös de här hubba-taskarna, en i taget:\n\n");
+            for t in tasks {
+                s.push_str(&format!("- {}: {}\n", t.key(), t.title.trim()));
+                for line in t.description.trim().lines() {
+                    s.push_str(&format!("  {}\n", line.trim_end()));
+                }
+            }
+            s.push_str(&format!(
+                "\nFlytta varje task till In progress när du börjar och till Done när den är klar. {ASK}"
+            ));
+            s
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +633,25 @@ mod tests {
         assert_eq!(Status::parse("In progress"), Some(Status::InProgress));
         assert_eq!(Status::parse("doing"), Some(Status::InProgress));
         assert_eq!(parse_tags("rust, ui #agent"), vec!["rust", "ui", "agent"]);
+    }
+}
+
+#[cfg(test)]
+mod claude_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn one_and_many_tasks() {
+        let mut b = Board::default();
+        b.create("Fix the tray").description = "Icon is blurry\non Linux".into();
+        b.create("Copy button");
+        let one = claude_prompt(&[b.get(1).unwrap()]);
+        assert!(one.starts_with("Lös hubba-tasken T-1: Fix the tray\n\nIcon is blurry"));
+        assert!(one.ends_with("osäker på något."));
+        let all: Vec<&Task> = b.tasks.iter().collect();
+        let many = claude_prompt(&all);
+        assert!(many
+            .contains("- T-1: Fix the tray\n  Icon is blurry\n  on Linux\n- T-2: Copy button\n"));
+        assert!(claude_prompt(&[]).is_empty());
     }
 }

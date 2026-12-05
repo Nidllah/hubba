@@ -16,6 +16,7 @@ use crate::model::{human_size, Script};
 use crate::service::{
     Command, Compat, DeviceView, Pairing, Service, Status, TransferState, TransferView,
 };
+use crate::wire::ScriptInfo;
 
 #[derive(Default)]
 pub struct UiState {
@@ -432,8 +433,9 @@ fn paired_card(
     });
 }
 
-/// Buttons that run something on that device: lock, sleep, restart, shut down, and the
-/// scripts it offers. No extra confirmation, on purpose.
+/// Run something on that device: a split button with Lock as the main action and an
+/// arrow beside it that opens the rest (sleep, restart, shut down and the scripts that
+/// computer offers). No extra confirmation, on purpose.
 fn command_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Command)) {
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
@@ -448,29 +450,8 @@ fn command_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Com
         }
         // Older hubba versions don't know commands yet.
         let enabled = d.commands_allowed == Some(true);
-        let hover = if enabled {
-            ""
-        } else {
-            "Update hubba on that computer to use commands"
-        };
-        let mut actions: Vec<(Run, String)> = Run::BUILT_IN
-            .iter()
-            .map(|a| (a.clone(), a.label().to_owned()))
-            .collect();
-        actions.extend(
-            d.scripts
-                .iter()
-                .map(|s| (Run::Script(s.id.clone()), s.name.clone())),
-        );
-        for (action, label) in actions {
-            let b = Button::new(RichText::new(format!("{}  {label}", action.icon())).size(12.5));
-            let mut r = ui.add_enabled(enabled, b);
-            if !hover.is_empty() {
-                r = r.on_disabled_hover_text(hover);
-            }
-            if r.clicked() {
-                send(Command::RunOn(d.id.clone(), action));
-            }
+        if let Some(action) = split_button(ui, enabled, d) {
+            send(Command::RunOn(d.id.clone(), action));
         }
     });
 }
@@ -522,6 +503,73 @@ fn link_row(
             st_ui.link = Default::default();
         }
     });
+}
+
+/// The other actions in the split button's menu, in menu order: the built-ins after
+/// Lock, then that computer's own scripts.
+fn menu_actions(scripts: &[ScriptInfo]) -> (Vec<Run>, Vec<(Run, String)>) {
+    let built_in = Run::BUILT_IN
+        .iter()
+        .filter(|a| **a != Run::Lock)
+        .cloned()
+        .collect();
+    let scripts = scripts
+        .iter()
+        .map(|s| (Run::Script(s.id.clone()), s.name.clone()))
+        .collect();
+    (built_in, scripts)
+}
+
+/// "🔒 Lock | ⏷": the left half locks, the arrow opens a menu with the other actions.
+/// Returns the action that was picked this frame.
+fn split_button(ui: &mut egui::Ui, enabled: bool, d: &DeviceView) -> Option<Run> {
+    let hover = "Update hubba on that computer to use commands";
+    let mut picked = None;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 1.0;
+        let r = ui.visuals().widgets.inactive.corner_radius;
+        let left = Button::new(
+            RichText::new(format!("{}  {}", Run::Lock.icon(), Run::Lock.label())).size(12.5),
+        )
+        .corner_radius(egui::CornerRadius { ne: 0, se: 0, ..r });
+        let mut main = ui.add_enabled(enabled, left);
+        main = if enabled {
+            main.on_hover_text("Lock that computer's screen")
+        } else {
+            main.on_disabled_hover_text(hover)
+        };
+        if main.clicked() {
+            picked = Some(Run::Lock);
+        }
+        let right = Button::new(RichText::new("⏷").size(12.5)).corner_radius(egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ..r
+        });
+        let mut arrow = ui.add_enabled(enabled, right);
+        arrow = if enabled {
+            arrow.on_hover_text("Sleep, restart, shut down or run a script")
+        } else {
+            arrow.on_disabled_hover_text(hover)
+        };
+        let (built_in, scripts) = menu_actions(&d.scripts);
+        egui::Popup::menu(&arrow).show(|ui| {
+            for a in built_in {
+                if ui.button(format!("{}  {}", a.icon(), a.label())).clicked() {
+                    picked = Some(a);
+                }
+            }
+            if !scripts.is_empty() {
+                ui.separator();
+                for (a, name) in scripts {
+                    if ui.button(format!("{}  {name}", a.icon())).clicked() {
+                        picked = Some(a);
+                    }
+                }
+            }
+        });
+    });
+    picked
 }
 
 /// "Commands on this computer": allow paired devices to run commands here, and the
@@ -822,5 +870,21 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod split_button_tests {
+    use super::*;
+
+    #[test]
+    fn menu_has_everything_but_lock_and_scripts_last() {
+        let scripts = vec![ScriptInfo {
+            id: "s1".into(),
+            name: "Backup".into(),
+        }];
+        let (built_in, scripts) = menu_actions(&scripts);
+        assert_eq!(built_in, vec![Run::Sleep, Run::Restart, Run::Shutdown]);
+        assert_eq!(scripts, vec![(Run::Script("s1".into()), "Backup".into())]);
     }
 }

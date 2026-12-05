@@ -13,6 +13,11 @@ use std::time::Duration;
 
 pub const REPO: &str = "Nidllah/hubba";
 
+/// hubba's page on GitHub (code, releases, changes).
+pub fn repo_url() -> String {
+    format!("https://github.com/{REPO}")
+}
+
 /// This binary's build number, if it was built by CI.
 pub fn current_build() -> Option<u64> {
     option_env!("HUBBA_BUILD").and_then(|s| s.parse().ok())

@@ -312,6 +312,14 @@ impl Plugin for TasksPlugin {
                 }}),
             ),
             ToolSpec::new(
+                "copy_for_claude",
+                "The text the board's \"Copy for Claude\" buttons put on the clipboard: a ready prompt (Swedish) asking Claude to solve the task(s), with key, title and description, to move them to In progress/Done and to ask for input when unsure. Pass ids for specific tasks, or status for a whole column (shown in the board's order and tag filter). Returns the text; it does not touch the clipboard.",
+                json!({"type": "object", "properties": {
+                    "ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "Task ids, e.g. [\"T-12\", 13]"},
+                    "status": status
+                }}),
+            ),
+            ToolSpec::new(
                 "delete_task",
                 "Delete a task permanently. Prefer setting status to `done` unless asked to delete.",
                 json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
@@ -485,6 +493,27 @@ impl Plugin for TasksPlugin {
                 });
                 Ok(view_json(&v))
             }
+            "copy_for_claude" => {
+                let board = self.board();
+                let tasks: Vec<&Task> = if let Some(ids) = a.get("ids").and_then(Value::as_array) {
+                    ids.iter()
+                        .map(|v| {
+                            let id = id_arg(&json!({ "id": v }))?;
+                            board.get(id).ok_or_else(|| format!("no task T-{id}"))
+                        })
+                        .collect::<Result<_, String>>()?
+                } else if let Some(s) = args::str(&a, "status") {
+                    let s = Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?;
+                    let v = self.view.get();
+                    board.column(s, v.sort(s), &v.filter)
+                } else {
+                    return Err("pass `ids` or `status`".into());
+                };
+                if tasks.is_empty() {
+                    return Err("no tasks to copy".into());
+                }
+                Ok(json!({ "text": model::claude_prompt(&tasks), "tasks": tasks.len() }))
+            }
             "delete_task" => {
                 let id = id_arg(&a)?;
                 self.store
@@ -580,6 +609,17 @@ mod tests {
             .call_tool("list_tasks", json!({"tags": ["ha", "nope"]}))
             .unwrap();
         assert_eq!(list["tasks"].as_array().unwrap().len(), 0);
+
+        let c = p
+            .call_tool("copy_for_claude", json!({"ids": ["T-1"]}))
+            .unwrap();
+        assert!(c["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Lös hubba-tasken T-1"));
+        assert!(p
+            .call_tool("copy_for_claude", json!({"ids": [99]}))
+            .is_err());
 
         p.call_tool("delete_task", json!({"id": "T-1"})).unwrap();
         assert!(p.board().tasks.is_empty());

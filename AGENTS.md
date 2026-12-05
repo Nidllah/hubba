@@ -34,7 +34,7 @@ crates/hubba-app/      The binary `hubba`
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
   src/view.rs            Tag filter + column sort on this computer (view.json)
-  src/ui.rs              The board UI (coloured tags, filter, sort, drag a whole card)
+  src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/settings_ui.rs     Its section on the Settings page (tag colours)
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
