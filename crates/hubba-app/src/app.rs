@@ -35,6 +35,7 @@ pub struct HubApp {
     crashed: std::collections::HashMap<&'static str, String>,
     updater: crate::updater::Updater,
     last_update_check: Option<Instant>,
+    claude: crate::claude_ui::ClaudePanel,
 }
 
 pub fn run(ctx: PluginContext) -> eframe::Result {
@@ -75,6 +76,7 @@ impl HubApp {
             crashed: Default::default(),
             updater: crate::updater::Updater::new(egui_ctx),
             last_update_check: None,
+            claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
         }
     }
 
@@ -302,6 +304,8 @@ impl HubApp {
                     self.hits_for = None;
                 }
 
+                ui.add_space(16.0);
+                self.claude.ui(ui, p);
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Appearance");
                 ui.horizontal(|ui| self.theme_controls(ui, p));

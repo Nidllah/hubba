@@ -24,6 +24,7 @@ crates/hubba-app/      The binary `hubba`
   src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba where`
   src/app.rs             Window: sidebar, search bar, central plugin area
   src/mcp.rs             MCP server (JSON-RPC over stdio)
+  src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/plugins.rs         THE LIST OF PLUGINS (add yours here)
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
@@ -231,10 +232,12 @@ and `PATCH` is the CI build number (every merge to `main` makes a new release).
 ## MCP (how agents use the running app's data)
 
 `hubba mcp` starts an MCP server on stdin/stdout. It shares the data folder with the
-window. Register it with an agent, for example Claude Code:
+window. Users connect it with **Settings → Claude → Connect to Claude** (or
+`hubba connect-claude`), which edits Claude Desktop's config (merge only, backup first)
+and runs `claude mcp add`. By hand, for example Claude Code:
 
 ```
-claude mcp add hubba -- /path/to/hubba mcp
+claude mcp add --scope user hubba -- /path/to/hubba mcp
 ```
 
 Tools: `hubba_search` (all plugins) plus each plugin's tools, e.g. `tasks_list_tasks`,
