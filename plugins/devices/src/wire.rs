@@ -30,6 +30,9 @@ pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 pub const CHUNK: usize = 256 * 1024;
 /// Largest clipboard text we send or accept.
 pub const MAX_CLIPBOARD: usize = 1024 * 1024;
+/// Largest synced document (e.g. the whole task board) we send or accept. Leaves room
+/// for JSON escaping inside one frame.
+pub const MAX_SYNC_DOC: usize = 3 * 1024 * 1024;
 
 const KIND_MSG: u8 = 0;
 const KIND_CHUNK: u8 = 1;
@@ -111,6 +114,13 @@ pub enum Msg {
     FileCancel {
         id: u64,
         reason: String,
+    },
+    /// This device's whole copy of a synced document (`doc` = "tasks"), as JSON text.
+    /// Sent when a paired device connects and after every change; the receiver merges
+    /// it (see `hubba_core::sync` and the tasks plugin's `sync.rs`).
+    SyncDoc {
+        doc: String,
+        data: String,
     },
     Ping,
     Pong,

@@ -7,6 +7,7 @@ use hubba_core::egui::{
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
+use crate::conflict_ui::Choice;
 use crate::model::{parse_tags, Note, Priority, Status, Task};
 use crate::TasksPlugin;
 
@@ -18,6 +19,8 @@ pub struct UiState {
     new_title: String,
     draft: Draft,
     confirm_delete: bool,
+    /// The task whose "changed on two devices" dialog is open.
+    conflict: Option<u64>,
 }
 
 /// Text being edited in the detail panel. Saved on every change.
@@ -93,12 +96,54 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             ui.add_space(12.0);
             board(plugin, ui, &p);
         });
+
+    if let Some(id) = plugin.ui.conflict {
+        let choice = match plugin.board().get(id) {
+            Some(task) => crate::conflict_ui::dialog(ui, &p, plugin.board(), task),
+            None => Some(Choice::Close),
+        };
+        match choice {
+            Some(Choice::Keep(keep)) => {
+                if let Err(e) = plugin.store.update(|b| crate::sync::resolve(b, id, keep)) {
+                    eprintln!("hubba: {e}");
+                }
+                plugin.ui.conflict = None;
+                plugin.ui.external_change = true;
+            }
+            Some(Choice::Close) => plugin.ui.conflict = None,
+            None => {}
+        }
+    }
 }
 
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Tasks").size(22.0).strong());
         ui.label(RichText::new(format!("{} tasks", plugin.board().tasks.len())).color(p.muted));
+        let first = plugin
+            .board()
+            .tasks
+            .iter()
+            .filter(|t| plugin.board().has_conflict(t))
+            .map(|t| t.id)
+            .collect::<Vec<_>>();
+        if let Some(&id) = first.first() {
+            let text = if first.len() == 1 {
+                "⚠ 1 task changed on two devices".to_owned()
+            } else {
+                format!("⚠ {} tasks changed on two devices", first.len())
+            };
+            let b = egui::Button::new(RichText::new(text).color(Color32::WHITE))
+                .fill(p.warning)
+                .corner_radius(CornerRadius::same(99));
+            if ui
+                .add(b)
+                .on_hover_text("Compare the versions and choose")
+                .clicked()
+            {
+                plugin.ui.conflict = Some(id);
+            }
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = ui.add(
                 egui::Button::new(RichText::new("+ New task").strong().color(Color32::WHITE))
@@ -149,7 +194,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for t in board.column(status) {
-                            if card(ui, p, t, selected == Some(t.id)) {
+                            let conflict = board.has_conflict(t);
+                            if card(ui, p, t, selected == Some(t.id), conflict) {
                                 clicked = Some(t.id);
                             }
                         }
@@ -178,7 +224,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 }
 
 /// Draws one card. Returns true if it was clicked. Cards can be dragged to another column.
-fn card(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> bool {
+fn card(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool, conflict: bool) -> bool {
     let inner = theme::card(p, selected).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -189,6 +235,10 @@ fn card(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> bool {
                         .size(12.0)
                         .color(priority_color(p, t.priority)),
                 );
+                if conflict {
+                    ui.label(RichText::new("⚠").color(p.warning))
+                        .on_hover_text("Changed on two devices: open the task to choose");
+                }
                 if !t.notes.is_empty() {
                     ui.label(
                         RichText::new(format!("💬 {}", t.notes.len()))
@@ -250,8 +300,10 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.draft.load(&task);
         plugin.ui.external_change = false;
     }
+    let conflict = plugin.board().has_conflict(&task);
     let draft = &mut plugin.ui.draft;
     let store = &mut plugin.store;
+    let open_conflict = &mut plugin.ui.conflict;
 
     ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -264,6 +316,29 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     }
                 });
             });
+
+            if conflict {
+                Frame::new()
+                    .stroke(Stroke::new(1.0, p.warning))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("⚠ Changed on two devices at the same time")
+                                .color(p.warning)
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new("The newest version is shown. Compare and choose:")
+                                .color(p.muted),
+                        );
+                        if ui.button("Compare versions…").clicked() {
+                            *open_conflict = Some(id);
+                        }
+                    });
+                ui.add_space(8.0);
+            }
 
             let title = ui.add(
                 // Multiline so long titles wrap; Enter doesn't add a line break.
