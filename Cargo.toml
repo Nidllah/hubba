@@ -17,6 +17,7 @@ directories = "6"
 unicode-normalization = "0.1"
 ureq = { version = "3", features = ["platform-verifier"] }
 self-replace = "1.5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 hubba-core = { path = "crates/hubba-core" }
 hubba-tasks = { path = "plugins/tasks" }

@@ -10,6 +10,20 @@ pub fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// Date and time in the computer's time zone: "5 Dec 14:02" (with the year if it isn't
+/// this year).
+pub fn local_datetime(ts: i64) -> String {
+    use chrono::{Datelike, Local, TimeZone};
+    let Some(t) = Local.timestamp_opt(ts, 0).single() else {
+        return String::new();
+    };
+    if t.year() == Local::now().year() {
+        t.format("%-d %b %H:%M").to_string()
+    } else {
+        t.format("%-d %b %Y %H:%M").to_string()
+    }
+}
+
 /// "just now", "5 min ago", "3 h ago", "2 d ago", "4 w ago".
 pub fn relative(ts: i64) -> String {
     let d = (now_unix() - ts).max(0);

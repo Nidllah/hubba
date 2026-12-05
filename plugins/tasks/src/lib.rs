@@ -6,32 +6,101 @@
 //!
 //! Files: `model.rs` (data + rules, no UI), `ui.rs` (the board), this file (glue).
 
+mod conflict_ui;
 mod model;
+mod sync;
 mod ui;
+
+use std::sync::Arc;
+
+use hubba_core::sync::SyncHub;
 
 use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
 use hubba_core::{JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 
-pub use model::{Board, Note, Priority, Status, Task};
+pub use model::{Board, Conflict, Note, Priority, Status, Task, Version};
+pub use sync::Keep;
 
 pub const ID: &str = "tasks";
 
 pub struct TasksPlugin {
     store: JsonStore<Board>,
     ui: ui::UiState,
+    /// Only in the window: keeps the board the same on paired devices.
+    sync: Option<SyncState>,
+}
+
+struct SyncState {
+    hub: Arc<SyncHub>,
+    replica: String,
+    /// Store generation we last stamped and published.
+    done: Option<u64>,
 }
 
 impl TasksPlugin {
     pub fn new(ctx: &PluginContext) -> Self {
+        let sync = ctx.background_services().then(|| {
+            let hub = ctx.sync_hub();
+            SyncState {
+                replica: hub.replica_id(),
+                hub,
+                done: None,
+            }
+        });
         Self {
             store: ctx.store(ID, "tasks.json"),
             ui: ui::UiState::default(),
+            sync,
         }
     }
 
     pub fn board(&self) -> &Board {
         self.store.get()
+    }
+
+    /// Record local changes, merge what other devices sent, and share the result.
+    /// Cheap when nothing changed (called about once a second).
+    fn sync_tick(&mut self) {
+        let Some(s) = &mut self.sync else { return };
+        let remotes: Vec<Board> = s
+            .hub
+            .take_inbox(sync::DOC)
+            .into_iter()
+            .filter_map(|inc| match hubba_core::serde_json::from_str(&inc.data) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    eprintln!("hubba: tasks from {} could not be read: {e}", inc.from);
+                    None
+                }
+            })
+            .collect();
+        if remotes.is_empty() && s.done == Some(self.store.generation()) {
+            return;
+        }
+        let me = sync::Me {
+            id: s.replica.clone(),
+            name: s.hub.device_name(),
+        };
+        let work = |b: &mut Board| {
+            let mut changed = sync::stamp(b, &me);
+            for r in &remotes {
+                changed |= sync::merge(b, r.clone());
+            }
+            changed |= sync::stamp(b, &me);
+            changed
+        };
+        // Try on a copy first so the file is only written when something changed.
+        let mut probe = self.store.get().clone();
+        if work(&mut probe) {
+            self.store.update(work);
+            self.ui.external_change = true;
+        }
+        s.done = Some(self.store.generation());
+        match hubba_core::serde_json::to_string(self.store.get()) {
+            Ok(json) => s.hub.publish(sync::DOC, json),
+            Err(e) => eprintln!("hubba: could not share tasks: {e}"),
+        }
     }
 }
 
@@ -39,6 +108,11 @@ impl TasksPlugin {
 fn task_json(t: &Task) -> Value {
     let mut v = hubba_core::serde_json::to_value(t).unwrap_or_default();
     v["key"] = json!(t.key());
+    // Sync bookkeeping is noise for agents.
+    if let Some(o) = v.as_object_mut() {
+        o.remove("clocks");
+        o.remove("uid");
+    }
     v
 }
 
@@ -106,6 +180,7 @@ impl Plugin for TasksPlugin {
         if self.store.reload_if_changed() {
             self.ui.external_change = true;
         }
+        self.sync_tick();
     }
 
     fn search_items(&self) -> Vec<SearchItem> {
@@ -179,6 +254,19 @@ impl Plugin for TasksPlugin {
                     "id": id, "text": {"type": "string"},
                     "author": {"type": "string", "description": "Who is writing, e.g. your agent name. Default: \"agent\""}
                 }, "required": ["id", "text"]}),
+            ),
+            ToolSpec::new(
+                "list_conflicts",
+                "Tasks that were changed on two devices before they could sync. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "resolve_conflict",
+                "Settle all open conflicts of a task. keep: \"current\" (the version in use; for a delete conflict, keep the task), \"other\" (switch to the other version; for a delete conflict, delete the task), or \"both\" (the other version becomes a new task). To merge the two by hand, call update_task with the merged text first, then resolve with \"current\".",
+                json!({"type": "object", "properties": {
+                    "id": id,
+                    "keep": {"type": "string", "enum": ["current", "other", "both"]}
+                }, "required": ["id", "keep"]}),
             ),
             ToolSpec::new(
                 "delete_task",
@@ -271,6 +359,30 @@ impl Plugin for TasksPlugin {
                     t.touch();
                     Ok(task_json(t))
                 })
+            }
+            "list_conflicts" => {
+                let b = self.board();
+                let list: Vec<Value> = b
+                    .open_conflicts(None)
+                    .filter_map(|c| {
+                        let t = b.by_uid(&c.task)?;
+                        Some(json!({
+                            "key": t.key(), "id": t.id, "title": t.title, "field": c.field,
+                            "current": c.versions[0], "other": c.versions[1],
+                        }))
+                    })
+                    .collect();
+                Ok(json!({ "conflicts": list }))
+            }
+            "resolve_conflict" => {
+                let id = id_arg(&a)?;
+                let keep = args::required_str(&a, "keep")?;
+                let keep = Keep::parse(keep).ok_or_else(|| {
+                    format!("`keep` must be current, other or both, not `{keep}`")
+                })?;
+                self.store
+                    .update(|b| sync::resolve(b, id, keep))
+                    .map(|msg| json!({ "result": msg }))
             }
             "delete_task" => {
                 let id = id_arg(&a)?;

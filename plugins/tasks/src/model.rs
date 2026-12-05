@@ -1,6 +1,10 @@
 //! The task data and everything you can do to it, without any UI.
 //! Both the board UI and the agent tools (MCP) go through these functions.
 
+use std::collections::BTreeMap;
+
+use hubba_core::serde_json::Value;
+use hubba_core::sync::Clock;
 use hubba_core::time::now_unix;
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +112,13 @@ pub struct Task {
     pub notes: Vec<Note>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Stable id that is the same on every device (the number can change if two
+    /// devices both made a "T-5"). Filled in by sync; empty for brand-new tasks.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+    /// When and where each field was last changed (see `sync.rs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clocks: BTreeMap<String, Clock>,
 }
 
 impl Task {
@@ -128,6 +139,39 @@ pub struct Board {
     pub next_id: u64,
     #[serde(default)]
     pub tasks: Vec<Task>,
+    /// Deleted tasks, kept so the deletion can reach other devices (and nothing is
+    /// ever really lost).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<Task>,
+    /// Fields that were changed on two devices before they could sync.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<Conflict>,
+}
+
+/// One side of a [`Conflict`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Version {
+    pub value: Value,
+    /// Unix seconds.
+    pub at: i64,
+    /// Device name.
+    pub name: String,
+}
+
+/// A field changed on two devices without either seeing the other's change.
+/// The newest change is applied; this keeps both so a person (or agent) can choose.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Conflict {
+    /// The same on every device that finds this conflict.
+    pub id: String,
+    /// The task's `uid`.
+    pub task: String,
+    /// "title", "description", "status", "priority", "tags" or "deleted".
+    pub field: String,
+    /// `[applied, other]`. For "deleted": `[edited, deleted]` and the task is kept.
+    pub versions: [Version; 2],
+    #[serde(default)]
+    pub resolved: bool,
 }
 
 /// Parse "T-12", "t12", "#12" or "12".
@@ -141,10 +185,7 @@ pub fn parse_id(s: &str) -> Option<u64> {
 
 impl Board {
     pub fn create(&mut self, title: &str) -> &mut Task {
-        self.next_id = self
-            .next_id
-            .max(self.tasks.iter().map(|t| t.id).max().unwrap_or(0))
-            + 1;
+        self.next_id = self.next_id.max(self.max_id()) + 1;
         let now = now_unix();
         self.tasks.push(Task {
             id: self.next_id,
@@ -156,6 +197,8 @@ impl Board {
             notes: Vec::new(),
             created_at: now,
             updated_at: now,
+            uid: String::new(),
+            clocks: BTreeMap::new(),
         });
         self.tasks.last_mut().expect("just pushed")
     }
@@ -168,9 +211,41 @@ impl Board {
         self.tasks.iter_mut().find(|t| t.id == id)
     }
 
+    /// Highest number used by any task, deleted ones included (numbers aren't reused).
+    pub fn max_id(&self) -> u64 {
+        self.tasks
+            .iter()
+            .chain(&self.deleted)
+            .map(|t| t.id)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Delete a task. It moves to [`Board::deleted`] so other devices learn about it.
     pub fn remove(&mut self, id: u64) -> Option<Task> {
         let i = self.tasks.iter().position(|t| t.id == id)?;
-        Some(self.tasks.remove(i))
+        let mut t = self.tasks.remove(i);
+        t.touch();
+        self.deleted.push(t.clone());
+        Some(t)
+    }
+
+    pub fn by_uid(&self, uid: &str) -> Option<&Task> {
+        self.tasks.iter().find(|t| !uid.is_empty() && t.uid == uid)
+    }
+
+    /// Conflicts still waiting for a choice, for one task (by uid) or all.
+    pub fn open_conflicts<'a>(
+        &'a self,
+        uid: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a Conflict> {
+        self.conflicts
+            .iter()
+            .filter(move |c| !c.resolved && uid.is_none_or(|u| c.task == u))
+    }
+
+    pub fn has_conflict(&self, t: &Task) -> bool {
+        !t.uid.is_empty() && self.open_conflicts(Some(&t.uid)).next().is_some()
     }
 
     /// Tasks in one column, most important and most recently changed first.
