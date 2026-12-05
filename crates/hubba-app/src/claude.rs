@@ -229,6 +229,41 @@ pub fn desktop_file_has(path: &Path, launch: &Launch) -> bool {
         .is_some_and(|e| same_launch(&e, &launch.entry()))
 }
 
+/// Take `mcpServers.hubba` out of one Claude Desktop config file (when uninstalling).
+/// Everything else stays as it was, and the old file is saved as a backup first.
+/// `Ok(false)`: hubba wasn't there, nothing changed.
+pub fn disconnect_desktop_file(path: &Path) -> Result<bool, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("can't read {}: {e}", path.display())),
+    };
+    let Ok(mut root) = serde_json::from_str::<Value>(&text) else {
+        // Not ours to fix; hubba can't be in a file Claude can't read either.
+        return Ok(false);
+    };
+    let removed = root
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .and_then(|s| s.remove(SERVER_NAME))
+        .is_some();
+    if !removed {
+        return Ok(false);
+    }
+    let backup = backup_path(path);
+    std::fs::write(&backup, &text)
+        .map_err(|e| format!("can't save a backup at {}: {e}", backup.display()))?;
+    let new_text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.hubba-tmp");
+    std::fs::write(&tmp, new_text + "\n")
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("can't write {}: {e}", path.display())
+        })?;
+    Ok(true)
+}
+
 // ---------------------------------------------------------------------------------------
 // Claude Code
 
@@ -304,6 +339,19 @@ pub fn connect_claude_code(launch: &Launch) -> Result<String, String> {
         let why = if err.trim().is_empty() { msg } else { err };
         Err(format!("Claude Code said: {}", why.trim()))
     }
+}
+
+/// Take hubba out of Claude Code (when uninstalling). `Ok(false)`: Claude Code isn't
+/// installed or didn't have hubba.
+pub fn disconnect_claude_code() -> Result<bool, String> {
+    let Some(cli) = claude_cli() else {
+        return Ok(false);
+    };
+    let out =
+        run_quiet(claude_command(&cli).args(["mcp", "remove", "--scope", "user", SERVER_NAME]))
+            .map_err(|e| format!("couldn't run {}: {e}", cli.display()))?;
+    // It fails when hubba wasn't added, which is just as good.
+    Ok(out.status.success())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -424,6 +472,31 @@ mod tests {
             connect_desktop_file(&f, &launch()),
             Ok(DesktopResult::AlreadySet)
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn disconnect_removes_only_hubba() {
+        let d = temp("disconnect");
+        let f = d.join("claude_desktop_config.json");
+        let old =
+            r#"{"zzz": 1, "mcpServers": {"other": {"command": "x"}, "hubba": {"command": "h"}}}"#;
+        std::fs::write(&f, old).unwrap();
+        assert_eq!(disconnect_desktop_file(&f), Ok(true));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert!(v["mcpServers"].get("hubba").is_none());
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert_eq!(v["zzz"], 1);
+        assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), old);
+        // Second time: nothing to do, nothing written.
+        std::fs::remove_file(backup_path(&f)).unwrap();
+        assert_eq!(disconnect_desktop_file(&f), Ok(false));
+        assert!(!backup_path(&f).exists());
+        // Missing or broken files are left alone.
+        assert_eq!(disconnect_desktop_file(&d.join("nope.json")), Ok(false));
+        std::fs::write(&f, "{ broken").unwrap();
+        assert_eq!(disconnect_desktop_file(&f), Ok(false));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ broken");
         let _ = std::fs::remove_dir_all(&d);
     }
 

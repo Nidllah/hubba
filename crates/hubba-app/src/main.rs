@@ -5,6 +5,7 @@
 //! hubba mcp             run the MCP server on stdin/stdout (for AI agents)
 //! hubba tools           print every agent tool as JSON
 //! hubba connect-claude  add hubba to Claude Desktop and Claude Code
+//! hubba uninstall       remove hubba (asks first; data is kept unless chosen)
 //! hubba --data-dir DIR  use another data folder (also: HUBBA_DATA_DIR)
 //! ```
 
@@ -20,6 +21,8 @@ mod mcp;
 mod plugins;
 mod settings;
 mod tray;
+mod uninstall;
+mod uninstall_ui;
 mod updater;
 
 use std::path::PathBuf;
@@ -35,6 +38,10 @@ USAGE:
     hubba tools [--data-dir DIR]    list all agent tools as JSON
     hubba connect-claude            add hubba to Claude Desktop and Claude Code
     hubba where                     print where your data is stored
+    hubba uninstall                 remove hubba from this computer (asks first)
+    hubba uninstall --yes           remove it without asking; your data is kept
+    hubba uninstall --yes --delete-data
+                                    remove it and delete your data too
 
 The data folder can also be set with the HUBBA_DATA_DIR environment variable.";
 
@@ -76,6 +83,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut command: Option<String> = None;
     let mut data_dir = None;
+    let mut yes = false;
+    let mut delete_data = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--data-dir" => data_dir = args.next().map(PathBuf::from),
@@ -83,6 +92,8 @@ fn main() {
                 println!("{USAGE}");
                 return;
             }
+            "--yes" | "-y" => yes = true,
+            "--delete-data" => delete_data = true,
             "-V" | "--version" => {
                 println!("hubba {}", updater::version_label());
                 return;
@@ -104,6 +115,7 @@ fn main() {
                 instance::Claim::Shown => return,
                 instance::Claim::Mine(listener) => listener,
             };
+            uninstall::register_windows();
             if let Err(err) = app::run(ctx.with_background_services(true), listener) {
                 eprintln!("hubba: {err}");
                 std::process::exit(1);
@@ -135,6 +147,22 @@ fn main() {
             }
         }
         Some("where") => println!("{}", data_dir.display()),
+        Some("uninstall") if yes => {
+            uninstall_ui::quit_running_window(&data_dir);
+            let report = uninstall::uninstall(&data_dir, delete_data);
+            for (ok, line) in &report {
+                println!("{} {line}", if *ok { "ok " } else { "!! " });
+            }
+            if report.iter().any(|(ok, _)| !ok) {
+                std::process::exit(1);
+            }
+        }
+        Some("uninstall") => {
+            if let Err(err) = uninstall_ui::run(ctx) {
+                eprintln!("hubba: {err}");
+                std::process::exit(1);
+            }
+        }
         Some(other) => {
             eprintln!("unknown command `{other}`\n\n{USAGE}");
             std::process::exit(2);

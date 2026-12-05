@@ -26,6 +26,8 @@ pub struct UiState {
     address: String,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
+    /// "Open link there" field: (device id, what is typed).
+    link: (String, String),
     /// "Add a command" form: name and what to run.
     new_script: (String, String),
     /// "Refresh" was clicked: show that we're looking until then.
@@ -425,6 +427,7 @@ fn paired_card(
         });
         if d.connected {
             command_row(ui, p, d, send);
+            link_row(ui, p, d, st_ui, send);
         }
     });
 }
@@ -472,6 +475,55 @@ fn command_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Com
     });
 }
 
+/// "Open link there": a link typed or pasted here opens in that device's browser.
+fn link_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    d: &DeviceView,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    let mut text = if st_ui.link.0 == d.id {
+        st_ui.link.1.clone()
+    } else {
+        String::new()
+    };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Open link there:").size(12.5).color(p.muted));
+        let hover = match d.links_allowed {
+            Some(true) => None,
+            Some(false) => Some("Opening links is turned off on that computer"),
+            None => Some("Update hubba on that computer to open links there"),
+        };
+        let enabled = hover.is_none();
+        let field = ui.add_enabled(
+            enabled,
+            TextEdit::singleline(&mut text)
+                .hint_text("Paste a link, e.g. youtube.com/…")
+                .desired_width(320.0),
+        );
+        if field.changed() {
+            st_ui.link = (d.id.clone(), text.clone());
+        }
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let valid = crate::links::normalize(&text).is_ok();
+        let mut b = ui.add_enabled(
+            enabled && valid,
+            Button::new(RichText::new("🔗  Open").size(12.5)),
+        );
+        if let Some(h) = hover {
+            b = b.on_disabled_hover_text(h);
+        } else if !valid && !text.trim().is_empty() {
+            b = b.on_disabled_hover_text("Only web links (http or https) can be opened");
+        }
+        if enabled && valid && (b.clicked() || entered) {
+            send(Command::OpenLink(d.id.clone(), text.trim().to_owned()));
+            st_ui.link = Default::default();
+        }
+    });
+}
+
 /// "Commands on this computer": allow paired devices to run commands here, and the
 /// user's own scripts (which become buttons on the other devices).
 fn my_commands(
@@ -483,6 +535,16 @@ fn my_commands(
 ) {
     theme::section_label(ui, p, "Commands on this computer");
     ui.add_space(4.0);
+    let mut links = st.allow_links;
+    if ui
+        .checkbox(
+            &mut links,
+            "Let my paired devices open web links in this computer's browser",
+        )
+        .changed()
+    {
+        send(Command::SetAllowLinks(links));
+    }
     let mut allow = st.allow_commands;
     if ui
         .checkbox(

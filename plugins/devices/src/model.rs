@@ -22,6 +22,8 @@ pub struct Settings {
     /// Show a system notification when a file arrives, or when another device sends
     /// its clipboard here with "Send clipboard" (automatic clipboard sharing stays quiet).
     pub notify_on_receive: bool,
+    /// Paired devices may open web links in this computer's browser.
+    pub allow_links: bool,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -44,6 +46,7 @@ impl Default for Settings {
             allow_commands: true,
             scripts: Vec::new(),
             notify_on_receive: true,
+            allow_links: true,
         }
     }
 }
@@ -160,6 +163,14 @@ pub enum Action {
     SetScripts {
         scripts: Vec<Script>,
     },
+    /// Open a web link in a paired device's browser.
+    OpenLink {
+        device_id: String,
+        url: String,
+    },
+    SetAllowLinks {
+        on: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -211,6 +222,9 @@ pub struct SnapshotDevice {
     /// Its own scripts we can run there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<crate::wire::ScriptInfo>,
+    /// The device opens links we send (None: not known yet, or an older version).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links_allowed: Option<bool>,
     /// "outgoing" (we asked) or "incoming" (they asked), with the code shown on both
     /// screens. Empty when no pairing is going on.
     #[serde(default)]
