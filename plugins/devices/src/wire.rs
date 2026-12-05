@@ -122,6 +122,9 @@ pub enum Msg {
         doc: String,
         data: String,
     },
+    /// "Please send me your synced documents again" (sent when sync with a device is
+    /// switched back on, since what it sent while sync was off was ignored).
+    SyncRequest,
     Ping,
     Pong,
     /// Anything a newer version sends that we don't know.
