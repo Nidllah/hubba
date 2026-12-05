@@ -15,6 +15,7 @@ mod commands;
 mod crypto;
 mod link;
 mod model;
+mod notify;
 mod service;
 mod ui;
 mod wire;
@@ -176,6 +177,7 @@ impl DevicesPlugin {
                 "name": if snap.my_name.is_empty() { st.display_name() } else { snap.my_name.clone() },
                 "id": snap.my_id,
                 "clipboard_sync": st.clipboard_sync,
+                "notify_on_receive": st.notify_on_receive,
                 "download_folder": st.download_dir(),
                 "addresses": ui::local_addresses(),
                 "port": snap.port,
@@ -329,6 +331,11 @@ impl Plugin for DevicesPlugin {
             ToolSpec::new(
                 "set_clipboard_sharing",
                 "Turn automatic clipboard sharing with connected paired devices on or off.",
+                json!({"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}),
+            ),
+            ToolSpec::new(
+                "set_receive_notifications",
+                "Turn on or off the system notification shown on this computer when a file arrives or another device sends its clipboard here (automatic clipboard sharing never notifies). get_status shows it as this_computer.notify_on_receive.",
                 json!({"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}),
             ),
             ToolSpec::new(
@@ -530,6 +537,15 @@ impl Plugin for DevicesPlugin {
                     .ok_or("missing required boolean argument `on`")?;
                 Ok(self.set(Action::SetClipboardSync { on }, |s| s.clipboard_sync = on))
             }
+            "set_receive_notifications" => {
+                let on = a
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing required boolean argument `on`")?;
+                Ok(self.set(Action::SetNotifyOnReceive { on }, |s| {
+                    s.notify_on_receive = on
+                }))
+            }
             "set_task_sync" => {
                 let device_id = self.find_device(args::required_str(&a, "device")?)?;
                 let on = a
@@ -687,6 +703,11 @@ mod agent_tools {
         assert_eq!(st["window_running"], false);
         assert_eq!(st["this_computer"]["name"], "Laptop");
         assert_eq!(st["this_computer"]["clipboard_sync"], false);
+        assert_eq!(st["this_computer"]["notify_on_receive"], true);
+        p.call_tool("set_receive_notifications", json!({"on": false}))
+            .unwrap();
+        let st = p.call_tool("get_status", json!({})).unwrap();
+        assert_eq!(st["this_computer"]["notify_on_receive"], false);
         p.settings.update(|s| {
             s.paired.push(model::PairedDevice {
                 id: "abcdef123456".into(),
