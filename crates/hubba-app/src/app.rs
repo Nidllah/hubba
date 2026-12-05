@@ -204,7 +204,10 @@ impl HubApp {
     fn update_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
         use crate::updater::State;
         let (text, action) = match self.updater.state() {
-            State::Available { build, .. } => (format!("⬆ Update to build {build}"), 1),
+            State::Available { build, .. } => (
+                format!("⬆ Update to {}", crate::updater::version_for(Some(build))),
+                1,
+            ),
             State::Downloading { .. } => ("Downloading update…".to_owned(), 0),
             State::Installed { .. } => ("↻ Restart to finish update".to_owned(), 2),
             _ => return,
@@ -334,13 +337,14 @@ impl HubApp {
             {
                 self.updater.check();
             }
+            let v = |b: u64| crate::updater::version_for(Some(b));
             let msg = match &state {
                 State::Checking => "Checking…".to_owned(),
                 State::UpToDate => "You have the latest version.".to_owned(),
-                State::Available { build, .. } => format!("Build {build} is available."),
-                State::Downloading { build } => format!("Downloading build {build}…"),
+                State::Available { build, .. } => format!("Version {} is available.", v(*build)),
+                State::Downloading { build } => format!("Downloading {}…", v(*build)),
                 State::Installed { build } => {
-                    format!("Build {build} installed. Restart to use it.")
+                    format!("Version {} installed. Restart to use it.", v(*build))
                 }
                 State::Failed(e) => format!("Update failed: {e}"),
                 _ => String::new(),

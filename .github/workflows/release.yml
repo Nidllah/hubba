@@ -66,6 +66,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -75,9 +76,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MSG: ${{ github.event.head_commit.message }}
         run: |
+          # Version shown to people: MAJOR.MINOR from Cargo.toml + build number as PATCH.
+          # The tag stays build-<N>: installed apps use it to find updates.
+          version="$(grep -m1 '^version' "$GITHUB_WORKSPACE/Cargo.toml" 2>/dev/null | cut -d'"' -f2 | cut -d. -f1-2).${{ github.run_number }}"
           gh release create "build-${{ github.run_number }}" dist/* \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "hubba build ${{ github.run_number }}" \
+            --title "hubba $version" \
             --notes "Automatic build of ${{ github.sha }}: $(printf '%s' "$MSG" | head -1)" \
             --latest

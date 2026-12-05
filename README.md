@@ -18,7 +18,7 @@ computers over wifi (like KDE Connect).
 
 Every change merged into `main` is built automatically and published as a
 [release](https://github.com/Nidllah/hubba/releases). Install once; after that hubba
-checks for new versions itself and shows **Update to build N** at the bottom of the
+checks for new versions itself and shows **Update to 0.1.N** at the bottom of the
 sidebar. One click downloads it, then **Restart** to finish.
 
 **Windows** (PowerShell):
@@ -42,11 +42,17 @@ Then open hubba from your app menu, or run `hubba` in a terminal.
 You don't need to run the install command again. hubba checks for a new version when
 it starts and every few hours. When there is one:
 
-1. **Update to build N** appears at the bottom of the sidebar. Click it.
+1. **Update to 0.1.N** appears at the bottom of the sidebar. Click it.
 2. When the download is done, click **Restart to finish update**.
 
 You can also check by hand under **Settings → About**, or turn automatic checks off
 there. Your data is never touched by an update.
+
+### Versions
+
+Versions look like `0.1.7`. The last number goes up with every release. The middle
+number goes up when a bigger milestone lands. **1.0** is the goal: full KDE Connect-style
+features between your own computers.
 
 ### Uninstall
 

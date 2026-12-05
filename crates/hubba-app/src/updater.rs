@@ -3,7 +3,7 @@
 //! Every merge to `main` makes CI publish a release tagged `build-<N>` with one binary per
 //! OS (see `.github/workflows/release.yml`). A build made by CI knows its own number
 //! (`HUBBA_BUILD`, set at compile time). The app asks GitHub for the latest release in the
-//! background; if it is newer, the sidebar shows "Update available". Clicking it downloads
+//! background; if it is newer, the sidebar shows "Update to <version>". Clicking it downloads
 //! the new binary, swaps it in place of the running one and restarts.
 //!
 //! Builds made on your own machine (`cargo run`) have no build number and never update.
@@ -18,12 +18,25 @@ pub fn current_build() -> Option<u64> {
     option_env!("HUBBA_BUILD").and_then(|s| s.parse().ok())
 }
 
-/// Human-readable version, e.g. "0.1.0 (build 12)" or "0.1.0 (dev)".
-pub fn version_label() -> String {
-    match current_build() {
-        Some(b) => format!("{} (build {b})", env!("CARGO_PKG_VERSION")),
-        None => format!("{} (dev)", env!("CARGO_PKG_VERSION")),
+/// The version people see, `MAJOR.MINOR.PATCH`.
+///
+/// MAJOR.MINOR come from `version` in the root `Cargo.toml` (bump MINOR for a milestone;
+/// 1.0 = KDE Connect-level features). PATCH is the CI build number, so every release gets
+/// a new, higher version without anyone editing files. Local builds show `-dev`.
+pub fn version_for(build: Option<u64>) -> String {
+    let (major, minor) = (
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+    );
+    match build {
+        Some(b) => format!("{major}.{minor}.{b}"),
+        None => format!("{major}.{minor}.0-dev"),
     }
+}
+
+/// This binary's version, e.g. "0.1.3".
+pub fn version_label() -> String {
+    version_for(current_build())
 }
 
 /// Name of the release file for this OS/CPU. Must match release.yml.
@@ -223,5 +236,16 @@ mod tests {
     #[ignore = "needs internet"]
     fn ask_github() {
         println!("{:?}", super::latest_release());
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn versions() {
+        let major = env!("CARGO_PKG_VERSION_MAJOR");
+        let minor = env!("CARGO_PKG_VERSION_MINOR");
+        assert_eq!(super::version_for(Some(7)), format!("{major}.{minor}.7"));
+        assert!(super::version_for(None).ends_with("-dev"));
     }
 }

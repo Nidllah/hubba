@@ -191,6 +191,18 @@ cargo run -- tools        # see its agent tools
 - **Speed.** `ui` runs every frame: don't do file or network work there. Load in `new`,
   pick up changes in `refresh`, and do slow work (network) on a background thread.
 
+## Versions
+
+Versions look like `0.1.7`: `MAJOR.MINOR` come from `version` in the root `Cargo.toml`,
+and `PATCH` is the CI build number (every merge to `main` makes a new release).
+
+- Stay on `0.x` until **1.0**, which means full KDE Connect-level features (syncing and
+  talking between your own computers).
+- Bump `MINOR` in `Cargo.toml` (e.g. `0.1.0` → `0.2.0`) when a milestone lands, like a new
+  plugin or a big feature. Never change `PATCH` by hand.
+- Release tags stay `build-<N>` because installed apps use them to find updates. Don't
+  rename them.
+
 ## MCP (how agents use the running app's data)
 
 `hubba mcp` starts an MCP server on stdin/stdout. It shares the data folder with the
