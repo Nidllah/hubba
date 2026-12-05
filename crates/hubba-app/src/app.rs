@@ -215,7 +215,15 @@ impl HubApp {
         }
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
+            // bottom_up: the first thing added sits lowest, so the version is in the corner.
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(format!("v{}", crate::updater::version_label()))
+                    .size(11.0)
+                    .color(p.muted),
+            )
+            .on_hover_text("Installed hubba version");
+            ui.add_space(6.0);
             ui.horizontal(|ui| self.theme_controls(ui, p));
             ui.add_space(6.0);
             if nav_row(ui, p, "⚙", "Settings", None, self.show_settings) {
