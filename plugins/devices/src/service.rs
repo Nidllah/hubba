@@ -25,12 +25,14 @@ use hubba_core::sync::{hash64, SyncHub};
 use hubba_core::time::now_unix;
 use hubba_core::{egui, JsonStore, PluginContext};
 
+use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
 use crate::link::{self, LinkCmd};
 use crate::model::{
-    now_ms, Action, Outbox, PairedDevice, Settings, Snapshot, SnapshotDevice, SnapshotTransfer,
+    now_ms, Action, CommandResult, Outbox, PairedDevice, Script, Settings, Snapshot,
+    SnapshotDevice, SnapshotTransfer,
 };
-use crate::wire::{self, Announce, Msg};
+use crate::wire::{self, Announce, Msg, ScriptInfo};
 
 // ---------------------------------------------------------------------------------------
 // Shared between threads
@@ -150,6 +152,12 @@ pub enum Event {
     ClipboardFor(String, String),
     Problem(String),
     Cmd(Command),
+    /// A command another device asked for has finished here.
+    RanCommand {
+        peer: String,
+        id: u64,
+        result: Result<String, String>,
+    },
 }
 
 /// What the UI (or an agent, via the outbox) can ask for.
@@ -173,6 +181,14 @@ pub enum Command {
     ConnectTo(String),
     ClearFinished,
     Rescan,
+    /// Run a command on a paired device.
+    RunOn(String, Run),
+    /// Let paired devices run commands on this computer (or not).
+    SetAllowCommands(bool),
+    /// Replace this computer's own scripts.
+    SetScripts(Vec<Script>),
+    /// An agent asked for something that can't be done (e.g. an unknown command).
+    Nothing,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -200,6 +216,10 @@ pub struct DeviceView {
     pub address: String,
     pub last_seen: i64,
     pub pairing: Pairing,
+    /// It lets us run commands on it (None: it hasn't said, e.g. an older version).
+    pub commands_allowed: Option<bool>,
+    /// Its own scripts we can run there.
+    pub scripts: Vec<ScriptInfo>,
     /// Tasks are kept the same with this device (paired devices only).
     pub sync_tasks: bool,
 }
@@ -245,6 +265,8 @@ pub struct Status {
     pub notices: Vec<(i64, String)>,
     /// Last clipboard text that came from another device: (device name, unix time).
     pub last_clipboard_from: Option<(String, i64)>,
+    pub allow_commands: bool,
+    pub scripts: Vec<Script>,
 }
 
 /// An agent's request (from `outbox.json`) as a command.
@@ -270,6 +292,12 @@ fn action_command(a: Action) -> Command {
             incoming,
         }),
         Action::ClearFinished => Command::ClearFinished,
+        Action::RunCommand { device_id, command } => match Run::parse(&command) {
+            Some(r) => Command::RunOn(device_id, r),
+            None => Command::Nothing,
+        },
+        Action::SetAllowCommands { on } => Command::SetAllowCommands(on),
+        Action::SetScripts { scripts } => Command::SetScripts(scripts),
     }
 }
 
@@ -287,6 +315,8 @@ fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
         address: d.address.clone(),
         pairing: pairing.into(),
         pairing_code: code,
+        commands_allowed: d.commands_allowed,
+        scripts: d.scripts.clone(),
     }
 }
 
@@ -404,6 +434,9 @@ impl Service {
             sync_sent: HashMap::new(),
             sync_recv: HashMap::new(),
             sync_too_big: false,
+            remote_commands: HashMap::new(),
+            sent_commands: HashMap::new(),
+            command_results: Vec::new(),
         };
         spawn("hubba-devices", move || core.run(rx));
         Ok(Self {
@@ -705,6 +738,11 @@ struct Core {
     sync_sent: HashMap<String, HashMap<String, u64>>,
     sync_recv: HashMap<String, HashMap<String, u64>>,
     sync_too_big: bool,
+    /// What each connected device lets us run there: (allowed, its scripts).
+    remote_commands: HashMap<String, (bool, Vec<ScriptInfo>)>,
+    /// Commands we sent and wait to hear back about: id -> (device id, name, what).
+    sent_commands: HashMap<u64, (String, String, String)>,
+    command_results: Vec<CommandResult>,
 }
 
 const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
@@ -758,6 +796,11 @@ impl Core {
             return;
         }
         let mut changed = false;
+        // Settings changed by an agent (scripts, allow commands): tell paired devices.
+        if self.settings.reload_if_changed() {
+            self.broadcast_commands();
+            changed = true;
+        }
         // Agent requests.
         self.outbox.reload_if_changed();
         if !self.outbox.get().requests.is_empty() {
@@ -919,6 +962,7 @@ impl Core {
             Event::Down { conn, peer } => {
                 if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
                     self.links.remove(&peer);
+                    self.remote_commands.remove(&peer);
                     self.sync_sent.remove(&peer);
                     self.sync_recv.remove(&peer);
                     for t in &mut self.transfers {
@@ -995,6 +1039,13 @@ impl Core {
                 }
             }
             Event::Cmd(c) => self.command(c),
+            Event::RanCommand { peer, id, result } => {
+                let (ok, message) = match result {
+                    Ok(m) => (true, m),
+                    Err(m) => (false, m),
+                };
+                self.send_to(&peer, Msg::CommandResult { id, ok, message });
+            }
         }
     }
 
@@ -1040,6 +1091,7 @@ impl Core {
                     d.last_addr = addr_s;
                 }
             });
+            let _ = tx.send(LinkCmd::Send(self.commands_msg()));
             // Send the files that were waiting for this device.
             for (tid, path) in self.queued.get(&peer).cloned().unwrap_or_default() {
                 let _ = tx.send(LinkCmd::SendFile { tid, path });
@@ -1121,6 +1173,25 @@ impl Core {
                 self.last_clip = text.clone();
                 let _ = self.clip_tx.send(ClipReq::Set(text));
                 self.last_clipboard_from = Some((self.name_of(&peer), now_unix()));
+            }
+            Msg::RunCommand { id, action } if paired => self.run_for(peer, id, &action),
+            Msg::CommandResult { id, ok, message } => {
+                if self.sent_commands.get(&id).is_some_and(|c| c.0 == peer) {
+                    if let Some((_, device, what)) = self.sent_commands.remove(&id) {
+                        self.record_result(device, what, ok, message);
+                    }
+                }
+            }
+            Msg::Commands { allowed, scripts } if paired => {
+                let scripts = scripts
+                    .into_iter()
+                    .take(50)
+                    .map(|s| ScriptInfo {
+                        name: wire::clean_name(&s.name),
+                        id: s.id,
+                    })
+                    .collect();
+                self.remote_commands.insert(peer, (allowed, scripts));
             }
             Msg::SyncRequest if self.syncs_with(&peer) => {
                 self.sync_sent.remove(&peer);
@@ -1355,7 +1426,137 @@ impl Core {
                 self.backoff.clear();
                 self.auto_connect();
             }
+            Command::RunOn(id, action) => {
+                let device = self.name_of(&id);
+                let what = self.remote_label(&id, &action);
+                if !self.shared.is_paired(&id) {
+                    return;
+                }
+                if !self.links.contains_key(&id) {
+                    self.record_result(device.clone(), what, false, "not connected".into());
+                    self.notice(format!("{device} is not connected."));
+                    return;
+                }
+                let cid = self.shared.next_id();
+                self.sent_commands
+                    .insert(cid, (id.clone(), device.clone(), what.clone()));
+                self.send_to(
+                    &id,
+                    Msg::RunCommand {
+                        id: cid,
+                        action: action.to_wire(),
+                    },
+                );
+                self.notice(format!("Sent \"{what}\" to {device}…"));
+            }
+            Command::SetAllowCommands(on) => {
+                self.settings.update(|s| s.allow_commands = on);
+                self.broadcast_commands();
+            }
+            Command::SetScripts(scripts) => {
+                self.settings.update(|s| s.scripts = scripts);
+                self.broadcast_commands();
+            }
+            Command::Nothing => {}
         }
+    }
+
+    /// What we tell paired devices they may run here.
+    fn commands_msg(&self) -> Msg {
+        let s = self.settings.get();
+        Msg::Commands {
+            allowed: s.allow_commands,
+            scripts: s
+                .scripts
+                .iter()
+                .map(|x| ScriptInfo {
+                    id: x.id.clone(),
+                    name: x.name.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn broadcast_commands(&mut self) {
+        let msg = self.commands_msg();
+        for (id, l) in &self.links {
+            if self.shared.is_paired(id) {
+                let _ = l.tx.send(LinkCmd::Send(msg.clone()));
+            }
+        }
+    }
+
+    /// "Lock", "Shut down", or a script's name.
+    fn remote_label(&self, peer: &str, action: &Run) -> String {
+        match action {
+            Run::Script(sid) => self
+                .remote_commands
+                .get(peer)
+                .and_then(|(_, list)| list.iter().find(|s| &s.id == sid))
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "script".into()),
+            a => a.label().into(),
+        }
+    }
+
+    fn record_result(&mut self, device: String, command: String, ok: bool, message: String) {
+        let text = if ok {
+            format!("{device}: {command} ✔")
+        } else {
+            format!("{device}: {command} failed ({message})")
+        };
+        self.notice(text);
+        self.command_results.push(CommandResult {
+            at: now_unix(),
+            device,
+            command,
+            ok,
+            message,
+        });
+        if self.command_results.len() > 10 {
+            self.command_results.remove(0);
+        }
+    }
+
+    /// A paired device asked us to run something.
+    fn run_for(&mut self, peer: String, id: u64, action: &str) {
+        let reply = |ok: bool, message: String| Msg::CommandResult { id, ok, message };
+        let settings = self.settings.get();
+        if !settings.allow_commands {
+            let msg = reply(false, "commands are turned off on that computer".into());
+            self.send_to(&peer, msg);
+            return;
+        }
+        let Some(action) = Run::parse(action) else {
+            self.send_to(&peer, reply(false, "unknown command".into()));
+            return;
+        };
+        let scripts = settings.scripts.clone();
+        let what = match &action {
+            Run::Script(sid) => scripts
+                .iter()
+                .find(|s| &s.id == sid)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "script".into()),
+            a => a.label().into(),
+        };
+        self.notice(format!("{} ran \"{what}\" here.", self.name_of(&peer)));
+        // Answer first for actions that may end this program before it can reply.
+        let early = matches!(action, Run::Restart | Run::Shutdown | Run::Sleep);
+        if early {
+            self.send_to(&peer, reply(true, format!("{what} started.")));
+        }
+        let events = self.shared.events.clone();
+        spawn("hubba-command", move || {
+            // Give the answer a moment to leave before the computer goes away.
+            if early {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let result = commands::run(&action, &scripts);
+            if !early || result.is_err() {
+                let _ = events.send(Event::RanCommand { peer, id, result });
+            }
+        });
     }
 
     /// Paired, and task sync with it isn't switched off.
@@ -1473,6 +1674,12 @@ impl Core {
                     p.map(|d| d.last_seen).unwrap_or(0)
                 },
                 pairing,
+                commands_allowed: self.remote_commands.get(&id).map(|r| r.0),
+                scripts: self
+                    .remote_commands
+                    .get(&id)
+                    .map(|r| r.1.clone())
+                    .unwrap_or_default(),
                 sync_tasks: p.is_some_and(|d| d.sync_tasks),
                 id,
             });
@@ -1492,6 +1699,7 @@ impl Core {
             devices: devices.iter().map(snapshot_device).collect(),
             transfers: self.transfers.iter().map(snapshot_transfer).collect(),
             problems: self.problems.clone(),
+            command_results: self.command_results.clone(),
         };
         let mut old = self.snapshot.get().clone();
         old.updated = 0;
@@ -1513,6 +1721,8 @@ impl Core {
             problems: self.problems.clone(),
             notices: self.notices.clone(),
             last_clipboard_from: self.last_clipboard_from.clone(),
+            allow_commands: self.settings.get().allow_commands,
+            scripts: self.settings.get().scripts.clone(),
         };
         if let Ok(mut s) = self.status.lock() {
             *s = st;

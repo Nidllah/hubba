@@ -11,6 +11,7 @@
 //! The network service only runs inside the window (`hubba`), never inside `hubba mcp`.
 //! Agent tools talk to it through `outbox.json` and read `status.json`.
 
+mod commands;
 mod crypto;
 mod link;
 mod model;
@@ -183,6 +184,11 @@ impl DevicesPlugin {
             "task_sync": st.paired.iter().map(|d| json!({"device_id": d.id, "device": d.name, "on": d.sync_tasks})).collect::<Vec<_>>(),
             "transfers": snap.transfers,
             "problems": snap.problems,
+            "commands": {
+                "allow_on_this_computer": st.allow_commands,
+                "my_scripts": st.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
+                "recent_results": snap.command_results,
+            },
         })
     }
 }
@@ -347,6 +353,36 @@ impl Plugin for DevicesPlugin {
                 "Remove finished, failed and cancelled transfers from the list.",
                 json!({"type": "object", "properties": {}}),
             ),
+            ToolSpec::new(
+                "run_command",
+                "Run a command on a paired device right away, without asking: lock, sleep, restart, shutdown, or the name of one of that device's own scripts (see list_devices). The result shows up in list_devices under recent_commands.",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "command": {"type": "string", "description": "lock | sleep | restart | shutdown | <script name>"}
+                }, "required": ["device", "command"]}),
+            ),
+            ToolSpec::new(
+                "add_script",
+                "Add a command of your own to THIS computer. Paired devices get a button for it (they only see the name). Runs with cmd /C on Windows and sh -c on Linux/macOS.",
+                json!({"type": "object", "properties": {
+                    "name": {"type": "string", "description": "Button text, e.g. \"Mute sound\""},
+                    "command": {"type": "string"}
+                }, "required": ["name", "command"]}),
+            ),
+            ToolSpec::new(
+                "remove_script",
+                "Remove one of this computer's own commands, by name.",
+                json!({"type": "object", "properties": {
+                    "name": {"type": "string"}
+                }, "required": ["name"]}),
+            ),
+            ToolSpec::new(
+                "set_allow_commands",
+                "Allow or forbid paired devices to run commands (lock, sleep, restart, shut down, scripts) on THIS computer.",
+                json!({"type": "object", "properties": {
+                    "allow": {"type": "boolean"}
+                }, "required": ["allow"]}),
+            ),
         ]
     }
 
@@ -361,17 +397,32 @@ impl Plugin for DevicesPlugin {
                     .iter()
                     .map(|d| {
                         let live = snap.devices.iter().find(|s| s.id == d.id);
+                        let commands: Vec<String> = match live.and_then(|s| s.commands_allowed) {
+                            Some(true) => commands::Run::BUILT_IN
+                                .iter()
+                                .map(|a| a.to_wire())
+                                .chain(live.into_iter().flat_map(|s| s.scripts.iter().map(|x| x.name.clone())))
+                                .collect(),
+                            _ => Vec::new(),
+                        };
                         json!({
                             "id": d.id,
                             "name": d.name,
                             "connected": snap.running && live.is_some_and(|s| s.connected),
                             "address": live.map(|s| s.address.clone()).unwrap_or_else(|| d.last_addr.clone()),
+                            "commands": commands,
                         })
                     })
                     .collect();
+                let s = self.settings.get();
                 Ok(json!({
                     "window_running": snap.running,
                     "devices": devices,
+                    "recent_commands": snap.command_results,
+                    "this_computer": {
+                        "allow_commands": s.allow_commands,
+                        "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
+                    },
                     "note": if snap.running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
                 }))
             }
@@ -513,6 +564,86 @@ impl Plugin for DevicesPlugin {
                 self.act(Action::ClearFinished);
                 Ok(json!({"ok": true}))
             }
+            "run_command" => {
+                let id = self.find_device(args::required_str(&a, "device")?)?;
+                let what = args::required_str(&a, "command")?;
+                let action = match commands::Run::parse(what) {
+                    Some(commands::Run::Script(_)) | None => {
+                        // A script name, as listed by list_devices.
+                        let snap = self.snapshot.get();
+                        let live = snap.devices.iter().find(|d| d.id == id);
+                        let wanted = what.trim().to_lowercase();
+                        let script = live
+                            .into_iter()
+                            .flat_map(|d| d.scripts.iter())
+                            .find(|s| s.name.to_lowercase() == wanted)
+                            .ok_or_else(|| {
+                                format!("`{what}` is not lock, sleep, restart, shutdown or a script on that device")
+                            })?;
+                        commands::Run::Script(script.id.clone())
+                    }
+                    Some(a) => a,
+                };
+                self.needs_window()?;
+                self.act(Action::RunCommand {
+                    device_id: id.clone(),
+                    command: action.to_wire(),
+                });
+                Ok(json!({
+                    "queued": true,
+                    "device_id": id,
+                    "command": action.to_wire(),
+                    "note": "list_devices shows the result under recent_commands within a few seconds"
+                }))
+            }
+            "add_script" => {
+                let name = wire::clean_name(args::required_str(&a, "name")?);
+                let command = args::required_str(&a, "command")?.trim().to_owned();
+                if command.is_empty() {
+                    return Err("`command` is empty".into());
+                }
+                if self
+                    .settings
+                    .get()
+                    .scripts
+                    .iter()
+                    .any(|s| s.name.eq_ignore_ascii_case(&name))
+                {
+                    return Err(format!("there is already a command called `{name}`"));
+                }
+                let mut list = self.settings.get().scripts.clone();
+                list.push(model::Script {
+                    id: commands::new_script_id(&list),
+                    name: name.clone(),
+                    command,
+                });
+                let l = list.clone();
+                let mut r = self.set(Action::SetScripts { scripts: list }, |s| s.scripts = l);
+                r["added"] = json!(name);
+                Ok(r)
+            }
+            "remove_script" => {
+                let name = args::required_str(&a, "name")?.trim().to_lowercase();
+                let mut list = self.settings.get().scripts.clone();
+                let before = list.len();
+                list.retain(|x| x.name.to_lowercase() != name);
+                if list.len() == before {
+                    return Err(format!("no command called `{name}` on this computer"));
+                }
+                let l = list.clone();
+                let mut r = self.set(Action::SetScripts { scripts: list }, |s| s.scripts = l);
+                r["removed"] = json!(name);
+                Ok(r)
+            }
+            "set_allow_commands" => {
+                let allow = a
+                    .get("allow")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing boolean `allow`")?;
+                Ok(self.set(Action::SetAllowCommands { on: allow }, |s| {
+                    s.allow_commands = allow
+                }))
+            }
             _ => Err(format!("unknown tool: {name}")),
         }
     }
@@ -587,6 +718,8 @@ mod agent_tools {
                 address: "192.168.1.5:41820".into(),
                 pairing: String::new(),
                 pairing_code: String::new(),
+                commands_allowed: None,
+                scripts: Vec::new(),
             });
         });
         p.call_tool("pair_device", json!({"device": "desk"}))
@@ -611,6 +744,84 @@ mod agent_tools {
         );
         // The window applies settings itself, so the file isn't touched here.
         assert_eq!(p.settings.get().name, "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn command_tools() {
+        let (mut p, d) = plugin("cmd");
+        let id = "ab".repeat(32);
+        p.settings.update(|s| {
+            s.paired.push(model::PairedDevice {
+                id: id.clone(),
+                name: "Laptop".into(),
+                last_addr: String::new(),
+                paired_at: 0,
+                last_seen: 0,
+                sync_tasks: true,
+            })
+        });
+        // Window closed: can't reach devices; settings are saved directly.
+        assert!(p
+            .call_tool("run_command", json!({"device": "lap", "command": "lock"}))
+            .is_err());
+        p.call_tool(
+            "add_script",
+            json!({"name": "Mute", "command": "pactl set-sink-mute 0 1"}),
+        )
+        .unwrap();
+        assert_eq!(p.settings.get().scripts[0].name, "Mute");
+        assert!(p
+            .call_tool("add_script", json!({"name": "mute", "command": "x"}))
+            .is_err());
+
+        p.snapshot.update(|s| {
+            s.running = true;
+            s.updated = hubba_core::time::now_unix();
+            s.devices.push(model::SnapshotDevice {
+                id: id.clone(),
+                name: "Laptop".into(),
+                paired: true,
+                connected: true,
+                address: String::new(),
+                pairing: String::new(),
+                pairing_code: String::new(),
+                commands_allowed: Some(true),
+                scripts: vec![wire::ScriptInfo {
+                    id: "s9".into(),
+                    name: "Start music".into(),
+                }],
+            });
+        });
+        p.call_tool(
+            "run_command",
+            json!({"device": "lap", "command": "Shut down"}),
+        )
+        .unwrap();
+        p.call_tool(
+            "run_command",
+            json!({"device": "lap", "command": "start music"}),
+        )
+        .unwrap();
+        assert!(p
+            .call_tool("run_command", json!({"device": "lap", "command": "dance"}))
+            .is_err());
+        p.call_tool("set_allow_commands", json!({"allow": false}))
+            .unwrap();
+        assert_eq!(
+            p.outbox.get().actions,
+            vec![
+                Action::RunCommand {
+                    device_id: id.clone(),
+                    command: "shutdown".into()
+                },
+                Action::RunCommand {
+                    device_id: id.clone(),
+                    command: "script:s9".into()
+                },
+                Action::SetAllowCommands { on: false },
+            ]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }
@@ -721,6 +932,49 @@ mod end_to_end {
         };
         assert_eq!(got.data, "{\"from\":\"a\"}");
         assert_eq!(got.from, "Alpha");
+
+        // B offers a script of its own; A sees it as a button and runs it on B.
+        let marker = db.join("ran.txt");
+        let cmd = if cfg!(windows) {
+            format!("echo hej > \"{}\"", marker.display())
+        } else {
+            format!("echo hej > '{}'", marker.display())
+        };
+        b.send(Command::SetScripts(vec![crate::model::Script {
+            id: "s1".into(),
+            name: "Touch".into(),
+            command: cmd,
+        }]));
+        wait_for(&a, &b, "script offered", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.commands_allowed == Some(true) && d.scripts.len() == 1)
+        });
+        a.send(Command::RunOn(
+            b_id.clone(),
+            crate::commands::Run::Script("s1".into()),
+        ));
+        wait_for(&a, &b, "script result", |sa, _| {
+            sa.notices.iter().any(|(_, n)| n.contains("Touch ✔"))
+        });
+        assert!(marker.exists());
+        // Turned off on B: A is told no, and nothing runs.
+        b.send(Command::SetAllowCommands(false));
+        wait_for(&a, &b, "commands off", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.commands_allowed == Some(false))
+        });
+        std::fs::remove_file(&marker).unwrap();
+        a.send(Command::RunOn(
+            b_id.clone(),
+            crate::commands::Run::Script("s1".into()),
+        ));
+        wait_for(&a, &b, "refused", |sa, _| {
+            sa.notices.iter().any(|(_, n)| n.contains("turned off"))
+        });
+        assert!(!marker.exists());
+        b.send(Command::SetAllowCommands(true));
 
         // Send a 3 MB file (several chunks) from A to B.
         let src = da.join("big file.bin");
