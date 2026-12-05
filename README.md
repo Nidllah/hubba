@@ -48,6 +48,10 @@ it starts and every few hours. When there is one:
 You can also check by hand under **Settings → About**, or turn automatic checks off
 there. Your data is never touched by an update.
 
+### What's new
+
+Every version's changes are listed on the [Releases page](https://github.com/Nidllah/hubba/releases).
+
 ### Versions
 
 Versions look like `0.1.7`. The last number goes up with every release. The middle

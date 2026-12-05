@@ -71,17 +71,40 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Create release
+      - name: Write release notes
         env:
           GH_TOKEN: ${{ github.token }}
           MSG: ${{ github.event.head_commit.message }}
         run: |
+          # Notes come from the "## Release notes" section of the merged pull request
+          # (see AGENTS.md). Without one, the PR title (or commit message) is used.
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+            --jq '.[0] // {} | {number, title, body}' > pr.json || echo '{}' > pr.json
+          python3 - <<'PY'
+          import json, os, re
+          pr = json.load(open("pr.json"))
+          body = (pr.get("body") or "").replace("\r\n", "\n")
+          m = re.search(r"^##\s*Release notes\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
+          notes = m.group(1).strip() if m else ""
+          if not notes:
+              title = pr.get("title") or os.environ.get("MSG", "").splitlines()[0]
+              notes = f"- {title}"
+          out = "## What's new\n\n" + notes + "\n"
+          if pr.get("number"):
+              out += f"\nDetails: #{pr['number']}\n"
+          open("notes.md", "w").write(out)
+          PY
+          cat notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           # Version shown to people: MAJOR.MINOR from Cargo.toml + build number as PATCH.
           # The tag stays build-<N>: installed apps use it to find updates.
-          version="$(grep -m1 '^version' "$GITHUB_WORKSPACE/Cargo.toml" 2>/dev/null | cut -d'"' -f2 | cut -d. -f1-2).${{ github.run_number }}"
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2 | cut -d. -f1-2).${{ github.run_number }}"
           gh release create "build-${{ github.run_number }}" dist/* \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "hubba $version" \
-            --notes "Automatic build of ${{ github.sha }}: $(printf '%s' "$MSG" | head -1)" \
+            --notes-file notes.md \
             --latest
