@@ -14,6 +14,7 @@
 mod commands;
 mod crypto;
 mod link;
+mod links;
 mod model;
 mod notify;
 mod service;
@@ -191,6 +192,9 @@ impl DevicesPlugin {
                 "my_scripts": st.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
                 "recent_results": snap.command_results,
             },
+            "links": {
+                "allow_on_this_computer": st.allow_links,
+            },
         })
     }
 }
@@ -277,7 +281,7 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "send_text",
-                "Put text on a paired device's clipboard (also the way to send a link).",
+                "Put text on a paired device's clipboard. To open a web link there, use open_link.",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
                     "text": {"type": "string"}
@@ -384,6 +388,21 @@ impl Plugin for DevicesPlugin {
                 }, "required": ["name"]}),
             ),
             ToolSpec::new(
+                "open_link",
+                "Open a web link (http/https) in a paired device's browser right away. \"example.com\" becomes https://example.com. The device must be connected and allow links (list_devices: opens_links). The result shows up in list_devices under recent_commands.",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "url": {"type": "string", "description": "The link, e.g. https://example.com/page"}
+                }, "required": ["device", "url"]}),
+            ),
+            ToolSpec::new(
+                "set_allow_links",
+                "Allow or forbid paired devices to open web links in THIS computer's browser (on by default).",
+                json!({"type": "object", "properties": {
+                    "allow": {"type": "boolean"}
+                }, "required": ["allow"]}),
+            ),
+            ToolSpec::new(
                 "set_allow_commands",
                 "Allow or forbid paired devices to run commands (lock, sleep, restart, shut down, scripts) on THIS computer.",
                 json!({"type": "object", "properties": {
@@ -418,6 +437,7 @@ impl Plugin for DevicesPlugin {
                             "connected": snap.running && live.is_some_and(|s| s.connected),
                             "address": live.map(|s| s.address.clone()).unwrap_or_else(|| d.last_addr.clone()),
                             "commands": commands,
+                            "opens_links": snap.running && live.is_some_and(|s| s.connected && s.links_allowed == Some(true)),
                             "hubba_version": live.map(|s| s.app_version.clone()).unwrap_or_default(),
                             "version_compat": live.map(|s| s.version_compat.clone()).unwrap_or_default(),
                         })
@@ -430,6 +450,7 @@ impl Plugin for DevicesPlugin {
                     "recent_commands": snap.command_results,
                     "this_computer": {
                         "allow_commands": s.allow_commands,
+                        "allow_links": s.allow_links,
                         "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
                     },
                     "note": if snap.running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
@@ -653,6 +674,30 @@ impl Plugin for DevicesPlugin {
                 r["removed"] = json!(name);
                 Ok(r)
             }
+            "open_link" => {
+                let id = self.find_device(args::required_str(&a, "device")?)?;
+                let url = links::normalize(args::required_str(&a, "url")?)?;
+                self.needs_window()?;
+                self.act(Action::OpenLink {
+                    device_id: id.clone(),
+                    url: url.clone(),
+                });
+                Ok(json!({
+                    "queued": true,
+                    "device_id": id,
+                    "url": url,
+                    "note": "list_devices shows the result under recent_commands within a few seconds"
+                }))
+            }
+            "set_allow_links" => {
+                let allow = a
+                    .get("allow")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing boolean `allow`")?;
+                Ok(self.set(Action::SetAllowLinks { on: allow }, |s| {
+                    s.allow_links = allow
+                }))
+            }
             "set_allow_commands" => {
                 let allow = a
                     .get("allow")
@@ -744,6 +789,7 @@ mod agent_tools {
                 app_version: String::new(),
                 version_compat: String::new(),
                 commands_allowed: None,
+                links_allowed: None,
                 scripts: Vec::new(),
             });
         });
@@ -814,6 +860,7 @@ mod agent_tools {
                 app_version: String::new(),
                 version_compat: String::new(),
                 commands_allowed: Some(true),
+                links_allowed: Some(true),
                 scripts: vec![wire::ScriptInfo {
                     id: "s9".into(),
                     name: "Start music".into(),
@@ -835,6 +882,23 @@ mod agent_tools {
             .is_err());
         p.call_tool("set_allow_commands", json!({"allow": false}))
             .unwrap();
+        let sent = p
+            .call_tool(
+                "open_link",
+                json!({"device": "lap", "url": "youtube.com/watch?v=1&t=2"}),
+            )
+            .unwrap();
+        assert_eq!(sent["url"], "https://youtube.com/watch?v=1&t=2");
+        assert!(p
+            .call_tool(
+                "open_link",
+                json!({"device": "lap", "url": "file:///etc/passwd"})
+            )
+            .is_err());
+        let listed = p.call_tool("list_devices", json!({})).unwrap();
+        assert_eq!(listed["devices"][0]["opens_links"], true);
+        p.call_tool("set_allow_links", json!({"allow": false}))
+            .unwrap();
         assert_eq!(
             p.outbox.get().actions,
             vec![
@@ -847,6 +911,11 @@ mod agent_tools {
                     command: "script:s9".into()
                 },
                 Action::SetAllowCommands { on: false },
+                Action::OpenLink {
+                    device_id: id.clone(),
+                    url: "https://youtube.com/watch?v=1&t=2".into()
+                },
+                Action::SetAllowLinks { on: false },
             ]
         );
         let _ = std::fs::remove_dir_all(&d);
@@ -1011,6 +1080,40 @@ mod end_to_end {
         });
         assert!(!marker.exists());
         b.send(Command::SetAllowCommands(true));
+
+        // A opens a link on B. Turned off on B: A is told no, and nothing opens.
+        wait_for(&a, &b, "links offered", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.links_allowed == Some(true))
+        });
+        a.send(Command::OpenLink(
+            b_id.clone(),
+            "example.com/hej?a=1&b=2".into(),
+        ));
+        wait_for(&a, &b, "link opened", |sa, _| {
+            sa.notices
+                .iter()
+                .any(|(_, n)| n.contains("Open example.com ✔"))
+        });
+        let opened = || crate::links::OPENED.lock().unwrap().clone();
+        assert!(opened().contains(&"https://example.com/hej?a=1&b=2".to_string()));
+        b.send(Command::SetAllowLinks(false));
+        wait_for(&a, &b, "links off", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.links_allowed == Some(false))
+        });
+        a.send(Command::OpenLink(
+            b_id.clone(),
+            "https://example.org".into(),
+        ));
+        wait_for(&a, &b, "link refused", |sa, _| {
+            sa.notices
+                .iter()
+                .any(|(_, n)| n.contains("opening links is turned off"))
+        });
+        assert!(!opened().iter().any(|u| u.contains("example.org")));
 
         // Send a 3 MB file (several chunks) from A to B.
         let src = da.join("big file.bin");
