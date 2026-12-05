@@ -233,7 +233,13 @@ impl HubApp {
                 format!("⬆ Update to {}", crate::updater::version_for(Some(build))),
                 1,
             ),
-            State::Downloading { .. } => ("Downloading update…".to_owned(), 0),
+            State::Downloading { done, total, .. } => (
+                format!(
+                    "Downloading update… {}",
+                    crate::updater::percent(done, total)
+                ),
+                0,
+            ),
             State::Installed { .. } => ("↻ Restart to finish update".to_owned(), 2),
             _ => return,
         };
@@ -282,11 +288,23 @@ impl HubApp {
 
     /// The built-in settings page: switch plugins on/off, theme.
     fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        // The page grows (plugins, "What's new" of every release…), so it scrolls.
+        egui::ScrollArea::vertical()
+            .id_salt("settings_page")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.settings_page_inner(ui, p));
+    }
+
+    fn settings_page_inner(&mut self, ui: &mut egui::Ui, p: &Palette) {
         Frame::new()
             .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
                 ui.set_max_width(720.0);
                 ui.label(RichText::new("Settings").size(22.0).strong());
+                ui.add_space(16.0);
+                // First on the page, so it is always within reach.
+                hubba_core::theme::section_label(ui, p, "Updates");
+                self.update_settings(ui, p);
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Plugins");
                 ui.label(
@@ -355,7 +373,6 @@ impl HubApp {
                     ))
                     .color(p.muted),
                 );
-                self.update_settings(ui, p);
             });
     }
 
@@ -435,7 +452,11 @@ impl HubApp {
                 State::Checking => "Checking…".to_owned(),
                 State::UpToDate => "You have the latest version.".to_owned(),
                 State::Available { build, .. } => format!("Version {} is available.", v(*build)),
-                State::Downloading { build } => format!("Downloading {}…", v(*build)),
+                State::Downloading { build, done, total } => format!(
+                    "Downloading {}… {}",
+                    v(*build),
+                    crate::updater::percent(*done, *total)
+                ),
                 State::Installed { build } => {
                     format!("Version {} installed. Restart to use it.", v(*build))
                 }

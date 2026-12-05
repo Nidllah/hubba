@@ -418,6 +418,8 @@ impl Plugin for DevicesPlugin {
                             "connected": snap.running && live.is_some_and(|s| s.connected),
                             "address": live.map(|s| s.address.clone()).unwrap_or_else(|| d.last_addr.clone()),
                             "commands": commands,
+                            "hubba_version": live.map(|s| s.app_version.clone()).unwrap_or_default(),
+                            "version_compat": live.map(|s| s.version_compat.clone()).unwrap_or_default(),
                         })
                     })
                     .collect();
@@ -739,6 +741,8 @@ mod agent_tools {
                 address: "192.168.1.5:41820".into(),
                 pairing: String::new(),
                 pairing_code: String::new(),
+                app_version: String::new(),
+                version_compat: String::new(),
                 commands_allowed: None,
                 scripts: Vec::new(),
             });
@@ -807,6 +811,8 @@ mod agent_tools {
                 address: String::new(),
                 pairing: String::new(),
                 pairing_code: String::new(),
+                app_version: String::new(),
+                version_compat: String::new(),
                 commands_allowed: Some(true),
                 scripts: vec![wire::ScriptInfo {
                     id: "s9".into(),
@@ -907,6 +913,15 @@ mod end_to_end {
         });
         let b_id = b.status().my_id;
         let a_id = a.status().my_id;
+        // Each side knows which hubba version the other runs.
+        let seen = a
+            .status()
+            .devices
+            .into_iter()
+            .find(|d| d.id == b_id)
+            .unwrap();
+        assert_eq!(seen.app, crate::wire::app_version());
+        assert_eq!(seen.compat, crate::service::Compat::Same);
 
         // A asks, B sees the same code and accepts.
         a.send(Command::Pair(b_id.clone()));
