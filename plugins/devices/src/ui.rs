@@ -312,6 +312,17 @@ fn paired_card(
                     ("Not reachable".to_string(), p.muted)
                 };
                 ui.label(RichText::new(text).size(13.0).color(color));
+                let mut on = d.sync_tasks;
+                if ui
+                    .checkbox(&mut on, RichText::new("Sync tasks").size(13.0))
+                    .on_hover_text(
+                        "Keep your tasks the same on this computer and that one. \
+                         Both computers need it switched on.",
+                    )
+                    .changed()
+                {
+                    send(Command::SetSyncTasks(d.id.clone(), on));
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if st_ui.confirm_unpair.as_deref() == Some(d.id.as_str()) {
