@@ -30,7 +30,7 @@ pub struct UiState {
 }
 
 /// This computer's IPv4 addresses on the local network (for "Connect by address").
-fn local_addresses() -> Vec<String> {
+pub(crate) fn local_addresses() -> Vec<String> {
     let mut v: Vec<String> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()

@@ -24,7 +24,7 @@ use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
 use hubba_core::{egui, JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 
-use model::{Outbox, OutboxItem, Settings, Snapshot};
+use model::{Action, Outbox, OutboxItem, Settings, Snapshot};
 use service::Service;
 
 pub const ID: &str = "devices";
@@ -106,8 +106,84 @@ impl DevicesPlugin {
         }
     }
 
+    /// Find any device the window can see (paired or nearby) by id, id prefix or name.
+    fn find_seen(&self, query: &str) -> Result<String, String> {
+        if let Ok(id) = self.find_device(query) {
+            return Ok(id);
+        }
+        let q = query.trim().to_lowercase();
+        let seen = &self.snapshot.get().devices;
+        let hits: Vec<_> = seen
+            .iter()
+            .filter(|d| {
+                d.id == q
+                    || (q.len() >= 4 && d.id.starts_with(&q))
+                    || d.name.to_lowercase().contains(&q)
+            })
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(one.id.clone()),
+            [] => Err(format!(
+                "no device matches `{query}`. Devices the window sees: {}",
+                seen.iter()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            _ => Err(format!("`{query}` matches several devices; use its id")),
+        }
+    }
+
     fn queue(&mut self, item: OutboxItem) {
         self.outbox.update(|o| o.requests.push(item));
+    }
+
+    fn act(&mut self, action: Action) {
+        self.outbox.update(|o| o.actions.push(action));
+    }
+
+    fn window_running(&self) -> bool {
+        self.snapshot.get().running
+    }
+
+    /// A setting: done by the window if it's open (so it applies right away), or saved
+    /// directly if it isn't (it's used next time the window opens).
+    fn set(&mut self, action: Action, save: impl FnOnce(&mut Settings)) -> Value {
+        if self.window_running() {
+            self.act(action);
+            json!({"ok": true, "applied": "by the open hubba window, within a second"})
+        } else {
+            self.settings.update(save);
+            json!({"ok": true, "applied": "saved; used when the hubba window opens"})
+        }
+    }
+
+    fn needs_window(&self) -> Result<(), String> {
+        if self.window_running() {
+            Ok(())
+        } else {
+            Err("the hubba window isn't open, so devices can't be reached right now".into())
+        }
+    }
+
+    fn status_json(&self) -> Value {
+        let snap = self.snapshot.get();
+        let st = self.settings.get();
+        json!({
+            "window_running": snap.running,
+            "this_computer": {
+                "name": if snap.my_name.is_empty() { st.display_name() } else { snap.my_name.clone() },
+                "id": snap.my_id,
+                "clipboard_sync": st.clipboard_sync,
+                "download_folder": st.download_dir(),
+                "addresses": ui::local_addresses(),
+                "port": snap.port,
+            },
+            "devices": snap.devices,
+            "task_sync": st.paired.iter().map(|d| json!({"device_id": d.id, "device": d.name, "on": d.sync_tasks})).collect::<Vec<_>>(),
+            "transfers": snap.transfers,
+            "problems": snap.problems,
+        })
     }
 }
 
@@ -174,6 +250,9 @@ impl Plugin for DevicesPlugin {
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
+        let device = json!({"type": "object", "properties": {
+            "device": {"type": "string", "description": "Device name (or part of it) or id"}
+        }, "required": ["device"]});
         vec![
             ToolSpec::new(
                 "list_devices",
@@ -190,11 +269,83 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "send_text",
-                "Put text on a paired device's clipboard.",
+                "Put text on a paired device's clipboard (also the way to send a link).",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
                     "text": {"type": "string"}
                 }, "required": ["device", "text"]}),
+            ),
+            ToolSpec::new(
+                "send_clipboard",
+                "Send what is on this computer's clipboard right now to a paired device's clipboard.",
+                device.clone(),
+            ),
+            ToolSpec::new(
+                "get_status",
+                "Everything on the Devices page: this computer (name, clipboard sharing, download folder), all devices the window sees (paired and nearby, with pairing state and code), file transfers (with tid for cancel_transfer, and where received files were saved) and problems.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "refresh",
+                "Look for devices on the network again and retry connecting to paired ones now.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "connect_to_address",
+                "Connect to a computer by its address when it isn't found automatically, e.g. \"192.168.1.20\" or \"192.168.1.20:41820\".",
+                json!({"type": "object", "properties": {"address": {"type": "string"}}, "required": ["address"]}),
+            ),
+            ToolSpec::new(
+                "pair_device",
+                "Ask a nearby device to pair. Both screens then show the same code; the person must compare it and accept on the other computer (agents can't accept pairings, on purpose). Check get_status for the code and result.",
+                device.clone(),
+            ),
+            ToolSpec::new(
+                "reject_pairing",
+                "Decline a pairing request from a device, or stop one this computer started.",
+                device.clone(),
+            ),
+            ToolSpec::new(
+                "unpair_device",
+                "Forget a paired device. Both sides forget each other; pairing again needs the code.",
+                device.clone(),
+            ),
+            ToolSpec::new(
+                "set_computer_name",
+                "Change the name other devices see for this computer. Empty: use the computer's own name.",
+                json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+            ),
+            ToolSpec::new(
+                "set_download_folder",
+                "Choose the folder where files from other devices are saved. Empty: Downloads/hubba.",
+                json!({"type": "object", "properties": {"path": {"type": "string", "description": "Absolute folder path"}}, "required": ["path"]}),
+            ),
+            ToolSpec::new(
+                "set_clipboard_sharing",
+                "Turn automatic clipboard sharing with connected paired devices on or off.",
+                json!({"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}),
+            ),
+            ToolSpec::new(
+                "set_task_sync",
+                "Choose whether tasks are kept the same with one paired device (on by default). get_status shows the current choice under task_sync.",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "on": {"type": "boolean"}
+                }, "required": ["device", "on"]}),
+            ),
+            ToolSpec::new(
+                "cancel_transfer",
+                "Stop a file transfer. Take device_id, tid and incoming from get_status.",
+                json!({"type": "object", "properties": {
+                    "device_id": {"type": "string"},
+                    "tid": {"type": "integer"},
+                    "incoming": {"type": "boolean"}
+                }, "required": ["device_id", "tid", "incoming"]}),
+            ),
+            ToolSpec::new(
+                "clear_finished_transfers",
+                "Remove finished, failed and cancelled transfers from the list.",
+                json!({"type": "object", "properties": {}}),
             ),
         ]
     }
@@ -252,6 +403,116 @@ impl Plugin for DevicesPlugin {
                 });
                 Ok(json!({"queued": true, "device_id": id}))
             }
+            "send_clipboard" => {
+                self.needs_window()?;
+                let device_id = self.find_device(args::required_str(&a, "device")?)?;
+                self.act(Action::SendClipboard {
+                    device_id: device_id.clone(),
+                });
+                Ok(json!({"queued": true, "device_id": device_id}))
+            }
+            "get_status" => Ok(self.status_json()),
+            "refresh" => {
+                self.needs_window()?;
+                self.act(Action::Rescan);
+                Ok(json!({"ok": true}))
+            }
+            "connect_to_address" => {
+                self.needs_window()?;
+                let address = args::required_str(&a, "address")?.trim().to_owned();
+                if address.is_empty() {
+                    return Err("address is empty".into());
+                }
+                self.act(Action::ConnectTo { address });
+                Ok(
+                    json!({"ok": true, "note": "call get_status in a few seconds to see if it connected"}),
+                )
+            }
+            "pair_device" => {
+                self.needs_window()?;
+                let device_id = self.find_seen(args::required_str(&a, "device")?)?;
+                if self.settings.get().paired(&device_id).is_some() {
+                    return Ok(json!({"already_paired": true, "device_id": device_id}));
+                }
+                self.act(Action::Pair {
+                    device_id: device_id.clone(),
+                });
+                Ok(json!({
+                    "requested": true,
+                    "device_id": device_id,
+                    "note": "Ask the person to compare the code on both screens and accept on the other computer. get_status shows the code (pairing_code) and when it's paired."
+                }))
+            }
+            "reject_pairing" => {
+                self.needs_window()?;
+                let device_id = self.find_seen(args::required_str(&a, "device")?)?;
+                self.act(Action::RejectPair { device_id });
+                Ok(json!({"ok": true}))
+            }
+            "unpair_device" => {
+                let device_id = self.find_device(args::required_str(&a, "device")?)?;
+                let id = device_id.clone();
+                let r = self.set(Action::Unpair { device_id }, |s| {
+                    s.paired.retain(|d| d.id != id)
+                });
+                Ok(r)
+            }
+            "set_computer_name" => {
+                let name = args::required_str(&a, "name")?.to_owned();
+                let n = wire::clean_name(&name);
+                Ok(self.set(Action::SetName { name }, |s| s.name = n))
+            }
+            "set_download_folder" => {
+                let dir = args::required_str(&a, "path")?.trim().to_owned();
+                if !dir.is_empty() && !std::path::Path::new(&dir).is_absolute() {
+                    return Err("give an absolute folder path".into());
+                }
+                let d = dir.clone();
+                Ok(self.set(Action::SetDownloadDir { dir }, |s| s.download_dir = d))
+            }
+            "set_clipboard_sharing" => {
+                let on = a
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing required boolean argument `on`")?;
+                Ok(self.set(Action::SetClipboardSync { on }, |s| s.clipboard_sync = on))
+            }
+            "set_task_sync" => {
+                let device_id = self.find_device(args::required_str(&a, "device")?)?;
+                let on = a
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing required boolean argument `on`")?;
+                let id = device_id.clone();
+                Ok(self.set(Action::SetSyncTasks { device_id, on }, |s| {
+                    if let Some(d) = s.paired_mut(&id) {
+                        d.sync_tasks = on;
+                    }
+                }))
+            }
+            "cancel_transfer" => {
+                self.needs_window()?;
+                let device_id = args::required_str(&a, "device_id")?.to_owned();
+                let tid = a
+                    .get("tid")
+                    .and_then(Value::as_u64)
+                    .ok_or("missing required integer argument `tid`")?;
+                let incoming = a
+                    .get("incoming")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing required boolean argument `incoming`")?;
+                self.act(Action::Cancel {
+                    device_id,
+                    tid,
+                    incoming,
+                });
+                Ok(json!({"ok": true}))
+            }
+            "clear_finished_transfers" => {
+                self.needs_window()?;
+                self.act(Action::ClearFinished);
+                Ok(json!({"ok": true}))
+            }
             _ => Err(format!("unknown tool: {name}")),
         }
     }
@@ -265,6 +526,92 @@ impl Plugin for DevicesPlugin {
             }
             None => ui::not_running(ui, self.start_error.as_ref().map(|(e, _)| e.as_str())),
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_tools {
+    use super::*;
+
+    fn plugin(name: &str) -> (DevicesPlugin, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("hubba-dev-tools-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        (DevicesPlugin::new(&PluginContext::new(&d)), d)
+    }
+
+    #[test]
+    fn settings_without_the_window() {
+        let (mut p, d) = plugin("off");
+        assert!(p.tools().iter().all(|t| t.input_schema["type"] == "object"));
+        p.call_tool("set_computer_name", json!({"name": "Laptop"}))
+            .unwrap();
+        p.call_tool("set_clipboard_sharing", json!({"on": false}))
+            .unwrap();
+        assert!(p
+            .call_tool("set_download_folder", json!({"path": "relative/dir"}))
+            .is_err());
+        let st = p.call_tool("get_status", json!({})).unwrap();
+        assert_eq!(st["window_running"], false);
+        assert_eq!(st["this_computer"]["name"], "Laptop");
+        assert_eq!(st["this_computer"]["clipboard_sync"], false);
+        p.settings.update(|s| {
+            s.paired.push(model::PairedDevice {
+                id: "abcdef123456".into(),
+                name: "Desktop".into(),
+                last_addr: String::new(),
+                paired_at: 0,
+                last_seen: 0,
+                sync_tasks: true,
+            })
+        });
+        p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
+            .unwrap();
+        let st = p.call_tool("get_status", json!({})).unwrap();
+        assert_eq!(st["task_sync"][0]["on"], false);
+        // Needs the window: a clear error instead of a silent queue.
+        assert!(p.call_tool("refresh", json!({})).is_err());
+        assert!(p.call_tool("nope", json!({})).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn requests_go_to_the_window() {
+        let (mut p, d) = plugin("on");
+        p.snapshot.update(|s| {
+            s.running = true;
+            s.devices.push(model::SnapshotDevice {
+                id: "abcdef123456".into(),
+                name: "Desktop".into(),
+                paired: false,
+                connected: true,
+                address: "192.168.1.5:41820".into(),
+                pairing: String::new(),
+                pairing_code: String::new(),
+            });
+        });
+        p.call_tool("pair_device", json!({"device": "desk"}))
+            .unwrap();
+        p.call_tool("set_computer_name", json!({"name": "Laptop"}))
+            .unwrap();
+        p.call_tool("refresh", json!({})).unwrap();
+        assert!(p
+            .call_tool("unpair_device", json!({"device": "desk"}))
+            .is_err());
+        assert_eq!(
+            p.outbox.get().actions,
+            vec![
+                Action::Pair {
+                    device_id: "abcdef123456".into()
+                },
+                Action::SetName {
+                    name: "Laptop".into()
+                },
+                Action::Rescan,
+            ]
+        );
+        // The window applies settings itself, so the file isn't touched here.
+        assert_eq!(p.settings.get().name, "");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 
@@ -409,6 +756,33 @@ mod end_to_end {
         let got = std::fs::read(db.join("in").join("resume.bin")).unwrap();
         assert!(got == data, "resumed file content differs");
         assert!(!part.exists(), "partial file should be gone");
+
+        // Agents talk to the service through outbox.json and read status.json.
+        let mut outbox: hubba_core::JsonStore<crate::model::Outbox> =
+            ctx_a.store(crate::ID, "outbox.json").without_history();
+        outbox.update(|o| {
+            o.actions.push(crate::model::Action::SetName {
+                name: "Gamma".into(),
+            })
+        });
+        wait_for(&a, &b, "agent renamed A", |sa, _| sa.my_name == "Gamma");
+        let mut snap: hubba_core::JsonStore<crate::model::Snapshot> =
+            ctx_a.store(crate::ID, "status.json").without_history();
+        let start = Instant::now();
+        while snap.get().my_name != "Gamma" {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "status.json not updated"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            snap.reload_if_changed();
+        }
+        let s = snap.get();
+        assert!(s.devices.iter().any(|d| d.id == b_id && d.paired));
+        assert!(s
+            .transfers
+            .iter()
+            .any(|t| t.name == "big file.bin" && t.state == "done" && !t.incoming));
 
         // Unpair from B: A forgets B too.
         b.send(Command::Unpair(a_id.clone()));
