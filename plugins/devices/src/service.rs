@@ -25,11 +25,12 @@ use hubba_core::sync::{hash64, SyncHub};
 use hubba_core::time::now_unix;
 use hubba_core::{egui, JsonStore, PluginContext};
 
-use crate::commands::{self, Action};
+use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
 use crate::link::{self, LinkCmd};
 use crate::model::{
-    now_ms, CommandResult, Outbox, PairedDevice, Script, Settings, Snapshot, SnapshotDevice,
+    now_ms, Action, CommandResult, Outbox, PairedDevice, Script, Settings, Snapshot,
+    SnapshotDevice, SnapshotTransfer,
 };
 use crate::wire::{self, Announce, Msg, ScriptInfo};
 
@@ -181,11 +182,13 @@ pub enum Command {
     ClearFinished,
     Rescan,
     /// Run a command on a paired device.
-    RunOn(String, Action),
+    RunOn(String, Run),
     /// Let paired devices run commands on this computer (or not).
     SetAllowCommands(bool),
     /// Replace this computer's own scripts.
     SetScripts(Vec<Script>),
+    /// An agent asked for something that can't be done (e.g. an unknown command).
+    Nothing,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -264,6 +267,83 @@ pub struct Status {
     pub last_clipboard_from: Option<(String, i64)>,
     pub allow_commands: bool,
     pub scripts: Vec<Script>,
+}
+
+/// An agent's request (from `outbox.json`) as a command.
+fn action_command(a: Action) -> Command {
+    match a {
+        Action::SendClipboard { device_id } => Command::SendClipboard(device_id),
+        Action::Pair { device_id } => Command::Pair(device_id),
+        Action::RejectPair { device_id } => Command::RejectPair(device_id),
+        Action::Unpair { device_id } => Command::Unpair(device_id),
+        Action::SetName { name } => Command::SetName(name),
+        Action::SetDownloadDir { dir } => Command::SetDownloadDir(dir),
+        Action::SetClipboardSync { on } => Command::SetClipboardSync(on),
+        Action::SetSyncTasks { device_id, on } => Command::SetSyncTasks(device_id, on),
+        Action::ConnectTo { address } => Command::ConnectTo(address),
+        Action::Rescan => Command::Rescan,
+        Action::Cancel {
+            device_id,
+            tid,
+            incoming,
+        } => Command::Cancel(TransferKey {
+            peer: device_id,
+            tid,
+            incoming,
+        }),
+        Action::ClearFinished => Command::ClearFinished,
+        Action::RunCommand { device_id, command } => match Run::parse(&command) {
+            Some(r) => Command::RunOn(device_id, r),
+            None => Command::Nothing,
+        },
+        Action::SetAllowCommands { on } => Command::SetAllowCommands(on),
+        Action::SetScripts { scripts } => Command::SetScripts(scripts),
+    }
+}
+
+fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
+    let (pairing, code) = match &d.pairing {
+        Pairing::None => ("", String::new()),
+        Pairing::Outgoing { code } => ("outgoing", code.clone()),
+        Pairing::Incoming { code } => ("incoming", code.clone()),
+    };
+    SnapshotDevice {
+        id: d.id.clone(),
+        name: d.name.clone(),
+        paired: d.paired,
+        connected: d.connected,
+        address: d.address.clone(),
+        pairing: pairing.into(),
+        pairing_code: code,
+        commands_allowed: d.commands_allowed,
+        scripts: d.scripts.clone(),
+    }
+}
+
+fn snapshot_transfer(t: &TransferView) -> SnapshotTransfer {
+    let (state, detail) = match &t.state {
+        TransferState::Waiting => ("waiting", String::new()),
+        TransferState::Running => ("running", String::new()),
+        TransferState::Done(p) => ("done", p.to_string_lossy().into_owned()),
+        TransferState::Failed(e) => ("failed", e.clone()),
+        TransferState::Cancelled => ("cancelled", String::new()),
+    };
+    SnapshotTransfer {
+        device_id: t.key.peer.clone(),
+        device: t.peer_name.clone(),
+        tid: t.key.tid,
+        incoming: t.key.incoming,
+        name: t.name.clone(),
+        size: t.size,
+        // Progress changes constantly; round it so status.json isn't rewritten per chunk.
+        done: if t.state == TransferState::Running {
+            t.done / (1 << 20) * (1 << 20)
+        } else {
+            t.done
+        },
+        state: state.into(),
+        detail,
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -725,6 +805,7 @@ impl Core {
         self.outbox.reload_if_changed();
         if !self.outbox.get().requests.is_empty() {
             let reqs = self.outbox.update(|o| std::mem::take(&mut o.requests));
+            changed = true;
             for r in reqs {
                 if let Some(f) = r.file {
                     self.command(Command::SendFiles(r.device_id.clone(), vec![f.into()]));
@@ -732,9 +813,12 @@ impl Core {
                 if let Some(t) = r.text {
                     self.command(Command::SendText(r.device_id.clone(), t));
                 }
-                if let Some(a) = r.command.as_deref().and_then(Action::parse) {
-                    self.command(Command::RunOn(r.device_id.clone(), a));
-                }
+            }
+        }
+        if !self.outbox.get().actions.is_empty() {
+            let actions = self.outbox.update(|o| std::mem::take(&mut o.actions));
+            for a in actions {
+                self.command(action_command(a));
             }
             changed = true;
         }
@@ -1373,6 +1457,7 @@ impl Core {
                 self.settings.update(|s| s.scripts = scripts);
                 self.broadcast_commands();
             }
+            Command::Nothing => {}
         }
     }
 
@@ -1402,9 +1487,9 @@ impl Core {
     }
 
     /// "Lock", "Shut down", or a script's name.
-    fn remote_label(&self, peer: &str, action: &Action) -> String {
+    fn remote_label(&self, peer: &str, action: &Run) -> String {
         match action {
-            Action::Script(sid) => self
+            Run::Script(sid) => self
                 .remote_commands
                 .get(peer)
                 .and_then(|(_, list)| list.iter().find(|s| &s.id == sid))
@@ -1442,13 +1527,13 @@ impl Core {
             self.send_to(&peer, msg);
             return;
         }
-        let Some(action) = Action::parse(action) else {
+        let Some(action) = Run::parse(action) else {
             self.send_to(&peer, reply(false, "unknown command".into()));
             return;
         };
         let scripts = settings.scripts.clone();
         let what = match &action {
-            Action::Script(sid) => scripts
+            Run::Script(sid) => scripts
                 .iter()
                 .find(|s| &s.id == sid)
                 .map(|s| s.name.clone())
@@ -1457,7 +1542,7 @@ impl Core {
         };
         self.notice(format!("{} ran \"{what}\" here.", self.name_of(&peer)));
         // Answer first for actions that may end this program before it can reply.
-        let early = matches!(action, Action::Restart | Action::Shutdown | Action::Sleep);
+        let early = matches!(action, Run::Restart | Run::Shutdown | Run::Sleep);
         if early {
             self.send_to(&peer, reply(true, format!("{what} started.")));
         }
@@ -1608,18 +1693,12 @@ impl Core {
         let snapshot = Snapshot {
             running: true,
             updated: 0,
-            devices: devices
-                .iter()
-                .map(|d| SnapshotDevice {
-                    id: d.id.clone(),
-                    name: d.name.clone(),
-                    paired: d.paired,
-                    connected: d.connected,
-                    address: d.address.clone(),
-                    commands_allowed: d.commands_allowed,
-                    scripts: d.scripts.clone(),
-                })
-                .collect(),
+            my_name: self.shared.my_name(),
+            my_id: self.shared.identity.fingerprint.clone(),
+            port: self.shared.port.load(Ordering::Relaxed) as u16,
+            devices: devices.iter().map(snapshot_device).collect(),
+            transfers: self.transfers.iter().map(snapshot_transfer).collect(),
+            problems: self.problems.clone(),
             command_results: self.command_results.clone(),
         };
         let mut old = self.snapshot.get().clone();

@@ -24,6 +24,7 @@ crates/hubba-app/      The binary `hubba`
   src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba where`
   src/app.rs             Window: sidebar, search bar, central plugin area
   src/mcp.rs             MCP server (JSON-RPC over stdio)
+  src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/plugins.rs         THE LIST OF PLUGINS (add yours here)
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
@@ -56,8 +57,12 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    the window, i.e. when `ctx.background_services()`); see the tasks plugin's `sync.rs`.
 4. **Separate data from UI.** Put data types and operations in `model.rs` with unit tests;
    `ui.rs` only draws and calls those operations; agent tools call the same operations.
-5. **Offer agent tools** for anything a person can do in the UI (list, get, create,
-   update…). Tool names are `snake_case`; they are exposed over MCP as `<plugin id>_<name>`.
+5. **Every feature ships with its MCP tool.** hubba is "agents first": anything a person
+   can do in the UI (a button, a switch, a setting, a list they can read) must also be an
+   agent tool in the same pull request. A PR that adds a feature without its tool isn't
+   done. Tool names are `snake_case`; they are exposed over MCP as `<plugin id>_<name>`.
+   App-level features (not in a plugin, e.g. Settings) get a `hubba_*` tool in
+   `crates/hubba-app/src/mcp.rs`. Check with `cargo run -- tools`.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
 7. **Every pull request starts with a `## Nytt för dig` section** (Swedish; `## Release
@@ -237,13 +242,19 @@ platforms and writes combined notes from every PR merged since the last version.
 ## MCP (how agents use the running app's data)
 
 `hubba mcp` starts an MCP server on stdin/stdout. It shares the data folder with the
-window. Register it with an agent, for example Claude Code:
+window. Users connect it with **Settings → Claude → Connect to Claude** (or
+`hubba connect-claude`), which edits Claude Desktop's config (merge only, backup first)
+and runs `claude mcp add`. By hand, for example Claude Code:
 
 ```
-claude mcp add hubba -- /path/to/hubba mcp
+claude mcp add --scope user hubba -- /path/to/hubba mcp
 ```
 
-Tools: `hubba_search` (all plugins) plus each plugin's tools, e.g. `tasks_list_tasks`,
-`tasks_create_task`, `tasks_update_task`, `tasks_add_note`.
+Tools: the app's own `hubba_search` (all plugins), `hubba_list_plugins`,
+`hubba_set_plugin_enabled`, `hubba_get_settings`, `hubba_update_settings`, plus each
+switched-on plugin's tools, e.g. `tasks_list_tasks`, `tasks_resolve_conflict`,
+`devices_get_status`, `devices_send_file`. When a plugin is switched on or off the server
+sends `notifications/tools/list_changed`. Device tools that need the network are carried
+out by the open window (through `outbox.json`); `devices_get_status` reads `status.json`.
 
 To try things without touching real data, set `HUBBA_DATA_DIR=/tmp/hubba-test`.

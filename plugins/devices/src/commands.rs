@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::model::Script;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Action {
+pub enum Run {
     Lock,
     Sleep,
     Restart,
@@ -17,22 +17,17 @@ pub enum Action {
     Script(String),
 }
 
-impl Action {
-    pub const BUILT_IN: [Action; 4] = [
-        Action::Lock,
-        Action::Sleep,
-        Action::Restart,
-        Action::Shutdown,
-    ];
+impl Run {
+    pub const BUILT_IN: [Run; 4] = [Run::Lock, Run::Sleep, Run::Restart, Run::Shutdown];
 
     /// The form sent over the network and used by agents.
     pub fn to_wire(&self) -> String {
         match self {
-            Action::Lock => "lock".into(),
-            Action::Sleep => "sleep".into(),
-            Action::Restart => "restart".into(),
-            Action::Shutdown => "shutdown".into(),
-            Action::Script(id) => format!("script:{id}"),
+            Run::Lock => "lock".into(),
+            Run::Sleep => "sleep".into(),
+            Run::Restart => "restart".into(),
+            Run::Shutdown => "shutdown".into(),
+            Run::Script(id) => format!("script:{id}"),
         }
     }
 
@@ -43,14 +38,14 @@ impl Action {
             let ok = !id.is_empty()
                 && id.len() <= 40
                 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-            return ok.then(|| Action::Script(id.to_owned()));
+            return ok.then(|| Run::Script(id.to_owned()));
         }
         match t.to_lowercase().replace(['-', '_', ' '], "").as_str() {
-            "lock" | "lås" | "låsskärmen" | "lockscreen" => Some(Action::Lock),
-            "sleep" | "suspend" | "vila" | "viloläge" => Some(Action::Sleep),
-            "restart" | "reboot" | "startaom" | "omstart" => Some(Action::Restart),
+            "lock" | "lås" | "låsskärmen" | "lockscreen" => Some(Run::Lock),
+            "sleep" | "suspend" | "vila" | "viloläge" => Some(Run::Sleep),
+            "restart" | "reboot" | "startaom" | "omstart" => Some(Run::Restart),
             "shutdown" | "poweroff" | "turnoff" | "stängav" | "avstängning" => {
-                Some(Action::Shutdown)
+                Some(Run::Shutdown)
             }
             _ => None,
         }
@@ -59,33 +54,33 @@ impl Action {
     /// Button text (without the icon).
     pub fn label(&self) -> &str {
         match self {
-            Action::Lock => "Lock",
-            Action::Sleep => "Sleep",
-            Action::Restart => "Restart",
-            Action::Shutdown => "Shut down",
-            Action::Script(_) => "Script",
+            Run::Lock => "Lock",
+            Run::Sleep => "Sleep",
+            Run::Restart => "Restart",
+            Run::Shutdown => "Shut down",
+            Run::Script(_) => "Script",
         }
     }
 
     pub fn icon(&self) -> &'static str {
         match self {
-            Action::Lock => "🔒",
-            Action::Sleep => "🌙",
-            Action::Restart => "↻",
-            Action::Shutdown => "⏻",
-            Action::Script(_) => "▶",
+            Run::Lock => "🔒",
+            Run::Sleep => "🌙",
+            Run::Restart => "↻",
+            Run::Shutdown => "⏻",
+            Run::Script(_) => "▶",
         }
     }
 }
 
 /// Programs to try for a built-in action, best first. The first one that runs and
 /// exits successfully wins.
-fn candidates(action: &Action) -> Vec<(&'static str, Vec<&'static str>)> {
+fn candidates(action: &Run) -> Vec<(&'static str, Vec<&'static str>)> {
     if cfg!(windows) {
         match action {
-            Action::Lock => vec![("rundll32.exe", vec!["user32.dll,LockWorkStation"])],
+            Run::Lock => vec![("rundll32.exe", vec!["user32.dll,LockWorkStation"])],
             // Real sleep (rundll32 SetSuspendState hibernates when hibernation is on).
-            Action::Sleep => vec![(
+            Run::Sleep => vec![(
                 "powershell.exe",
                 vec![
                     "-NoProfile",
@@ -95,30 +90,30 @@ fn candidates(action: &Action) -> Vec<(&'static str, Vec<&'static str>)> {
                      [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)",
                 ],
             )],
-            Action::Restart => vec![("shutdown.exe", vec!["/r", "/t", "0"])],
-            Action::Shutdown => vec![("shutdown.exe", vec!["/s", "/t", "0"])],
-            Action::Script(_) => vec![],
+            Run::Restart => vec![("shutdown.exe", vec!["/r", "/t", "0"])],
+            Run::Shutdown => vec![("shutdown.exe", vec!["/s", "/t", "0"])],
+            Run::Script(_) => vec![],
         }
     } else if cfg!(target_os = "macos") {
         match action {
             // Locks when "require password after screen saver/display off" is set
             // (the default on current macOS).
-            Action::Lock => vec![("pmset", vec!["displaysleepnow"])],
-            Action::Sleep => vec![("pmset", vec!["sleepnow"])],
-            Action::Restart => vec![(
+            Run::Lock => vec![("pmset", vec!["displaysleepnow"])],
+            Run::Sleep => vec![("pmset", vec!["sleepnow"])],
+            Run::Restart => vec![(
                 "osascript",
                 vec!["-e", "tell application \"System Events\" to restart"],
             )],
-            Action::Shutdown => vec![(
+            Run::Shutdown => vec![(
                 "osascript",
                 vec!["-e", "tell application \"System Events\" to shut down"],
             )],
-            Action::Script(_) => vec![],
+            Run::Script(_) => vec![],
         }
     } else {
         // Linux: desktop screen lockers first (Cinnamon on Linux Mint), then generic.
         match action {
-            Action::Lock => vec![
+            Run::Lock => vec![
                 ("cinnamon-screensaver-command", vec!["--lock"]),
                 ("mate-screensaver-command", vec!["--lock"]),
                 ("xflock4", vec![]),
@@ -126,10 +121,10 @@ fn candidates(action: &Action) -> Vec<(&'static str, Vec<&'static str>)> {
                 ("loginctl", vec!["lock-session"]),
                 ("xdg-screensaver", vec!["lock"]),
             ],
-            Action::Sleep => vec![("systemctl", vec!["suspend"])],
-            Action::Restart => vec![("systemctl", vec!["reboot"])],
-            Action::Shutdown => vec![("systemctl", vec!["poweroff"])],
-            Action::Script(_) => vec![],
+            Run::Sleep => vec![("systemctl", vec!["suspend"])],
+            Run::Restart => vec![("systemctl", vec!["reboot"])],
+            Run::Shutdown => vec![("systemctl", vec!["poweroff"])],
+            Run::Script(_) => vec![],
         }
     }
 }
@@ -162,8 +157,8 @@ fn wait(child: &mut std::process::Child, limit: Duration) -> Result<Option<bool>
 
 /// Do it. Blocks for up to ~10 seconds, so call it on its own thread.
 /// Returns a short message for the device that asked.
-pub fn run(action: &Action, scripts: &[Script]) -> Result<String, String> {
-    if let Action::Script(id) = action {
+pub fn run(action: &Run, scripts: &[Script]) -> Result<String, String> {
+    if let Run::Script(id) = action {
         let script = scripts
             .iter()
             .find(|s| &s.id == id)
@@ -231,25 +226,25 @@ mod tests {
 
     #[test]
     fn parse_actions() {
-        for a in Action::BUILT_IN {
-            assert_eq!(Action::parse(&a.to_wire()), Some(a.clone()));
+        for a in Run::BUILT_IN {
+            assert_eq!(Run::parse(&a.to_wire()), Some(a.clone()));
         }
-        assert_eq!(Action::parse("Shut down"), Some(Action::Shutdown));
-        assert_eq!(Action::parse("stäng av"), Some(Action::Shutdown));
-        assert_eq!(Action::parse("lås"), Some(Action::Lock));
-        assert_eq!(Action::parse("reboot"), Some(Action::Restart));
+        assert_eq!(Run::parse("Shut down"), Some(Run::Shutdown));
+        assert_eq!(Run::parse("stäng av"), Some(Run::Shutdown));
+        assert_eq!(Run::parse("lås"), Some(Run::Lock));
+        assert_eq!(Run::parse("reboot"), Some(Run::Restart));
         assert_eq!(
-            Action::parse("script:s18ab"),
-            Some(Action::Script("s18ab".into()))
+            Run::parse("script:s18ab"),
+            Some(Run::Script("s18ab".into()))
         );
-        assert_eq!(Action::parse("script:"), None);
-        assert_eq!(Action::parse("script:../../x"), None);
-        assert_eq!(Action::parse("format c:"), None);
+        assert_eq!(Run::parse("script:"), None);
+        assert_eq!(Run::parse("script:../../x"), None);
+        assert_eq!(Run::parse("format c:"), None);
     }
 
     #[test]
     fn every_built_in_action_has_a_way_to_run() {
-        for a in Action::BUILT_IN {
+        for a in Run::BUILT_IN {
             assert!(!candidates(&a).is_empty(), "{a:?}");
         }
     }
@@ -275,15 +270,15 @@ mod tests {
             command: format!("echo hej > \"{}\"", marker.display()),
         };
         let scripts = vec![ok, bad, quoted];
-        assert!(run(&Action::Script("c".into()), &scripts).is_ok());
+        assert!(run(&Run::Script("c".into()), &scripts).is_ok());
         assert!(
             marker.exists(),
             "quotes in a command must reach the shell intact"
         );
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(run(&Action::Script("a".into()), &scripts).is_ok());
-        assert!(run(&Action::Script("b".into()), &scripts).is_err());
-        assert!(run(&Action::Script("nope".into()), &scripts).is_err());
+        assert!(run(&Run::Script("a".into()), &scripts).is_ok());
+        assert!(run(&Run::Script("b".into()), &scripts).is_err());
+        assert!(run(&Run::Script("nope".into()), &scripts).is_err());
     }
 
     #[test]

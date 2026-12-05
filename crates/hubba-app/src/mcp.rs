@@ -2,42 +2,90 @@
 //!
 //! Run `hubba mcp`. It speaks JSON-RPC 2.0 over stdin/stdout, one message per line
 //! (the MCP "stdio" transport). Every plugin's tools are offered as
-//! `<plugin id>_<tool name>`, e.g. `tasks_create_task`, plus a global `hubba_search`.
+//! `<plugin id>_<tool name>`, e.g. `tasks_create_task`, plus the app's own `hubba_*` tools
+//! (search, plugins on/off, settings).
 //!
 //! The server reads and writes the same data files as the window, so you can keep the
 //! app open while an agent works: changes show up within a second.
 
 use std::io::{self, BufRead, Write};
 
+use std::path::PathBuf;
+
+use hubba_core::plugin::args;
 use hubba_core::search::Matcher;
-use hubba_core::{Plugin, PluginContext};
+use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
+
+use crate::settings::{Settings, ACCENTS};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// Every tool from every plugin, in MCP's `tools/list` shape.
-pub fn tool_list(plugins: &[Box<dyn Plugin>]) -> Vec<Value> {
-    let mut tools = vec![json!({
-        "name": "hubba_search",
-        "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine.",
-        "inputSchema": {"type": "object", "properties": {
-            "query": {"type": "string"},
-            "limit": {"type": "integer", "description": "Max results, default 20"}
-        }, "required": ["query"]}
-    })];
-    for p in plugins {
-        for t in p.tools() {
-            tools.push(json!({
+/// The app's own tools (not from a plugin), in MCP's `tools/list` shape.
+fn hub_tools() -> Vec<Value> {
+    let accents: Vec<&str> = ACCENTS.iter().map(|a| a.1).collect();
+    vec![
+        json!({
+            "name": "hubba_search",
+            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "description": "Max results, default 20"}
+            }, "required": ["query"]}
+        }),
+        json!({
+            "name": "hubba_list_plugins",
+            "description": "List every plugin (feature) in hubba, whether it is switched on, and how many agent tools it has. Switched-off plugins are hidden in the app and their tools are not offered.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "hubba_set_plugin_enabled",
+            "description": "Switch a plugin on or off (same as the switch in Settings). Its data is kept either way. The tool list changes right after.",
+            "inputSchema": {"type": "object", "properties": {
+                "plugin": {"type": "string", "description": "Plugin id from hubba_list_plugins, e.g. \"devices\""},
+                "enabled": {"type": "boolean"}
+            }, "required": ["plugin", "enabled"]}
+        }),
+        json!({
+            "name": "hubba_get_settings",
+            "description": "hubba's app settings and version: theme (dark/light), accent colour, automatic update checks, data folder.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "hubba_update_settings",
+            "description": "Change app settings. Only the fields you pass are changed. The open window picks it up within a second.",
+            "inputSchema": {"type": "object", "properties": {
+                "theme": {"type": "string", "enum": ["dark", "light"]},
+                "accent": {"type": "string", "enum": accents},
+                "check_updates": {"type": "boolean", "description": "Look for new versions automatically"}
+            }}
+        }),
+    ]
+}
+
+fn plugin_tools(p: &dyn Plugin) -> Vec<Value> {
+    p.tools()
+        .into_iter()
+        .map(|t| {
+            json!({
                 "name": format!("{}_{}", p.id(), t.name),
                 "description": format!("[{}] {}", p.name(), t.description),
                 "inputSchema": t.input_schema,
-            }));
-        }
+            })
+        })
+        .collect()
+}
+
+/// Every tool: the app's own plus each given plugin's, in MCP's `tools/list` shape.
+pub fn tool_list(plugins: &[Box<dyn Plugin>]) -> Vec<Value> {
+    let mut tools = hub_tools();
+    for p in plugins {
+        tools.extend(plugin_tools(p.as_ref()));
     }
     tools
 }
 
-fn search(plugins: &[Box<dyn Plugin>], args: &Value) -> Result<Value, String> {
+fn search(plugins: &[&mut Box<dyn Plugin>], args: &Value) -> Result<Value, String> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
@@ -56,115 +104,269 @@ fn search(plugins: &[Box<dyn Plugin>], args: &Value) -> Result<Value, String> {
     Ok(json!({"results": hits.into_iter().take(limit).map(|h| h.1).collect::<Vec<_>>()}))
 }
 
-fn call_tool(plugins: &mut [Box<dyn Plugin>], name: &str, args: Value) -> Result<Value, String> {
-    for p in plugins.iter_mut() {
-        p.refresh();
+/// The MCP server's state: every plugin (also switched-off ones, so they can be switched
+/// back on) and the app settings.
+pub struct Server {
+    plugins: Vec<Box<dyn Plugin>>,
+    settings: JsonStore<Settings>,
+    data_dir: PathBuf,
+}
+
+impl Server {
+    pub fn new(ctx: &PluginContext) -> Self {
+        Self {
+            plugins: crate::plugins::all(ctx),
+            settings: crate::settings::open(ctx),
+            data_dir: ctx.data_dir().to_path_buf(),
+        }
     }
-    if name == "hubba_search" {
-        return search(plugins, &args);
+
+    fn enabled(&mut self) -> Vec<&mut Box<dyn Plugin>> {
+        let s = self.settings.get().clone();
+        self.plugins
+            .iter_mut()
+            .filter(|p| s.is_enabled(p.id()))
+            .collect()
     }
-    for p in plugins.iter_mut() {
-        if let Some(tool) = name.strip_prefix(p.id()).and_then(|r| r.strip_prefix('_')) {
-            if p.tools().iter().any(|t| t.name == tool) {
-                let id = p.id();
-                return crate::guard::guard(|| p.call_tool(tool, args))
+
+    /// Ids of the switched-on plugins (to notice when the tool list changes).
+    fn enabled_ids(&mut self) -> Vec<&'static str> {
+        self.settings.reload_if_changed();
+        self.enabled().iter().map(|p| p.id()).collect()
+    }
+
+    fn tool_list(&mut self) -> Vec<Value> {
+        let mut tools = hub_tools();
+        for p in self.enabled() {
+            tools.extend(plugin_tools(p.as_ref()));
+        }
+        tools
+    }
+
+    fn call_tool(&mut self, name: &str, args: Value) -> Result<Value, String> {
+        self.settings.reload_if_changed();
+        match name {
+            "hubba_search" => {
+                let mut on = self.enabled();
+                for p in on.iter_mut() {
+                    p.refresh();
+                }
+                return search(&on, &args);
+            }
+            "hubba_list_plugins" => return Ok(self.list_plugins()),
+            "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),
+            "hubba_get_settings" => return Ok(self.get_settings()),
+            "hubba_update_settings" => return self.update_settings(&args),
+            _ => {}
+        }
+        for p in self.enabled() {
+            if let Some(tool) = name.strip_prefix(p.id()).and_then(|r| r.strip_prefix('_')) {
+                if p.tools().iter().any(|t| t.name == tool) {
+                    let id = p.id();
+                    return crate::guard::guard(|| {
+                        p.refresh();
+                        p.call_tool(tool, args)
+                    })
                     .unwrap_or_else(|e| Err(format!("plugin `{id}` crashed: {e}")));
+                }
             }
         }
+        let off = self
+            .plugins
+            .iter()
+            .find(|p| name.starts_with(&format!("{}_", p.id())));
+        match off {
+            Some(p) => Err(format!(
+                "the `{}` plugin is switched off; switch it on with hubba_set_plugin_enabled",
+                p.id()
+            )),
+            None => Err(format!("unknown tool `{name}`")),
+        }
     }
-    Err(format!("unknown tool `{name}`"))
-}
 
-/// Handle one JSON-RPC message. Returns the response, or `None` for notifications.
-/// `plugins` must hold only the enabled plugins.
-pub fn handle(plugins: &mut [Box<dyn Plugin>], msg: &Value) -> Option<Value> {
-    let id = msg.get("id").cloned();
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-    id.as_ref()?; // notifications (no id) get no answer
-
-    let result: Result<Value, (i64, String)> = match method {
-        "initialize" => {
-            let asked = params
-                .get("protocolVersion")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let version = if SUPPORTED_VERSIONS.contains(&asked) {
-                asked
-            } else {
-                SUPPORTED_VERSIONS[0]
-            };
-            Ok(json!({
-                "protocolVersion": version,
-                "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "hubba", "version": crate::updater::version_label(), "pluginApi": hubba_core::API_VERSION},
-                "instructions": "hubba is the user's personal hub app. Use hubba_search to find things across all plugins. Task tools (tasks_*) manage a Jira-style board of coding tasks: To do / In progress / Done. When you work on a task, set it in_progress, add notes about what you did, and mark it done when finished."
-            }))
-        }
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tool_list(plugins)})),
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            Ok(match call_tool(plugins, name, args) {
-                Ok(v) => json!({
-                    "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
-                    "structuredContent": v,
-                    "isError": false
-                }),
-                Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+    fn list_plugins(&self) -> Value {
+        let s = self.settings.get();
+        let list: Vec<Value> = self
+            .plugins
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id(),
+                    "name": p.name(),
+                    "description": p.description(),
+                    "enabled": s.is_enabled(p.id()),
+                    "tools": p.tools().len(),
+                })
             })
-        }
-        "resources/list" => Ok(json!({"resources": []})),
-        "prompts/list" => Ok(json!({"prompts": []})),
-        _ => Err((-32601, format!("method not found: {method}"))),
-    };
-    Some(match result {
-        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-        Err((code, message)) => {
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-        }
-    })
+            .collect();
+        json!({ "plugins": list })
+    }
+
+    fn set_plugin_enabled(&mut self, a: &Value) -> Result<Value, String> {
+        let want = args::required_str(a, "plugin")?.trim().to_lowercase();
+        let on = a
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or("missing required boolean argument `enabled`")?;
+        let p = self
+            .plugins
+            .iter()
+            .find(|p| p.id() == want || p.name().to_lowercase() == want)
+            .ok_or_else(|| {
+                let ids: Vec<&str> = self.plugins.iter().map(|p| p.id()).collect();
+                format!("no plugin `{want}`. Plugins: {}", ids.join(", "))
+            })?;
+        let id = p.id();
+        self.settings.update(|s| s.set_enabled(id, on));
+        Ok(json!({ "plugin": id, "enabled": on }))
+    }
+
+    fn get_settings(&self) -> Value {
+        let s = self.settings.get();
+        let accent = ACCENTS
+            .iter()
+            .find(|a| a.0 == s.accent)
+            .map(|a| a.1)
+            .unwrap_or("Custom");
+        json!({
+            "theme": if s.dark { "dark" } else { "light" },
+            "accent": accent,
+            "check_updates": s.check_updates,
+            "version": crate::updater::version_label(),
+            "data_dir": self.data_dir,
+        })
+    }
+
+    fn update_settings(&mut self, a: &Value) -> Result<Value, String> {
+        let dark = match args::str(a, "theme") {
+            Some("dark") => Some(true),
+            Some("light") => Some(false),
+            Some(t) => return Err(format!("theme must be \"dark\" or \"light\", not `{t}`")),
+            None => None,
+        };
+        let accent = match args::str(a, "accent") {
+            Some(name) => Some(
+                ACCENTS
+                    .iter()
+                    .find(|c| c.1.eq_ignore_ascii_case(name))
+                    .map(|c| c.0)
+                    .ok_or_else(|| format!("unknown accent `{name}`"))?,
+            ),
+            None => None,
+        };
+        let check = a.get("check_updates").and_then(Value::as_bool);
+        self.settings.update(|s| {
+            if let Some(d) = dark {
+                s.dark = d;
+            }
+            if let Some(c) = accent {
+                s.accent = c;
+            }
+            if let Some(c) = check {
+                s.check_updates = c;
+            }
+        });
+        Ok(self.get_settings())
+    }
+
+    /// Handle one JSON-RPC message. Returns the response, or `None` for notifications.
+    pub fn handle(&mut self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        id.as_ref()?; // notifications (no id) get no answer
+
+        let result: Result<Value, (i64, String)> = match method {
+            "initialize" => {
+                let asked = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let version = if SUPPORTED_VERSIONS.contains(&asked) {
+                    asked
+                } else {
+                    SUPPORTED_VERSIONS[0]
+                };
+                Ok(json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {"listChanged": true}},
+                    "serverInfo": {"name": "hubba", "version": crate::updater::version_label(), "pluginApi": hubba_core::API_VERSION},
+                    "instructions": INSTRUCTIONS
+                }))
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": self.tool_list()})),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                Ok(match self.call_tool(name, args) {
+                    Ok(v) => json!({
+                        "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
+                        "structuredContent": v,
+                        "isError": false
+                    }),
+                    Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+                })
+            }
+            "resources/list" => Ok(json!({"resources": []})),
+            "prompts/list" => Ok(json!({"prompts": []})),
+            _ => Err((-32601, format!("method not found: {method}"))),
+        };
+        Some(match result {
+            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+            Err((code, message)) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            }
+        })
+    }
 }
 
-/// Serve until stdin closes. Plugins switched off in Settings are left out; the settings
-/// file is re-read before every message, so switching a plugin off applies right away.
+const INSTRUCTIONS: &str = "hubba is the user's personal hub app; every feature is a plugin. \
+Use hubba_search to find things across all plugins, hubba_list_plugins to see which features exist \
+and hubba_set_plugin_enabled to switch one on or off. Task tools (tasks_*) manage a Jira-style board \
+of coding tasks: To do / In progress / Done. When you work on a task, set it in_progress, add notes \
+about what you did, and mark it done when finished. Device tools (devices_*) reach the user's other \
+computers over wifi: send files, text, links and the clipboard; they need the hubba window to be open.";
+
+/// Serve until stdin closes. Settings are re-read before every message, so switching a
+/// plugin off (here or in the window) applies right away; the client is told the tool
+/// list changed.
 pub fn serve(ctx: &PluginContext) {
-    let mut settings = crate::settings::open(ctx);
-    let mut all = crate::plugins::all(ctx);
+    let mut server = Server::new(ctx);
     let stdin = io::stdin();
     let mut out = io::stdout().lock();
+    let mut on = server.enabled_ids();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        settings.reload_if_changed();
-        let s = settings.get();
-        let (mut plugins, off): (Vec<_>, Vec<_>) = std::mem::take(&mut all)
-            .into_iter()
-            .partition(|p| s.is_enabled(p.id()));
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
-                let r: Vec<Value> = batch
-                    .iter()
-                    .filter_map(|m| handle(&mut plugins, m))
-                    .collect();
+                let r: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
                 (!r.is_empty()).then_some(Value::Array(r))
             }
-            Ok(msg) => handle(&mut plugins, &msg),
+            Ok(msg) => server.handle(&msg),
             Err(e) => Some(
                 json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}}),
             ),
         };
-        all = plugins.into_iter().chain(off).collect();
         if let Some(r) = reply {
             let _ = writeln!(out, "{r}");
-            let _ = out.flush();
         }
+        let now = server.enabled_ids();
+        if now != on {
+            on = now;
+            let _ = writeln!(
+                out,
+                "{}",
+                json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            );
+        }
+        let _ = out.flush();
     }
 }
 
@@ -172,64 +374,140 @@ pub fn serve(ctx: &PluginContext) {
 mod tests {
     use super::*;
 
+    fn call(server: &mut Server, method: &str, params: Value) -> Value {
+        server
+            .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+            .unwrap()
+    }
+
+    fn tool(server: &mut Server, name: &str, args: Value) -> Value {
+        call(
+            server,
+            "tools/call",
+            json!({"name": name, "arguments": args}),
+        )["result"]
+            .clone()
+    }
+
+    fn names(server: &mut Server) -> Vec<String> {
+        call(server, "tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hubba-mcp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn mcp_session() {
-        let dir = std::env::temp_dir().join(format!("hubba-mcp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut plugins = crate::plugins::all(&PluginContext::new(&dir));
-        let call = |plugins: &mut Vec<Box<dyn Plugin>>, method: &str, params: Value| {
-            handle(
-                plugins,
-                &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
-            )
-            .unwrap()
-        };
+        let dir = temp("session");
+        let mut server = Server::new(&PluginContext::new(&dir));
 
         let init = call(
-            &mut plugins,
+            &mut server,
             "initialize",
             json!({"protocolVersion": "2025-06-18"}),
         );
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-        assert!(handle(
-            &mut plugins,
-            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        )
-        .is_none());
+        assert!(server
+            .handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .is_none());
 
-        let list = call(&mut plugins, "tools/list", json!({}));
-        let names: Vec<&str> = list["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert!(names.contains(&"tasks_create_task"));
-        assert!(names.contains(&"hubba_search"));
+        let n = names(&mut server);
+        assert!(n.iter().any(|t| t == "tasks_create_task"));
+        assert!(n.iter().any(|t| t == "hubba_search"));
 
-        let r = call(
-            &mut plugins,
-            "tools/call",
-            json!({"name": "tasks_create_task", "arguments": {"title": "Tömma kattlådan"}}),
+        let r = tool(
+            &mut server,
+            "tasks_create_task",
+            json!({"title": "Tömma kattlådan"}),
         );
-        assert_eq!(r["result"]["isError"], false);
-        let r = call(
-            &mut plugins,
-            "tools/call",
-            json!({"name": "hubba_search", "arguments": {"query": "låda katt"}}),
-        );
+        assert_eq!(r["isError"], false);
+        let r = tool(&mut server, "hubba_search", json!({"query": "låda katt"}));
         assert_eq!(
-            r["result"]["structuredContent"]["results"][0]["title"],
+            r["structuredContent"]["results"][0]["title"],
             "Tömma kattlådan"
         );
-        let r = call(
-            &mut plugins,
-            "tools/call",
-            json!({"name": "nope", "arguments": {}}),
-        );
-        assert_eq!(r["result"]["isError"], true);
-        let r = call(&mut plugins, "bogus/method", json!({}));
+        assert_eq!(tool(&mut server, "nope", json!({}))["isError"], true);
+        let r = call(&mut server, "bogus/method", json!({}));
         assert_eq!(r["error"]["code"], -32601);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugins_on_and_off() {
+        let dir = temp("plugins");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let r = tool(&mut server, "hubba_list_plugins", json!({}));
+        let list = r["structuredContent"]["plugins"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(list
+            .iter()
+            .any(|p| p["id"] == "tasks" && p["enabled"] == true));
+
+        let on_before = server.enabled_ids();
+        let r = tool(
+            &mut server,
+            "hubba_set_plugin_enabled",
+            json!({"plugin": "Tasks", "enabled": false}),
+        );
+        assert_eq!(r["isError"], false);
+        assert_ne!(server.enabled_ids(), on_before);
+        assert!(!names(&mut server).iter().any(|t| t.starts_with("tasks_")));
+        let r = tool(&mut server, "tasks_list_tasks", json!({}));
+        assert_eq!(r["isError"], true);
+        assert!(r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("switched off"));
+        // The window sees the same file.
+        let s = crate::settings::open(&PluginContext::new(&dir));
+        assert!(!s.get().is_enabled("tasks"));
+
+        tool(
+            &mut server,
+            "hubba_set_plugin_enabled",
+            json!({"plugin": "tasks", "enabled": true}),
+        );
+        assert!(names(&mut server).iter().any(|t| t == "tasks_list_tasks"));
+        let r = tool(
+            &mut server,
+            "hubba_set_plugin_enabled",
+            json!({"plugin": "nope", "enabled": true}),
+        );
+        assert_eq!(r["isError"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_settings() {
+        let dir = temp("settings");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let r = tool(&mut server, "hubba_get_settings", json!({}));
+        assert_eq!(r["structuredContent"]["theme"], "dark");
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"theme": "light", "accent": "teal", "check_updates": false}),
+        );
+        let s = &r["structuredContent"];
+        assert_eq!(s["theme"], "light");
+        assert_eq!(s["accent"], "Teal");
+        assert_eq!(s["check_updates"], false);
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"accent": "pink"}),
+        );
+        assert_eq!(r["isError"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

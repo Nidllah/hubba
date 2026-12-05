@@ -11,7 +11,7 @@ use hubba_core::egui::{
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::relative;
 
-use crate::commands::{self, Action};
+use crate::commands::{self, Run};
 use crate::model::{human_size, Script};
 use crate::service::{Command, DeviceView, Pairing, Service, Status, TransferState, TransferView};
 
@@ -33,7 +33,7 @@ pub struct UiState {
 }
 
 /// This computer's IPv4 addresses on the local network (for "Connect by address").
-fn local_addresses() -> Vec<String> {
+pub(crate) fn local_addresses() -> Vec<String> {
     let mut v: Vec<String> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
@@ -409,14 +409,14 @@ fn command_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Com
         } else {
             "Update hubba on that computer to use commands"
         };
-        let mut actions: Vec<(Action, String)> = Action::BUILT_IN
+        let mut actions: Vec<(Run, String)> = Run::BUILT_IN
             .iter()
             .map(|a| (a.clone(), a.label().to_owned()))
             .collect();
         actions.extend(
             d.scripts
                 .iter()
-                .map(|s| (Action::Script(s.id.clone()), s.name.clone())),
+                .map(|s| (Run::Script(s.id.clone()), s.name.clone())),
         );
         for (action, label) in actions {
             let b = Button::new(RichText::new(format!("{}  {label}", action.icon())).size(12.5));
