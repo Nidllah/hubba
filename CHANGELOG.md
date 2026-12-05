@@ -7,6 +7,17 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## 0.2.8 (2026-12-05)
+
+- **Settings har en sidomeny** med sektioner, och taggfärgerna går att fälla ihop (#30).
+- **"What's new" är kortad** till de första raderna, med "Show all" för att läsa allt (#23).
+- **Länk till GitHub** bredvid versionen och under Settings → About (#24).
+- **Enheter:** Lås är huvudknappen för andra datorer, resten ligger i en meny (#25),
+  och du kan öppna en länk på en annan dator (#26).
+- **Tasks:** "Copy for Claude" på varje uppgift och per kolumn (#27), och du väljer
+  taggar genom att klicka i uppgiftens detaljer (#29).
+- **Avinstallera hubba** från Installerade appar, Settings eller `hubba uninstall` (#28).
+
 ## 0.2.7 (2026-12-05)
 
 - **Tydligare uppgiftstavla:** färgade taggar som går att klicka för att filtrera,
