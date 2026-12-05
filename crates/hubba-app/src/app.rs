@@ -327,6 +327,14 @@ impl HubApp {
                     self.hits_for = None;
                 }
 
+                for plugin in self.plugins.iter_mut() {
+                    if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
+                        ui.add_space(16.0);
+                        hubba_core::theme::section_label(ui, p, plugin.name());
+                        plugin.settings_ui(ui);
+                    }
+                }
+
                 ui.add_space(16.0);
                 self.claude.ui(ui, p);
                 ui.add_space(16.0);
