@@ -1303,16 +1303,15 @@ fn card(
 
 /// The task's tags as coloured chips with ✕ (click removes), then "+ Add", which opens a
 /// list of the board's other tags (click adds, the list stays open) and a field for a new
-/// tag. Then a small ⚙ that opens the tag settings (T-46); its response is returned so the
-/// caller can show that popup with the whole plugin at hand. Returns the task's new tag
-/// list when it changed.
+/// tag. Then a small ⚙ that jumps to the tag settings (Settings → Appearance → Tag colors,
+/// T-46). Returns the task's new tag list when it changed.
 fn tag_picker(
     ui: &mut egui::Ui,
     p: &Palette,
     task: &Task,
     all: &[TagInfo],
     new_tag: &mut String,
-) -> (Option<Vec<String>>, Option<egui::Response>) {
+) -> Option<Vec<String>> {
     let has = |name: &str| task.tags.iter().any(|t| tag_key(t) == tag_key(name));
     let color = |name: &str| {
         all.iter()
@@ -1320,7 +1319,6 @@ fn tag_picker(
             .map_or(TAG_COLORS[0].1, |t| t.color)
     };
     let mut out = None;
-    let mut gear = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         for tag in &task.tags {
@@ -1384,13 +1382,16 @@ fn tag_picker(
             });
         if !all.is_empty() {
             let b = egui::Button::new(RichText::new("⚙").size(12.0).color(p.muted)).frame(false);
-            gear = Some(
-                ui.add(b)
-                    .on_hover_text("Tag settings: colour, rename, delete"),
-            );
+            if ui
+                .add(b)
+                .on_hover_text("Tag settings: colour, rename, delete")
+                .clicked()
+            {
+                hubba_core::plugin::open_settings(ui.ctx(), crate::ID);
+            }
         }
     });
-    (out, gear)
+    out
 }
 
 /// A clickable coloured tag chip (stronger colour on hover).
@@ -1443,7 +1444,6 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let images = &plugin.images;
     let store = &mut plugin.store;
     let open_conflict = &mut plugin.ui.conflict;
-    let mut gear = None;
 
     ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -1565,9 +1565,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(8.0);
             ui.label(RichText::new("Tags").color(p.muted));
             ui.add_space(2.0);
-            let (picked, g) = tag_picker(ui, p, &task, &all_tags, &mut draft.new_tag);
-            gear = g;
-            if let Some(tags) = picked {
+            if let Some(tags) = tag_picker(ui, p, &task, &all_tags, &mut draft.new_tag) {
                 store.update(|b| {
                     b.get_mut(id).map(|t| {
                         t.tags = tags;
@@ -1663,21 +1661,6 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
         });
-
-    // The tag settings popup from the ⚙ next to "+ Add" (T-46): the same list as in
-    // Settings > Appearance > Tag colours. Stays open while picking a colour or renaming.
-    if let Some(gear) = gear {
-        egui::Popup::menu(&gear)
-            .id(egui::Id::unique("hubba-tasks-tag-settings"))
-            // The normal look, not the menu look, so the rename field keeps its frame.
-            .style(egui::style::StyleModifier::default())
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                // Text fields share the popup's colour; the page colour makes them stand out.
-                ui.visuals_mut().extreme_bg_color = p.bg;
-                crate::settings_ui::tag_list(plugin, ui);
-            });
-    }
 }
 
 fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {

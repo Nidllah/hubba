@@ -246,3 +246,19 @@ pub mod args {
         })
     }
 }
+
+fn settings_request_id() -> egui::Id {
+    egui::Id::unique("hubba-open-plugin-settings")
+}
+
+/// Ask the app to show this plugin's settings: Settings → Appearance with the plugin's
+/// section unfolded (e.g. the ⚙ next to a task's tags, T-46). Takes effect next frame.
+pub fn open_settings(ctx: &egui::Context, plugin_id: &str) {
+    ctx.data_mut(|d| d.insert_temp(settings_request_id(), plugin_id.to_owned()));
+    ctx.request_repaint();
+}
+
+/// For the app: the plugin whose settings were asked for with [`open_settings`], if any.
+pub fn take_settings_request(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(settings_request_id()))
+}

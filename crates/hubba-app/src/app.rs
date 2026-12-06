@@ -78,6 +78,8 @@ pub struct HubApp {
     claude: crate::claude_ui::ClaudePanel,
     /// Fold the plugins' settings sections the next time Appearance is shown.
     fold_plugin_settings: bool,
+    /// Unfold this plugin's settings section once (a plugin asked for it, T-46).
+    unfold_plugin_settings: Option<String>,
     settings_section: SettingsSection,
     data_dir: std::path::PathBuf,
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
@@ -145,6 +147,7 @@ impl HubApp {
             claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
             settings_section: SettingsSection::General,
             fold_plugin_settings: true,
+            unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
             uninstall_error: None,
         }
@@ -486,6 +489,7 @@ impl HubApp {
                 // Plugin sections (e.g. Tag colors) start folded every time the section is
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
+                let unfold = self.unfold_plugin_settings.take();
                 for plugin in self.plugins.iter_mut() {
                     if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
                         ui.add_space(16.0);
@@ -494,7 +498,11 @@ impl HubApp {
                         )
                         .id_salt(("plugin_settings", plugin.id()))
                         .default_open(false)
-                        .open(fold.then_some(false))
+                        .open(if unfold.as_deref() == Some(plugin.id()) {
+                            Some(true)
+                        } else {
+                            fold.then_some(false)
+                        })
                         .show(ui, |ui| plugin.settings_ui(ui));
                     }
                 }
@@ -843,6 +851,12 @@ impl eframe::App for HubApp {
     /// file changing on disk (`watch.rs`), a plugin's `request_repaint`, or the one-minute
     /// safety net below. An idle window costs no CPU.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(id) = hubba_core::plugin::take_settings_request(ctx) {
+            self.show_settings = true;
+            self.settings_section = SettingsSection::Appearance;
+            self.fold_plugin_settings = false;
+            self.unfold_plugin_settings = Some(id);
+        }
         // Pick up changes made outside the window (agents via MCP, other devices), at most
         // once a second. If we skip it now, come back when it is due, so a change made in
         // this frame (e.g. a task edit to sync) is never left waiting.
