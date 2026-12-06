@@ -36,9 +36,22 @@ pub struct UiState {
     board_error: Option<String>,
     /// Settings: the tag whose ✕ was pressed ("Remove from N tasks?").
     pub confirm_tag_delete: Option<String>,
+    /// Settings: a tag being renamed (✎).
+    pub tag_rename: Option<TagRename>,
     /// Narrow window: the board shows one column at a time (T-57), this one.
     one_column: bool,
     column: Status,
+}
+
+/// A tag being renamed in Settings.
+pub struct TagRename {
+    pub old: String,
+    pub new: String,
+    /// The new name is another tag: "Join them?" is showing.
+    pub ask_join: bool,
+    pub error: Option<String>,
+    /// Focus the text field (only on the first frame).
+    pub focus: bool,
 }
 
 /// Text being edited in the detail panel. Saved on every change.

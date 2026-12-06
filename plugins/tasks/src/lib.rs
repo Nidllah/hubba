@@ -185,6 +185,34 @@ impl TasksPlugin {
         }
         n
     }
+
+    /// Rename a tag everywhere (see [`Board::rename_tag`]) and in this computer's
+    /// filter and open board, so the view keeps showing the same tasks.
+    pub(crate) fn rename_tag(&mut self, old: &str, new: &str) -> Result<model::RenamedTag, String> {
+        let r = self.store.update(|b| b.rename_tag(old, new))?;
+        let (ok, nk) = (model::tag_key(old), model::tag_key(&r.name));
+        let v = self.view.get();
+        let open = v.board.as_deref().is_some_and(|b| model::tag_key(b) == ok);
+        if open || v.is_filtered_by(old) {
+            self.view.update(|v| {
+                if open {
+                    v.board = Some(r.name.clone());
+                }
+                let mut seen = false;
+                v.filter.retain_mut(|t| {
+                    let k = model::tag_key(t);
+                    if k != ok && k != nk {
+                        return true;
+                    }
+                    let first = !seen;
+                    seen = true;
+                    *t = r.name.clone();
+                    first
+                });
+            });
+        }
+        Ok(r)
+    }
 }
 
 /// How a task looks to an agent: the stored fields plus its human key ("T-12").
@@ -382,6 +410,13 @@ impl Plugin for TasksPlugin {
                 "delete_tag",
                 "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it.",
                 json!({"type": "object", "properties": {"tag": {"type": "string"}}, "required": ["tag"]}),
+            ),
+            ToolSpec::new(
+                "rename_tag",
+                "Rename a tag on every task, e.g. to fix spelling or capitals (\"hubba\" → \"Hubba\"). It keeps its colour, and a board with that name is renamed with it (synced to paired devices). If new_name is already a tag, the two are joined into one. Returns how many tasks had it and whether it was joined (merged).",
+                json!({"type": "object", "properties": {
+                    "tag": {"type": "string"}, "new_name": {"type": "string"}
+                }, "required": ["tag", "new_name"]}),
             ),
             ToolSpec::new(
                 "get_board_view",
@@ -683,6 +718,12 @@ impl Plugin for TasksPlugin {
                 let n = self.delete_tag(&tag);
                 Ok(json!({ "tag": tag, "removed_from_tasks": n }))
             }
+            "rename_tag" => {
+                let tag = args::required_str(&a, "tag")?.to_owned();
+                let new = args::required_str(&a, "new_name")?.to_owned();
+                let r = self.rename_tag(&tag, &new)?;
+                Ok(json!({ "tag": r.name, "tasks": r.tasks, "merged": r.merged }))
+            }
             "list_boards" => {
                 let b = self.board();
                 let list: Vec<Value> = b
@@ -888,6 +929,13 @@ mod tests {
         p.call_tool("rename_board", json!({"name": "hubba", "new_name": "app"}))
             .unwrap();
         assert_eq!(p.view.get().board.as_deref(), Some("app"));
+        let r = p
+            .call_tool("rename_tag", json!({"tag": "app", "new_name": "App"}))
+            .unwrap();
+        assert_eq!(r, json!({"tag": "App", "tasks": 1, "merged": false}));
+        assert_eq!(p.view.get().board.as_deref(), Some("App"));
+        p.call_tool("rename_tag", json!({"tag": "App", "new_name": "app"}))
+            .unwrap();
         p.call_tool("remove_board", json!({"name": "app"})).unwrap();
         p.refresh();
         assert_eq!(p.view.get().board, None);
