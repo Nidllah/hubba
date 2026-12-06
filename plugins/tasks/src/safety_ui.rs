@@ -1,6 +1,10 @@
 //! Safe deleting: "Are you sure?" before anything is removed, then a short "Undo"
 //! notice. Deleted tasks go to the trash ([`trash`]), where they can be restored for
 //! [`TRASH_DAYS`] days.
+//!
+//! Ctrl+Z also moves cards back, newest move first (T-68). Moving back is an ordinary
+//! new change (it syncs like any move), and only happens while the card is still where
+//! it was moved to: if someone or something moved it since, it is left alone.
 
 use hubba_core::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke,
@@ -13,6 +17,17 @@ use crate::TasksPlugin;
 
 /// How long the "Undo" notice stays, in seconds.
 const TOAST_SECS: f64 = 8.0;
+
+/// How many card moves Ctrl+Z can take back.
+const KEEP_MOVES: usize = 30;
+
+/// A card moved from one column to another here, in this window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Move {
+    id: u64,
+    from: Status,
+    to: Status,
+}
 
 /// Something that removes data. Asked about first with [`ask`].
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +55,8 @@ enum Undo {
 
 struct Toast {
     text: String,
-    undo: Undo,
+    /// `None`: just a notice, no "Undo" button.
+    undo: Option<Undo>,
     /// `ctx` time when it goes away.
     until: f64,
 }
@@ -56,9 +72,22 @@ pub struct Safety {
     pending: Option<Removal>,
     /// The trash is open instead of the board.
     pub trash_open: bool,
+    /// Card moves Ctrl+Z can take back, oldest first.
+    moves: Vec<Move>,
 }
 
 impl Safety {
+    /// A card was moved by hand: Ctrl+Z can move it back (T-68).
+    pub fn record_move(&mut self, id: u64, from: Status, to: Status) {
+        if from == to {
+            return;
+        }
+        self.moves.push(Move { id, from, to });
+        if self.moves.len() > KEEP_MOVES {
+            self.moves.remove(0);
+        }
+    }
+
     /// Ask "Are you sure?" about this (from anywhere while drawing).
     pub fn request(&mut self, r: Removal) {
         self.pending = Some(r);
@@ -119,8 +148,33 @@ fn run(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
         }
     };
     if let Some((text, undo)) = undo {
-        show_toast(plugin, ctx, text, undo);
+        show_toast(plugin, ctx, text, Some(undo));
     }
+}
+
+/// Ctrl+Z with no delete to take back: move the newest moved card back (T-68).
+fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
+    let Some(m) = plugin.ui.safety.moves.pop() else {
+        return;
+    };
+    let mut back = false;
+    let mut key = format!("T-{}", m.id);
+    plugin.store.update(|b| {
+        if let Some(t) = b.get_mut(m.id) {
+            key = t.key();
+            if t.status == m.to {
+                t.status = m.from;
+                t.touch();
+                back = true;
+            }
+        }
+    });
+    let text = if back {
+        format!("{key} moved back to {}", m.from.label())
+    } else {
+        format!("{key} has changed since, so it was left where it is")
+    };
+    show_toast(plugin, ctx, text, None);
 }
 
 /// A tag was removed (Settings asks first); offer to undo it.
@@ -144,10 +198,10 @@ pub fn tag_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, tag: &str) {
         tasks,
         color,
     };
-    show_toast(plugin, ctx, text, undo);
+    show_toast(plugin, ctx, text, Some(undo));
 }
 
-fn show_toast(plugin: &mut TasksPlugin, ctx: &egui::Context, text: String, undo: Undo) {
+fn show_toast(plugin: &mut TasksPlugin, ctx: &egui::Context, text: String, undo: Option<Undo>) {
     let until = ctx.input(|i| i.time) + TOAST_SECS;
     plugin.ui.safety.toast = Some(Toast { text, undo, until });
 }
@@ -181,6 +235,14 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     dialog(plugin, ui, p);
     toast(plugin, ui, p);
+    // Ctrl+Z that the "Undo" notice didn't take: move the last moved card back.
+    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    if !typing
+        && plugin.ui.safety.asking.is_none()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z))
+    {
+        undo_move(plugin, ui.ctx());
+    }
 }
 
 fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
@@ -292,7 +354,10 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut close = false;
     // Ctrl+Z while the notice is up (and no text field is being edited).
     let typing = ui.ctx().memory(|m| m.focused().is_some());
-    if !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z)) {
+    if t.undo.is_some()
+        && !typing
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z))
+    {
         take_back = true;
     }
     egui::Area::new(egui::Id::unique("hubba-tasks-undo-toast"))
@@ -314,15 +379,19 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&t.text).color(p.text));
                         ui.add_space(10.0);
-                        let u = ui
-                            .add(
-                                egui::Button::new(RichText::new("Undo").strong().color(p.accent))
+                        if t.undo.is_some() {
+                            let u = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Undo").strong().color(p.accent),
+                                    )
                                     .frame_when_inactive(false),
-                            )
-                            .on_hover_text("Ctrl+Z")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if u.clicked() {
-                            take_back = true;
+                                )
+                                .on_hover_text("Ctrl+Z")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if u.clicked() {
+                                take_back = true;
+                            }
                         }
                         if theme::text_button(ui, "✕", 11.0, theme::Tone::Remove)
                             .on_hover_text("Close")
@@ -344,8 +413,8 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(50));
     if take_back {
-        if let Some(t) = plugin.ui.safety.toast.take() {
-            undo(plugin, t.undo);
+        if let Some(u) = plugin.ui.safety.toast.take().and_then(|t| t.undo) {
+            undo(plugin, u);
         }
     } else if close {
         plugin.ui.safety.toast = None;
@@ -440,4 +509,46 @@ pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Re
             .frame_when_inactive(false),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hubba_core::PluginContext;
+
+    #[test]
+    fn ctrl_z_moves_cards_back_but_never_over_a_newer_change() {
+        let dir = std::env::temp_dir().join(format!("hubba-undo-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        let ctx = egui::Context::default();
+        let status = |p: &TasksPlugin, id| p.board().get(id).unwrap().status;
+        let mv = |p: &mut TasksPlugin, id, to| {
+            let from = status(p, id);
+            p.store.update(|b| b.get_mut(id).map(|t| t.status = to));
+            p.ui.safety.record_move(id, from, to);
+        };
+        use hubba_core::Plugin;
+        for title in ["A", "B"] {
+            p.call_tool("create_task", serde_json::json!({ "title": title }))
+                .unwrap();
+        }
+        mv(&mut p, 1, Status::InProgress);
+        mv(&mut p, 1, Status::Done);
+        mv(&mut p, 2, Status::Done);
+        // Newest first.
+        undo_move(&mut p, &ctx);
+        assert_eq!(status(&p, 2), Status::Todo);
+        undo_move(&mut p, &ctx);
+        assert_eq!(status(&p, 1), Status::InProgress);
+        // Moved by someone else (an agent, another device) since: left alone.
+        p.store
+            .update(|b| b.get_mut(1).map(|t| t.status = Status::Done));
+        undo_move(&mut p, &ctx);
+        assert_eq!(status(&p, 1), Status::Done);
+        // Nothing left to take back.
+        undo_move(&mut p, &ctx);
+        assert_eq!(status(&p, 1), Status::Done);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

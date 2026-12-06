@@ -948,14 +948,19 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::Select(id) => {
                 plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
             }
-            Action::Move(id, status) => plugin.store.update(|b| {
-                if let Some(t) = b.get_mut(id) {
-                    if t.status != status {
-                        t.status = status;
-                        t.touch();
+            Action::Move(id, status) => {
+                let mut from = status;
+                plugin.store.update(|b| {
+                    if let Some(t) = b.get_mut(id) {
+                        from = t.status;
+                        if t.status != status {
+                            t.status = status;
+                            t.touch();
+                        }
                     }
-                }
-            }),
+                });
+                plugin.ui.safety.record_move(id, from, status);
+            }
             Action::Tag(tag, add) => plugin.view.update(|v| {
                 if add {
                     v.toggle_tag(&tag)
@@ -1853,6 +1858,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 t.touch();
                             })
                         });
+                        safety.record_move(id, task.status, s);
                     }
                 }
             });
