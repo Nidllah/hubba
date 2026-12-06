@@ -239,6 +239,23 @@ impl SyncHub {
         self.version.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Stop offering `doc` (e.g. a picture no other device needs any more).
+    pub fn unpublish(&self, doc: &str) {
+        if self.lock().docs.remove(doc).is_some() {
+            self.version.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Names of the published documents that start with `prefix`.
+    pub fn published(&self, prefix: &str) -> Vec<String> {
+        self.lock()
+            .docs
+            .keys()
+            .filter(|d| d.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
     /// Everything plugins have published.
     pub fn shared_docs(&self) -> Vec<SharedDoc> {
         self.lock().docs.values().cloned().collect()

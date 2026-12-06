@@ -33,6 +33,8 @@ crates/hubba-app/      The binary `hubba`
   assets/                App icon (PNG) for the window and the tray
 plugins/tasks/         The first plugin: Jira-style task board
   src/model.rs           Data and rules, no UI (easy to test)
+  src/images.rs          Picture files (pasted screenshots), synced only to devices that ask
+  src/pictures_ui.rs     Thumbnails in the task panel, paste (Ctrl+V), full-size view
   src/view.rs            Tag filter + column sort on this computer (view.json)
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/settings_ui.rs     Its section on the Settings page (tag colours)
@@ -60,7 +62,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    compile. Keep methods data-in/data-out (strings, JSON) so the API can later move to
    WebAssembly plugins.
 3. **Store data only through `ctx.store(...)` (`JsonStore`).** Never write files
-   elsewhere. This keeps data in one folder and lets the window and the MCP server share
+   elsewhere. (Binary files such as pictures go under `ctx.plugin_dir(<id>)`, with only
+   a small reference in the JSON; see the tasks plugin's `images.rs`.) This keeps data in one folder and lets the window and the MCP server share
    it. To sync a plugin's data between computers, publish it with
    `ctx.sync_hub().publish(doc, json)` and merge what `take_inbox(doc)` returns (only in
    the window, i.e. when `ctx.background_services()`); see the tasks plugin's `sync.rs`.
@@ -263,6 +266,10 @@ and runs `claude mcp add`. By hand, for example Claude Code:
 ```
 claude mcp add --scope user hubba -- /path/to/hubba mcp
 ```
+
+A tool can hand pictures to the agent: return them under `mcp_images`
+(`[{"data": <base64>, "mime_type": "image/png"}]`) and the MCP server sends them as
+image content (see `tasks_get_image`).
 
 Tools: the app's own `hubba_search` (all plugins), `hubba_list_plugins`,
 `hubba_set_plugin_enabled`, `hubba_get_settings`, `hubba_update_settings`, `hubba_window` (show/hide/quit), plus each

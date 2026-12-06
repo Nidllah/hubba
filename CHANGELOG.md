@@ -10,6 +10,7 @@ KDE Connect kan (då blir det 1.0).
 ## Kommande version
 
 - **"Restart to finish update" startar om hubba på Linux** igen (#32).
+- **Bilder i tasks:** klistra in en skärmbild (Ctrl+V) i en uppgift, klicka för full storlek (#33).
 
 ## 0.2.8 (2026-12-05)
 

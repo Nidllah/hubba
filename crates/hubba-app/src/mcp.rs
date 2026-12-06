@@ -335,11 +335,7 @@ impl Server {
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 Ok(match self.call_tool(name, args) {
-                    Ok(v) => json!({
-                        "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
-                        "structuredContent": v,
-                        "isError": false
-                    }),
+                    Ok(v) => tool_content(v),
                     Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
                 })
             }
@@ -402,8 +398,45 @@ pub fn serve(ctx: &PluginContext) {
     }
 }
 
+/// A tool's JSON answer as MCP content. Pictures a tool returns under `mcp_images`
+/// (`[{"data": <base64>, "mime_type": "image/png"}]`) become image content, so the agent
+/// sees the picture itself; the rest is the usual JSON text.
+fn tool_content(mut v: Value) -> Value {
+    let images = v
+        .as_object_mut()
+        .and_then(|o| o.remove("mcp_images"))
+        .and_then(|i| match i {
+            Value::Array(a) => Some(a),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut content =
+        vec![json!({"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()})];
+    for img in images {
+        if let Some(data) = img.get("data").and_then(Value::as_str) {
+            let mime = img
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png");
+            content.push(json!({"type": "image", "data": data, "mimeType": mime}));
+        }
+    }
+    json!({ "content": content, "structuredContent": v, "isError": false })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pictures_become_image_content() {
+        let r = super::tool_content(serde_json::json!({
+            "id": "abc", "mcp_images": [{"data": "QUJD", "mime_type": "image/png"}]
+        }));
+        assert_eq!(r["content"][1]["type"], "image");
+        assert_eq!(r["content"][1]["data"], "QUJD");
+        assert!(r["structuredContent"].get("mcp_images").is_none());
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("abc"));
+    }
+
     use super::*;
 
     fn call(server: &mut Server, method: &str, params: Value) -> Value {
