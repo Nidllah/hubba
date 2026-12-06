@@ -37,7 +37,7 @@ plugins/tasks/         The first plugin: Jira-style task board
   src/pictures_ui.rs     Thumbnails in the task panel, paste (Ctrl+V), full-size view
   src/view.rs            Tag filter + column sort on this computer (view.json)
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
-  src/settings_ui.rs     Its section on the Settings page (tag colours)
+  src/settings_ui.rs     Its section on the Settings page (tag colours, delete a tag)
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
   src/lib.rs             Plugin impl + agent tools

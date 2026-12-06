@@ -531,6 +531,24 @@ impl Board {
         self.tag_colors.insert(key, TagColor { color, at });
     }
 
+    /// Remove a tag from every task (and forget its colour). Returns how many tasks had it.
+    pub fn delete_tag(&mut self, tag: &str) -> usize {
+        let key = tag_key(tag);
+        let mut n = 0;
+        for t in &mut self.tasks {
+            let before = t.tags.len();
+            t.tags.retain(|x| tag_key(x) != key);
+            if t.tags.len() != before {
+                t.touch();
+                n += 1;
+            }
+        }
+        if self.tag_colors.contains_key(&key) {
+            self.set_tag_color(tag, None);
+        }
+        n
+    }
+
     /// Every tag used on a task (deleted tasks not counted), most used first.
     pub fn tags(&self) -> Vec<TagInfo> {
         let mut v: Vec<TagInfo> = Vec::new();
@@ -697,6 +715,21 @@ mod tests {
         );
         assert_eq!(Sort::default_for(Status::Done), Sort::Finished);
         assert_eq!(Sort::parse("Recently done"), Some(Sort::Finished));
+    }
+
+    #[test]
+    fn delete_a_tag_everywhere() {
+        let mut b = Board::default();
+        b.create("a").tags = vec!["Hubba".into(), "issue".into()];
+        b.create("b").tags = vec!["hubba".into()];
+        b.create("c").tags = vec!["feature".into()];
+        b.set_tag_color("hubba", Some(RED));
+        assert_eq!(b.delete_tag("HUBBA"), 2);
+        assert_eq!(b.get(1).unwrap().tags, vec!["issue".to_owned()]);
+        assert!(b.get(2).unwrap().tags.is_empty());
+        assert!(b.tags().iter().all(|t| tag_key(&t.name) != "hubba"));
+        assert_eq!(b.tag_colors["hubba"].color, None);
+        assert_eq!(b.delete_tag("nope"), 0);
     }
 
     #[test]
