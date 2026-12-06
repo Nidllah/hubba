@@ -10,10 +10,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,8 @@ const PING_AFTER: Duration = Duration::from_secs(15);
 const DEAD_AFTER: Duration = Duration::from_secs(45);
 const IDLE_WAIT: Duration = Duration::from_millis(40);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// How many raw chunks the socket reader may run ahead of the link (about 1 MB).
+const READ_AHEAD: usize = 16;
 
 /// Connect to `addr` and run the link. Blocks until the link ends; call on a new thread.
 pub fn run_outgoing(shared: Arc<Shared>, addr: SocketAddr, expect: Option<String>) {
@@ -67,6 +69,9 @@ pub fn run_incoming(shared: Arc<Shared>, stream: TcpStream, addr: SocketAddr) {
 struct Tls {
     conn: rustls::Connection,
     sock: TcpStream,
+    /// Raw bytes from the socket reader thread, once the link is up. An empty chunk
+    /// means the other side closed the connection.
+    from_reader: Option<Receiver<io::Result<Vec<u8>>>>,
 }
 
 impl Tls {
@@ -105,9 +110,9 @@ impl Tls {
         }
     }
 
-    /// Read what has arrived into `inbuf`. Waits up to the socket's read timeout unless
-    /// `dont_wait` (or unless data is already waiting). Returns `false` when the other
-    /// side closed the connection.
+    /// Read what has arrived into `inbuf`. Waits up to [`IDLE_WAIT`] (or the socket's
+    /// read timeout during the handshake) unless `dont_wait` (or unless data is already
+    /// waiting). Returns `false` when the other side closed the connection.
     fn read_some(&mut self, inbuf: &mut Vec<u8>, dont_wait: bool) -> io::Result<bool> {
         // Data can arrive together with the end of the TLS handshake and already sit
         // decrypted inside rustls. Take that first, or we'd wait on the socket for bytes
@@ -119,31 +124,91 @@ impl Tls {
         if inbuf.len() > before {
             return Ok(true);
         }
-        if dont_wait {
-            self.sock.set_nonblocking(true)?;
-        }
-        let r = self.conn.read_tls(&mut self.sock);
-        if dont_wait {
-            self.sock.set_nonblocking(false)?;
-        }
-        match r {
-            Ok(0) => return Ok(false),
-            Ok(_) => {
-                self.conn.process_new_packets().map_err(io::Error::other)?;
-                let open = self.drain(inbuf)?;
-                self.flush()?;
-                if !open {
-                    return Ok(false);
+        let Some(rx) = &self.from_reader else {
+            // Handshake: read the socket directly. A timeout here ends the attempt.
+            let mut buf = [0u8; 16 * 1024];
+            return match self.sock.read(&mut buf) {
+                Ok(0) => Ok(false),
+                Ok(n) => self.feed(&buf[..n], inbuf),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    Ok(true)
                 }
+                Err(e) => Err(e),
+            };
+        };
+        let chunk = if dont_wait {
+            match rx.try_recv() {
+                Ok(c) => c,
+                Err(TryRecvError::Empty) => return Ok(true),
+                Err(TryRecvError::Disconnected) => return Ok(false),
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(e) => return Err(e),
+        } else {
+            match rx.recv_timeout(IDLE_WAIT) {
+                Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => return Ok(true),
+                Err(RecvTimeoutError::Disconnected) => return Ok(false),
+            }
+        };
+        let bytes = chunk?;
+        if bytes.is_empty() {
+            return Ok(false);
         }
+        self.feed(&bytes, inbuf)
+    }
+
+    /// Hand raw bytes from the socket to rustls and collect what they decrypt to.
+    fn feed(&mut self, bytes: &[u8], inbuf: &mut Vec<u8>) -> io::Result<bool> {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            self.conn.read_tls(&mut rest)?;
+            self.conn.process_new_packets().map_err(io::Error::other)?;
+            if !self.drain(inbuf)? {
+                return Ok(false);
+            }
+        }
+        self.flush()?;
         Ok(true)
+    }
+
+    /// From now on a thread of its own reads the socket, with no timeout, and the link
+    /// waits on a channel instead.
+    ///
+    /// Waiting on the socket with a short read timeout is not safe on Windows: once a
+    /// receive times out the socket's state is undefined, and the link sooner or later
+    /// dies with "Overlapped I/O operation is in progress" (os error 997).
+    fn start_reader(&mut self) -> io::Result<()> {
+        self.sock.set_read_timeout(None)?;
+        let mut sock = self.sock.try_clone()?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(READ_AHEAD);
+        std::thread::Builder::new()
+            .name("hubba-devices-read".into())
+            .spawn(move || read_socket(&mut sock, &tx))?;
+        self.from_reader = Some(rx);
+        Ok(())
+    }
+}
+
+/// Read the socket until it closes or the link goes away.
+fn read_socket(sock: &mut TcpStream, tx: &SyncSender<io::Result<Vec<u8>>>) {
+    loop {
+        let mut buf = vec![0u8; 64 * 1024];
+        let chunk = match sock.read(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                Ok(buf)
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => Err(e),
+        };
+        let last = !matches!(&chunk, Ok(b) if !b.is_empty());
+        if tx.send(chunk).is_err() || last {
+            return;
+        }
     }
 }
 
@@ -165,7 +230,11 @@ fn run(
 ) {
     setup_socket(&sock);
     let _ = sock.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
-    let mut tls = Tls { conn, sock };
+    let mut tls = Tls {
+        conn,
+        sock,
+        from_reader: None,
+    };
     let Some((peer_id, hello, mut inbuf)) = handshake(&shared, &mut tls) else {
         if expect.is_some() {
             let _ = shared.events.send(Event::ConnectFailed { addr, expect });
@@ -179,7 +248,12 @@ fn run(
             return;
         }
     }
-    let _ = tls.sock.set_read_timeout(Some(IDLE_WAIT));
+    if tls.start_reader().is_err() {
+        if expect.is_some() {
+            let _ = shared.events.send(Event::ConnectFailed { addr, expect });
+        }
+        return;
+    }
 
     let (tx, rx) = std::sync::mpsc::channel();
     let conn_id = shared.next_id();
@@ -205,6 +279,8 @@ fn run(
     }
     tls.conn.send_close_notify();
     let _ = tls.flush();
+    // Wakes the reader thread, which then ends.
+    let _ = tls.sock.shutdown(Shutdown::Both);
     let _ = shared.events.send(Event::Down {
         conn: conn_id,
         peer: peer_id,
