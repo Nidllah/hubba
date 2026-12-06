@@ -7,11 +7,11 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
-## Nästa version (inte släppt än)
+## 0.2.10 (2026-12-06)
 
 - **Pilar och ikoner syns på Windows:** pilarna i menyerna (t.ex. "Tasks ⏷", "Priority ⏷"), ✕, ⧉ med flera blev fyrkanter på Windows. hubba har nu en egen liten symbolfont inbakad, så de ser likadana ut på alla datorer (T-48, #42).
-- **Taggar i smala fönster:** en tagg bryts inte längre en bokstav per rad när kolumnen är smal ("Future_plans" blev en lodrät stapel). Hela taggen flyttar ner till nästa rad i stället, och en tagg som är bredare än hela kortet kortas med … (hela namnet syns när du håller musen över) (T-54).
-- **Tagg-listan under "+ Add"** ritas på samma nya sätt: taggarna radbryts snyggt inom rutan i stället för att listan växer åt sidan, vilket ska ta bort de konstiga strecken i taggarna (T-49).
+- **Taggar i smala fönster:** en tagg bryts inte längre en bokstav per rad när kolumnen är smal ("Future_plans" blev en lodrät stapel). Hela taggen flyttar ner till nästa rad i stället, och en tagg som är bredare än hela kortet kortas med … (hela namnet syns när du håller musen över) (T-54, #43).
+- **Tagg-listan under "+ Add"** ritas på samma nya sätt: taggarna radbryts snyggt inom rutan i stället för att listan växer åt sidan, vilket ska ta bort de konstiga strecken i taggarna (T-49, #43).
 
 ## 0.2.9 (2026-12-06)
 
