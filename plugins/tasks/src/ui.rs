@@ -26,6 +26,8 @@ pub struct UiState {
     /// The task whose "changed on two devices" dialog is open.
     conflict: Option<u64>,
     pictures: crate::pictures_ui::Pictures,
+    /// The task panel's "?" box is open.
+    help_open: bool,
     /// Settings: the tag whose ✕ was pressed ("Remove from N tasks?").
     pub confirm_tag_delete: Option<String>,
 }
@@ -473,6 +475,81 @@ struct CardInfo {
 
 const COPY_HINT: &str = "Copy for Claude: the task number, title and description with \
                          \"Lös …, hör av dig om du behöver input\", ready to paste";
+
+/// Name of the task panel's help in [`View::help_seen`].
+const HELP_TASK: &str = "task";
+
+/// The round "?" at the bottom right of the task panel: blue (with a soft ring) until it
+/// has been opened once on this computer, then faint so it fades into the background.
+fn help_button(ui: &mut egui::Ui, p: &Palette, seen: bool, open: bool) -> egui::Response {
+    let size = egui::vec2(22.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("What is what in this panel");
+    let c = rect.center();
+    let painter = ui.painter();
+    let (fill, stroke, text) = if !seen || open {
+        (p.accent, p.accent, Color32::WHITE)
+    } else if resp.hovered() {
+        (Color32::TRANSPARENT, p.muted, p.text)
+    } else {
+        (Color32::TRANSPARENT, p.line, p.muted.gamma_multiply(0.7))
+    };
+    if !seen {
+        painter.circle_filled(c, 13.5, p.accent.gamma_multiply(0.2));
+    }
+    painter.circle(c, 10.5, fill, Stroke::new(1.0, stroke));
+    painter.text(
+        c,
+        egui::Align2::CENTER_CENTER,
+        "?",
+        egui::FontId::proportional(12.5),
+        text,
+    );
+    resp
+}
+
+/// The "?" box: short explanations of the task panel, above the button. Returns true
+/// when it should close (Esc, ✕ or a click outside it).
+fn help_box(ui: &egui::Ui, p: &Palette, button: &egui::Response) -> bool {
+    let mut close = false;
+    let area = egui::Area::new(egui::Id::unique("tasks-help-box"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(button.rect.right_top() + egui::vec2(0.0, -6.0))
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style())
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    ui.set_width(300.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("About this task").strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new("✕").frame(false))
+                                .on_hover_text("Close")
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+                    for (head, text) in crate::model::TASK_HELP {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(head).strong().size(12.5));
+                        ui.add(
+                            egui::Label::new(RichText::new(text).size(12.0).color(p.muted)).wrap(),
+                        );
+                    }
+                });
+        });
+    let outside = ui.input(|i| i.pointer.any_pressed())
+        && !area.response.contains_pointer()
+        && !button.contains_pointer();
+    close || outside || ui.input(|i| i.key_pressed(Key::Escape))
+}
 
 /// Put `text` on the clipboard and remember when, so the button can say "Copied".
 /// A small text button for column headers: plain until the mouse is over it, then a
@@ -1098,15 +1175,32 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
 
             ui.add_space(16.0);
-            ui.label(
-                RichText::new(format!(
-                    "Created {} · updated {}",
-                    relative(task.created_at),
-                    relative(task.updated_at)
-                ))
-                .size(12.0)
-                .color(p.muted),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Created {} · updated {}",
+                        relative(task.created_at),
+                        relative(task.updated_at)
+                    ))
+                    .size(12.0)
+                    .color(p.muted),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let seen = plugin.view.get().help_seen.iter().any(|s| s == HELP_TASK);
+                    let r = help_button(ui, p, seen, plugin.ui.help_open);
+                    if r.clicked() {
+                        plugin.ui.help_open = !plugin.ui.help_open;
+                        if !seen {
+                            plugin
+                                .view
+                                .update(|v| v.help_seen.push(HELP_TASK.to_owned()));
+                        }
+                    }
+                    if plugin.ui.help_open && help_box(ui, p, &r) {
+                        plugin.ui.help_open = false;
+                    }
+                });
+            });
             ui.add_space(8.0);
             if plugin.ui.confirm_delete {
                 ui.horizontal(|ui| {

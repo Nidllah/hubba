@@ -586,6 +586,36 @@ pub fn parse_tags(s: &str) -> Vec<String> {
     v
 }
 
+/// What the "?" in the task panel explains, as (heading, text). Also given to agents by
+/// the `help` tool, so keep it short and true.
+pub const TASK_HELP: [(&str, &str); 6] = [
+    (
+        "Description",
+        "What needs to be done. Included when you copy the task for Claude.",
+    ),
+    (
+        "Notes",
+        "A log of what happened, with who and when. You and your AI add to it while working.",
+    ),
+    (
+        "Tags",
+        "Click a tag on the board to show only those tasks, Ctrl+click to add more, \
+         right-click to change its colour. issue = red edge, feature = blue.",
+    ),
+    (
+        "Priority",
+        "High comes first in each column (you can change a column's sort).",
+    ),
+    (
+        "Pictures",
+        "Paste a screenshot with Ctrl+V. Click it to see it full size.",
+    ),
+    (
+        "Copy for Claude",
+        "Copies a ready prompt for this task. Clicking the task number on a card does the same.",
+    ),
+];
+
 /// "Tasken har 2 bilder …": tells Claude the pictures exist and how to see them.
 fn pictures_line(t: &Task) -> Option<String> {
     let n = t.images().count();

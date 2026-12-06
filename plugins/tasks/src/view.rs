@@ -17,6 +17,10 @@ pub struct View {
     pub sort_in_progress: Option<Sort>,
     #[serde(default)]
     pub sort_done: Option<Sort>,
+    /// Help ("?") boxes opened at least once on this computer, e.g. "task". Until then
+    /// the ? is blue so it isn't missed; after that it fades.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub help_seen: Vec<String>,
 }
 
 impl View {

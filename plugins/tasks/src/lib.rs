@@ -431,6 +431,11 @@ impl Plugin for TasksPlugin {
                 }, "required": ["id", "image"]}),
             ),
             ToolSpec::new(
+                "help",
+                "Short explanations of a task's parts (description, notes, tags, priority, pictures, copy for Claude): the same text the task panel's ? shows.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
                 "delete_task",
                 "Delete a task permanently. Prefer setting status to `done` unless asked to delete.",
                 json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
@@ -643,6 +648,12 @@ impl Plugin for TasksPlugin {
                 let n = self.delete_tag(&tag);
                 Ok(json!({ "tag": tag, "removed_from_tasks": n }))
             }
+            "help" => Ok(json!({
+                "help": model::TASK_HELP
+                    .iter()
+                    .map(|(h, t)| json!({"part": h, "means": t}))
+                    .collect::<Vec<_>>()
+            })),
             "get_board_view" => Ok(view_json(self.view.get())),
             "set_board_view" => {
                 let filter = match a.get("filter") {
