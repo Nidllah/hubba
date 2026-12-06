@@ -14,6 +14,7 @@ KDE Connect kan (då blir det 1.0).
 - **Ta bort taggar:** ett litet ✕ vid varje tagg i Settings tar bort taggen från alla uppgifter (#34).
 - **Tydligare knappar på tavlan:** "Copy all" och sorteringen lyser upp när musen är över dem (#35).
 - **Kopiera ett kort direkt:** håll musen över task-numret (t.ex. T-34) och klicka för att kopiera tasken till Claude (#36).
+- **Hjälp i task-panelen:** ett litet ? nere till höger förklarar fälten (Description, Notes, Taggar, Bilder …). Blått tills du öppnat det en gång, sen diskret grått (#37).
 
 ## 0.2.8 (2026-12-05)
 
