@@ -11,3 +11,8 @@ serde.workspace = true
 serde_json.workspace = true
 unicode-normalization.workspace = true
 chrono.workspace = true
+
+[dev-dependencies]
+# Only to check, in a test, that every symbol the UI uses has a glyph in hubba's fonts.
+ttf-parser = "0.25"
+epaint_default_fonts = "0.38"

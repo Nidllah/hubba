@@ -96,6 +96,7 @@ pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> efram
         "hubba",
         options,
         Box::new(move |cc| {
+            hubba_core::fonts::install(&cc.egui_ctx);
             let app = HubApp::new(ctx, cc.egui_ctx.clone());
             if let Some(listener) = listener {
                 crate::instance::listen(listener, app.requests.sender());

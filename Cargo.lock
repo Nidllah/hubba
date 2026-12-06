@@ -1694,8 +1694,10 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "egui",
+ "epaint_default_fonts",
  "serde",
  "serde_json",
+ "ttf-parser",
  "unicode-normalization",
 ]
 
