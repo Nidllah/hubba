@@ -382,6 +382,13 @@ impl Plugin for TasksPlugin {
         self.ui.selected = None;
     }
 
+    fn location(&self) -> String {
+        self.ui
+            .selected
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let status = json!({"type": "string", "enum": ["todo", "in_progress", "done"]});
         let priority = json!({"type": "string", "enum": ["low", "medium", "high"]});
