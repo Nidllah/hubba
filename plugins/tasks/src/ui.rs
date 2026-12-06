@@ -486,24 +486,23 @@ fn pill(
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let cut = galley.elided;
     // As tall as other controls on the row (like the label-in-a-frame it replaced).
-    let size = egui::vec2(
-        galley.size().x + 2.0 * margin.x,
-        (galley.size().y + 2.0 * margin.y).max(ui.spacing().interact_size.y),
-    );
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let height = (galley.size().y + 2.0 * margin.y).max(ui.spacing().interact_size.y);
+    // At least a little wider than tall, so even "ui" is a real pill. A chip about as
+    // wide as it is tall gave the rounded shape zero-length sides, and with the
+    // see-through fill the overlapping edges showed as thin lines on Windows (T-49).
+    let width = (galley.size().x + 2.0 * margin.x).max(height + 6.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
+        let radius = (height / 2.0).floor().min(255.0) as u8;
         painter.rect(
             rect,
-            CornerRadius::same(99),
+            CornerRadius::same(radius),
             fill,
             stroke,
             egui::StrokeKind::Inside,
         );
-        let text_pos = egui::pos2(
-            rect.left() + margin.x,
-            rect.center().y - galley.size().y / 2.0,
-        );
+        let text_pos = rect.center() - galley.size() / 2.0;
         painter.galley(text_pos, galley, fg);
     }
     if cut {
