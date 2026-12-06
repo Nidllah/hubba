@@ -12,6 +12,7 @@
 //!   number, the later one gets the next free number.
 //! - Deleted on one device but changed on another: the task is kept, with a conflict.
 //! - Notes are only ever added, so they are simply combined.
+//! - Pictures are combined too; for each picture the newest add/remove wins.
 //! - Tag colours: the newest choice wins (no conflict; it's only a colour).
 //!
 //! [`stamp`] records local changes (it compares each field with the hash in its clock, so
@@ -312,6 +313,23 @@ fn merge_task(
                 }
                 lt.clocks.insert(f.to_owned(), clock);
                 changed = true;
+            }
+        }
+    }
+
+    // Pictures: per picture, the newest add or remove wins (a removal wins a tie).
+    for r in &rt.pictures {
+        match lt.pictures.iter_mut().find(|x| x.id == r.id) {
+            None => {
+                lt.pictures.push(r.clone());
+                lt.pictures.sort_by_key(|i| i.at);
+                changed = true;
+            }
+            Some(l) => {
+                if (r.at, r.removed) > (l.at, l.removed) {
+                    *l = r.clone();
+                    changed = true;
+                }
             }
         }
     }
@@ -655,6 +673,30 @@ mod tests {
         resolve(&mut b, 1, Keep::Other).unwrap();
         sync(&mut a, &ma, &mut b, &mb);
         assert!(a.tasks.is_empty() && b.tasks.is_empty());
+    }
+
+    #[test]
+    fn pictures_are_combined_and_removal_syncs() {
+        use crate::model::Image;
+        let (mut a, ma, mut b, mb) = setup();
+        let pic = |id: &str, at| Image {
+            id: id.into(),
+            w: 10,
+            h: 10,
+            at,
+            removed: false,
+        };
+        a.get_mut(1).unwrap().add_image(pic("aaaaaaaaaaaaaaaa", 1));
+        b.get_mut(1).unwrap().add_image(pic("bbbbbbbbbbbbbbbb", 2));
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.get(1).unwrap().images().count(), 2);
+        assert_eq!(b.get(1).unwrap().images().count(), 2);
+        assert!(a.conflicts.is_empty());
+
+        assert!(b.get_mut(1).unwrap().remove_image("aaaaaaaaaaaaaaaa"));
+        sync(&mut a, &ma, &mut b, &mb);
+        let ids: Vec<&str> = a.get(1).unwrap().images().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["bbbbbbbbbbbbbbbb"]);
     }
 
     #[test]

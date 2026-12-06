@@ -4,11 +4,13 @@
 //! and **Done**, each with a description, priority, tags and a log of notes.
 //! Agents can do everything the UI can through the MCP tools in [`TasksPlugin::tools`].
 //!
-//! Files: `model.rs` (data + rules, no UI), `view.rs` (filter + sort on this computer),
+//! Files: `model.rs` (data + rules, no UI), `images.rs` (picture files), `view.rs` (filter + sort on this computer),
 //! `ui.rs` (the board), `settings_ui.rs` (tag colours in Settings), this file (glue).
 
 mod conflict_ui;
+mod images;
 mod model;
+mod pictures_ui;
 mod settings_ui;
 mod sync;
 mod ui;
@@ -27,10 +29,14 @@ pub use sync::Keep;
 pub use view::View;
 
 pub const ID: &str = "tasks";
+/// Synced documents for pictures (see [`TasksPlugin::image_sync_tick`]).
+const WANTED_DOC: &str = "tasks.images.wanted";
+const IMAGE_DOC: &str = "tasks.image.";
 
 pub struct TasksPlugin {
     store: JsonStore<Board>,
     view: JsonStore<View>,
+    images: images::Images,
     ui: ui::UiState,
     /// Only in the window: keeps the board the same on paired devices.
     sync: Option<SyncState>,
@@ -41,6 +47,8 @@ struct SyncState {
     replica: String,
     /// Store generation we last stamped and published.
     done: Option<u64>,
+    /// Pictures each other device asked for (by device name).
+    wanted_by: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl TasksPlugin {
@@ -51,11 +59,13 @@ impl TasksPlugin {
                 replica: hub.replica_id(),
                 hub,
                 done: None,
+                wanted_by: Default::default(),
             }
         });
         Self {
             store: ctx.store(ID, "tasks.json"),
             view: ctx.store(ID, "view.json"),
+            images: images::Images::new(ctx.plugin_dir(ID).join("images")),
             ui: ui::UiState::default(),
             sync,
         }
@@ -63,6 +73,57 @@ impl TasksPlugin {
 
     pub fn board(&self) -> &Board {
         self.store.get()
+    }
+
+    /// Pictures travel separately from the board, only to devices that ask for them:
+    /// each device publishes the ids it is missing (`tasks.images.wanted`); a device that
+    /// has one offers it as `tasks.image.<id>` (base64 PNG) until nobody wants it any more.
+    fn image_sync_tick(&mut self) {
+        let Some(s) = &mut self.sync else { return };
+        let missing: Vec<String> = self
+            .store
+            .get()
+            .tasks
+            .iter()
+            .flat_map(|t| t.images())
+            .filter(|i| !self.images.has(&i.id))
+            .map(|i| i.id.clone())
+            .collect();
+        // Pictures that arrived.
+        for id in &missing {
+            for inc in s.hub.take_inbox(&format!("{IMAGE_DOC}{id}")) {
+                if let Err(e) = self.images.save_synced(id, &inc.data) {
+                    eprintln!("hubba: picture {id} from {} not saved: {e}", inc.from);
+                } else {
+                    self.ui.external_change = true;
+                }
+            }
+        }
+        let missing: Vec<&String> = missing.iter().filter(|i| !self.images.has(i)).collect();
+        if let Ok(json) = hubba_core::serde_json::to_string(&missing) {
+            s.hub.publish(WANTED_DOC, json);
+        }
+        // What other devices want from us.
+        for inc in s.hub.take_inbox(WANTED_DOC) {
+            let list: Vec<String> = hubba_core::serde_json::from_str(&inc.data).unwrap_or_default();
+            s.wanted_by.insert(inc.from, list);
+        }
+        let wanted: std::collections::HashSet<&String> = s.wanted_by.values().flatten().collect();
+        for doc in s.hub.published(IMAGE_DOC) {
+            if !wanted.contains(&doc[IMAGE_DOC.len()..].to_owned()) {
+                s.hub.unpublish(&doc);
+            }
+        }
+        for id in wanted {
+            if self.images.has(id) {
+                let doc = format!("{IMAGE_DOC}{id}");
+                if !s.hub.published(&doc).contains(&doc) {
+                    if let Ok(b64) = self.images.base64(id) {
+                        s.hub.publish(&doc, b64);
+                    }
+                }
+            }
+        }
     }
 
     /// Record local changes, merge what other devices sent, and share the result.
@@ -118,6 +179,14 @@ fn task_json(t: &Task) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.remove("clocks");
         o.remove("uid");
+        o.remove("images");
+    }
+    let pics: Vec<Value> = t
+        .images()
+        .map(|i| json!({"image": i.id, "width": i.w, "height": i.h, "added_at": i.at}))
+        .collect();
+    if !pics.is_empty() {
+        v["images"] = json!(pics);
     }
     v
 }
@@ -196,6 +265,7 @@ impl Plugin for TasksPlugin {
             self.ui.external_change = true;
         }
         self.sync_tick();
+        self.image_sync_tick();
     }
 
     fn search_items(&self) -> Vec<SearchItem> {
@@ -320,6 +390,27 @@ impl Plugin for TasksPlugin {
                 }}),
             ),
             ToolSpec::new(
+                "get_image",
+                "See the pictures on a task (e.g. screenshots of a bug the person pasted in). Returns the pictures themselves. Pass `image` (an id from get_task's `images`) for one picture; without it you get all of the task's pictures.",
+                json!({"type": "object", "properties": {
+                    "id": id, "image": {"type": "string"}
+                }, "required": ["id"]}),
+            ),
+            ToolSpec::new(
+                "add_image",
+                "Attach a picture (PNG or JPEG) to a task, like pasting a screenshot into it. Give either `path` (a file on this computer) or `data_base64`. Very big pictures are made smaller.",
+                json!({"type": "object", "properties": {
+                    "id": id, "path": {"type": "string"}, "data_base64": {"type": "string"}
+                }, "required": ["id"]}),
+            ),
+            ToolSpec::new(
+                "remove_image",
+                "Remove a picture from a task (`image` is an id from get_task's `images`).",
+                json!({"type": "object", "properties": {
+                    "id": id, "image": {"type": "string"}
+                }, "required": ["id", "image"]}),
+            ),
+            ToolSpec::new(
                 "delete_task",
                 "Delete a task permanently. Prefer setting status to `done` unless asked to delete.",
                 json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
@@ -376,6 +467,66 @@ impl Plugin for TasksPlugin {
                     .get(id)
                     .map(task_json)
                     .ok_or_else(|| format!("no task T-{id}"))
+            }
+            "get_image" => {
+                let id = id_arg(&a)?;
+                let t = self
+                    .board()
+                    .get(id)
+                    .ok_or_else(|| format!("no task T-{id}"))?;
+                let one = args::str(&a, "image");
+                let pics: Vec<&model::Image> = t
+                    .images()
+                    .filter(|i| one.is_none_or(|x| x == i.id))
+                    .collect();
+                if pics.is_empty() {
+                    return Err(match one {
+                        Some(x) => format!("{} has no picture `{x}`", t.key()),
+                        None => format!("{} has no pictures", t.key()),
+                    });
+                }
+                let mut list = Vec::new();
+                let mut data = Vec::new();
+                for i in pics {
+                    data.push(
+                        json!({"data": self.images.base64(&i.id)?, "mime_type": "image/png"}),
+                    );
+                    list.push(json!({"image": i.id, "width": i.w, "height": i.h}));
+                }
+                Ok(json!({"key": t.key(), "images": list, "mcp_images": data}))
+            }
+            "add_image" => {
+                let id = id_arg(&a)?;
+                if self.board().get(id).is_none() {
+                    return Err(format!("no task T-{id}"));
+                }
+                let bytes = match (args::str(&a, "path"), args::str(&a, "data_base64")) {
+                    (Some(p), _) => std::fs::read(p).map_err(|e| format!("can't read {p}: {e}"))?,
+                    (None, Some(b)) => {
+                        use base64::Engine;
+                        base64::engine::general_purpose::STANDARD
+                            .decode(b.trim())
+                            .map_err(|e| format!("`data_base64` is not base64: {e}"))?
+                    }
+                    (None, None) => return Err("give `path` or `data_base64`".into()),
+                };
+                let img = self.images.save_encoded(&bytes)?;
+                self.store.update(|b| {
+                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    t.add_image(img);
+                    Ok(task_json(t))
+                })
+            }
+            "remove_image" => {
+                let id = id_arg(&a)?;
+                let image = args::required_str(&a, "image")?.to_owned();
+                self.store.update(|b| {
+                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    if !t.remove_image(&image) {
+                        return Err(format!("{} has no picture `{image}`", t.key()));
+                    }
+                    Ok(task_json(t))
+                })
             }
             "create_task" => {
                 let title = args::required_str(&a, "title")?.to_owned();
@@ -545,6 +696,45 @@ impl Plugin for TasksPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two computers: a picture added on A reaches B (only because B asks for it), and A
+    /// stops offering it once B has it.
+    #[test]
+    fn pictures_reach_the_other_device() {
+        let root = std::env::temp_dir().join(format!("hubba-pics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ca = PluginContext::new(root.join("a")).with_background_services(true);
+        let cb = PluginContext::new(root.join("b")).with_background_services(true);
+        let (mut a, mut b) = (TasksPlugin::new(&ca), TasksPlugin::new(&cb));
+        // What the devices plugin does: hand each published document to the other side.
+        let carry = |from: &PluginContext, to: &PluginContext, name: &str| {
+            for d in from.sync_hub().shared_docs() {
+                to.sync_hub().deliver(&d.doc, name, d.data.to_string());
+            }
+        };
+        a.call_tool("create_task", json!({"title": "Bug"})).unwrap();
+        let png = images::Images::new(root.join("x"))
+            .save_rgba(4, 4, vec![200; 64])
+            .unwrap();
+        let file = root.join("x").join(format!("{}.png", png.id));
+        a.call_tool("add_image", json!({"id": 1, "path": file}))
+            .unwrap();
+        for _ in 0..4 {
+            a.refresh();
+            carry(&ca, &cb, "A");
+            b.refresh();
+            carry(&cb, &ca, "B");
+        }
+        assert_eq!(b.board().get(1).unwrap().images().count(), 1);
+        assert!(b.images.has(&png.id), "the picture file arrived");
+        let got = b.call_tool("get_image", json!({"id": "T-1"})).unwrap();
+        assert_eq!(got["mcp_images"][0]["mime_type"], "image/png");
+        assert!(
+            ca.sync_hub().published(IMAGE_DOC).is_empty(),
+            "nobody wants it any more"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn agent_tools_round_trip() {

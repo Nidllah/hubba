@@ -96,6 +96,21 @@ pub struct Note {
     pub text: String,
 }
 
+/// A picture attached to a task (e.g. a pasted screenshot). The PNG itself is a file in
+/// the plugin's `images/` folder named after `id` (see `images.rs`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Image {
+    /// Hash of the PNG bytes (16 hex characters), also its file name.
+    pub id: String,
+    pub w: u32,
+    pub h: u32,
+    /// Unix seconds when it was added.
+    pub at: i64,
+    /// Removed by someone. Kept (like deleted tasks) so the removal reaches other devices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Task {
     pub id: u64,
@@ -110,6 +125,9 @@ pub struct Task {
     pub tags: Vec<String>,
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// Pictures, oldest first. Use [`Task::images`] for the ones not removed.
+    #[serde(default, rename = "images", skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Image>,
     pub created_at: i64,
     pub updated_at: i64,
     /// Stable id that is the same on every device (the number can change if two
@@ -129,6 +147,39 @@ impl Task {
 
     pub fn touch(&mut self) {
         self.updated_at = now_unix();
+    }
+
+    /// The pictures on the task (removed ones left out), oldest first.
+    pub fn images(&self) -> impl Iterator<Item = &Image> {
+        self.pictures.iter().filter(|i| !i.removed)
+    }
+
+    /// Attach a picture. Adding one that is already there does nothing (it is only
+    /// brought back if it had been removed). Returns false if nothing changed.
+    pub fn add_image(&mut self, img: Image) -> bool {
+        match self.pictures.iter_mut().find(|i| i.id == img.id) {
+            Some(i) if !i.removed => return false,
+            Some(i) => {
+                // Removed before: bring it back as a new picture (it wins over the removal).
+                *i = img;
+            }
+            None => self.pictures.push(img),
+        }
+        self.touch();
+        true
+    }
+
+    /// Remove a picture. Returns false if the task has no such picture.
+    pub fn remove_image(&mut self, id: &str) -> bool {
+        match self.pictures.iter_mut().find(|i| i.id == id && !i.removed) {
+            Some(i) => {
+                i.removed = true;
+                i.at = now_unix();
+                self.touch();
+                true
+            }
+            None => false,
+        }
     }
 
     /// Has every tag in `tags` (compared with [`tag_key`]). An empty list matches all.
@@ -372,6 +423,7 @@ impl Board {
             priority: Priority::Medium,
             tags: Vec::new(),
             notes: Vec::new(),
+            pictures: Vec::new(),
             created_at: now,
             updated_at: now,
             uid: String::new(),
@@ -516,6 +568,19 @@ pub fn parse_tags(s: &str) -> Vec<String> {
     v
 }
 
+/// "Tasken har 2 bilder …": tells Claude the pictures exist and how to see them.
+fn pictures_line(t: &Task) -> Option<String> {
+    let n = t.images().count();
+    let what = match n {
+        0 => return None,
+        1 => "1 bild".to_owned(),
+        n => format!("{n} bilder"),
+    };
+    Some(format!(
+        "(Tasken har {what}: se dem med hubba-verktyget tasks_get_image.)"
+    ))
+}
+
 /// The text "Copy for Claude" puts on the clipboard: what to do (in Swedish, how the
 /// owner talks to Claude), each task's key, title and description, and how to report back.
 pub fn claude_prompt(tasks: &[&Task]) -> String {
@@ -528,6 +593,9 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
             if !d.is_empty() {
                 s.push_str(&format!("\n{d}\n"));
             }
+            if let Some(b) = pictures_line(t) {
+                s.push_str(&format!("\n{b}\n"));
+            }
             s.push_str(&format!(
                 "\nFlytta den till In progress när du börjar och till Done när den är klar. {ASK}"
             ));
@@ -539,6 +607,9 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
                 s.push_str(&format!("- {}: {}\n", t.key(), t.title.trim()));
                 for line in t.description.trim().lines() {
                     s.push_str(&format!("  {}\n", line.trim_end()));
+                }
+                if let Some(b) = pictures_line(t) {
+                    s.push_str(&format!("  {b}\n"));
                 }
             }
             s.push_str(&format!(
@@ -653,5 +724,21 @@ mod claude_prompt_tests {
         assert!(many
             .contains("- T-1: Fix the tray\n  Icon is blurry\n  on Linux\n- T-2: Copy button\n"));
         assert!(claude_prompt(&[]).is_empty());
+
+        // Pictures are mentioned so Claude knows to look at them.
+        let img = Image {
+            id: "0123456789abcdef".into(),
+            w: 1,
+            h: 1,
+            at: 1,
+            removed: false,
+        };
+        let t = b.get_mut(2).unwrap();
+        assert!(t.add_image(img.clone()));
+        assert!(!t.add_image(img));
+        let one = claude_prompt(&[b.get(2).unwrap()]);
+        assert!(one.contains("(Tasken har 1 bild: se dem med hubba-verktyget tasks_get_image.)"));
+        assert!(b.get_mut(2).unwrap().remove_image("0123456789abcdef"));
+        assert!(!claude_prompt(&[b.get(2).unwrap()]).contains("bild"));
     }
 }

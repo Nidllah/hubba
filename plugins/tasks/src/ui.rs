@@ -25,6 +25,7 @@ pub struct UiState {
     confirm_delete: bool,
     /// The task whose "changed on two devices" dialog is open.
     conflict: Option<u64>,
+    pictures: crate::pictures_ui::Pictures,
 }
 
 /// Text being edited in the detail panel. Saved on every change.
@@ -72,6 +73,16 @@ fn priority_color(p: &Palette, pr: Priority) -> Color32 {
 
 pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
+
+    // Pictures saved in the background: attach them to their task.
+    for (task, img) in plugin.ui.pictures.poll(ui.ctx()) {
+        plugin
+            .store
+            .update(|b| b.get_mut(task).map(|t| t.add_image(img)));
+    }
+    if plugin.ui.external_change {
+        plugin.ui.pictures.retry_missing();
+    }
 
     // Forget a selection whose task was deleted (maybe by an agent).
     if let Some(id) = plugin.ui.selected {
@@ -841,6 +852,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let conflict = plugin.board().has_conflict(&task);
     let all_tags = plugin.board().tags();
     let draft = &mut plugin.ui.draft;
+    let pictures = &mut plugin.ui.pictures;
+    let images = &plugin.images;
     let store = &mut plugin.store;
     let open_conflict = &mut plugin.ui.conflict;
 
@@ -989,6 +1002,12 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         t.touch();
                     })
                 });
+            }
+
+            ui.add_space(12.0);
+            theme::section_label(ui, p, "Pictures");
+            if let Some(pic) = pictures.section(ui, p, images, &task) {
+                store.update(|b| b.get_mut(id).map(|t| t.remove_image(&pic)));
             }
 
             ui.add_space(12.0);
