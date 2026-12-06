@@ -30,3 +30,14 @@ python3 -c "from fontTools.merge import Merger; Merger().merge(['a.ttf','b.ttf',
 
 Pictures such as 🔒 📁 🗑 (U+1F000 and up) are not in this font: they come from the
 system's colour emoji font.
+
+# hubba-wordmark.ttf
+
+The letters of the name "hubba" in the sidebar: Nunito ExtraBold (SIL OFL 1.1, see
+`OFL-Nunito.txt`) cut down to h, u, b, a (2 KB). Rebuild from
+<https://github.com/google/fonts/tree/main/ofl/nunito> (`Nunito[wght].ttf`):
+
+```sh
+fonttools varLib.instancer 'Nunito[wght].ttf' wght=800 -o n800.ttf
+pyftsubset n800.ttf --text=hubba --layout-features= --no-hinting --output-file=hubba-wordmark.ttf
+```

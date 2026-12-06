@@ -1181,25 +1181,22 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
 /// Returns true when clicked.
 fn brand(ui: &mut egui::Ui, p: &Palette, with_name: bool) -> bool {
     let mark = 28.0;
-    let name_h = 15.0;
     let gap = 10.0;
-    let width = if with_name {
-        mark + gap + crate::logo::wordmark_width(name_h)
-    } else {
-        mark
-    };
+    let name = with_name.then(|| {
+        ui.painter().layout_no_wrap(
+            "hubba".into(),
+            egui::FontId::new(20.0, hubba_core::fonts::wordmark()),
+            p.text,
+        )
+    });
+    let width = mark + name.as_ref().map_or(0.0, |g| gap + g.size().x);
     let (r, resp) = ui.allocate_exact_size(egui::vec2(width, mark), Sense::click());
     let mark_rect = egui::Rect::from_min_size(r.min, egui::vec2(mark, mark));
     crate::logo::paint_mark(ui.painter(), mark_rect, p.line);
-    if with_name {
-        let baseline = mark_rect.center().y + name_h / 2.0;
-        crate::logo::paint_wordmark(
-            ui.painter(),
-            mark_rect.max.x + gap,
-            baseline,
-            name_h,
-            p.text,
-        );
+    if let Some(galley) = name {
+        let top = mark_rect.center().y - galley.size().y / 2.0;
+        ui.painter()
+            .galley(egui::pos2(mark_rect.max.x + gap, top), galley, p.text);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Home")

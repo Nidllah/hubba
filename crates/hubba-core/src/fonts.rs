@@ -17,6 +17,15 @@ use egui::{FontData, FontFamily};
 /// The bundled symbol font (a TrueType file).
 pub const SYMBOLS_TTF: &[u8] = include_bytes!("../assets/fonts/hubba-symbols.ttf");
 
+/// The letters of the "hubba" name in the sidebar: Nunito ExtraBold (SIL OFL 1.1, see
+/// `assets/fonts/OFL-Nunito.txt`), cut down to the letters h, u, b, a (T-58).
+pub const WORDMARK_TTF: &[u8] = include_bytes!("../assets/fonts/hubba-wordmark.ttf");
+
+/// The font family for the "hubba" name. It has only the letters h, u, b and a.
+pub fn wordmark() -> FontFamily {
+    FontFamily::Name("hubba-wordmark".into())
+}
+
 /// Add the symbol font to `ctx`, after egui's own fonts and before the system fonts.
 /// Call once per window, when it is created.
 pub fn install(ctx: &egui::Context) {
@@ -31,6 +40,14 @@ pub fn install(ctx: &egui::Context) {
         "hubba-symbols",
         FontData::from_static(SYMBOLS_TTF),
         families,
+    ));
+    ctx.add_font(FontInsert::new(
+        "hubba-wordmark",
+        FontData::from_static(WORDMARK_TTF),
+        vec![InsertFontFamily {
+            family: wordmark(),
+            priority: FontPriority::Highest,
+        }],
     ));
 }
 
