@@ -28,6 +28,12 @@ pub struct UiState {
     pictures: crate::pictures_ui::Pictures,
     /// The task panel's "?" box is open.
     help_open: bool,
+    /// Board picker: search text, name for a new board, and a board being renamed
+    /// (old name, new name).
+    board_search: String,
+    new_board: String,
+    renaming: Option<(String, String)>,
+    board_error: Option<String>,
     /// Settings: the tag whose ✕ was pressed ("Remove from N tasks?").
     pub confirm_tag_delete: Option<String>,
 }
@@ -138,21 +144,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
 
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Tasks").size(22.0).strong());
-        let total = plugin.board().tasks.len();
-        let filter = &plugin.view.get().filter;
-        let count = if filter.is_empty() {
-            format!("{total} tasks")
-        } else {
-            let shown = plugin
-                .board()
-                .tasks
-                .iter()
-                .filter(|t| t.has_tags(filter))
-                .count();
-            format!("{shown} of {total} tasks")
-        };
-        ui.label(RichText::new(count).color(p.muted));
+        board_picker(plugin, ui, p);
         let first = plugin
             .board()
             .tasks
@@ -185,20 +177,177 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             );
             let edit = ui.add(
                 TextEdit::singleline(&mut plugin.ui.new_title)
-                    .hint_text("New task title…")
+                    .hint_text(match &plugin.view.get().board {
+                        Some(b) => format!("New task in {b}…"),
+                        None => "New task title…".to_owned(),
+                    })
                     .desired_width(260.0)
                     .margin(Margin::symmetric(10, 6)),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if (add.clicked() || enter) && !plugin.ui.new_title.trim().is_empty() {
                 let title = std::mem::take(&mut plugin.ui.new_title);
-                let id = plugin.store.update(|b| b.create(&title).id);
+                let board = plugin.view.get().board.clone();
+                let id = plugin.store.update(|b| {
+                    let t = b.create(&title);
+                    // A task made in a board belongs to it (gets its tag).
+                    t.tags.extend(board);
+                    t.id
+                });
                 plugin.ui.selected = Some(id);
             } else if add.clicked() {
                 edit.request_focus();
             }
         });
     });
+}
+
+/// The page title, "Tasks: hubba ▾": click to switch board (each board is its own
+/// workspace), make a new one, or rename/remove one (right-click).
+fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let current = plugin.view.get().board.clone();
+    let title = match &current {
+        Some(b) => format!("Tasks: {b} ⏷"),
+        None if plugin.board().board_list().is_empty() => "Tasks ⏷".to_owned(),
+        None => "Tasks: All tasks ⏷".to_owned(),
+    };
+    let btn = ui
+        .add(
+            egui::Button::new(RichText::new(title).size(22.0).strong())
+                .frame_when_inactive(false)
+                .corner_radius(CornerRadius::same(8)),
+        )
+        .on_hover_text("Switch board")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut open: Option<Option<String>> = None;
+    let mut create = None;
+    let mut rename = None;
+    let mut remove = None;
+    egui::Popup::menu(&btn)
+        .id(egui::Id::unique("hubba-tasks-board-picker"))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(240.0);
+            let st = &mut plugin.ui;
+            let boards = plugin.store.get().board_list();
+            let count = |tag: Option<&str>| {
+                plugin
+                    .store
+                    .get()
+                    .tasks
+                    .iter()
+                    .filter(|t| tag.is_none_or(|b| t.has_tags(&[b.to_owned()])))
+                    .count()
+            };
+            if boards.len() > 5 {
+                ui.add(
+                    TextEdit::singleline(&mut st.board_search)
+                        .hint_text("Find board…")
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            let q = st.board_search.trim().to_lowercase();
+            let row = |ui: &mut egui::Ui, name: &str, n: usize, on: bool| {
+                let text = RichText::new(format!("{name}   ")).strong();
+                let r = ui.add(
+                    egui::Button::selectable(on, text)
+                        .right_text(RichText::new(n.to_string()).color(p.muted)),
+                );
+                r
+            };
+            if q.is_empty() && row(ui, "All tasks", count(None), current.is_none()).clicked() {
+                open = Some(None);
+            }
+            for b in boards {
+                if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
+                    continue;
+                }
+                if let Some((old, new)) = &mut st.renaming {
+                    if tag_key(old) == tag_key(&b.name) {
+                        let e = ui.add(TextEdit::singleline(new).desired_width(f32::INFINITY));
+                        e.request_focus();
+                        if e.lost_focus() {
+                            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                rename = Some((old.clone(), new.clone()));
+                            }
+                            st.renaming = None;
+                        }
+                        continue;
+                    }
+                }
+                let on = current
+                    .as_deref()
+                    .is_some_and(|c| tag_key(c) == tag_key(&b.name));
+                let r = row(ui, &b.name, count(Some(&b.name)), on)
+                    .on_hover_text("Right-click to rename or remove");
+                if r.clicked() {
+                    open = Some(Some(b.name.clone()));
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Rename…").clicked() {
+                        st.renaming = Some((b.name.clone(), b.name.clone()));
+                        ui.close();
+                    }
+                    if ui
+                        .button(RichText::new("Remove board").color(p.warning))
+                        .on_hover_text("The tasks stay (they keep the tag)")
+                        .clicked()
+                    {
+                        remove = Some(b.name.clone());
+                        ui.close();
+                    }
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let e = ui.add(
+                    TextEdit::singleline(&mut st.new_board)
+                        .hint_text("New board…")
+                        .desired_width(150.0),
+                );
+                let enter = e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if (ui.button("+ Add").clicked() || enter) && !st.new_board.trim().is_empty() {
+                    create = Some(std::mem::take(&mut st.new_board));
+                }
+            });
+            if let Some(err) = &st.board_error {
+                ui.label(RichText::new(err).size(12.0).color(p.warning));
+            }
+        });
+    plugin.ui.board_error = None;
+    if let Some(name) = create {
+        match plugin.store.update(|b| b.create_board(&name)) {
+            Ok(n) => open = Some(Some(n)),
+            Err(e) => plugin.ui.board_error = Some(e),
+        }
+    }
+    if let Some((old, new)) = rename {
+        match plugin.store.update(|b| b.rename_board(&old, &new)) {
+            Ok(n) => {
+                if current
+                    .as_deref()
+                    .is_some_and(|c| tag_key(c) == tag_key(&old))
+                {
+                    open = Some(Some(n));
+                }
+            }
+            Err(e) => plugin.ui.board_error = Some(e),
+        }
+    }
+    if let Some(name) = remove {
+        plugin.store.update(|b| b.remove_board(&name));
+        if current
+            .as_deref()
+            .is_some_and(|c| tag_key(c) == tag_key(&name))
+        {
+            open = Some(None);
+        }
+    }
+    if let Some(b) = open {
+        plugin.view.update(|v| v.board = b);
+        plugin.ui.board_search.clear();
+        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
+    }
 }
 
 /// Something the person did on the board this frame, applied after drawing.
@@ -328,6 +477,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let selected = plugin.ui.selected;
     let board = plugin.board();
     let view = plugin.view.get();
+    let shown = view.shown_tags();
     let lk = look(p);
 
     if !view.filter.is_empty() {
@@ -366,7 +516,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(12));
             let sort = view.sort(status);
-            let cards = board.column(status, sort, &view.filter);
+            let cards = board.column(status, sort, &shown);
             // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
             let mut prepared = frame.begin(col);
             {

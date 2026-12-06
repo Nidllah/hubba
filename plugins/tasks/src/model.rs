@@ -285,6 +285,22 @@ pub struct Board {
     /// automatic colour ([`Board::tag_color`]). Synced: the newest choice wins.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tag_colors: BTreeMap<String, TagColor>,
+    /// Task boards (separate workspaces), by [`tag_key`] of their name. A board shows
+    /// the tasks that have its name as a tag. Synced: the newest change wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub boards: BTreeMap<String, BoardDef>,
+}
+
+/// A task board. Removing one keeps it here (`removed`) so the removal syncs; the
+/// tasks and their tags stay.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BoardDef {
+    /// As the person wrote it, e.g. "hubba".
+    pub name: String,
+    /// Unix seconds of the last change.
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 /// A colour picked for a tag. `color: None` means "back to automatic" (kept so the
@@ -549,6 +565,101 @@ impl Board {
         n
     }
 
+    /// The boards, sorted by name.
+    pub fn board_list(&self) -> Vec<&BoardDef> {
+        let mut v: Vec<&BoardDef> = self.boards.values().filter(|b| !b.removed).collect();
+        v.sort_by_key(|b| b.name.to_lowercase());
+        v
+    }
+
+    /// The board called `name` (any case), if there is one.
+    pub fn find_board(&self, name: &str) -> Option<&BoardDef> {
+        self.boards.get(&tag_key(name)).filter(|b| !b.removed)
+    }
+
+    /// Add a board. Its name is also the tag its tasks get. Returns the name as stored.
+    pub fn create_board(&mut self, name: &str) -> Result<String, String> {
+        let name = name.trim().trim_start_matches('#').trim().to_owned();
+        let key = tag_key(&name);
+        if key.is_empty() {
+            return Err("a board needs a name".into());
+        }
+        if self.find_board(&name).is_some() {
+            return Err(format!("there is already a board called “{name}”"));
+        }
+        let at = self.next_board_at(&key);
+        self.boards.insert(
+            key,
+            BoardDef {
+                name: name.clone(),
+                at,
+                removed: false,
+            },
+        );
+        Ok(name)
+    }
+
+    /// Rename a board, and the tag on all its tasks with it.
+    pub fn rename_board(&mut self, old: &str, new: &str) -> Result<String, String> {
+        let from = self
+            .find_board(old)
+            .ok_or_else(|| format!("no board called “{old}”"))?
+            .name
+            .clone();
+        let new = new.trim().trim_start_matches('#').trim().to_owned();
+        if tag_key(&new).is_empty() {
+            return Err("a board needs a name".into());
+        }
+        if tag_key(&new) != tag_key(&from) && self.find_board(&new).is_some() {
+            return Err(format!("there is already a board called “{new}”"));
+        }
+        let (fk, nk) = (tag_key(&from), tag_key(&new));
+        for t in &mut self.tasks {
+            if t.tags.iter().any(|x| tag_key(x) == fk) {
+                t.tags.retain(|x| tag_key(x) != fk && tag_key(x) != nk);
+                t.tags.insert(0, new.clone());
+                t.touch();
+            }
+        }
+        if fk != nk {
+            if let Some(c) = self.tag_colors.get(&fk).and_then(|c| c.color) {
+                self.set_tag_color(&new, Some(c));
+            }
+            self.remove_board(&from);
+        }
+        let at = self.next_board_at(&nk);
+        self.boards.insert(
+            nk,
+            BoardDef {
+                name: new.clone(),
+                at,
+                removed: false,
+            },
+        );
+        Ok(new)
+    }
+
+    /// Remove a board. Its tasks (and their tags) stay, so nothing is lost.
+    pub fn remove_board(&mut self, name: &str) -> bool {
+        let key = tag_key(name);
+        let at = self.next_board_at(&key);
+        match self.boards.get_mut(&key) {
+            Some(b) if !b.removed => {
+                b.removed = true;
+                b.at = at;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A time newer than the board's last change, even if the clock went back.
+    fn next_board_at(&self, key: &str) -> i64 {
+        self.boards
+            .get(key)
+            .map_or(now_unix(), |b| now_unix().max(b.at + 1))
+    }
+
     /// Every tag used on a task (deleted tasks not counted), most used first.
     pub fn tags(&self) -> Vec<TagInfo> {
         let mut v: Vec<TagInfo> = Vec::new();
@@ -760,6 +871,31 @@ mod tests {
         assert!(b.tags().iter().all(|t| tag_key(&t.name) != "hubba"));
         assert_eq!(b.tag_colors["hubba"].color, None);
         assert_eq!(b.delete_tag("nope"), 0);
+    }
+
+    #[test]
+    fn boards_are_tags() {
+        let mut b = Board::default();
+        b.create("a").tags = vec!["Hubba".into(), "issue".into()];
+        b.create("b").tags = vec!["ideas".into()];
+        assert_eq!(b.create_board(" hubba ").unwrap(), "hubba");
+        assert!(b.create_board("HUBBA").is_err());
+        assert!(b.create_board("  ").is_err());
+        b.create_board("ideas").unwrap();
+        let names: Vec<&str> = b.board_list().iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["hubba", "ideas"]);
+
+        b.rename_board("hubba", "Hubba app").unwrap();
+        assert_eq!(b.get(1).unwrap().tags, ["Hubba app", "issue"]);
+        assert!(b.find_board("hubba").is_none());
+        assert!(b.find_board("hubba app").is_some());
+
+        assert!(b.remove_board("ideas"));
+        assert!(!b.remove_board("ideas"));
+        assert_eq!(b.get(2).unwrap().tags, ["ideas"], "tasks keep their tag");
+        assert_eq!(b.board_list().len(), 1);
+        b.create_board("ideas").unwrap();
+        assert_eq!(b.board_list().len(), 2, "a removed board can be made again");
     }
 
     #[test]

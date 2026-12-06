@@ -21,6 +21,9 @@ pub struct View {
     /// the ? is blue so it isn't missed; after that it fades.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub help_seen: Vec<String>,
+    /// The board open on this computer (its name); None = all tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
 }
 
 impl View {
@@ -43,6 +46,17 @@ impl View {
 
     pub fn set_sort(&mut self, s: Status, sort: Sort) {
         *self.slot(s) = Some(sort);
+    }
+
+    /// The tags a card must have to be shown: the tag filter plus the open board.
+    pub fn shown_tags(&self) -> Vec<String> {
+        let mut v = self.filter.clone();
+        if let Some(b) = &self.board {
+            if !v.iter().any(|t| tag_key(t) == tag_key(b)) {
+                v.push(b.clone());
+            }
+        }
+        v
     }
 
     pub fn is_filtered_by(&self, tag: &str) -> bool {
