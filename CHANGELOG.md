@@ -7,6 +7,10 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## Nästa version (inte släppt än)
+
+- **"ui"-taggen ser normal ut på Windows:** korta taggar (som "ui") var nästan runda, och då ritades tunna streck genom dem på Windows. Korta taggar är nu alltid lite bredare än höga, så de blir riktiga piller (T-49).
+
 ## 0.2.10 (2026-12-06)
 
 - **Pilar och ikoner syns på Windows:** pilarna i menyerna (t.ex. "Tasks ⏷", "Priority ⏷"), ✕, ⧉ med flera blev fyrkanter på Windows. hubba har nu en egen liten symbolfont inbakad, så de ser likadana ut på alla datorer (T-48, #42).
