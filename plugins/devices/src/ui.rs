@@ -45,6 +45,10 @@ pub struct UiState {
     link: (String, String),
     /// "Add a command" form: name and what to run.
     new_script: (String, String),
+    /// The "Advanced" fold in this computer's settings is open (T-70).
+    advanced_open: bool,
+    /// The "?" explanation next to "My commands" is shown.
+    commands_help: bool,
     /// "Refresh" was clicked: show that we're looking until then.
     searching_until: Option<Instant>,
     /// This computer's addresses on the network, and when they were read.
@@ -973,8 +977,18 @@ fn this_computer_page(
     });
 
     if st.allow_commands {
-        ui.add_space(16.0);
-        my_commands(ui, p, st, st_ui, send);
+        ui.add_space(14.0);
+        let arrow = if st_ui.advanced_open { "▾" } else { "▸" };
+        if theme::text_button(ui, &format!("{arrow}  Advanced"), 13.0, theme::Tone::Quiet)
+            .on_hover_text("Your own commands")
+            .clicked()
+        {
+            st_ui.advanced_open = !st_ui.advanced_open;
+        }
+        if st_ui.advanced_open {
+            ui.add_space(6.0);
+            my_commands(ui, p, st, st_ui, send);
+        }
     }
     close
 }
@@ -987,16 +1001,31 @@ fn my_commands(
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) {
-    theme::section_label(ui, p, "My commands");
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(
-            "They show up as buttons on your other devices; only the name is sent, the \
-             command itself stays here.",
-        )
-        .size(12.5)
-        .color(p.muted),
-    );
+    ui.horizontal(|ui| {
+        theme::section_label(ui, p, "My commands");
+        if theme::help_dot(ui, st_ui.commands_help)
+            .on_hover_text("What are my commands?")
+            .clicked()
+        {
+            st_ui.commands_help = !st_ui.commands_help;
+        }
+    });
+    if st_ui.commands_help {
+        ui.add_space(2.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Your own commands for this computer, e.g. mute the sound or start an \
+                     app. Each one shows up as a button on your other devices' page for \
+                     this computer; pressing it runs the command here. Only the name is \
+                     sent, the command itself stays here.",
+                )
+                .size(12.5)
+                .color(p.muted),
+            )
+            .wrap(),
+        );
+    }
     ui.add_space(6.0);
     let mut remove = None;
     settings_box(ui, p, |ui| {
