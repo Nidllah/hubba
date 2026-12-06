@@ -73,6 +73,8 @@ pub struct HubApp {
     /// Set by "Quit hubba": let the next close go through instead of hiding.
     quitting: Option<Instant>,
     claude: crate::claude_ui::ClaudePanel,
+    /// Fold the plugins' settings sections the next time Appearance is shown.
+    fold_plugin_settings: bool,
     settings_section: SettingsSection,
     data_dir: std::path::PathBuf,
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
@@ -136,6 +138,7 @@ impl HubApp {
             quitting: None,
             claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
             settings_section: SettingsSection::General,
+            fold_plugin_settings: true,
             data_dir: ctx.data_dir().to_path_buf(),
             uninstall_error: None,
         }
@@ -273,10 +276,19 @@ impl HubApp {
             ui.horizontal(|ui| self.theme_controls(ui, p));
             ui.add_space(6.0);
             if nav_row(ui, p, "⚙", "Settings", None, self.show_settings) {
-                self.show_settings = true;
+                self.open_settings();
             }
             self.update_banner(ui, p);
         });
+    }
+
+    /// Show the Settings page. It always opens on General, wherever it was left (T-42).
+    fn open_settings(&mut self) {
+        if !self.show_settings {
+            self.settings_section = SettingsSection::General;
+            self.fold_plugin_settings = true;
+        }
+        self.show_settings = true;
     }
 
     /// The sidebar in a narrow window: the logo and one icon per page, names on hover.
@@ -315,7 +327,7 @@ impl HubApp {
             }
             ui.add_space(4.0);
             if nav_icon(ui, p, "⚙", "Settings", self.show_settings) {
-                self.show_settings = true;
+                self.open_settings();
             }
             use crate::updater::State;
             match self.updater.state() {
@@ -415,6 +427,9 @@ impl HubApp {
                         ui.set_width(150.0);
                         for s in SettingsSection::ALL {
                             if settings_menu_item(ui, p, s.name(), self.settings_section == s) {
+                                if self.settings_section != s {
+                                    self.fold_plugin_settings = true;
+                                }
                                 self.settings_section = s;
                             }
                         }
@@ -448,6 +463,9 @@ impl HubApp {
             SettingsSection::Appearance => {
                 hubba_core::theme::section_label(ui, p, "Theme");
                 ui.horizontal(|ui| self.theme_controls(ui, p));
+                // Plugin sections (e.g. Tag colors) start folded every time the section is
+                // opened, even if they were left open (T-45).
+                let fold = std::mem::take(&mut self.fold_plugin_settings);
                 for plugin in self.plugins.iter_mut() {
                     if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
                         ui.add_space(16.0);
@@ -456,6 +474,7 @@ impl HubApp {
                         )
                         .id_salt(("plugin_settings", plugin.id()))
                         .default_open(false)
+                        .open(fold.then_some(false))
                         .show(ui, |ui| plugin.settings_ui(ui));
                     }
                 }
