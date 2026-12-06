@@ -313,6 +313,10 @@ fn is_zero(n: &i64) -> bool {
     *n == 0
 }
 
+/// The board tasks go to when there is none yet (T-59: Filip's old tasks all belong
+/// to hubba). Two devices making it at once agree, since boards are keyed by name.
+pub const DEFAULT_BOARD: &str = "hubba";
+
 /// Days a deleted task stays in the trash.
 pub const TRASH_DAYS: i64 = 30;
 
@@ -847,6 +851,63 @@ impl Board {
         }
     }
 
+    /// Is `tag` the name of a board?
+    pub fn is_board(&self, tag: &str) -> bool {
+        self.find_board(tag).is_some()
+    }
+
+    /// The board tags a task has (normally exactly one).
+    pub fn boards_of<'a>(&'a self, t: &'a Task) -> impl Iterator<Item = &'a String> + 'a {
+        t.tags.iter().filter(|x| self.is_board(x))
+    }
+
+    /// T-59: a task's board tag is locked to its board. Turns the tags a person or agent
+    /// asked for (`new`) into the tags the task gets, given what it had (`old`):
+    /// - a new board tag moves the task: its other board tags go;
+    /// - taking away its last board tag is not possible (it keeps its board), so the
+    ///   task never drops off every board.
+    pub fn board_locked_tags(&self, old: &[String], new: Vec<String>) -> Vec<String> {
+        let had = |x: &String| old.iter().any(|o| tag_key(o) == tag_key(x));
+        let mut out = new;
+        if out.iter().any(|x| self.is_board(x) && !had(x)) {
+            out.retain(|x| !(self.is_board(x) && had(x)));
+        } else if !out.iter().any(|x| self.is_board(x)) {
+            out.extend(old.iter().filter(|x| self.is_board(x)).cloned());
+        }
+        out
+    }
+
+    /// T-59: every task is on a board (there is no "all tasks" view). Gives each task
+    /// without a board tag the tag of `preferred` (or the first board), so nothing ever
+    /// goes missing: old tasks, tasks of a removed board, tasks from an older version
+    /// on another device. With tasks but no boards, board [`DEFAULT_BOARD`] is made.
+    /// Only adds tags, never removes; safe to run any number of times. Returns how many
+    /// tasks got a board.
+    pub fn home_tasks(&mut self, preferred: Option<&str>) -> usize {
+        let orphan = |b: &Board, t: &Task| !t.tags.iter().any(|x| b.is_board(x));
+        if !self.tasks.iter().any(|t| orphan(self, t)) {
+            return 0;
+        }
+        let home = match preferred.and_then(|n| self.find_board(n)) {
+            Some(b) => b.name.clone(),
+            None => match self.board_list().first() {
+                Some(b) => b.name.clone(),
+                None => match self.create_board(DEFAULT_BOARD) {
+                    Ok(n) => n,
+                    Err(_) => return 0,
+                },
+            },
+        };
+        let lost: Vec<usize> = (0..self.tasks.len())
+            .filter(|&i| orphan(self, &self.tasks[i]))
+            .collect();
+        for &i in &lost {
+            // No touch(): the task itself didn't change, and sync stamps the new tag.
+            self.tasks[i].tags.push(home.clone());
+        }
+        lost.len()
+    }
+
     fn next_board_at(&self, key: &str) -> i64 {
         self.boards
             .get(key)
@@ -1170,5 +1231,53 @@ mod claude_prompt_tests {
         assert!(one.contains("(Tasken har 1 bild: se dem med hubba-verktyget tasks_get_image.)"));
         assert!(b.get_mut(2).unwrap().remove_image("0123456789abcdef"));
         assert!(!claude_prompt(&[b.get(2).unwrap()]).contains("bild"));
+    }
+
+    #[test]
+    fn every_task_gets_a_board_and_nothing_is_lost() {
+        let mut b = Board::default();
+        assert_eq!(b.home_tasks(None), 0, "no tasks: no board is made");
+        assert!(b.board_list().is_empty());
+        b.create("Old").tags = vec!["issue".into()];
+        b.create("Older");
+        // No boards yet: "hubba" is made and both tasks join it, keeping their tags.
+        assert_eq!(b.home_tasks(Some("nope")), 2);
+        assert_eq!(b.get(1).unwrap().tags, ["issue", "hubba"]);
+        assert_eq!(b.get(2).unwrap().tags, ["hubba"]);
+        // Running again changes nothing.
+        let before = serde_json::to_string(&b).unwrap();
+        assert_eq!(b.home_tasks(None), 0);
+        assert_eq!(serde_json::to_string(&b).unwrap(), before);
+        // Tasks of a removed board go to the preferred board; the old tag stays.
+        b.create_board("app").unwrap();
+        b.create("In app").tags = vec!["app".into()];
+        b.remove_board("app");
+        assert_eq!(b.home_tasks(Some("HUBBA")), 1);
+        assert_eq!(b.get(3).unwrap().tags, ["app", "hubba"]);
+        assert_eq!(b.tasks.len(), 3);
+    }
+
+    #[test]
+    fn board_tag_is_locked_to_the_board() {
+        let mut b = Board::default();
+        b.create_board("hubba").unwrap();
+        b.create_board("home").unwrap();
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let old = v(&["hubba", "issue"]);
+        // Adding another board's tag moves the task there.
+        assert_eq!(
+            b.board_locked_tags(&old, v(&["hubba", "issue", "Home"])),
+            v(&["issue", "Home"])
+        );
+        // Removing the only board tag is not possible.
+        assert_eq!(
+            b.board_locked_tags(&old, v(&["issue"])),
+            v(&["issue", "hubba"])
+        );
+        // Other tags change freely.
+        assert_eq!(
+            b.board_locked_tags(&old, v(&["hubba", "x"])),
+            v(&["hubba", "x"])
+        );
     }
 }

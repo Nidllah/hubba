@@ -278,8 +278,8 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let title = match &current {
         _ if plugin.ui.safety.trash_open => "Tasks: Trash ⏷".to_owned(),
         Some(b) => format!("Tasks: {b} ⏷"),
-        None if plugin.board().board_list().is_empty() => "Tasks ⏷".to_owned(),
-        None => "Tasks: All tasks ⏷".to_owned(),
+        // No board yet (no tasks either): the first task makes one.
+        None => "Tasks ⏷".to_owned(),
     };
     let btn = ui
         .add(
@@ -301,13 +301,13 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.set_min_width(240.0);
             let st = &mut plugin.ui;
             let boards = plugin.store.get().board_list();
-            let count = |tag: Option<&str>| {
+            let count = |tag: &str| {
                 plugin
                     .store
                     .get()
                     .tasks
                     .iter()
-                    .filter(|t| tag.is_none_or(|b| t.has_tags(&[b.to_owned()])))
+                    .filter(|t| t.has_tags(&[tag.to_owned()]))
                     .count()
             };
             if boards.len() > 5 {
@@ -326,9 +326,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 );
                 r
             };
-            if q.is_empty() && row(ui, "All tasks", count(None), current.is_none()).clicked() {
-                open = Some(None);
-            }
+            let last = boards.len() < 2;
             for b in boards {
                 if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
                     continue;
@@ -349,7 +347,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 let on = current
                     .as_deref()
                     .is_some_and(|c| tag_key(c) == tag_key(&b.name));
-                let r = row(ui, &b.name, count(Some(&b.name)), on)
+                let r = row(ui, &b.name, count(&b.name), on)
                     .on_hover_text("Right-click to rename or remove");
                 if r.clicked() {
                     open = Some(Some(b.name.clone()));
@@ -360,8 +358,12 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         ui.close();
                     }
                     if ui
-                        .button(RichText::new("Remove board").color(p.warning))
-                        .on_hover_text("The tasks stay (they keep the tag)")
+                        .add_enabled(
+                            !last,
+                            egui::Button::new(RichText::new("Remove board").color(p.warning)),
+                        )
+                        .on_hover_text("Its tasks move to the open board, nothing is lost")
+                        .on_disabled_hover_text("The last board can't be removed")
                         .clicked()
                     {
                         remove = Some(b.name.clone());
@@ -1519,7 +1521,7 @@ fn card(
     ui.add_space(2.0);
 }
 
-/// The task's tags as coloured chips with ✕ (click removes), then "+ Add", which opens a
+/// The task's tags as coloured chips with ✕ (click removes; not on its only board tag), then "+ Add", which opens a
 /// list of the board's other tags (click adds, the list stays open) and a field for a new
 /// tag. Then a small ⚙ that jumps to the tag settings (Settings → Appearance → Tag colors,
 /// T-46). Returns the task's new tag list when it changed.
@@ -1528,6 +1530,7 @@ fn tag_picker(
     p: &Palette,
     task: &Task,
     all: &[TagInfo],
+    on_boards: &[String],
     new_tag: &mut String,
 ) -> Option<Vec<String>> {
     let has = |name: &str| task.tags.iter().any(|t| tag_key(t) == tag_key(name));
@@ -1540,6 +1543,13 @@ fn tag_picker(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         for tag in &task.tags {
+            // T-59: the task's only board tag is locked to its board.
+            if on_boards.len() == 1 && on_boards[0] == *tag {
+                tag_button(ui, p, tag, color(tag)).on_hover_text(
+                    "The board this task is on. To move it, add another board's tag.",
+                );
+                continue;
+            }
             let resp = tag_button(ui, p, &format!("{tag}  ✕"), color(tag))
                 .on_hover_text("Click to remove");
             if resp.clicked() {
@@ -1656,6 +1666,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     let conflict = plugin.board().has_conflict(&task);
     let all_tags = plugin.board().tags();
+    let on_boards: Vec<String> = plugin.board().boards_of(&task).cloned().collect();
     let draft = &mut plugin.ui.draft;
     let pictures = &mut plugin.ui.pictures;
     let safety = &mut plugin.ui.safety;
@@ -1783,8 +1794,11 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(8.0);
             ui.label(RichText::new("Tags").color(p.muted));
             ui.add_space(2.0);
-            if let Some(tags) = tag_picker(ui, p, &task, &all_tags, &mut draft.new_tag) {
+            if let Some(tags) = tag_picker(ui, p, &task, &all_tags, &on_boards, &mut draft.new_tag)
+            {
                 store.update(|b| {
+                    // The board tag is locked (T-59): another board's tag moves the task.
+                    let tags = b.board_locked_tags(&task.tags, tags);
                     b.get_mut(id).map(|t| {
                         t.tags = tags;
                         t.touch();

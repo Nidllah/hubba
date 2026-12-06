@@ -266,6 +266,7 @@ impl Plugin for DevicesPlugin {
                 title: format!("Send files to {}", d.name),
                 subtitle: "Devices".into(),
                 keywords: format!("{} device computer share clipboard transfer", d.name),
+                ..Default::default()
             })
             .collect()
     }

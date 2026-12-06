@@ -10,6 +10,9 @@
 //! - Filler words like "och"/"and" are ignored when there are other words.
 //! - Better matches score higher: whole word > start of word > inside a word > typo.
 //!   Title matches beat subtitle/keyword matches.
+//! - A word starting with `@` names a scope, e.g. a task board: `@hubba login` finds
+//!   "login" only among items in hubba (see [`SearchItem::scopes`]). The start of the
+//!   name is enough (`@hub`), and `@hubba` alone lists everything in it.
 
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -37,6 +40,8 @@ fn words(s: &str) -> Vec<String> {
 #[derive(Clone, Debug)]
 pub struct Matcher {
     tokens: Vec<String>,
+    /// `@name` words: the item must have a scope starting with each.
+    scopes: Vec<String>,
 }
 
 struct Field {
@@ -54,7 +59,11 @@ impl Field {
 
 impl Matcher {
     pub fn new(query: &str) -> Self {
-        let mut tokens = words(query);
+        let (at, rest): (Vec<&str>, Vec<&str>) = query
+            .split_whitespace()
+            .partition(|w| w.starts_with('@') && w.len() > 1);
+        let scopes = at.iter().map(|w| normalize(&w[1..])).collect();
+        let mut tokens = words(&rest.join(" "));
         let kept: Vec<String> = tokens
             .iter()
             .filter(|t| !FILLER.contains(&t.as_str()))
@@ -65,11 +74,11 @@ impl Matcher {
         }
         tokens.sort();
         tokens.dedup();
-        Self { tokens }
+        Self { tokens, scopes }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tokens.is_empty()
+        self.tokens.is_empty() && self.scopes.is_empty()
     }
 
     /// Score plain text. `None` = no match. Higher = better.
@@ -82,7 +91,15 @@ impl Matcher {
 
     /// Score a search item. `None` = no match. Higher = better.
     pub fn score_item(&self, item: &SearchItem) -> Option<i32> {
-        if self.tokens.is_empty() {
+        if self.is_empty() {
+            return None;
+        }
+        let in_scope = |s: &String| {
+            item.scopes
+                .iter()
+                .any(|x| normalize(x).starts_with(s.as_str()))
+        };
+        if !self.scopes.iter().all(in_scope) {
             return None;
         }
         let title = Field::new(&item.title);
@@ -232,6 +249,26 @@ mod tests {
         };
         let q = Matcher::new("katt sensor");
         assert!(q.score_item(&item).is_some());
+    }
+
+    #[test]
+    fn at_word_keeps_only_that_scope() {
+        let item = |title: &str, scope: &str| SearchItem {
+            title: title.into(),
+            scopes: vec![scope.into()],
+            ..Default::default()
+        };
+        let (a, b) = (item("Fix login", "hubba"), item("Fix login", "Hemma"));
+        let q = Matcher::new("@hubba login");
+        assert!(q.score_item(&a).is_some());
+        assert!(q.score_item(&b).is_none());
+        // The start of the name is enough, case and accents don't matter.
+        assert!(Matcher::new("login @HEM").score_item(&b).is_some());
+        // Alone it lists everything in the scope; items without scopes never match.
+        assert!(Matcher::new("@hubba").score_item(&a).is_some());
+        assert!(Matcher::new("@hubba").score_text("hubba").is_none());
+        // A lone "@" is just text.
+        assert!(Matcher::new("@").is_empty());
     }
 
     #[test]

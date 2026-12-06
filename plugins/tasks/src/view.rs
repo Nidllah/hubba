@@ -21,7 +21,8 @@ pub struct View {
     /// the ? is blue so it isn't missed; after that it fades.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub help_seen: Vec<String>,
-    /// The board open on this computer (its name); None = all tasks.
+    /// The board open on this computer (its name). None only until there is a board:
+    /// one is always open (T-59, there is no "all tasks").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
     /// "Don't ask again for Done tasks": deleting a Done task needs no "Are you sure?".
