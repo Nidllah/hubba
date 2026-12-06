@@ -220,3 +220,135 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     }
     r
 }
+
+/// A small framed box with a colour dot, an optional label and "▾" (T-73): the closed
+/// form of a colour palette. Open the palette with `egui::Popup::menu(&response)`.
+/// `width` stretches the box (the arrow then sits at the right end).
+pub fn swatch_button(
+    ui: &mut Ui,
+    color: Color32,
+    label: Option<&str>,
+    width: Option<f32>,
+) -> egui::Response {
+    let p = palette(ui.ctx());
+    let (pad, dot, gap) = (8.0, 12.0, 7.0);
+    let galley = label.map(|t| {
+        ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), egui::FontId::proportional(13.0), p.text))
+    });
+    let arrow =
+        ui.fonts_mut(|f| f.layout_no_wrap("▾".into(), egui::FontId::proportional(11.0), p.muted));
+    let text_w = galley.as_ref().map_or(0.0, |g| g.size().x + gap);
+    let h = ui.spacing().interact_size.y.max(24.0);
+    let w = (pad + dot + gap + text_w + arrow.size().x + pad).max(width.unwrap_or(0.0));
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hot = resp.hovered()
+            || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(6),
+            if hot { p.chip } else { Color32::TRANSPARENT },
+            Stroke::new(1.0, if hot { p.muted } else { p.line }),
+            egui::StrokeKind::Inside,
+        );
+        let cy = rect.center().y;
+        let mut x = rect.left() + pad;
+        painter.circle_filled(egui::pos2(x + dot / 2.0, cy), dot / 2.0, color);
+        x += dot + gap;
+        if let Some(g) = galley {
+            let gh = g.size().y;
+            painter.galley(egui::pos2(x, cy - gh / 2.0), g, p.text);
+        }
+        let ax = rect.right() - pad - arrow.size().x;
+        let ah = arrow.size().y;
+        painter.galley(
+            egui::pos2(ax, cy - ah / 2.0),
+            arrow,
+            if hot { p.text } else { p.muted },
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Shows `add_contents` partly, about `folded` points high, with the bottom fading out
+/// and a small "▾" under it (T-73). Clicking the arrow or the faded part shows it all;
+/// "▴" folds it again. Content no taller than `folded` shows in full with no arrow.
+/// `set_open` forces it open or folded this frame (e.g. folded each time a page opens).
+pub fn fade_fold(
+    ui: &mut Ui,
+    id: egui::Id,
+    folded: f32,
+    set_open: Option<bool>,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let p = palette(ui.ctx());
+    let mut open = set_open.unwrap_or_else(|| ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)));
+    let full = ui.data(|d| d.get_temp::<f32>(id.with("height")));
+    let t = ui.ctx().animate_bool_responsive(id.with("anim"), open);
+    let limit = match full {
+        Some(h) if h > folded + 1.0 => egui::lerp(folded..=h, t),
+        Some(_) => f32::INFINITY,
+        // First frame: height unknown yet, show it folded.
+        None if !open => folded,
+        None => f32::INFINITY,
+    };
+    let top = ui.cursor().min;
+    let w = ui.available_width();
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(top, egui::vec2(w, 100_000.0)))
+            .id_salt(id),
+    );
+    let clip = egui::Rect::from_min_size(top, egui::vec2(w, limit.min(100_000.0)));
+    child.set_clip_rect(clip.intersect(ui.clip_rect()));
+    add_contents(&mut child);
+    let content = child.min_rect();
+    let h = content.height();
+    ui.data_mut(|d| d.insert_temp(id.with("height"), h));
+    let shown = h.min(limit);
+    let area = egui::Rect::from_min_size(top, egui::vec2(content.width(), shown));
+    ui.allocate_rect(area, egui::Sense::hover());
+    if h <= folded + 1.0 {
+        return;
+    }
+    if shown < h - 0.5 {
+        // Fade the last bit into the page background.
+        let fade_h = 40.0f32.min(shown);
+        let r = egui::Rect::from_min_max(
+            egui::pos2(area.left(), area.bottom() - fade_h),
+            area.right_bottom(),
+        );
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(r.left_top(), Color32::TRANSPARENT);
+        mesh.colored_vertex(r.right_top(), Color32::TRANSPARENT);
+        mesh.colored_vertex(r.right_bottom(), p.bg);
+        mesh.colored_vertex(r.left_bottom(), p.bg);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(mesh);
+        if !open
+            && ui
+                .interact(r, id.with("fade"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
+            open = true;
+        }
+    }
+    let clicked = ui
+        .allocate_ui_with_layout(
+            egui::vec2(content.width(), 20.0),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                text_button(ui, if open { "▴" } else { "▾" }, 18.0, Tone::Quiet)
+                    .on_hover_text(if open { "Show less" } else { "Show all" })
+                    .clicked()
+            },
+        )
+        .inner;
+    if clicked {
+        open = !open;
+    }
+    ui.data_mut(|d| d.insert_temp(id, open));
+}
