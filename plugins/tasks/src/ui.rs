@@ -1303,7 +1303,8 @@ fn card(
 
 /// The task's tags as coloured chips with ✕ (click removes), then "+ Add", which opens a
 /// list of the board's other tags (click adds, the list stays open) and a field for a new
-/// tag. Returns the task's new tag list when it changed.
+/// tag. Then a small ⚙ that jumps to the tag settings (Settings → Appearance → Tag colors,
+/// T-46). Returns the task's new tag list when it changed.
 fn tag_picker(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1379,6 +1380,16 @@ fn tag_picker(
                     field.request_focus();
                 }
             });
+        if !all.is_empty() {
+            let b = egui::Button::new(RichText::new("⚙").size(12.0).color(p.muted)).frame(false);
+            if ui
+                .add(b)
+                .on_hover_text("Tag settings: colour, rename, delete")
+                .clicked()
+            {
+                hubba_core::plugin::open_settings(ui.ctx(), crate::ID);
+            }
+        }
     });
     out
 }
