@@ -17,6 +17,7 @@ mod claude;
 mod claude_ui;
 mod guard;
 mod instance;
+mod logo;
 mod mcp;
 mod plugins;
 mod settings;

@@ -196,6 +196,10 @@ pub trait Plugin {
     /// to this plugin's page; show the item.
     fn open_item(&mut self, _item_id: &str) {}
 
+    /// The user clicked the hubba logo and this page is home: show its start view
+    /// (for Tasks: the board with no task open).
+    fn go_home(&mut self) {}
+
     /// Tools for AI agents (MCP). Return an empty list if the plugin has none.
     fn tools(&self) -> Vec<ToolSpec> {
         Vec::new()
