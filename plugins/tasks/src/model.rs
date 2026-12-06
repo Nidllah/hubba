@@ -414,6 +414,22 @@ pub fn color_name(c: u32) -> String {
         .unwrap_or_else(|| format!("#{c:06x}"))
 }
 
+/// What [`Board::rename_tag`] did.
+#[derive(Debug, PartialEq)]
+pub struct RenamedTag {
+    /// The new name as stored.
+    pub name: String,
+    /// Tasks that had the old tag.
+    pub tasks: usize,
+    /// Joined with a tag that already existed.
+    pub merged: bool,
+}
+
+/// A tag or board name as the person typed it, without spaces around it or a "#".
+fn clean_tag(s: &str) -> String {
+    s.trim().trim_start_matches('#').trim().to_owned()
+}
+
 /// One tag on the board, for the tag list and agents.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TagInfo {
@@ -660,7 +676,7 @@ impl Board {
 
     /// Add a board. Its name is also the tag its tasks get. Returns the name as stored.
     pub fn create_board(&mut self, name: &str) -> Result<String, String> {
-        let name = name.trim().trim_start_matches('#').trim().to_owned();
+        let name = clean_tag(name);
         let key = tag_key(&name);
         if key.is_empty() {
             return Err("a board needs a name".into());
@@ -687,37 +703,106 @@ impl Board {
             .ok_or_else(|| format!("no board called “{old}”"))?
             .name
             .clone();
-        let new = new.trim().trim_start_matches('#').trim().to_owned();
+        let new = clean_tag(new);
         if tag_key(&new).is_empty() {
             return Err("a board needs a name".into());
         }
         if tag_key(&new) != tag_key(&from) && self.find_board(&new).is_some() {
             return Err(format!("there is already a board called “{new}”"));
         }
-        let (fk, nk) = (tag_key(&from), tag_key(&new));
+        Ok(self.rename_tag(&from, &new)?.name)
+    }
+
+    /// Would renaming `old` to `new` join it with another tag that already exists
+    /// (on a task or as a board)? Then the UI asks first.
+    pub fn rename_merges(&self, old: &str, new: &str) -> bool {
+        let (fk, nk) = (tag_key(old), tag_key(new));
+        fk != nk
+            && !nk.is_empty()
+            && (self.find_board(&nk).is_some()
+                || self
+                    .tasks
+                    .iter()
+                    .any(|t| t.tags.iter().any(|x| tag_key(x) == nk)))
+    }
+
+    /// Rename a tag on every task (e.g. "hubba" → "Hubba"). The tag keeps its colour,
+    /// and a board with that name is renamed with it. Renaming onto a tag that
+    /// already exists joins the two: their tasks all get `new` (see
+    /// [`Board::rename_merges`]). Synced like any other change to a task's tags.
+    pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<RenamedTag, String> {
+        let new = clean_tag(new);
+        let (fk, nk) = (tag_key(old), tag_key(&new));
+        if nk.is_empty() {
+            return Err("a tag needs a name".into());
+        }
+        let old_board = self.find_board(&fk).is_some();
+        if !old_board
+            && !self
+                .tasks
+                .iter()
+                .any(|t| t.tags.iter().any(|x| tag_key(x) == fk))
+        {
+            return Err(format!("no tag called “{}”", old.trim()));
+        }
+        let merged = self.rename_merges(&fk, &nk);
+        let mut n = 0;
         for t in &mut self.tasks {
-            if t.tags.iter().any(|x| tag_key(x) == fk) {
-                t.tags.retain(|x| tag_key(x) != fk && tag_key(x) != nk);
-                t.tags.insert(0, new.clone());
-                t.touch();
+            let had_old = t.tags.iter().any(|x| tag_key(x) == fk);
+            let differs = t
+                .tags
+                .iter()
+                .any(|x| (tag_key(x) == fk || tag_key(x) == nk) && *x != new);
+            if !differs {
+                n += had_old as usize;
+                continue;
             }
+            // Keep the tag where it was in the list; drop a second copy.
+            let mut seen = false;
+            t.tags.retain_mut(|x| {
+                if tag_key(x) != fk && tag_key(x) != nk {
+                    return true;
+                }
+                if seen {
+                    return false;
+                }
+                seen = true;
+                *x = new.clone();
+                true
+            });
+            t.touch();
+            n += had_old as usize;
         }
         if fk != nk {
-            if let Some(c) = self.tag_colors.get(&fk).and_then(|c| c.color) {
-                self.set_tag_color(&new, Some(c));
+            let old_color = self.tag_colors.get(&fk).and_then(|c| c.color);
+            let new_color = self.tag_colors.get(&nk).and_then(|c| c.color);
+            if new_color.is_none() && old_color.is_some() {
+                self.set_tag_color(&new, old_color);
             }
-            self.remove_board(&from);
+            if self.tag_colors.contains_key(&fk) {
+                self.set_tag_color(&fk, None);
+            }
+            if old_board {
+                self.remove_board(&fk);
+            }
         }
-        let at = self.next_board_at(&nk);
-        self.boards.insert(
-            nk,
-            BoardDef {
-                name: new.clone(),
-                at,
-                removed: false,
-            },
-        );
-        Ok(new)
+        let new_board = self.find_board(&nk).map(|b| b.name.clone());
+        if old_board || new_board.as_deref().is_some_and(|b| b != new) {
+            let at = self.next_board_at(&nk);
+            self.boards.insert(
+                nk,
+                BoardDef {
+                    name: new.clone(),
+                    at,
+                    removed: false,
+                },
+            );
+        }
+        Ok(RenamedTag {
+            name: new,
+            tasks: n,
+            merged,
+        })
     }
 
     /// Remove a board. Its tasks (and their tags) stay, so nothing is lost.
@@ -980,6 +1065,43 @@ mod tests {
         assert!(b.tags().iter().all(|t| tag_key(&t.name) != "hubba"));
         assert_eq!(b.tag_colors["hubba"].color, None);
         assert_eq!(b.delete_tag("nope"), 0);
+    }
+
+    #[test]
+    fn rename_a_tag_everywhere() {
+        let mut b = Board::default();
+        let t = b.create("a");
+        t.tags = vec!["hubba".into(), "ui".into()];
+        let a = t.id;
+        let t = b.create("c");
+        t.tags = vec!["Hubba".into()];
+        let c = t.id;
+        b.create("d").tags = vec!["other".into()];
+        b.set_tag_color("hubba", Some(RED));
+        b.create_board("hubba").unwrap();
+        // Only the capital letter changes: same tag, colour and board stay.
+        let r = b.rename_tag("hubba", "#Hubba ").unwrap();
+        assert_eq!((r.name.as_str(), r.tasks, r.merged), ("Hubba", 2, false));
+        assert_eq!(b.get(a).unwrap().tags, vec!["Hubba", "ui"]);
+        assert_eq!(b.get(c).unwrap().tags, vec!["Hubba"]);
+        assert_eq!(b.tag_color("Hubba"), RED);
+        assert_eq!(b.find_board("hubba").unwrap().name, "Hubba");
+        // A new name: colour and board move with it.
+        b.rename_tag("Hubba", "app").unwrap();
+        assert_eq!(b.get(a).unwrap().tags, vec!["app", "ui"]);
+        assert_eq!(b.tag_color("app"), RED);
+        assert_eq!(b.tag_colors["hubba"].color, None);
+        assert!(b.find_board("hubba").is_none());
+        assert_eq!(b.find_board("app").unwrap().name, "app");
+        // Onto an existing tag: the two join, no task gets it twice.
+        assert!(b.rename_merges("ui", "App"));
+        assert!(!b.rename_merges("ui", "UI"));
+        let r = b.rename_tag("ui", "App").unwrap();
+        assert!(r.merged);
+        assert_eq!(b.get(a).unwrap().tags, vec!["App"]);
+        assert_eq!(b.get(c).unwrap().tags, vec!["App"]);
+        assert!(b.rename_tag("nope", "x").is_err());
+        assert!(b.rename_tag("other", " ").is_err());
     }
 
     #[test]
