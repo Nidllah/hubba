@@ -7,6 +7,10 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## Nästa version (inte släppt än)
+
+- **Pilar och ikoner syns på Windows:** pilarna i menyerna (t.ex. "Tasks ⏷", "Priority ⏷"), ✕, ⧉ med flera blev fyrkanter på Windows. hubba har nu en egen liten symbolfont inbakad, så de ser likadana ut på alla datorer (T-48).
+
 ## 0.2.9 (2026-12-06)
 
 - **"Restart to finish update" startar om hubba på Linux** igen (#32).

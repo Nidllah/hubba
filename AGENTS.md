@@ -20,6 +20,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme.rs           Palette + small widgets (card, chip, section_label)
+  src/fonts.rs           Bundled symbol font (icons look the same on every OS)
 crates/hubba-app/      The binary `hubba`
   src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba where`
   src/app.rs             Window: sidebar, search bar, central plugin area

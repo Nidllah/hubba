@@ -43,6 +43,7 @@ pub fn run(ctx: PluginContext) -> eframe::Result {
         "hubba-uninstall",
         options,
         Box::new(move |cc| {
+            hubba_core::fonts::install(&cc.egui_ctx);
             palette.apply(&cc.egui_ctx);
             Ok(Box::new(UninstallWindow {
                 palette,
