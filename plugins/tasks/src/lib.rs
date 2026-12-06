@@ -235,12 +235,35 @@ fn task_json(t: &Task) -> Value {
     v
 }
 
+/// `{"todo": true, "done": false}` under `key`: a true/false per column.
+fn column_flags(a: &Value, key: &str) -> Result<Vec<(Status, bool)>, String> {
+    let mut out = Vec::new();
+    if let Some(o) = a.get(key).and_then(Value::as_object) {
+        for (col, v) in o {
+            let status = Status::parse(col).ok_or_else(|| format!("unknown column `{col}`"))?;
+            let c = v
+                .as_bool()
+                .ok_or_else(|| format!("`{key}.{col}` must be true or false"))?;
+            out.push((status, c));
+        }
+    }
+    Ok(out)
+}
+
 fn view_json(v: &View) -> Value {
     let sort: hubba_core::serde_json::Map<String, Value> = Status::ALL
         .iter()
         .map(|s| (s.as_str().to_owned(), json!(v.sort(*s).as_str())))
         .collect();
-    json!({ "board": v.board, "filter": v.filter, "sort": sort })
+    let collapsed: hubba_core::serde_json::Map<String, Value> = Status::ALL
+        .iter()
+        .map(|s| (s.as_str().to_owned(), json!(v.collapsed(*s))))
+        .collect();
+    let aside: hubba_core::serde_json::Map<String, Value> = Status::ALL
+        .iter()
+        .map(|s| (s.as_str().to_owned(), json!(v.is_aside(*s))))
+        .collect();
+    json!({ "board": v.board, "filter": v.filter, "sort": sort, "collapsed": collapsed, "aside": aside })
 }
 
 fn id_arg(a: &Value) -> Result<u64, String> {
@@ -420,17 +443,23 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "get_board_view",
-                "How the board is shown on this computer: the open task board (null = all tasks), the tag filter (only cards with all these tags are shown) and each column's sort order.",
+                "How the board is shown on this computer: the open task board (null = all tasks), the tag filter (only cards with all these tags are shown) each column's sort order and which columns are folded (collapsed: only the first cards show, fading out) or set aside (aside: a slim strip with just the name and count).",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards, or null for all tasks). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards, or null for all tasks). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: per column, true folds it (shows the first few cards, fading out), false opens it; done is folded by default. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. Only what you pass changes.",
                 json!({"type": "object", "properties": {
                     "board": {"type": ["string", "null"]},
                     "filter": tags,
                     "sort": {"type": "object", "properties": {
                         "todo": {"type": "string"}, "in_progress": {"type": "string"}, "done": {"type": "string"}
+                    }},
+                    "collapsed": {"type": "object", "properties": {
+                        "todo": {"type": "boolean"}, "in_progress": {"type": "boolean"}, "done": {"type": "boolean"}
+                    }},
+                    "aside": {"type": "object", "properties": {
+                        "todo": {"type": "boolean"}, "in_progress": {"type": "boolean"}, "done": {"type": "boolean"}
                     }}
                 }}),
             ),
@@ -791,6 +820,8 @@ impl Plugin for TasksPlugin {
                         sorts.push((status, sort));
                     }
                 }
+                let folds = column_flags(&a, "collapsed")?;
+                let asides = column_flags(&a, "aside")?;
                 let board = match a.get("board") {
                     None => None,
                     Some(Value::Null) => Some(None),
@@ -817,6 +848,12 @@ impl Plugin for TasksPlugin {
                     }
                     for (s, sort) in sorts {
                         v.set_sort(s, sort);
+                    }
+                    for (s, c) in folds {
+                        v.set_collapsed(s, c);
+                    }
+                    for (s, c) in asides {
+                        v.set_aside(s, c);
                     }
                     v.clone()
                 });
@@ -1036,6 +1073,25 @@ mod tests {
             .unwrap();
         assert_eq!(v["sort"]["done"], "oldest");
         assert_eq!(v["sort"]["todo"], "priority");
+        assert_eq!(v["collapsed"]["done"], true);
+        let v = p
+            .call_tool(
+                "set_board_view",
+                json!({"collapsed": {"done": false, "todo": true}}),
+            )
+            .unwrap();
+        assert_eq!(
+            v["collapsed"],
+            json!({"todo": true, "in_progress": false, "done": false})
+        );
+        let v = p
+            .call_tool("set_board_view", json!({"aside": {"done": true}}))
+            .unwrap();
+        assert_eq!(v["aside"]["done"], true);
+        assert_eq!(v["aside"]["todo"], false);
+        assert!(p
+            .call_tool("set_board_view", json!({"aside": {"done": "yes"}}))
+            .is_err());
         let v = p.call_tool("get_board_view", json!({})).unwrap();
         assert_eq!(v["filter"], json!(["HA"]));
         assert!(p

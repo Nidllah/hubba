@@ -443,6 +443,10 @@ enum Action {
     Tag(String, bool),
     TagColor(String, Option<u32>),
     Sort(Status, Sort),
+    /// A column was folded (`true`) or opened (T-60).
+    Fold(Status, bool),
+    /// A column was set aside as a slim strip (`true`) or brought back.
+    Aside(Status, bool),
     ClearFilter,
 }
 
@@ -717,14 +721,25 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     } else {
         Status::ALL.to_vec()
     };
+    let one_column = plugin.ui.one_column;
     let gap = ui.spacing().item_spacing.x;
     let n = statuses.len() as f32;
+    // Columns set aside are slim strips (T-60); the others share the rest.
+    let aside = |s: Status| !one_column && view.is_aside(s);
+    let n_aside = statuses.iter().filter(|s| aside(**s)).count() as f32;
     // Narrow pages show one column (see ONE_COLUMN_BELOW), so columns stay usable;
     // floor() keeps rounding from pushing the last column past the edge.
-    let col_w = ((ui.available_width() - gap * (n - 1.0)) / n).floor();
+    let col_w = ((ui.available_width() - gap * (n - 1.0) - STRIP_W * n_aside)
+        / (n - n_aside).max(1.0))
+    .floor();
     let col_h = ui.available_height();
     ui.horizontal_top(|ui| {
         for status in statuses {
+            if aside(status) {
+                let count = board.column(status, view.sort(status), &shown).len();
+                strip(ui, p, &lk, status, count, col_h, &mut actions);
+                continue;
+            }
             ui.allocate_ui_with_layout(
                 egui::vec2(col_w, col_h),
                 Layout::top_down_justified(Align::Min),
@@ -736,12 +751,16 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(Margin::same(12));
                     let sort = view.sort(status);
+                    let folded = view.collapsed(status);
                     let cards = board.column(status, sort, &shown);
                     // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
                     let mut prepared = frame.begin(col);
                     {
                         let ui = &mut prepared.content_ui;
-                        ui.set_min_height(ui.available_height().max(200.0));
+                        // A folded column is only as tall as its few cards (T-60).
+                        if !folded {
+                            ui.set_min_height(ui.available_height().max(200.0));
+                        }
                         ui.horizontal(|ui| {
                             let (r, _) =
                                 ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
@@ -750,6 +769,26 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             ui.label(RichText::new(status.label()).strong());
                             ui.label(RichText::new(cards.len().to_string()).color(p.muted));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                // T-60: › sets the column aside as a slim strip, ⌃/⌄
+                                // folds it to its first cards.
+                                if !one_column {
+                                    let b = icon_button(ui, p, Dir::Right).on_hover_text(
+                                        "Set this column aside: a slim strip with its name",
+                                    );
+                                    if b.clicked() {
+                                        actions.push(Action::Aside(status, true));
+                                    }
+                                }
+                                let b =
+                                    icon_button(ui, p, if folded { Dir::Down } else { Dir::Up })
+                                        .on_hover_text(if folded {
+                                            "Show all cards in this column"
+                                        } else {
+                                            "Fold this column: show only the first cards"
+                                        });
+                                if b.clicked() {
+                                    actions.push(Action::Fold(status, !folded));
+                                }
                                 // A small text button, so it fits narrow columns too.
                                 let text = if ui.available_width() < 120.0 {
                                     "⇅".to_owned()
@@ -781,24 +820,51 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             });
                         });
                         ui.add_space(2.0);
-                        ScrollArea::vertical()
-                            .id_salt(("tasks-col", status))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let empty = cards.is_empty();
-                                for t in cards {
-                                    let c = CardInfo {
-                                        selected: selected == Some(t.id),
-                                        conflict: board.has_conflict(t),
-                                    };
-                                    card(ui, p, &lk, board, view, t, c, &mut actions);
+                        if folded {
+                            if !cards.is_empty() {
+                                let peek = cards.iter().take(FOLD_CARDS);
+                                let out = ScrollArea::vertical()
+                                    .id_salt(("tasks-fold-col", status))
+                                    .max_height(FOLD_HEIGHT)
+                                    .scroll_source(egui::scroll_area::ScrollSource::NONE)
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        for t in peek {
+                                            let c = CardInfo {
+                                                selected: selected == Some(t.id),
+                                                conflict: board.has_conflict(t),
+                                            };
+                                            card(ui, p, &lk, board, view, t, c, &mut actions);
+                                        }
+                                    });
+                                if fold_footer(ui, p, &lk, status, &out) {
+                                    actions.push(Action::Fold(status, false));
                                 }
-                                if empty && board.count(status) > 0 {
-                                    ui.label(
-                                        RichText::new("No cards with these tags").color(p.muted),
-                                    );
-                                }
-                            });
+                            }
+                        } else {
+                            ScrollArea::vertical()
+                                .id_salt(("tasks-col", status))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let empty = cards.is_empty();
+                                    for t in cards {
+                                        let c = CardInfo {
+                                            selected: selected == Some(t.id),
+                                            conflict: board.has_conflict(t),
+                                        };
+                                        card(ui, p, &lk, board, view, t, c, &mut actions);
+                                    }
+                                    if empty && board.count(status) > 0 {
+                                        ui.label(
+                                            RichText::new("No cards with these tags")
+                                                .color(p.muted),
+                                        );
+                                    }
+                                });
+                        }
                     }
                     let response = prepared.allocate_space(col);
                     if egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx())
@@ -838,6 +904,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }),
             Action::ClearFilter => plugin.view.update(|v| v.filter.clear()),
             Action::Sort(s, sort) => plugin.view.update(|v| v.set_sort(s, sort)),
+            Action::Fold(s, c) => plugin.view.update(|v| v.set_collapsed(s, c)),
+            Action::Aside(s, c) => plugin.view.update(|v| v.set_aside(s, c)),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
         }
     }
@@ -847,6 +915,156 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 struct CardInfo {
     selected: bool,
     conflict: bool,
+}
+
+/// A folded column (T-60) shows at most this many cards, cut at this height.
+const FOLD_CARDS: usize = 3;
+const FOLD_HEIGHT: f32 = 200.0;
+
+/// Width of a column set aside as a slim strip.
+const STRIP_W: f32 = 40.0;
+
+#[derive(Clone, Copy)]
+enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// A thin painted chevron (crisp at any scale, needs no font glyph).
+fn chevron(painter: &egui::Painter, c: egui::Pos2, dir: Dir, s: f32, color: Color32) {
+    use egui::vec2;
+    let h = s * 0.5;
+    let pts = match dir {
+        Dir::Down => [vec2(-s, -h), vec2(0.0, h), vec2(s, -h)],
+        Dir::Up => [vec2(-s, h), vec2(0.0, -h), vec2(s, h)],
+        Dir::Right => [vec2(-h, -s), vec2(h, 0.0), vec2(-h, s)],
+        Dir::Left => [vec2(h, -s), vec2(-h, 0.0), vec2(h, s)],
+    };
+    let pts = pts.iter().map(|v| c + *v).collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(1.5, color)));
+}
+
+/// A small chevron button for column headers, plain until hovered.
+fn icon_button(ui: &mut egui::Ui, p: &Palette, dir: Dir) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            r,
+            CornerRadius::same(6),
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
+    }
+    let c = if resp.hovered() { p.text } else { p.muted };
+    chevron(ui.painter(), r.center(), dir, 3.5, c);
+    resp
+}
+
+/// A column set aside (T-60): a slim strip with its dot, name and count written
+/// downwards. A click brings the column back; cards can still be dropped on it.
+fn strip(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lk: &Look,
+    status: Status,
+    count: usize,
+    h: f32,
+    actions: &mut Vec<Action>,
+) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(STRIP_W, h), Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Show this column again");
+    let dropping =
+        egui::DragAndDrop::has_payload_of_type::<u64>(ui.ctx()) && resp.contains_pointer();
+    let stroke = if dropping {
+        Stroke::new(1.5, p.accent)
+    } else {
+        Stroke::new(1.0, p.line)
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(12),
+        lk.column,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let cx = rect.center().x;
+    painter.circle_filled(
+        egui::pos2(cx, rect.top() + 22.0),
+        4.0,
+        status_color(p, status),
+    );
+    let font = egui::FontId::proportional(14.0);
+    let galley = painter.layout_no_wrap(format!("{}   {count}", status.label()), font, p.text);
+    // Turned a quarter clockwise around its top-left corner: the text runs down and
+    // its height lies to the left of that corner.
+    let corner = egui::pos2(cx + galley.size().y / 2.0, rect.top() + 40.0);
+    painter.add(
+        egui::epaint::TextShape::new(corner, galley, p.text)
+            .with_angle(std::f32::consts::FRAC_PI_2),
+    );
+    let c = if resp.hovered() { p.text } else { p.muted };
+    chevron(
+        painter,
+        egui::pos2(cx, rect.bottom() - 20.0),
+        Dir::Left,
+        3.5,
+        c,
+    );
+    if resp.clicked() {
+        actions.push(Action::Aside(status, false));
+    }
+    if let Some(id) = resp.dnd_release_payload::<u64>() {
+        actions.push(Action::Move(*id, status));
+    }
+}
+
+/// Under a folded column's cards: the cards fade into the column, then a small ⌄.
+/// Clicking the faded part or the arrow opens the column. Returns true on a click.
+fn fold_footer(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lk: &Look,
+    status: Status,
+    out: &egui::scroll_area::ScrollAreaOutput<()>,
+) -> bool {
+    let shown = out.inner_rect;
+    let cut = out.content_size.y > shown.height() + 1.0;
+    let mut clicked = false;
+    if cut {
+        let fade = egui::Rect::from_min_max(
+            egui::pos2(shown.min.x, (shown.max.y - 80.0).max(shown.min.y)),
+            shown.max,
+        );
+        let mut mesh = egui::Mesh::default();
+        let clear = Color32::TRANSPARENT;
+        mesh.colored_vertex(fade.left_top(), clear);
+        mesh.colored_vertex(fade.right_top(), clear);
+        mesh.colored_vertex(fade.right_bottom(), lk.column);
+        mesh.colored_vertex(fade.left_bottom(), lk.column);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+        clicked |= ui
+            .interact(
+                fade,
+                egui::Id::unique(("tasks-fold-fade", status)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked();
+    }
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Show all cards in this column");
+    let c = if resp.hovered() { p.text } else { p.muted };
+    chevron(ui.painter(), r.center(), Dir::Down, 5.0, c);
+    clicked || resp.clicked()
 }
 
 /// The narrowest a board column should get.
