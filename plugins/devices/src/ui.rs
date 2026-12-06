@@ -61,6 +61,23 @@ impl UiState {
         self.view = View::Device(id.to_owned());
     }
 
+    /// Where the page is, for back/forward (T-71): "" = list, "@this" = this computer.
+    pub fn location(&self) -> String {
+        match &self.view {
+            View::List => String::new(),
+            View::ThisComputer => "@this".into(),
+            View::Device(id) => id.clone(),
+        }
+    }
+
+    pub fn go_to_location(&mut self, location: &str) {
+        self.view = match location {
+            "" => View::List,
+            "@this" => View::ThisComputer,
+            id => View::Device(id.to_owned()),
+        };
+    }
+
     fn addresses(&mut self) -> String {
         let stale = self
             .addresses

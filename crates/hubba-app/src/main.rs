@@ -16,6 +16,7 @@ mod app;
 mod claude;
 mod claude_ui;
 mod guard;
+mod history;
 mod instance;
 mod logo;
 mod mcp;

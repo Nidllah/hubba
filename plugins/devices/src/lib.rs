@@ -276,6 +276,14 @@ impl Plugin for DevicesPlugin {
         self.ui.open_device(item_id);
     }
 
+    fn location(&self) -> String {
+        self.ui.location()
+    }
+
+    fn go_to_location(&mut self, location: &str) {
+        self.ui.go_to_location(location);
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let device = json!({"type": "object", "properties": {
             "device": {"type": "string", "description": "Device name (or part of it) or id"}

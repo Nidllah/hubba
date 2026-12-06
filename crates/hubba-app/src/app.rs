@@ -43,6 +43,14 @@ impl SettingsSection {
     }
 }
 
+/// A place in the window, for the mouse back/forward buttons (T-71).
+#[derive(Clone, PartialEq, Debug)]
+enum Place {
+    /// A plugin's page (by id), and where on it (see [`Plugin::location`]).
+    Plugin(&'static str, String),
+    Settings(SettingsSection),
+}
+
 struct Hit {
     plugin: usize,
     item_id: String,
@@ -84,6 +92,7 @@ pub struct HubApp {
     data_dir: std::path::PathBuf,
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
+    history: crate::history::History<Place>,
 }
 
 pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> eframe::Result {
@@ -150,6 +159,7 @@ impl HubApp {
             unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
             uninstall_error: None,
+            history: Default::default(),
         }
     }
 
@@ -295,6 +305,121 @@ impl HubApp {
             self.select(i);
             self.plugins[i].go_home();
         }
+    }
+
+    /// Where the window is now.
+    fn place(&self) -> Option<Place> {
+        if self.show_settings {
+            return Some(Place::Settings(self.settings_section));
+        }
+        let plugin = self.plugins.get(self.selected)?;
+        (self.enabled(self.selected) && !self.crashed.contains_key(plugin.id()))
+            .then(|| Place::Plugin(plugin.id(), plugin.location()))
+    }
+
+    /// Show a place from the history.
+    fn go_to(&mut self, place: &Place) {
+        match place {
+            Place::Settings(section) => {
+                self.show_settings = true;
+                self.settings_section = *section;
+            }
+            Place::Plugin(id, location) => {
+                let Some(i) = self.plugins.iter().position(|p| p.id() == *id) else {
+                    return;
+                };
+                self.select(i);
+                let plugin = &mut self.plugins[i];
+                if let Err(e) = crate::guard::guard(|| plugin.go_to_location(location)) {
+                    self.crashed.insert(id, e);
+                }
+            }
+        }
+    }
+
+    fn can_show(&self, place: &Place) -> bool {
+        match place {
+            Place::Settings(_) => true,
+            Place::Plugin(id, _) => {
+                self.settings.get().is_enabled(id) && !self.crashed.contains_key(id)
+            }
+        }
+    }
+
+    /// The mouse buttons from Settings (and Alt+←/→) go back and forward (T-71).
+    fn back_and_forward(&mut self, ctx: &egui::Context) {
+        let s = self.settings.get();
+        let (back_btn, fwd_btn) = (s.back_button.egui(), s.forward_button.egui());
+        let typing = ctx.egui_wants_keyboard_input();
+        let (back, forward) = ctx.input(|i| {
+            let pressed =
+                |b: Option<egui::PointerButton>| b.is_some_and(|b| i.pointer.button_pressed(b));
+            let alt = i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && !typing;
+            (
+                pressed(back_btn) || (alt && i.key_pressed(Key::ArrowLeft)),
+                pressed(fwd_btn) || (alt && i.key_pressed(Key::ArrowRight)),
+            )
+        });
+        let mut history = std::mem::take(&mut self.history);
+        let place = if back {
+            history.back(|p| self.can_show(p))
+        } else if forward {
+            history.forward(|p| self.can_show(p))
+        } else {
+            None
+        };
+        self.history = history;
+        if let Some(place) = place {
+            self.go_to(&place);
+        }
+    }
+
+    fn navigation_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        use crate::settings::MouseButton;
+        let s = self.settings.get().clone();
+        let pick = |ui: &mut egui::Ui, label: &str, now: MouseButton| -> Option<MouseButton> {
+            let mut chosen = None;
+            ui.horizontal(|ui| {
+                ui.add_sized([90.0, 20.0], egui::Label::new(label));
+                egui::ComboBox::from_id_salt(label)
+                    .selected_text(now.name())
+                    .width(190.0)
+                    .show_ui(ui, |ui| {
+                        for b in MouseButton::ALL {
+                            if ui.selectable_label(b == now, b.name()).clicked() && b != now {
+                                chosen = Some(b);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+            });
+            chosen
+        };
+        if let Some(b) = pick(ui, "Go back", s.back_button) {
+            self.settings.update(|s| {
+                if s.forward_button == b && b != MouseButton::Off {
+                    s.forward_button = s.back_button;
+                }
+                s.back_button = b;
+            });
+        }
+        if let Some(b) = pick(ui, "Go forward", s.forward_button) {
+            self.settings.update(|s| {
+                if s.back_button == b && b != MouseButton::Off {
+                    s.back_button = s.forward_button;
+                }
+                s.forward_button = b;
+            });
+        }
+        ui.label(
+            RichText::new(
+                "Mouse buttons that move between the pages you have been on, like in a web \
+                 browser. Alt+← and Alt+→ work too.",
+            )
+            .size(12.5)
+            .color(p.muted),
+        );
     }
 
     /// Show the Settings page. It always opens on General, wherever it was left (T-42).
@@ -544,6 +669,9 @@ impl HubApp {
                 ui.add_space(16.0);
                 hubba_core::theme::section_label(ui, p, "Window");
                 self.window_settings(ui, p);
+                ui.add_space(16.0);
+                hubba_core::theme::section_label(ui, p, "Back and forward");
+                self.navigation_settings(ui, p);
                 ui.add_space(16.0);
                 self.whats_new(ui, p);
             }
@@ -1004,6 +1132,7 @@ impl eframe::App for HubApp {
             p.apply(ui.ctx());
             self.applied_palette = Some(p);
         }
+        self.back_and_forward(&ui.ctx().clone());
 
         // In a narrow window the sidebar shows only icons (T-57).
         let compact = ui.ctx().content_rect().width() < COMPACT_BELOW;
@@ -1047,6 +1176,9 @@ impl eframe::App for HubApp {
                     });
                 }
             });
+        if let Some(place) = self.place() {
+            self.history.visit(place);
+        }
     }
 }
 

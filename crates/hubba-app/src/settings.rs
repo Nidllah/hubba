@@ -23,6 +23,45 @@ pub struct Settings {
     /// Closing the window keeps hubba running in the tray (devices and sync keep working).
     /// Off: closing the window quits hubba.
     pub close_to_tray: bool,
+    /// Which mouse button goes back to the previous page (T-71).
+    pub back_button: MouseButton,
+    /// Which mouse button goes forward again.
+    pub forward_button: MouseButton,
+}
+
+/// A mouse button that can be bound to back or forward in Settings (T-71).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    /// The side button nearest the palm, "back" in web browsers (button 4).
+    SideBack,
+    /// The other side button, "forward" in web browsers (button 5).
+    SideForward,
+    /// Pressing the scroll wheel.
+    Middle,
+    Off,
+}
+
+impl MouseButton {
+    pub const ALL: [Self; 4] = [Self::SideBack, Self::SideForward, Self::Middle, Self::Off];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SideBack => "Back side button",
+            Self::SideForward => "Forward side button",
+            Self::Middle => "Wheel click",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn egui(self) -> Option<hubba_core::egui::PointerButton> {
+        match self {
+            Self::SideBack => Some(hubba_core::egui::PointerButton::Extra1),
+            Self::SideForward => Some(hubba_core::egui::PointerButton::Extra2),
+            Self::Middle => Some(hubba_core::egui::PointerButton::Middle),
+            Self::Off => None,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -34,6 +73,8 @@ impl Default for Settings {
             disabled: Vec::new(),
             check_updates: true,
             close_to_tray: true,
+            back_button: MouseButton::SideBack,
+            forward_button: MouseButton::SideForward,
         }
     }
 }
