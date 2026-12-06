@@ -180,14 +180,24 @@ impl Server {
                 }
             }
         }
-        let off = self
+        let owner = self
             .plugins
             .iter()
             .find(|p| name.starts_with(&format!("{}_", p.id())));
-        match off {
-            Some(p) => Err(format!(
+        let on = self.settings.get();
+        match owner {
+            Some(p) if !on.is_enabled(p.id()) => Err(format!(
                 "the `{}` plugin is switched off; switch it on with hubba_set_plugin_enabled",
                 p.id()
+            )),
+            Some(p) => Err(format!(
+                "unknown tool `{name}`; the `{id}` plugin has: {}",
+                p.tools()
+                    .iter()
+                    .map(|t| format!("{}_{}", p.id(), t.name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                id = p.id()
             )),
             None => Err(format!("unknown tool `{name}`")),
         }
@@ -517,6 +527,13 @@ mod tests {
         assert!(list
             .iter()
             .any(|p| p["id"] == "tasks" && p["enabled"] == true));
+
+        // A wrong name on a plugin that is on says so and lists the real ones.
+        let r = tool(&mut server, "tasks_create", json!({}));
+        assert_eq!(r["isError"], true);
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("unknown tool `tasks_create`"), "{text}");
+        assert!(text.contains("tasks_create_task"), "{text}");
 
         let on_before = server.enabled_ids();
         let r = tool(

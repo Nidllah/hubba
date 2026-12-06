@@ -16,6 +16,7 @@ KDE Connect kan (då blir det 1.0).
 - **Kopiera ett kort direkt:** håll musen över task-numret (t.ex. T-34) och klicka för att kopiera tasken till Claude (#36).
 - **Hjälp i task-panelen:** ett litet ? nere till höger förklarar fälten (Description, Notes, Taggar, Bilder …). Blått tills du öppnat det en gång, sen diskret grått (#37).
 - **Flera task-boards:** klicka på "Tasks: hubba ⏷" högst upp för att byta board, söka, skapa nya eller se alla tasks. Varje board är en tagg, och nya tasks hamnar i den board du står i. Antalet tasks syns bara i menyn (#38).
+- **AI-verktygen:** skriver en AI fel namn på ett verktyg får den nu veta det, och vilka verktyg som finns, i stället för att få höra att Tasks är avstängt (#39).
 
 ## 0.2.8 (2026-12-05)
 
