@@ -514,7 +514,7 @@ fn look(p: &Palette) -> Look {
     }
 }
 
-fn rgb(c: u32) -> Color32 {
+pub(crate) fn rgb(c: u32) -> Color32 {
     theme::hex(c)
 }
 
@@ -555,6 +555,37 @@ pub(crate) fn tag_chip(
         Sense::hover(),
     )
     .rect
+}
+
+/// A tag whose name can be clicked to rename it (Settings, T-73): on hover the cursor
+/// becomes a text cursor and the tag gets a ring.
+pub(crate) fn tag_chip_editable(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    text: &str,
+    color: u32,
+) -> egui::Response {
+    let id = ui.next_auto_id();
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let c = rgb(color);
+    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), if p.dark { 50 } else { 40 });
+    let fg = tag_text(p, color);
+    let stroke = if hovered {
+        Stroke::new(1.5, p.accent)
+    } else {
+        Stroke::NONE
+    };
+    pill(
+        ui,
+        text,
+        TAG_SIZE,
+        TAG_MARGIN,
+        fill,
+        stroke,
+        fg,
+        Sense::click(),
+    )
+    .on_hover_cursor(egui::CursorIcon::Text)
 }
 
 const TAG_SIZE: f32 = 11.5;

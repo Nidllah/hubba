@@ -271,9 +271,10 @@ impl HubApp {
                     crate::updater::repo_url(),
                 )
                 .on_hover_text("Open hubba's page on GitHub");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.mode_icon(ui, p);
+                });
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| self.theme_controls(ui, p));
             ui.add_space(6.0);
             if nav_row(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
@@ -407,28 +408,86 @@ impl HubApp {
         ui.add_space(4.0);
     }
 
-    fn theme_controls(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// The small light/dark icon at the right of the version line (T-65). It shows the
+    /// mode you are in now (a moon when dark); click to switch.
+    fn mode_icon(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let dark = self.settings.get().dark;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 20.0), Sense::click());
+        let hot = resp.hovered();
+        let bg = if hot { p.chip } else { p.sidebar };
+        let fg = if hot { p.text } else { p.muted };
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            painter.rect_filled(rect, CornerRadius::same(5), bg);
+            let c = rect.center();
+            if dark {
+                // A crescent: a disc with a disc of the background cut out of it.
+                painter.circle_filled(c, 5.5, fg);
+                painter.circle_filled(c + egui::vec2(3.0, -2.5), 5.0, bg);
+            } else {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    "☀",
+                    egui::FontId::proportional(13.0),
+                    fg,
+                );
+            }
+        }
+        if resp
+            .on_hover_text(if dark {
+                "Dark mode. Click for light"
+            } else {
+                "Light mode. Click for dark"
+            })
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
         {
-            {
-                let dark = self.settings.get().dark;
-                if ui
-                    .button(if dark { "☀ Light" } else { "🌙 Dark" })
-                    .on_hover_text("Switch theme")
-                    .clicked()
-                {
-                    self.settings.update(|s| s.dark = !dark);
+            self.settings.update(|s| s.dark = !dark);
+        }
+    }
+
+    /// Settings > Appearance > Theme: one box "● Dark · Indigo ▾" that opens a small
+    /// popover with the mode and the accent colours (T-73).
+    fn theme_box(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let (dark, accent) = {
+            let s = self.settings.get();
+            (s.dark, s.accent)
+        };
+        let name = ACCENTS
+            .iter()
+            .find(|(c, _)| *c == accent)
+            .map_or("Custom", |(_, n)| n);
+        let label = format!("{} · {name}", if dark { "Dark" } else { "Light" });
+        let b = hubba_core::theme::swatch_button(ui, hex(accent), Some(&label), Some(300.0))
+            .on_hover_text("Change light/dark and the accent colour");
+        egui::Popup::menu(&b).show(|ui| {
+            ui.set_min_width(200.0);
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+            ui.horizontal(|ui| {
+                for (on, text) in [(true, "Dark"), (false, "Light")] {
+                    if ui
+                        .selectable_label(dark == on, text)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.settings.update(|s| s.dark = on);
+                    }
                 }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
                 for (c, name) in ACCENTS {
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
-                    let on = self.settings.get().accent == c;
-                    ui.painter()
-                        .circle_filled(r.center(), if on { 8.0 } else { 6.0 }, hex(c));
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
+                    let on = accent == c;
+                    ui.painter().circle_filled(
+                        r.center(),
+                        if on || resp.hovered() { 8.5 } else { 7.0 },
+                        hex(c),
+                    );
                     if on {
                         ui.painter()
-                            .circle_stroke(r.center(), 9.5, Stroke::new(1.5, p.text));
-                    } else if resp.hovered() {
-                        ui.painter()
-                            .circle_stroke(r.center(), 8.5, Stroke::new(1.0, p.muted));
+                            .circle_stroke(r.center(), 10.0, Stroke::new(1.5, p.text));
                     }
                     if resp
                         .on_hover_text(name)
@@ -438,8 +497,8 @@ impl HubApp {
                         self.settings.update(|s| s.accent = c);
                     }
                 }
-            }
-        }
+            });
+        });
     }
 
     /// The built-in settings page: a small menu of sections on the left, the chosen
@@ -490,7 +549,7 @@ impl HubApp {
             }
             SettingsSection::Appearance => {
                 hubba_core::theme::section_label(ui, p, "Theme");
-                ui.horizontal(|ui| self.theme_controls(ui, p));
+                self.theme_box(ui, p);
                 // Plugin sections (e.g. Tag colors) start folded every time the section is
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
@@ -498,17 +557,20 @@ impl HubApp {
                 for plugin in self.plugins.iter_mut() {
                     if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
                         ui.add_space(16.0);
-                        egui::CollapsingHeader::new(
-                            RichText::new(plugin.settings_title()).strong(),
-                        )
-                        .id_salt(("plugin_settings", plugin.id()))
-                        .default_open(false)
-                        .open(if unfold.as_deref() == Some(plugin.id()) {
+                        hubba_core::theme::section_label(ui, p, plugin.settings_title());
+                        // Partly shown, bottom fading out; ▾ shows it all (T-73).
+                        let set_open = if unfold.as_deref() == Some(plugin.id()) {
                             Some(true)
                         } else {
                             fold.then_some(false)
-                        })
-                        .show(ui, |ui| plugin.settings_ui(ui));
+                        };
+                        hubba_core::theme::fade_fold(
+                            ui,
+                            egui::Id::unique(("plugin_settings", plugin.id())),
+                            96.0,
+                            set_open,
+                            |ui| plugin.settings_ui(ui),
+                        );
                     }
                 }
             }

@@ -1,5 +1,5 @@
-//! The Tasks section on the Settings page: every tag with its colour, ✎ to rename it
-//! and ✕ to delete it.
+//! The Tasks section on the Settings page (Tag colours): every tag with its colour.
+//! Click a tag's name to rename it, the colour box to pick a colour, ✕ to delete it.
 
 use hubba_core::egui::{self, Color32, RichText};
 use hubba_core::theme;
@@ -10,14 +10,6 @@ use crate::TasksPlugin;
 
 pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
-    ui.label(
-        RichText::new(
-            "Tags get a colour automatically (issue red, feature blue); pick \
-             another here or by right-clicking a tag on the board.",
-        )
-        .color(p.muted),
-    );
-    ui.add_space(4.0);
     let tags = plugin.board().tags();
     if tags.is_empty() {
         ui.label(RichText::new("No tags yet.").color(p.muted));
@@ -30,7 +22,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let confirm = &mut plugin.ui.confirm_tag_delete;
     let renaming = &mut plugin.ui.tag_rename;
     egui::Grid::new("tasks-tag-colors")
-        .num_columns(4)
+        .num_columns(3)
         .spacing([16.0, 6.0])
         .show(ui, |ui| {
             for t in &tags {
@@ -68,22 +60,31 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                     if cancel {
                         *renaming = None;
                     }
-                } else {
-                    crate::ui::tag_chip(ui, &p, &t.name, t.color, false);
+                } else if crate::ui::tag_chip_editable(ui, &p, &t.name, t.color)
+                    .on_hover_text("Click to rename (on every task)")
+                    .clicked()
+                {
+                    *confirm = None;
+                    *renaming = Some(TagRename {
+                        old: t.name.clone(),
+                        new: t.name.clone(),
+                        ask_join: false,
+                        error: None,
+                        focus: true,
+                    });
                 }
-                ui.label(
-                    RichText::new(if t.count == 1 {
-                        "1 task".to_owned()
-                    } else {
-                        format!("{} tasks", t.count)
-                    })
-                    .size(12.0)
-                    .color(p.muted),
-                );
                 ui.push_id(tag_key(&t.name), |ui| {
-                    if let Some(c) = crate::ui::color_picker(ui, &p, t.color, t.custom) {
-                        change = Some((t.name.clone(), c));
-                    }
+                    let b = theme::swatch_button(ui, crate::ui::rgb(t.color), None, None)
+                        .on_hover_text(
+                            "Pick a colour (also by right-clicking the tag on the board)",
+                        );
+                    egui::Popup::menu(&b).show(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
+                        if let Some(c) = crate::ui::color_picker(ui, &p, t.color, t.custom) {
+                            change = Some((t.name.clone(), c));
+                            ui.close();
+                        }
+                    });
                 });
                 ui.push_id(("delete", tag_key(&t.name)), |ui| {
                     let asking = confirm
@@ -126,19 +127,6 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         });
                     } else {
                         ui.horizontal(|ui| {
-                            if theme::text_button(ui, "✎", 14.0, theme::Tone::Quiet)
-                                .on_hover_text("Rename this tag (on every task)")
-                                .clicked()
-                            {
-                                *confirm = None;
-                                *renaming = Some(TagRename {
-                                    old: t.name.clone(),
-                                    new: t.name.clone(),
-                                    ask_join: false,
-                                    error: None,
-                                    focus: true,
-                                });
-                            }
                             // A board's tag goes with the board (T-59), not here.
                             if ui
                                 .add_enabled_ui(!board.is_board(&t.name), |ui| {
