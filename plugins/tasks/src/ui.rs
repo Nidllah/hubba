@@ -90,6 +90,16 @@ fn status_color(p: &Palette, s: Status) -> Color32 {
     }
 }
 
+/// Lower priority = a slightly tighter card: (top/bottom padding, title size).
+/// High stays as cards always were (T-64).
+fn card_size(pr: Priority) -> (i8, f32) {
+    match pr {
+        Priority::High => (10, 14.5),
+        Priority::Medium => (8, 14.0),
+        Priority::Low => (6, 13.5),
+    }
+}
+
 fn priority_color(p: &Palette, pr: Priority) -> Color32 {
     match pr {
         Priority::High => p.warning,
@@ -1275,7 +1285,7 @@ fn card_body(
     });
     // Columns use a "justified" layout; switch to a plain one so wrapped text isn't stretched.
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-        let mut title = RichText::new(&t.title).size(14.5);
+        let mut title = RichText::new(&t.title).size(card_size(t.priority).1);
         if t.status == Status::Done {
             title = title.strikethrough();
         }
@@ -1353,7 +1363,15 @@ fn column_switch(ui: &mut egui::Ui, p: &Palette, column: &mut Status, counts: [u
 
 /// The card's frame: lighter than the column, with an edge, a shadow and (for issues
 /// and features) a coloured stripe on the left.
-fn card_frame(p: &Palette, lk: &Look, selected: bool, hovered: bool, lifted: bool) -> Frame {
+fn card_frame(
+    p: &Palette,
+    lk: &Look,
+    pr: Priority,
+    selected: bool,
+    hovered: bool,
+    lifted: bool,
+) -> Frame {
+    let pad = card_size(pr).0;
     Frame::new()
         .fill(if hovered { lk.card_hover } else { lk.card })
         .stroke(Stroke::new(
@@ -1368,8 +1386,8 @@ fn card_frame(p: &Palette, lk: &Look, selected: bool, hovered: bool, lifted: boo
         .inner_margin(Margin {
             left: 14,
             right: 12,
-            top: 10,
-            bottom: 10,
+            top: pad,
+            bottom: pad,
         })
         .shadow(egui::Shadow {
             offset: if lifted { [0, 10] } else { [0, 2] },
@@ -1422,7 +1440,7 @@ fn card(
         } else if t.status == Status::Done {
             ui.multiply_opacity(0.6);
         }
-        let inner = card_frame(p, lk, c.selected, hovered, false).show(ui, |ui| {
+        let inner = card_frame(p, lk, t.priority, c.selected, hovered, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             card_body(ui, p, board, view, t, c)
         });
@@ -1466,7 +1484,7 @@ fn card(
                 .fixed_pos(pos - grab)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
-                    let inner = card_frame(p, lk, false, false, true).show(ui, |ui| {
+                    let inner = card_frame(p, lk, t.priority, false, false, true).show(ui, |ui| {
                         // Frame margins: 14 + 12 and the 1.5 stroke on both sides.
                         ui.set_width(width - 29.0);
                         if t.status == Status::Done {
