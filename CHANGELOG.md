@@ -7,6 +7,10 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## Kommande version
+
+- **"Restart to finish update" startar om hubba på Linux** igen (#PR33).
+
 ## 0.2.8 (2026-12-05)
 
 - **Settings har en sidomeny** med sektioner, och taggfärgerna går att fälla ihop (#30).
