@@ -500,12 +500,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("hubba");
-        std::fs::copy("/bin/sleep", &exe).unwrap();
-        let mut child = std::process::Command::new(&exe).arg("5").spawn().unwrap();
+        // A plain shell (not a multi-call binary that cares about its own name).
+        std::fs::copy("/bin/sh", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args(["-c", "sleep 5"])
+            .spawn()
+            .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
         // Replace it the way the update does (new file renamed over the old one).
         let tmp = dir.join("hubba.update.tmp");
-        std::fs::copy("/bin/sleep", &tmp).unwrap();
+        std::fs::copy("/bin/sh", &tmp).unwrap();
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::rename(&tmp, &exe).unwrap();
         let seen = std::fs::read_link(format!("/proc/{}/exe", child.id())).unwrap();
