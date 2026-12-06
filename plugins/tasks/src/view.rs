@@ -27,6 +27,14 @@ pub struct View {
     /// "Don't ask again for Done tasks": deleting a Done task needs no "Are you sure?".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_confirm_done: bool,
+    /// Folded columns (T-60): show a few cards that fade out. None = the default
+    /// (only Done is folded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed_todo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed_in_progress: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed_done: Option<bool>,
 }
 
 impl View {
@@ -45,6 +53,24 @@ impl View {
             Status::Done => self.sort_done,
         };
         v.unwrap_or(Sort::default_for(s))
+    }
+
+    /// Is this column folded? Done is folded until someone opens it.
+    pub fn collapsed(&self, s: Status) -> bool {
+        let v = match s {
+            Status::Todo => self.collapsed_todo,
+            Status::InProgress => self.collapsed_in_progress,
+            Status::Done => self.collapsed_done,
+        };
+        v.unwrap_or(s == Status::Done)
+    }
+
+    pub fn set_collapsed(&mut self, s: Status, collapsed: bool) {
+        *match s {
+            Status::Todo => &mut self.collapsed_todo,
+            Status::InProgress => &mut self.collapsed_in_progress,
+            Status::Done => &mut self.collapsed_done,
+        } = Some(collapsed);
     }
 
     pub fn set_sort(&mut self, s: Status, sort: Sort) {
@@ -113,5 +139,18 @@ mod tests {
         assert_eq!(v.sort(Status::Done), Sort::Finished);
         v.set_sort(Status::Done, Sort::Oldest);
         assert_eq!(v.sort(Status::Done), Sort::Oldest);
+    }
+
+    #[test]
+    fn done_starts_folded_and_choice_is_kept() {
+        let mut v = View::default();
+        assert!(v.collapsed(Status::Done));
+        assert!(!v.collapsed(Status::Todo));
+        v.set_collapsed(Status::Done, false);
+        v.set_collapsed(Status::Todo, true);
+        let back: View = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert!(!back.collapsed(Status::Done));
+        assert!(back.collapsed(Status::Todo));
+        assert!(!back.collapsed(Status::InProgress));
     }
 }

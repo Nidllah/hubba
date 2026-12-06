@@ -57,6 +57,7 @@ KDE Connect kan (då blir det 1.0).
 - **Tydligare uppgiftstavla:** färgade taggar som går att klicka för att filtrera,
   sortering per kolumn, nedtonade Done-kort och hela kortet följer med när du drar (#19).
 - **Notiser** när en fil eller ett skickat urklipp kommer fram, med en ruta för att
+- **Fäll ihop kolumner på tavlan:** klicka på en kolumns rubrik (pilen, namnet eller antalet) för att fälla ihop den. En ihopfälld kolumn visar bara de första korten, som tonar ut nedåt, och en liten ⌄ under. Klicka på pilen eller det utonade partiet för att visa alla kort igen. Done är ihopfälld från början, och hubba kommer ihåg vad du valt på varje dator, även efter omstart. AI:n kan göra samma sak med `tasks_set_board_view` (`collapsed`) (T-60).
   stänga av dem (#20).
 - **Enheter visar vilken hubba-version** den andra datorn kör, och säger till om
   någon av dem behöver uppdateras (#16).
