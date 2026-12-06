@@ -1,6 +1,6 @@
-//! The Tasks section on the Settings page: every tag with its colour.
+//! The Tasks section on the Settings page: every tag with its colour, and ✕ to delete it.
 
-use hubba_core::egui::{self, RichText};
+use hubba_core::egui::{self, Color32, RichText};
 use hubba_core::theme;
 
 use crate::model::tag_key;
@@ -22,8 +22,10 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         return;
     }
     let mut change = None;
+    let mut delete = None;
+    let confirm = &mut plugin.ui.confirm_tag_delete;
     egui::Grid::new("tasks-tag-colors")
-        .num_columns(3)
+        .num_columns(4)
         .spacing([16.0, 6.0])
         .show(ui, |ui| {
             for t in &tags {
@@ -42,10 +44,44 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         change = Some((t.name.clone(), c));
                     }
                 });
+                ui.push_id(("delete", tag_key(&t.name)), |ui| {
+                    let asking = confirm
+                        .as_deref()
+                        .is_some_and(|c| tag_key(c) == tag_key(&t.name));
+                    if asking {
+                        ui.horizontal(|ui| {
+                            let n = if t.count == 1 {
+                                "1 task".to_owned()
+                            } else {
+                                format!("{} tasks", t.count)
+                            };
+                            ui.label(format!("Remove from {n}?"));
+                            let btn =
+                                egui::Button::new(RichText::new("Remove").color(Color32::WHITE))
+                                    .fill(p.warning);
+                            if ui.add(btn).clicked() {
+                                delete = Some(t.name.clone());
+                            }
+                            if ui.button("Cancel").clicked() {
+                                *confirm = None;
+                            }
+                        });
+                    } else if ui
+                        .add(egui::Button::new(RichText::new("✕").color(p.muted)).frame(false))
+                        .on_hover_text("Delete this tag (removes it from every task)")
+                        .clicked()
+                    {
+                        *confirm = Some(t.name.clone());
+                    }
+                });
                 ui.end_row();
             }
         });
     if let Some((tag, c)) = change {
         plugin.store.update(|b| b.set_tag_color(&tag, c));
+    }
+    if let Some(tag) = delete {
+        plugin.delete_tag(&tag);
+        plugin.ui.confirm_tag_delete = None;
     }
 }

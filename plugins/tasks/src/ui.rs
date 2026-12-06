@@ -26,6 +26,8 @@ pub struct UiState {
     /// The task whose "changed on two devices" dialog is open.
     conflict: Option<u64>,
     pictures: crate::pictures_ui::Pictures,
+    /// Settings: the tag whose ✕ was pressed ("Remove from N tasks?").
+    pub confirm_tag_delete: Option<String>,
 }
 
 /// Text being edited in the detail panel. Saved on every change.

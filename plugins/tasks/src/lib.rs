@@ -171,6 +171,21 @@ impl TasksPlugin {
     }
 }
 
+impl TasksPlugin {
+    /// Remove a tag from every task, its colour and this computer's filter.
+    /// Returns how many tasks had it.
+    fn delete_tag(&mut self, tag: &str) -> usize {
+        let n = self.store.update(|b| b.delete_tag(tag));
+        if self.view.get().is_filtered_by(tag) {
+            self.view.update(|v| {
+                v.filter
+                    .retain(|t| model::tag_key(t) != model::tag_key(tag))
+            });
+        }
+        n
+    }
+}
+
 /// How a task looks to an agent: the stored fields plus its human key ("T-12").
 fn task_json(t: &Task) -> Value {
     let mut v = hubba_core::serde_json::to_value(t).unwrap_or_default();
@@ -365,6 +380,11 @@ impl Plugin for TasksPlugin {
                 json!({"type": "object", "properties": {
                     "tag": {"type": "string"}, "color": {"type": "string"}
                 }, "required": ["tag", "color"]}),
+            ),
+            ToolSpec::new(
+                "delete_tag",
+                "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it.",
+                json!({"type": "object", "properties": {"tag": {"type": "string"}}, "required": ["tag"]}),
             ),
             ToolSpec::new(
                 "get_board_view",
@@ -614,6 +634,14 @@ impl Plugin for TasksPlugin {
                     b.tag_color(&tag)
                 });
                 Ok(json!({ "tag": tag, "color": model::color_name(c), "custom": color.is_some() }))
+            }
+            "delete_tag" => {
+                let tag = args::required_str(&a, "tag")?.to_owned();
+                if model::tag_key(&tag).is_empty() {
+                    return Err("`tag` can't be empty".into());
+                }
+                let n = self.delete_tag(&tag);
+                Ok(json!({ "tag": tag, "removed_from_tasks": n }))
             }
             "get_board_view" => Ok(view_json(self.view.get())),
             "set_board_view" => {
