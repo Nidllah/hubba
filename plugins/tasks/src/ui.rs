@@ -1072,7 +1072,8 @@ fn fold_footer(
 /// The narrowest a board column should get.
 const MIN_COLUMN: f32 = 240.0;
 /// Page narrower than this: one column at a time, with ‹ › to switch.
-const ONE_COLUMN_BELOW: f32 = 3.0 * MIN_COLUMN + 100.0;
+/// The app's sidebar turns into icons above this width (T-62).
+pub const ONE_COLUMN_BELOW: f32 = 3.0 * MIN_COLUMN + 100.0;
 /// Page narrower than this: the task panel slides in over the board.
 const OVERLAY_PANEL_BELOW: f32 = ONE_COLUMN_BELOW + 320.0;
 

@@ -940,7 +940,7 @@ impl eframe::App for HubApp {
         let compact = ui.ctx().content_rect().width() < COMPACT_BELOW;
         egui::Panel::left("hubba-sidebar")
             .resizable(false)
-            .exact_size(if compact { 64.0 } else { 232.0 })
+            .exact_size(if compact { SIDEBAR_ICONS } else { SIDEBAR_FULL })
             .frame(
                 Frame::new()
                     .fill(p.sidebar)
@@ -1072,8 +1072,19 @@ fn nav_row(
         .clicked()
 }
 
+/// Width of the sidebar with names, and with icons only.
+const SIDEBAR_FULL: f32 = 232.0;
+const SIDEBAR_ICONS: f32 = 64.0;
 /// Below this window width the sidebar shows only icons.
-const COMPACT_BELOW: f32 = 1000.0;
+///
+/// T-62: this must stay above the width where the task board drops to one column
+/// with the full sidebar. It used to be 1000, so between about 1000 and 1050 the board
+/// showed one column, then three again once the sidebar shrank, then one again:
+/// it jumped back and forth while resizing. Now the sidebar shrinks first and the
+/// board goes to one column later, so making the window smaller only ever narrows.
+const COMPACT_BELOW: f32 = 1100.0;
+// Checked when building, so changing either width can't bring the jumping back.
+const _: () = assert!(COMPACT_BELOW - SIDEBAR_FULL >= hubba_tasks::ONE_COLUMN_BELOW);
 
 /// One icon in the narrow sidebar; its name shows on hover. Returns true when clicked.
 fn nav_icon(
