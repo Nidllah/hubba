@@ -594,7 +594,9 @@ fn pill(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let radius = (height / 2.0).floor().min(255.0) as u8;
+        // One point less than half the height, so the left and right ends keep a short
+        // straight edge too: no part of the outline has zero length (T-49).
+        let radius = (height / 2.0 - 1.0).floor().clamp(0.0, 255.0) as u8;
         painter.rect(
             rect,
             CornerRadius::same(radius),
