@@ -234,18 +234,9 @@ impl HubApp {
 
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(8), p.accent);
-            ui.painter().text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "h",
-                egui::FontId::proportional(16.0),
-                Color32::WHITE,
-            );
-            ui.label(RichText::new("hubba").size(17.0).strong());
-        });
+        if brand(ui, p, true) {
+            self.go_home();
+        }
         ui.add_space(18.0);
         ui.label(RichText::new("PLUGINS").size(11.0).strong().color(p.muted));
         ui.add_space(2.0);
@@ -291,6 +282,20 @@ impl HubApp {
         });
     }
 
+    /// Clicking the logo or the name: back to the Tasks board, with no task open (T-58).
+    /// Falls back to the first switched-on page when Tasks is off.
+    fn go_home(&mut self) {
+        let on = |i: &usize| self.enabled(*i);
+        let home = (0..self.plugins.len())
+            .filter(on)
+            .find(|&i| self.plugins[i].id() == "tasks")
+            .or_else(|| (0..self.plugins.len()).find(on));
+        if let Some(i) = home {
+            self.select(i);
+            self.plugins[i].go_home();
+        }
+    }
+
     /// Show the Settings page. It always opens on General, wherever it was left (T-42).
     fn open_settings(&mut self) {
         if !self.show_settings {
@@ -303,17 +308,10 @@ impl HubApp {
     /// The sidebar in a narrow window: the logo and one icon per page, names on hover.
     fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(4.0);
-        ui.vertical_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(8), p.accent);
-            ui.painter().text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "h",
-                egui::FontId::proportional(16.0),
-                Color32::WHITE,
-            );
-        });
+        let home = ui.vertical_centered(|ui| brand(ui, p, false)).inner;
+        if home {
+            self.go_home();
+        }
         ui.add_space(18.0);
         let mut clicked = None;
         for (i, plugin) in self.plugins.iter().enumerate() {
@@ -1176,5 +1174,34 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
         if on { p.text } else { p.muted },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// The logo (and the "hubba" wordmark when `with_name`) at the top of the sidebar.
+/// Returns true when clicked.
+fn brand(ui: &mut egui::Ui, p: &Palette, with_name: bool) -> bool {
+    let mark = 28.0;
+    let name_h = 15.0;
+    let gap = 10.0;
+    let width = if with_name {
+        mark + gap + crate::logo::wordmark_width(name_h)
+    } else {
+        mark
+    };
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, mark), Sense::click());
+    let mark_rect = egui::Rect::from_min_size(r.min, egui::vec2(mark, mark));
+    crate::logo::paint_mark(ui.painter(), mark_rect, p.line);
+    if with_name {
+        let baseline = mark_rect.center().y + name_h / 2.0;
+        crate::logo::paint_wordmark(
+            ui.painter(),
+            mark_rect.max.x + gap,
+            baseline,
+            name_h,
+            p.text,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Home")
         .clicked()
 }

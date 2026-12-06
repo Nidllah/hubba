@@ -359,6 +359,10 @@ impl Plugin for TasksPlugin {
         }
     }
 
+    fn go_home(&mut self) {
+        self.ui.selected = None;
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let status = json!({"type": "string", "enum": ["todo", "in_progress", "done"]});
         let priority = json!({"type": "string", "enum": ["low", "medium", "high"]});
