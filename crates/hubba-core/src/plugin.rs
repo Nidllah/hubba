@@ -145,8 +145,9 @@ pub enum NavStatus {
     /// Plain grey.
     #[default]
     Idle,
-    /// Faint green: something is live (e.g. devices connected).
-    Active,
+    /// Faint green: something is live, with how many (e.g. 2 devices connected).
+    /// The sidebar draws one short green dash per item under the icon (at most 5).
+    Active(u32),
     /// Wants the user (e.g. a pairing request): a small "!" in the warning colour.
     Attention,
 }

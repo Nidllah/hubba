@@ -229,10 +229,16 @@ impl Plugin for DevicesPlugin {
             .any(|d| matches!(d.pairing, service::Pairing::Incoming { .. }))
         {
             NavStatus::Attention
-        } else if st.devices.iter().any(|d| d.paired && d.connected) {
-            NavStatus::Active
         } else {
-            NavStatus::Idle
+            match st
+                .devices
+                .iter()
+                .filter(|d| d.paired && d.connected)
+                .count()
+            {
+                0 => NavStatus::Idle,
+                n => NavStatus::Active(n as u32),
+            }
         }
     }
 

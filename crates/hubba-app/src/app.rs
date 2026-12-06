@@ -972,7 +972,7 @@ impl eframe::App for HubApp {
 /// Text colour of a sidebar entry: faint green while a plugin is [`NavStatus::Active`] (T-53).
 fn nav_fg(p: &Palette, status: NavStatus, on: bool) -> Color32 {
     let base = if on { p.text } else { p.muted };
-    if status == NavStatus::Active {
+    if matches!(status, NavStatus::Active(_)) {
         lerp_color(base, p.success, 0.6)
     } else {
         base
@@ -982,6 +982,22 @@ fn nav_fg(p: &Palette, status: NavStatus, on: bool) -> Color32 {
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// One short green dash per live item, centred under `icon_center` (T-53, style C).
+fn active_ticks(painter: &egui::Painter, p: &Palette, icon_center: egui::Pos2, status: NavStatus) {
+    let NavStatus::Active(n) = status else {
+        return;
+    };
+    let n = n.min(5) as f32;
+    let (w, gap) = (5.0, 2.5);
+    let total = n * w + (n - 1.0) * gap;
+    let y = icon_center.y + 12.0;
+    for i in 0..n as usize {
+        let x = icon_center.x - total / 2.0 + i as f32 * (w + gap);
+        let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, 1.5));
+        painter.rect_filled(r, CornerRadius::same(1), p.success);
+    }
 }
 
 /// A small "!" for [`NavStatus::Attention`], centred on `pos`.
@@ -1031,6 +1047,7 @@ fn nav_row(
         egui::FontId::proportional(14.0),
         fg,
     );
+    active_ticks(painter, p, left + egui::vec2(7.0, 0.0), status);
     if status == NavStatus::Attention {
         attention_mark(
             painter,
@@ -1071,6 +1088,7 @@ fn nav_icon(
         egui::FontId::proportional(16.0),
         nav_fg(p, status, on),
     );
+    active_ticks(ui.painter(), p, rect.center(), status);
     if status == NavStatus::Attention {
         attention_mark(
             ui.painter(),

@@ -10,6 +10,7 @@ KDE Connect kan (då blir det 1.0).
 ## 0.2.12 (inte släppt än)
 
 - **hubba drar nästan ingen ström när den bara står öppen:** fönstret ritades om varje sekund för att se om något ändrats (t.ex. av en AI via MCP eller en annan dator). Nu tittar en liten bakgrundstråd bara på datafilerna och ritar om först när något faktiskt ändrats. I vila gick CPU från ca 3 % till 0,1 % i vårt test. Ändringar från AI och andra enheter syns fortfarande inom en sekund, och synk i bakgrunden (tray) fungerar som förut. Stänger du av Devices stannar nätverket direkt (T-56).
+- **Lugnare sidomeny:** siffran vid Tasks är borta. Devices visar inte längre "● 2", utan blir svagt grön när någon enhet är ansluten, med ett litet grönt streck under ikonen per ansluten enhet (grå när ingen är ansluten). En parkopplingsfråga visas som ett litet orange "!". Samma sak i den ihopfällda menyn (T-53).
 
 ## 0.2.11 (2026-12-06)
 

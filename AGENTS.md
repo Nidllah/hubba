@@ -206,7 +206,7 @@ cargo run -- tools        # see its agent tools
 |---|---|---|
 | `id`, `name`, `icon` | always | `id` is permanent (folder name, tool prefix) |
 | `description` | Settings page | one sentence |
-| `nav_status` | every frame | sidebar look: `Idle` grey, `Active` faint green, `Attention` "!" (no counts) |
+| `nav_status` | every frame | sidebar look: `Idle` grey, `Active(n)` faint green + n dashes, `Attention` "!" (no counts) |
 | `refresh` | ~1×/s and before each tool call | call `store.reload_if_changed()` |
 | `search_items` | when the search query changes | keep it cheap; return everything findable |
 | `open_item` | user picked one of your search results | select/show that item |
