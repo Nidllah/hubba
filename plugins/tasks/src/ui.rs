@@ -309,6 +309,10 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(240.0);
+            // egui's menus squeeze buttons to 2 px of side padding, which put the
+            // selected board's name right on the edge of its pill (T-67). Give every
+            // row, the field and Trash the same inset so their text lines up.
+            ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
             let st = &mut plugin.ui;
             let boards = plugin.store.get().board_list();
             let count = |tag: &str| {
@@ -324,6 +328,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 ui.add(
                     TextEdit::singleline(&mut st.board_search)
                         .hint_text("Find board…")
+                        .margin(egui::vec2(PICKER_PAD, 5.0))
                         .desired_width(f32::INFINITY),
                 );
             }
@@ -343,7 +348,11 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
                 if let Some((old, new)) = &mut st.renaming {
                     if tag_key(old) == tag_key(&b.name) {
-                        let e = ui.add(TextEdit::singleline(new).desired_width(f32::INFINITY));
+                        let e = ui.add(
+                            TextEdit::singleline(new)
+                                .margin(egui::vec2(PICKER_PAD, 5.0))
+                                .desired_width(f32::INFINITY),
+                        );
                         e.request_focus();
                         if e.lost_focus() {
                             if ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -386,10 +395,21 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 let e = ui.add(
                     TextEdit::singleline(&mut st.new_board)
                         .hint_text("New board…")
+                        .margin(egui::vec2(PICKER_PAD, 5.0))
+                        .background_color(p.column)
+                        .align(egui::Align2::LEFT_CENTER)
                         .desired_width(150.0),
                 );
                 let enter = e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if (ui.button("+ Add").clicked() || enter) && !st.new_board.trim().is_empty() {
+                // Same height as the field so the two sit on one line (T-67).
+                let add = ui
+                    .add(
+                        egui::Button::new("+ Add")
+                            .fill(p.chip)
+                            .min_size(egui::vec2(0.0, e.rect.height())),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if (add.clicked() || enter) && !st.new_board.trim().is_empty() {
                     create = Some(std::mem::take(&mut st.new_board));
                 }
             });
@@ -446,6 +466,9 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
     }
 }
+
+/// Side padding of rows in the board picker (T-67).
+const PICKER_PAD: f32 = 8.0;
 
 /// Something the person did on the board this frame, applied after drawing.
 enum Action {
