@@ -35,6 +35,9 @@ pub struct View {
     pub collapsed_in_progress: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collapsed_done: Option<bool>,
+    /// Columns set aside as a slim strip at their place (T-60). Default: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aside: Vec<Status>,
 }
 
 impl View {
@@ -71,6 +74,18 @@ impl View {
             Status::InProgress => &mut self.collapsed_in_progress,
             Status::Done => &mut self.collapsed_done,
         } = Some(collapsed);
+    }
+
+    /// Is this column set aside as a slim strip?
+    pub fn is_aside(&self, s: Status) -> bool {
+        self.aside.contains(&s)
+    }
+
+    pub fn set_aside(&mut self, s: Status, aside: bool) {
+        self.aside.retain(|x| *x != s);
+        if aside {
+            self.aside.push(s);
+        }
     }
 
     pub fn set_sort(&mut self, s: Status, sort: Sort) {
@@ -152,5 +167,18 @@ mod tests {
         assert!(!back.collapsed(Status::Done));
         assert!(back.collapsed(Status::Todo));
         assert!(!back.collapsed(Status::InProgress));
+    }
+
+    #[test]
+    fn aside_columns() {
+        let mut v = View::default();
+        assert!(!v.is_aside(Status::Done));
+        v.set_aside(Status::Done, true);
+        v.set_aside(Status::Done, true);
+        assert_eq!(v.aside, [Status::Done]);
+        let back: View = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert!(back.is_aside(Status::Done));
+        v.set_aside(Status::Done, false);
+        assert!(v.aside.is_empty());
     }
 }
