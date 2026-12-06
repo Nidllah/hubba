@@ -512,7 +512,20 @@ fn card_id(t: &Task) -> egui::Id {
     egui::Id::unique(("hubba-task-card", t.id))
 }
 
-/// Draws the inside of a card; returns where each tag chip went.
+/// Where the clickable parts of a card ended up.
+struct CardParts {
+    /// The task number ("T-12"): click copies the task for Claude.
+    key: egui::Rect,
+    /// Each tag chip.
+    chips: Vec<(egui::Rect, String)>,
+}
+
+/// The id under which "Copy for Claude" remembers it just copied this task.
+fn copy_key(t: &Task) -> egui::Id {
+    egui::Id::unique(("tasks-copy", t.id))
+}
+
+/// Draws the inside of a card; returns where its clickable parts went.
 fn card_body(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -520,10 +533,46 @@ fn card_body(
     view: &View,
     t: &Task,
     c: CardInfo,
-) -> Vec<(egui::Rect, String)> {
+) -> CardParts {
     let mut chips = Vec::new();
+    let mut key = egui::Rect::NOTHING;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(t.key()).monospace().size(12.0).color(p.muted));
+        // The task number; under the mouse it lights up with a copy icon (T-34).
+        let hover = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(card_id(t).with("key-hover")))
+            .unwrap_or(false);
+        let copied = just_copied(ui, copy_key(t));
+        let (icon, color) = match (copied, hover) {
+            (true, _) => (Some("✓"), p.accent),
+            (false, true) => (Some("⧉"), p.accent),
+            _ => (None, p.muted),
+        };
+        key = Frame::new()
+            .fill(if hover {
+                p.accent.gamma_multiply(0.18)
+            } else {
+                Color32::TRANSPARENT
+            })
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(5, 1))
+            // Stay where the number always was.
+            .outer_margin(Margin {
+                left: -5,
+                right: 0,
+                top: -1,
+                bottom: -1,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(t.key()).monospace().size(12.0).color(color));
+                if let Some(icon) = icon {
+                    // Not monospace: that font has no ⧉.
+                    ui.label(RichText::new(icon).size(12.0).color(color));
+                }
+            })
+            .response
+            .rect;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
                 RichText::new(t.priority.label())
@@ -560,7 +609,7 @@ fn card_body(
             }
         });
     }
-    chips
+    CardParts { key, chips }
 }
 
 /// The card's frame: lighter than the column, with an edge, a shadow and (for issues
@@ -641,12 +690,22 @@ fn card(
         paint_stripe(ui, board, t, inner.response.rect);
         inner
     });
-    let chips = inner.inner.inner;
+    let parts = inner.inner.inner;
     let rect = inner.inner.response.rect;
 
     let resp = ui.interact(rect, id, Sense::click_and_drag());
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(id.with("hover"), resp.hovered()));
+    // The task number sits on top of the card: click copies the task for Claude.
+    let kr = ui.interact(parts.key, id.with("key"), Sense::click());
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(id.with("hover"), resp.hovered() || kr.hovered());
+        d.insert_temp(id.with("key-hover"), kr.hovered());
+    });
+    if kr.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if kr.on_hover_text(COPY_HINT).clicked() {
+        copy(ui, copy_key(t), claude_prompt(&[t]));
+    }
     resp.dnd_set_drag_payload(t.id);
     if resp.drag_started() {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -691,17 +750,13 @@ fn card(
             .on_hover_text(COPY_HINT)
             .clicked()
         {
-            copy(
-                ui,
-                egui::Id::unique(("tasks-copy", t.id)),
-                claude_prompt(&[t]),
-            );
+            copy(ui, copy_key(t), claude_prompt(&[t]));
             ui.close();
         }
     });
 
     // Tags sit on top of the card: click filters, right-click picks a colour.
-    for (r, tag) in chips {
+    for (r, tag) in parts.chips {
         let tr = ui.interact(r, id.with(("tag", &tag)), Sense::click());
         if tr.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
