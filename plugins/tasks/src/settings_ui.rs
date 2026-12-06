@@ -18,6 +18,14 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         .color(p.muted),
     );
     ui.add_space(4.0);
+    tag_list(plugin, ui);
+    crate::safety_ui::show(plugin, ui, &p);
+}
+
+/// Every tag with its colour, ✎ and ✕. Also shown in the ⚙ popup next to a task's
+/// "+ Add" (T-46), so both places always match.
+pub fn tag_list(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
+    let p = theme::palette(ui.ctx());
     let tags = plugin.board().tags();
     if tags.is_empty() {
         ui.label(RichText::new("No tags yet.").color(p.muted));
@@ -178,5 +186,4 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         crate::safety_ui::tag_removed(plugin, ui.ctx(), &tag);
         plugin.ui.confirm_tag_delete = None;
     }
-    crate::safety_ui::show(plugin, ui, &p);
 }
