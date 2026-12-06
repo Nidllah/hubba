@@ -7,6 +7,18 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## 0.2.13 (2026-12-06)
+
+- **Ctrl+Z flyttar tillbaka kort** på Tasks-sidan, senaste flytten först (upp till 30). Gäller både dra-och-släpp och status-knapparna. En liten notis visar vad som hände, t.ex. "T-12 moved back to In progress". Har kortet ändrats av någon annan sedan (AI via MCP, annan dator) rörs det inte. Ctrl+Z i ett textfält ångrar text som vanligt (T-68).
+- **Musens sidoknappar går bakåt och framåt** i hubba, som i en webbläsare: mellan sidor och inom en sida (öppnad task, en enhets sida). Alt+← / Alt+→ gör samma sak. Välj knappar i Settings → General → *Back and forward* (T-71).
+- **Snyggare Tag colours och Theme:** hovra över en taggs namn och klicka för att byta namn (pennan är borta). Färgen är en liten ruta som öppnar paletten. Listan visar ett par taggar och tonar ut; pilen visar alla. Theme är en ruta: "● Dark · Indigo ▾" (T-73).
+- **Diskret ljus/mörk-knapp:** knappen och accentprickarna nere till vänster är borta. En liten ikon längst till höger på versionsraden byter mellan ljust och mörkt; accentfärgerna finns i Settings → Appearance (T-65).
+- **Allt klickbart känns klickbart:** handpekare vid hover, mjuk bakgrund på textknappar, understruken länk, och ✕ blir röda (T-69).
+- **Korten får storlek efter prio:** Low- och Medium-kort är lite lägre, så High-korten sticker ut mer (T-64).
+- **Board-listan:** namnet står inte längre klistrat mot kanten, och "New board…" ser ut som ett fält med "+ Add" bredvid (T-67).
+- **My commands** (Devices → Settings på min dator) ligger under en hopfällbar **Advanced**-flik, med ett litet **?** för förklaringen (T-70).
+- **Ny README:** beskriver hubba som ett tomt skal som du fyller med egna plugins, med Tasks och Devices som de två första, och hur du (eller en AI) gör ett eget plugin (T-66).
+
 ## 0.2.12 (2026-12-06)
 
 - **Ingen "All tasks" längre, en board i taget:** Tasks visar alltid en board, den du senast var inne på (på varje dator). "All tasks" är borta ur board-menyn. Alla tasks som inte låg på någon board (t.ex. T-50 som bara hade "issue") fick taggen "hubba", så inget försvann. Det sker automatiskt, även för tasks som kommer från en dator med äldre hubba. Board-taggen är låst: en task kan inte tappa sin board (✕ saknas på den), och lägger du till en annan boards tagg flyttas tasken dit. Tar du bort en board flyttas dess tasks till den board du har öppen, och den sista boarden går inte att ta bort. Board-taggar tas bort via board-menyn, inte i Settings. Nya tasks hamnar på den öppna boarden, även när en AI skapar dem (T-59).
