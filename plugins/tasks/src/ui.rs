@@ -692,14 +692,12 @@ pub(crate) fn color_picker(
                 pick = Some(Some(c));
             }
         }
-        let auto = egui::Button::new(RichText::new("Automatic").size(12.0).color(if custom {
-            p.muted
+        let tone = if custom {
+            theme::Tone::Quiet
         } else {
-            p.accent
-        }))
-        .frame(false);
-        if ui
-            .add(auto)
+            theme::Tone::Link
+        };
+        if theme::text_button(ui, "Automatic", 12.0, tone)
             .on_hover_text("Go back to the automatic colour")
             .clicked()
         {
@@ -736,10 +734,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            if ui
-                .add(egui::Button::new(RichText::new("Clear filter").color(p.accent)).frame(false))
-                .clicked()
-            {
+            if theme::text_button(ui, "Clear filter", 14.0, theme::Tone::Link).clicked() {
                 actions.push(Action::ClearFilter);
             }
         });
@@ -1164,8 +1159,7 @@ fn help_box(ui: &egui::Ui, p: &Palette, button: &egui::Response) -> bool {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("About this task").strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new("✕").frame(false))
+                            if theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
                                 .on_hover_text("Close")
                                 .clicked()
                             {
@@ -1592,8 +1586,11 @@ fn tag_picker(
                 );
                 continue;
             }
-            let resp = tag_button(ui, p, &format!("{tag}  ✕"), color(tag))
-                .on_hover_text("Click to remove");
+            let resp = tag_button(ui, p, &format!("{tag}  ✕"), color(tag));
+            if resp.hovered() {
+                red_cross(ui, &resp, &format!("{tag}  ✕"));
+            }
+            let resp = resp.on_hover_text("Click to remove");
             if resp.clicked() {
                 let mut v = task.tags.clone();
                 v.retain(|x| tag_key(x) != tag_key(tag));
@@ -1650,21 +1647,41 @@ fn tag_picker(
                     field.request_focus();
                 }
             });
-        if !all.is_empty() {
-            let b = egui::Button::new(RichText::new("⚙").size(12.0).color(p.muted)).frame(false);
-            if ui
-                .add(b)
+        if !all.is_empty()
+            && theme::text_button(ui, "⚙", 12.0, theme::Tone::Quiet)
                 .on_hover_text("Tag settings: colour, rename, delete")
                 .clicked()
-            {
-                hubba_core::plugin::open_settings(ui.ctx(), crate::ID);
-            }
+        {
+            hubba_core::plugin::open_settings(ui.ctx(), crate::ID);
         }
     });
     out
 }
 
 /// A clickable coloured tag chip (stronger colour on hover).
+/// Paints the "✕" at the end of a removable tag chip red, on top of the chip's own
+/// one, so it's clear clicking removes the tag (T-69). Skipped if the chip was cut
+/// short with "…".
+fn red_cross(ui: &egui::Ui, chip: &egui::Response, text: &str) {
+    let font = egui::FontId::proportional(12.0);
+    let full = ui.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let pad = 10.0;
+    if chip.rect.width() + 0.5 < full + 2.0 * pad {
+        return;
+    }
+    let x = ui.fonts_mut(|f| f.layout_no_wrap("✕".into(), font.clone(), Color32::WHITE));
+    let pos = egui::pos2(
+        chip.rect.center().x + full / 2.0 - x.size().x,
+        chip.rect.center().y - x.size().y / 2.0,
+    );
+    ui.painter()
+        .text(pos, egui::Align2::LEFT_TOP, "✕", font, theme::DANGER);
+}
+
 fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32) -> egui::Response {
     let c = rgb(color);
     let id = ui.make_persistent_id(("tag-button", text));
@@ -1928,10 +1945,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 });
             });
             ui.add_space(8.0);
-            if ui
-                .add(egui::Button::new(RichText::new("Delete task").color(p.warning)).frame(false))
-                .clicked()
-            {
+            if theme::text_button(ui, "Delete task", 14.0, theme::Tone::Danger).clicked() {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
         });

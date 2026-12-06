@@ -324,11 +324,8 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         if u.clicked() {
                             take_back = true;
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("✕").size(11.0).color(p.muted))
-                                    .frame(false),
-                            )
+                        if theme::text_button(ui, "✕", 11.0, theme::Tone::Remove)
+                            .on_hover_text("Close")
                             .clicked()
                         {
                             close = true;

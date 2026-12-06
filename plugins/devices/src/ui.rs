@@ -329,13 +329,14 @@ fn list(
                 st_ui.show_address = false;
             }
         } else {
-            let link = Button::new(
-                RichText::new("Not showing up? Connect by address")
-                    .size(12.5)
-                    .color(p.accent),
+            if theme::text_button(
+                ui,
+                "Not showing up? Connect by address",
+                12.5,
+                theme::Tone::Link,
             )
-            .frame(false);
-            if ui.add(link).clicked() {
+            .clicked()
+            {
                 st_ui.show_address = true;
             }
         }
@@ -351,8 +352,7 @@ fn refresh_button(ui: &mut egui::Ui, p: &Palette, st_ui: &mut UiState, send: &dy
         ui.ctx().request_repaint_after(Duration::from_millis(200));
         ui.label(RichText::new("Searching…").size(12.5).color(p.muted));
         ui.spinner();
-    } else if ui
-        .add(Button::new(RichText::new("⟳  Refresh").size(12.5).color(p.muted)).frame(false))
+    } else if theme::text_button(ui, "⟳  Refresh", 12.5, theme::Tone::Quiet)
         .on_hover_text(
             "Look for your other computers again and reconnect to paired ones. \
              Use it if a computer with hubba open doesn't show up.",
@@ -423,9 +423,8 @@ fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut U
                 .on_hover_text(&dir);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = Button::new(RichText::new("⚙  Settings  ▸").size(12.5).color(p.muted))
-                    .frame(false);
-                if ui.add(b).clicked() {
+                if theme::text_button(ui, "⚙  Settings  ▸", 12.5, theme::Tone::Quiet).clicked()
+                {
                     open = true;
                 }
             });
@@ -673,7 +672,7 @@ fn menu_actions(scripts: &[ScriptInfo]) -> (Vec<Run>, Vec<(Run, String)>) {
 }
 
 /// The panel's title and its ✕. Returns true when ✕ was clicked.
-fn panel_title(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) -> bool {
+fn panel_title(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> bool {
     let mut close = false;
     egui::Sides::new().shrink_left().wrap().show(
         ui,
@@ -681,8 +680,9 @@ fn panel_title(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) 
             ui.vertical(add);
         },
         |ui| {
-            let x = Button::new(RichText::new("✕").color(p.muted)).frame(false);
-            close = ui.add(x).on_hover_text("Close (Esc)").clicked();
+            close = theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                .on_hover_text("Close (Esc)")
+                .clicked();
         },
     );
     ui.add_space(10.0);
@@ -735,7 +735,7 @@ fn device_page(
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) -> bool {
-    let close = panel_title(ui, p, |ui| {
+    let close = panel_title(ui, |ui| {
         ui.label(RichText::new(&d.name).size(18.0).strong());
         status_line(ui, p, d);
     });
@@ -812,8 +812,7 @@ fn device_page(
                 if ui.button("Cancel").clicked() {
                     st_ui.confirm_unpair = None;
                 }
-            } else if ui
-                .add(Button::new(RichText::new("Unpair").color(p.warning)).frame(false))
+            } else if theme::text_button(ui, "Unpair", 14.0, theme::Tone::Danger)
                 .on_hover_text("Stop trusting this device")
                 .clicked()
             {
@@ -873,7 +872,7 @@ fn this_computer_page(
     send: &dyn Fn(Command),
 ) -> bool {
     let addrs = st_ui.addresses();
-    let close = panel_title(ui, p, |ui| {
+    let close = panel_title(ui, |ui| {
         if let Some(mut name) = st_ui.renaming.take() {
             let mut keep = true;
             ui.horizontal(|ui| {
@@ -894,10 +893,7 @@ fn this_computer_page(
         } else {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&st.my_name).size(18.0).strong());
-                if ui
-                    .add(
-                        Button::new(RichText::new("Rename").size(12.5).color(p.muted)).frame(false),
-                    )
+                if theme::text_button(ui, "Rename", 12.5, theme::Tone::Quiet)
                     .on_hover_text("The name your other devices see")
                     .clicked()
                 {
@@ -1016,13 +1012,7 @@ fn my_commands(
                         .color(p.muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            Button::new(RichText::new("Remove").size(12.5).color(p.muted))
-                                .frame(false),
-                        )
-                        .clicked()
-                    {
+                    if theme::text_button(ui, "Remove", 12.5, theme::Tone::Quiet).clicked() {
                         remove = Some(i);
                     }
                 });

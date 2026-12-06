@@ -91,6 +91,9 @@ impl Palette {
         v.widgets.inactive.bg_stroke = Stroke::NONE;
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, self.line);
         v.widgets.active.bg_stroke = Stroke::new(1.0, self.accent);
+        // Every button shows a pointing hand on hover, so clickable things feel
+        // clickable (T-69). Custom widgets set it themselves.
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
         ctx.set_visuals(v);
         ctx.all_styles_mut(|s| {
             s.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -143,6 +146,54 @@ pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
             .strong()
             .color(p.muted),
     );
+}
+
+/// Red for "remove" crosses on hover and other destructive hovers.
+pub const DANGER: Color32 = hex(0xe5484d);
+
+/// How a [`text_button`] looks at rest and on hover.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    /// Grey text that turns to normal text colour (Refresh, Rename, Settings ▸).
+    Quiet,
+    /// Accent-coloured text, like a link.
+    Link,
+    /// Warning-coloured text (Unpair, Delete task).
+    Danger,
+    /// A small "✕": grey at rest, red on hover.
+    Remove,
+}
+
+/// A frameless text button that still feels clickable (T-69): on hover it gets a
+/// soft background, brighter text and a pointing hand. Use it instead of
+/// `Button::new(..).frame(false)`, which gives no hover feedback at all.
+pub fn text_button(ui: &mut Ui, text: &str, size: f32, tone: Tone) -> egui::Response {
+    let p = palette(ui.ctx());
+    let id = ui.next_auto_id();
+    let hovered = ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let (rest, hover) = match tone {
+        Tone::Quiet => (p.muted, p.text),
+        Tone::Link => (p.accent, p.accent),
+        Tone::Danger => (p.warning, p.warning),
+        Tone::Remove => (p.muted, DANGER),
+    };
+    let mut rt = RichText::new(text)
+        .size(size)
+        .color(if hovered { hover } else { rest });
+    if hovered && tone == Tone::Link {
+        rt = rt.underline();
+    }
+    let mut b = egui::Button::new(rt).frame_when_inactive(false);
+    if tone == Tone::Remove {
+        b = b.min_size(egui::vec2(22.0, 22.0));
+    }
+    // Lighter than a real button: less padding. Set and put back on this same ui
+    // (not a child scope) so the id read above is the button's own.
+    let pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
+    let r = ui.add(b);
+    ui.spacing_mut().button_padding = pad;
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// An on/off switch, for settings (calmer than a column of checkboxes).
