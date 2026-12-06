@@ -7,6 +7,10 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## 0.2.12 (inte släppt än)
+
+- **hubba drar nästan ingen ström när den bara står öppen:** fönstret ritades om varje sekund för att se om något ändrats (t.ex. av en AI via MCP eller en annan dator). Nu tittar en liten bakgrundstråd bara på datafilerna och ritar om först när något faktiskt ändrats. I vila gick CPU från ca 3 % till 0,1 % i vårt test. Ändringar från AI och andra enheter syns fortfarande inom en sekund, och synk i bakgrunden (tray) fungerar som förut. Stänger du av Devices stannar nätverket direkt (T-56).
+
 ## 0.2.11 (2026-12-06)
 
 - **"ui"-taggen ser normal ut på Windows:** korta taggar (som "ui") var nästan runda, och då ritades tunna streck genom dem på Windows. Korta taggar är nu alltid lite bredare än höga, så de blir riktiga piller. Strecken flyttade sig när musen var över "+ Add", eftersom listan då hamnade en bråkdels pixel annorlunda; formen har nu inga kanter med noll längd kvar (T-49, #44, #46).
