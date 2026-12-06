@@ -383,12 +383,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         } else {
                             format!("{} ⏷", sort.label(status))
                         };
-                        let btn = ui
-                            .add(
-                                egui::Button::new(RichText::new(text).size(12.5).color(p.muted))
-                                    .frame(false),
-                            )
-                            .on_hover_text("Sort this column");
+                        let btn = small_button(ui, p, &text).on_hover_text("Sort this column");
                         let mut s = sort;
                         egui::Popup::menu(&btn).show(|ui| {
                             for x in Sort::ALL {
@@ -401,17 +396,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         if !cards.is_empty() {
                             let key = egui::Id::unique(("tasks-copy-col", status));
                             let text = if just_copied(ui, key) { "✓" } else { "⧉" };
-                            let b = ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(text).size(12.5).color(p.muted),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_text(format!(
-                                    "Copy all {} cards in this column for Claude, ready to paste",
-                                    cards.len()
-                                ));
+                            let b = small_button(ui, p, text).on_hover_text(format!(
+                                "Copy all {} cards in this column for Claude, ready to paste",
+                                cards.len()
+                            ));
                             if b.clicked() {
                                 copy(ui, key, claude_prompt(&cards));
                             }
@@ -487,6 +475,20 @@ const COPY_HINT: &str = "Copy for Claude: the task number, title and description
                          \"Lös …, hör av dig om du behöver input\", ready to paste";
 
 /// Put `text` on the clipboard and remember when, so the button can say "Copied".
+/// A small text button for column headers: plain until the mouse is over it, then a
+/// soft background, brighter text and a hand cursor, so it's clear it can be pressed.
+fn small_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
+    let id = ui.next_auto_id();
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let color = if hovered { p.text } else { p.muted };
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.5).color(color))
+            .frame_when_inactive(false)
+            .corner_radius(CornerRadius::same(6)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn copy(ui: &egui::Ui, key: egui::Id, text: String) {
     ui.ctx().copy_text(text);
     let now = ui.input(|i| i.time);
