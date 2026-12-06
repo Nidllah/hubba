@@ -186,6 +186,27 @@ impl TasksPlugin {
         n
     }
 
+    /// T-59: there is no "all tasks" view. One board is always open (the last one used
+    /// on this computer, else the first), and every task is on a board: a task without
+    /// one (old data, a removed board, an older version on another device) gets the open
+    /// board's tag. Cheap when nothing needs doing; runs on every refresh.
+    pub(crate) fn settle_boards(&mut self) {
+        let open = self.view.get().board.clone();
+        let b = self.board();
+        let valid = open
+            .as_deref()
+            .and_then(|n| b.find_board(n))
+            .map(|d| d.name.clone());
+        if b.tasks.iter().any(|t| b.boards_of(t).next().is_none()) {
+            self.store.update(|b| b.home_tasks(valid.as_deref()));
+        }
+        let first = || self.board().board_list().first().map(|d| d.name.clone());
+        let want = valid.or_else(first);
+        if want != open {
+            self.view.update(|v| v.board = want);
+        }
+    }
+
     /// Rename a tag everywhere (see [`Board::rename_tag`]) and in this computer's
     /// filter and open board, so the view keeps showing the same tasks.
     pub(crate) fn rename_tag(&mut self, old: &str, new: &str) -> Result<model::RenamedTag, String> {
@@ -323,12 +344,7 @@ impl Plugin for TasksPlugin {
         }
         self.sync_tick();
         self.image_sync_tick();
-        // The open board was removed (maybe on another device): show all tasks.
-        if let Some(b) = self.view.get().board.clone() {
-            if self.board().find_board(&b).is_none() {
-                self.view.update(|v| v.board = None);
-            }
-        }
+        self.settle_boards();
     }
 
     fn search_items(&self) -> Vec<SearchItem> {
@@ -349,6 +365,8 @@ impl Plugin for TasksPlugin {
                         .collect::<Vec<_>>()
                         .join(" ")
                 ),
+                // "@hubba" in the search finds only tasks on that board.
+                scopes: self.board().boards_of(t).cloned().collect(),
             })
             .collect()
     }
@@ -386,7 +404,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "create_task",
-                "Create a task. Starts in `todo` unless a status is given.",
+                "Create a task. Starts in `todo` unless a status is given. It goes on the board open on this computer unless `tags` names another board.",
                 json!({"type": "object", "properties": {
                     "title": {"type": "string"}, "description": {"type": "string"},
                     "status": status, "priority": priority, "tags": tags
@@ -394,7 +412,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "update_task",
-                "Change fields of a task. Only the fields you pass are changed. Use this to move a task between columns (status).",
+                "Change fields of a task. Only the fields you pass are changed. Use this to move a task between columns (status). Board tags are locked: a new board tag moves the task to that board, and its last board tag stays even if left out of `tags`.",
                 json!({"type": "object", "properties": {
                     "id": id, "title": {"type": "string"}, "description": {"type": "string"},
                     "status": status, "priority": priority, "tags": tags
@@ -435,7 +453,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "delete_tag",
-                "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it.",
+                "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it. A board's tag can't be deleted (use remove_board).",
                 json!({"type": "object", "properties": {"tag": {"type": "string"}}, "required": ["tag"]}),
             ),
             ToolSpec::new(
@@ -447,14 +465,14 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "get_board_view",
-                "How the board is shown on this computer: the open task board (null = all tasks), the tag filter (only cards with all these tags are shown) each column's sort order and which columns are folded (collapsed: only the first cards show, fading out) or set aside (aside: a slim strip with just the name and count).",
+                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown) each column's sort order and which columns are folded (collapsed: only the first cards show, fading out) or set aside (aside: a slim strip with just the name and count).",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards, or null for all tasks). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: per column, true folds it (shows the first few cards, fading out), false opens it; done is folded by default. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: per column, true folds it (shows the first few cards, fading out), false opens it; done is folded by default. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. Only what you pass changes.",
                 json!({"type": "object", "properties": {
-                    "board": {"type": ["string", "null"]},
+                    "board": {"type": "string"},
                     "filter": tags,
                     "sort": {"type": "object", "properties": {
                         "todo": {"type": "string"}, "in_progress": {"type": "string"}, "done": {"type": "string"}
@@ -498,7 +516,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_boards",
-                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. A board shows the tasks tagged with its name, so to put a task on a board, give it that tag.",
+                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. To move a task, give it the other board's tag (its old board tag goes by itself); a task's last board tag can't be taken away.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -515,7 +533,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "remove_board",
-                "Remove a task board. Its tasks are kept (with their tag) and still show under all tasks.",
+                "Remove a task board. Nothing is lost: its tasks move to the board that is open (they keep the old tag too). The last board can't be removed.",
                 json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
             ),
             ToolSpec::new(
@@ -663,17 +681,30 @@ impl Plugin for TasksPlugin {
                 }
                 // Check the arguments before anything is saved.
                 apply_fields(Board::default().create("probe"), &a)?;
+                let open = self.view.get().board.clone();
                 self.store.update(|b| {
-                    let t = b.create(&title);
-                    apply_fields(t, &a)?;
-                    Ok(task_json(t))
+                    let id = b.create(&title).id;
+                    apply_fields(b.get_mut(id).expect("just made"), &a)?;
+                    // On the board asked for (a board tag), else on the open board.
+                    let tags = b.get(id).map(|t| t.tags.clone()).unwrap_or_default();
+                    if !tags.iter().any(|x| b.is_board(x)) {
+                        let t = b.get_mut(id).expect("just made");
+                        t.tags.extend(open);
+                    }
+                    Ok(task_json(b.get(id).expect("just made")))
                 })
             }
             "update_task" => {
                 let id = id_arg(&a)?;
                 self.store.update(|b| {
                     let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    let old = t.tags.clone();
                     apply_fields(t, &a)?;
+                    // The board tag is locked to the board (T-59): see board_locked_tags.
+                    let new = std::mem::take(&mut b.get_mut(id).expect("found").tags);
+                    let tags = b.board_locked_tags(&old, new);
+                    let t = b.get_mut(id).expect("found");
+                    t.tags = tags;
                     Ok(task_json(t))
                 })
             }
@@ -748,6 +779,11 @@ impl Plugin for TasksPlugin {
                 if model::tag_key(&tag).is_empty() {
                     return Err("`tag` can't be empty".into());
                 }
+                if self.board().is_board(&tag) {
+                    return Err(format!(
+                        "`{tag}` is a board: remove it with remove_board instead"
+                    ));
+                }
                 let n = self.delete_tag(&tag);
                 Ok(json!({ "tag": tag, "removed_from_tasks": n }))
             }
@@ -795,6 +831,9 @@ impl Plugin for TasksPlugin {
             }
             "remove_board" => {
                 let name = args::required_str(&a, "name")?.to_owned();
+                if self.board().find_board(&name).is_some() && self.board().board_list().len() < 2 {
+                    return Err("the last board can't be removed (make another one first)".into());
+                }
                 if !self.store.update(|b| b.remove_board(&name)) {
                     return Err(format!("no board called `{name}`"));
                 }
@@ -828,12 +867,6 @@ impl Plugin for TasksPlugin {
                 let asides = column_flags(&a, "aside")?;
                 let board = match a.get("board") {
                     None => None,
-                    Some(Value::Null) => Some(None),
-                    Some(Value::String(s))
-                        if s.trim().is_empty() || s.eq_ignore_ascii_case("all") =>
-                    {
-                        Some(None)
-                    }
                     Some(Value::String(s)) => Some(Some(
                         self.board()
                             .find_board(s)
@@ -841,7 +874,11 @@ impl Plugin for TasksPlugin {
                             .name
                             .clone(),
                     )),
-                    Some(_) => return Err("`board` must be a board name or null".into()),
+                    Some(_) => {
+                        return Err("`board` must be a board name (see list_boards); \
+                                    one board is always open, there is no all-tasks view"
+                            .into())
+                    }
                 };
                 let v = self.view.update(|v| {
                     if let Some(f) = filter {
@@ -950,37 +987,73 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hubba-boards-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut p = TasksPlugin::new(&PluginContext::new(&dir));
-        p.call_tool("create_task", json!({"title": "A", "tags": ["hubba"]}))
+        p.call_tool("create_task", json!({"title": "A", "tags": ["issue"]}))
             .unwrap();
+        // T-59: an old task without a board gets one ("hubba", made for it) and the
+        // board opens: there is no "all tasks".
+        p.refresh();
+        assert_eq!(p.board().get(1).unwrap().tags, ["issue", "hubba"]);
+        assert_eq!(p.view.get().board.as_deref(), Some("hubba"));
+        p.call_tool("create_board", json!({"name": "home"}))
+            .unwrap();
+        // New tasks go on the open board, or the board their tags name.
         p.call_tool("create_task", json!({"title": "B"})).unwrap();
-        p.call_tool("create_board", json!({"name": "hubba"}))
+        p.call_tool("create_task", json!({"title": "C", "tags": ["HOME"]}))
             .unwrap();
+        assert_eq!(p.board().get(2).unwrap().tags, ["hubba"]);
+        assert_eq!(p.board().get(3).unwrap().tags, ["HOME"]);
         let l = p.call_tool("list_boards", json!({})).unwrap();
-        assert_eq!(l["boards"], json!([{"name": "hubba", "tasks": 1}]));
-        p.call_tool("set_board_view", json!({"board": "HUBBA"}))
+        assert_eq!(
+            l["boards"],
+            json!([{"name": "home", "tasks": 1}, {"name": "hubba", "tasks": 2}])
+        );
+        // A new board tag moves a task; its last board tag can't be taken away.
+        p.call_tool("update_task", json!({"id": 2, "tags": ["hubba", "home"]}))
+            .unwrap();
+        assert_eq!(p.board().get(2).unwrap().tags, ["home"]);
+        p.call_tool("update_task", json!({"id": 2, "tags": []}))
+            .unwrap();
+        assert_eq!(p.board().get(2).unwrap().tags, ["home"]);
+        // "@home" in the search keeps only that board's tasks.
+        let m = hubba_core::search::Matcher::new("@home");
+        let hits: Vec<String> = p
+            .search_items()
+            .into_iter()
+            .filter(|i| m.score_item(i).is_some())
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(hits, ["2", "3"]);
+        p.call_tool("set_board_view", json!({"board": "HOME"}))
             .unwrap();
         let c = p
             .call_tool("copy_for_claude", json!({"status": "todo"}))
             .unwrap();
         let text = c.to_string();
-        assert!(text.contains("T-1") && !text.contains("T-2"), "{text}");
+        assert!(text.contains("T-3") && !text.contains("T-1"), "{text}");
         assert!(p
             .call_tool("set_board_view", json!({"board": "nope"}))
             .is_err());
-        p.call_tool("rename_board", json!({"name": "hubba", "new_name": "app"}))
+        assert!(p
+            .call_tool("set_board_view", json!({"board": null}))
+            .is_err());
+        p.call_tool("rename_board", json!({"name": "home", "new_name": "app"}))
             .unwrap();
         assert_eq!(p.view.get().board.as_deref(), Some("app"));
         let r = p
             .call_tool("rename_tag", json!({"tag": "app", "new_name": "App"}))
             .unwrap();
-        assert_eq!(r, json!({"tag": "App", "tasks": 1, "merged": false}));
+        assert_eq!(r, json!({"tag": "App", "tasks": 2, "merged": false}));
         assert_eq!(p.view.get().board.as_deref(), Some("App"));
-        p.call_tool("rename_tag", json!({"tag": "App", "new_name": "app"}))
-            .unwrap();
+        // Removing the open board: its tasks move to the other board, nothing is lost,
+        // and that board opens. The last board can't go.
         p.call_tool("remove_board", json!({"name": "app"})).unwrap();
         p.refresh();
-        assert_eq!(p.view.get().board, None);
-        assert_eq!(p.board().get(1).unwrap().tags, ["app"]);
+        assert_eq!(p.view.get().board.as_deref(), Some("hubba"));
+        assert_eq!(p.board().get(3).unwrap().tags, ["App", "hubba"]);
+        assert_eq!(p.board().tasks.len(), 3);
+        assert!(p
+            .call_tool("remove_board", json!({"name": "hubba"}))
+            .is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

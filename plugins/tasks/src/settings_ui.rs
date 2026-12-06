@@ -143,12 +143,18 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                                     focus: true,
                                 });
                             }
+                            // A board's tag goes with the board (T-59), not here.
                             if ui
-                                .add(
+                                .add_enabled(
+                                    !board.is_board(&t.name),
                                     egui::Button::new(RichText::new("✕").color(p.muted))
                                         .frame(false),
                                 )
                                 .on_hover_text("Delete this tag (removes it from every task)")
+                                .on_disabled_hover_text(
+                                    "This tag is a board. Remove the board in the Tasks \
+                                     board menu instead.",
+                                )
                                 .clicked()
                             {
                                 *confirm = Some(t.name.clone());

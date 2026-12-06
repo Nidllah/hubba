@@ -112,6 +112,9 @@ pub struct SearchItem {
     pub subtitle: String,
     /// Extra searchable text that is not shown (descriptions, tags, notes…).
     pub keywords: String,
+    /// Where the item lives, e.g. a task's board ("hubba"). Typing `@hubba` in the
+    /// search keeps only items with that scope (see [`crate::search`]).
+    pub scopes: Vec<String>,
 }
 
 /// A tool an AI agent can call (exposed over MCP as `<plugin_id>_<name>`).
