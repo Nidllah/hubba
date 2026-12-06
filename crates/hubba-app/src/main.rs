@@ -24,6 +24,7 @@ mod tray;
 mod uninstall;
 mod uninstall_ui;
 mod updater;
+mod watch;
 
 use std::path::PathBuf;
 

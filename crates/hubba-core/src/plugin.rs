@@ -15,7 +15,7 @@
 //! Keep new trait methods data-only too.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -29,6 +29,8 @@ pub struct PluginContext {
     data_dir: PathBuf,
     background_services: bool,
     sync: Arc<SyncHub>,
+    /// The window's egui context, once the window is open (shared by all clones).
+    window: Arc<OnceLock<egui::Context>>,
 }
 
 impl PluginContext {
@@ -39,6 +41,7 @@ impl PluginContext {
             sync: Arc::new(SyncHub::new(&data_dir)),
             data_dir,
             background_services: false,
+            window: Arc::default(),
         }
     }
 
@@ -53,6 +56,20 @@ impl PluginContext {
     /// `true` inside the window. Start background threads only when this is set.
     pub fn background_services(&self) -> bool {
         self.background_services
+    }
+
+    /// The window calls this once it is open. See [`Self::request_repaint`].
+    pub fn set_window(&self, ctx: egui::Context) {
+        let _ = self.window.set(ctx);
+    }
+
+    /// Ask the window to redraw (and call [`Plugin::refresh`]) soon. The window only
+    /// redraws when something changed, so call this from background threads when data
+    /// arrives. Does nothing outside the window (`hubba mcp`) or before it is open.
+    pub fn request_repaint(&self) {
+        if let Some(ctx) = self.window.get() {
+            ctx.request_repaint();
+        }
     }
 
     /// Hands data to other devices and receives theirs (see [`crate::sync`]). One hub is
@@ -144,9 +161,16 @@ pub trait Plugin {
         None
     }
 
-    /// Called about once a second and before every tool call. Reload data that may have
+    /// Called before every tool call, and in the window at most once a second while it
+    /// redraws. The window only redraws when something happens: a click, a data file
+    /// changing on disk, or [`PluginContext::request_repaint`] (plus once a minute as a
+    /// safety net, and every second while hidden in the tray). Reload data that may have
     /// been changed by another process (see [`JsonStore::reload_if_changed`]).
     fn refresh(&mut self) {}
+
+    /// The user switched this plugin off: stop background work (threads, network).
+    /// [`Self::refresh`] is called again when it is switched back on.
+    fn switched_off(&mut self) {}
 
     /// Everything this plugin wants to be findable from the global search bar.
     fn search_items(&self) -> Vec<SearchItem> {

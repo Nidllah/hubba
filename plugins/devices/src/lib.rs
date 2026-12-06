@@ -243,6 +243,11 @@ impl Plugin for DevicesPlugin {
         self.snapshot.reload_if_changed();
     }
 
+    fn switched_off(&mut self) {
+        // Dropping the service stops its threads; `refresh` starts it again.
+        self.service = None;
+    }
+
     fn search_items(&self) -> Vec<SearchItem> {
         self.settings
             .get()

@@ -61,6 +61,9 @@ pub struct HubApp {
     hits_for: Option<String>,
     highlighted: usize,
     last_refresh: Instant,
+    /// The window is hidden in the tray or minimized: keep `logic` ticking every second
+    /// (cheap: no drawing happens while hidden).
+    hidden: bool,
     applied_palette: Option<Palette>,
     /// Plugins that panicked, with the message. They are not drawn until "Try again".
     crashed: std::collections::HashMap<&'static str, String>,
@@ -110,6 +113,8 @@ pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> efram
 
 impl HubApp {
     fn new(ctx: PluginContext, egui_ctx: egui::Context) -> Self {
+        ctx.set_window(egui_ctx.clone());
+        crate::watch::start(ctx.data_dir().to_path_buf(), egui_ctx.clone());
         let plugins = crate::plugins::all(&ctx);
         let settings = crate::settings::open(&ctx);
         let requests = Requests::new(egui_ctx.clone());
@@ -129,6 +134,7 @@ impl HubApp {
             hits_for: None,
             highlighted: 0,
             last_refresh: Instant::now(),
+            hidden: false,
             applied_palette: None,
             crashed: Default::default(),
             updater: crate::updater::Updater::new(egui_ctx),
@@ -539,6 +545,12 @@ impl HubApp {
             let id = self.plugins[i].id();
             self.settings.update(|s| s.set_enabled(id, v));
             self.hits_for = None;
+            if !v {
+                let plugin = &mut self.plugins[i];
+                if let Err(e) = crate::guard::guard(|| plugin.switched_off()) {
+                    self.crashed.insert(id, e);
+                }
+            }
         }
     }
 
@@ -803,12 +815,27 @@ impl HubApp {
     }
 }
 
+/// How often plugins' `refresh` runs while the window is busy or hidden.
+const REFRESH_EVERY: Duration = Duration::from_secs(1);
+/// An idle, shown window still wakes this often, in case a change slipped past the file
+/// watcher (and to keep the devices heartbeat alive).
+const SAFETY_NET: Duration = Duration::from_secs(60);
+
 impl eframe::App for HubApp {
     /// Runs before every frame, and also about once a second while the window is hidden in
     /// the tray, so plugins (devices, sync) keep working without a visible window.
+    ///
+    /// While shown, the window only redraws when something happens (T-56): input, a data
+    /// file changing on disk (`watch.rs`), a plugin's `request_repaint`, or the one-minute
+    /// safety net below. An idle window costs no CPU.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Pick up changes made outside the window (agents via MCP, other devices).
-        if self.last_refresh.elapsed() >= Duration::from_secs(1) {
+        // Pick up changes made outside the window (agents via MCP, other devices), at most
+        // once a second. If we skip it now, come back when it is due, so a change made in
+        // this frame (e.g. a task edit to sync) is never left waiting.
+        let since = self.last_refresh.elapsed();
+        if since < REFRESH_EVERY {
+            ctx.request_repaint_after(REFRESH_EVERY - since);
+        } else {
             for plugin in &mut self.plugins {
                 let id = plugin.id();
                 if self.settings.get().is_enabled(id) && !self.crashed.contains_key(id) {
@@ -821,7 +848,12 @@ impl eframe::App for HubApp {
             self.hits_for = None;
             self.last_refresh = Instant::now();
         }
-        ctx.request_repaint_after(Duration::from_secs(1));
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        ctx.request_repaint_after(if self.hidden || minimized {
+            REFRESH_EVERY
+        } else {
+            SAFETY_NET
+        });
         let due = self
             .last_update_check
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600));
@@ -833,11 +865,13 @@ impl eframe::App for HubApp {
         while let Some(r) = self.requests.poll() {
             match r {
                 Request::Show => {
+                    self.hidden = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 Request::Hide if self.tray.is_some() => {
+                    self.hidden = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
                 Request::Hide => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
@@ -865,6 +899,7 @@ impl eframe::App for HubApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden = true;
         }
     }
 

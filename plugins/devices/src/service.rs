@@ -10,8 +10,10 @@
 //! - **clipboard**: watches the local clipboard and sets it when another device copies.
 //!
 //! The UI reads a [`Status`] snapshot (behind a mutex, held only briefly) and sends
-//! [`Command`]s. When the plugin is switched off, the app stops calling `refresh`; the
-//! core notices the missing heartbeat and shuts everything down.
+//! [`Command`]s. When the plugin is switched off, the app drops the [`Service`] (see
+//! `Plugin::switched_off`), which stops everything. As a backstop (e.g. the plugin
+//! crashed), the core also shuts down when `refresh` hasn't been called for
+//! [`HEARTBEAT_TIMEOUT_SECS`]; the window calls it at least once a minute.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
@@ -483,6 +485,7 @@ impl Service {
             shared: shared.clone(),
             status: status.clone(),
             repaint: repaint.clone(),
+            window: ctx.clone(),
             settings,
             outbox: ctx.store(crate::ID, "outbox.json").without_history(),
             snapshot: ctx.store(crate::ID, "status.json").without_history(),
@@ -783,6 +786,9 @@ struct Core {
     shared: Arc<Shared>,
     status: Arc<Mutex<Status>>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
+    /// Wakes the window when something changed, even when this page isn't shown
+    /// (task sync, badges).
+    window: PluginContext,
     settings: JsonStore<Settings>,
     outbox: JsonStore<Outbox>,
     snapshot: JsonStore<Snapshot>,
@@ -819,6 +825,9 @@ struct Core {
     sent_commands: HashMap<u64, (String, String, String)>,
     command_results: Vec<CommandResult>,
 }
+
+/// See the module docs. Well above the window's one-minute safety-net redraw.
+pub const HEARTBEAT_TIMEOUT_SECS: i64 = 180;
 
 const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
 const DISCOVERED_TTL: Duration = Duration::from_secs(100);
@@ -866,7 +875,7 @@ impl Core {
     fn tick(&mut self) {
         // The app stopped calling refresh: the plugin was switched off (or the window
         // closed). Shut down.
-        if now_unix() - self.shared.heartbeat.load(Ordering::Relaxed) > 5 {
+        if now_unix() - self.shared.heartbeat.load(Ordering::Relaxed) > HEARTBEAT_TIMEOUT_SECS {
             self.shared.stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -1899,6 +1908,7 @@ impl Core {
                 ctx.request_repaint();
             }
         }
+        self.window.request_repaint();
     }
 }
 
