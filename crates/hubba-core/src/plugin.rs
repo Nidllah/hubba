@@ -139,6 +139,19 @@ impl ToolSpec {
 pub type ToolResult = Result<Value, String>;
 
 /// The trait every feature implements. See `AGENTS.md` for a step-by-step guide.
+/// See [`Plugin::nav_status`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NavStatus {
+    /// Plain grey.
+    #[default]
+    Idle,
+    /// Faint green: something is live, with how many (e.g. 2 devices connected).
+    /// The sidebar draws one short green dash per item under the icon (at most 5).
+    Active(u32),
+    /// Wants the user (e.g. a pairing request): a small "!" in the warning colour.
+    Attention,
+}
+
 pub trait Plugin {
     /// Stable, short, lowercase id. Used for the data folder and tool names. Never change it.
     fn id(&self) -> &'static str;
@@ -156,9 +169,11 @@ pub trait Plugin {
         ""
     }
 
-    /// Small text shown to the right in the sidebar, e.g. a count. `None` hides it.
-    fn badge(&self) -> Option<String> {
-        None
+    /// How this plugin's sidebar entry looks right now (T-53): normal, quietly green
+    /// ("something is live", e.g. a device connected) or asking for attention.
+    /// No counts in the sidebar: they are clutter.
+    fn nav_status(&self) -> NavStatus {
+        NavStatus::Idle
     }
 
     /// Called before every tool call, and in the window at most once a second while it

@@ -30,5 +30,5 @@ pub const API_VERSION: u32 = 1;
 pub use egui;
 pub use serde_json;
 
-pub use plugin::{Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+pub use plugin::{NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 pub use storage::JsonStore;
