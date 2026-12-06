@@ -442,18 +442,75 @@ pub(crate) fn tag_chip(
     let c = rgb(color);
     let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), if p.dark { 50 } else { 40 });
     let fg = tag_text(p, color);
-    Frame::new()
-        .fill(fill)
-        .stroke(if active {
-            Stroke::new(1.5, fg)
-        } else {
-            Stroke::NONE
-        })
-        .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| ui.label(RichText::new(text).size(11.5).color(fg)))
-        .response
-        .rect
+    let stroke = if active {
+        Stroke::new(1.5, fg)
+    } else {
+        Stroke::NONE
+    };
+    pill(
+        ui,
+        text,
+        11.5,
+        egui::vec2(8.0, 2.0),
+        fill,
+        stroke,
+        fg,
+        Sense::hover(),
+    )
+    .rect
+}
+
+/// A rounded tag shape that never breaks its text over two lines: in a wrapping row it
+/// moves to the next line as a whole, and a tag wider than the whole row is cut with "…"
+/// (the full name shows on hover). T-54: narrow columns used to squeeze "Future_plans"
+/// into one letter per line.
+#[allow(clippy::too_many_arguments)]
+fn pill(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: f32,
+    margin: egui::Vec2,
+    fill: Color32,
+    stroke: Stroke,
+    fg: Color32,
+    sense: Sense,
+) -> egui::Response {
+    // The widest the text may be: a whole row of this layout, minus the padding.
+    let max_text = (ui.max_rect().width() - 2.0 * margin.x).max(8.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        egui::FontId::proportional(size),
+        fg,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_text);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let cut = galley.elided;
+    // As tall as other controls on the row (like the label-in-a-frame it replaced).
+    let size = egui::vec2(
+        galley.size().x + 2.0 * margin.x,
+        (galley.size().y + 2.0 * margin.y).max(ui.spacing().interact_size.y),
+    );
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(99),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(
+            rect.left() + margin.x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        painter.galley(text_pos, galley, fg);
+    }
+    if cut {
+        resp.on_hover_text(text)
+    } else {
+        resp
+    }
 }
 
 /// The tag colours as dots, plus "Automatic". Returns the choice when one is clicked.
@@ -1130,19 +1187,18 @@ fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32) -> egui::R
         (false, true) => 70,
     };
     let fg = tag_text(p, color);
-    let rect = Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha))
-        .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).size(12.0).color(fg))
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .selectable(false),
-            )
-        })
-        .response
-        .rect;
+    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+    let rect = pill(
+        ui,
+        text,
+        12.0,
+        egui::vec2(10.0, 3.0),
+        fill,
+        Stroke::NONE,
+        fg,
+        Sense::hover(),
+    )
+    .rect;
     let resp = ui.interact(rect, id, Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
