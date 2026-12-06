@@ -36,6 +36,9 @@ pub struct UiState {
     board_error: Option<String>,
     /// Settings: the tag whose ✕ was pressed ("Remove from N tasks?").
     pub confirm_tag_delete: Option<String>,
+    /// Narrow window: the board shows one column at a time (T-57), this one.
+    one_column: bool,
+    column: Status,
 }
 
 /// Text being edited in the detail panel. Saved on every change.
@@ -101,11 +104,20 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         }
     }
 
-    if plugin.ui.selected.is_some() {
+    // Narrow page: one column at a time, and the task panel slides in over the board
+    // instead of taking room from it (T-57). Decided from the whole page width, so
+    // opening the panel never flips the layout.
+    let full = ui.available_width();
+    plugin.ui.one_column = full < ONE_COLUMN_BELOW;
+    let overlay = full < OVERLAY_PANEL_BELOW;
+    let page = ui.max_rect();
+
+    if plugin.ui.selected.is_some() && !overlay {
         egui::Panel::right("tasks-detail")
             .resizable(true)
             .default_size(380.0)
-            .size_range(300.0..=600.0)
+            // Never more than about half the page, so the board keeps room (T-57).
+            .size_range(300.0..=(ui.available_width() * 0.45).clamp(300.0, 600.0))
             .frame(
                 Frame::new()
                     .fill(p.bg)
@@ -126,6 +138,39 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                 board(plugin, ui, &p);
             }
         });
+
+    // The task panel over the board, sliding in from the right.
+    let shown = ui.ctx().animate_bool(
+        egui::Id::unique("tasks-detail-slide"),
+        overlay && plugin.ui.selected.is_some(),
+    );
+    if overlay && shown > 0.0 && plugin.ui.selected.is_some() {
+        let w = (page.width() * 0.9).clamp(280.0, 420.0);
+        let x = page.right() - w * shown;
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(x, page.top()), egui::vec2(w, page.height()));
+        egui::Area::new(egui::Id::unique("tasks-detail-overlay"))
+            .order(egui::Order::Middle)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .show(ui.ctx(), |ui| {
+                Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(Margin::same(20))
+                    .stroke(Stroke::new(1.0, p.line))
+                    .shadow(egui::Shadow {
+                        offset: [-6, 0],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(90),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(w - 40.0);
+                        ui.set_height(page.height() - 40.0);
+                        detail_panel(plugin, ui, &p);
+                    });
+            });
+    }
 
     if let Some(id) = plugin.ui.conflict {
         let choice = match plugin.board().get(id) {
@@ -450,14 +495,69 @@ pub(crate) fn tag_chip(
     pill(
         ui,
         text,
-        11.5,
-        egui::vec2(8.0, 2.0),
+        TAG_SIZE,
+        TAG_MARGIN,
         fill,
         stroke,
         fg,
         Sense::hover(),
     )
     .rect
+}
+
+const TAG_SIZE: f32 = 11.5;
+const TAG_MARGIN: egui::Vec2 = egui::vec2(8.0, 2.0);
+const TAG_GAP: f32 = 6.0;
+/// Rows of tags a board card shows before the rest become "+N".
+const TAG_ROWS: usize = 2;
+
+/// How wide [`tag_chip`] draws `text`.
+fn tag_chip_width(ui: &egui::Ui, text: &str) -> f32 {
+    let height = ui.spacing().interact_size.y;
+    let w = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(TAG_SIZE),
+            Color32::WHITE,
+        )
+        .size()
+        .x
+    });
+    pill_width(w, TAG_MARGIN, height)
+}
+
+/// A pill's width for text `text_w` wide (see [`pill`]).
+fn pill_width(text_w: f32, margin: egui::Vec2, height: f32) -> f32 {
+    (text_w + 2.0 * margin.x).max(height + 6.0)
+}
+
+/// How many of the chips (`widths`, in order) fit in `rows` rows of `row_w`, keeping
+/// room for a "+N" chip `plus_w` wide when not all of them fit.
+fn tags_that_fit(widths: &[f32], row_w: f32, gap: f32, rows: usize, plus_w: f32) -> usize {
+    // Rows used to place `chips` in order (a chip too wide for any row gets its own).
+    let rows_for = |chips: &[f32]| {
+        let (mut used, mut x) = (1usize, 0.0f32);
+        for &w in chips {
+            if x > 0.0 && x + gap + w > row_w {
+                used += 1;
+                x = w;
+            } else {
+                x += if x > 0.0 { gap + w } else { w };
+            }
+        }
+        used
+    };
+    if rows_for(widths) <= rows {
+        return widths.len();
+    }
+    (0..widths.len())
+        .rev()
+        .find(|&k| {
+            let mut with_plus = widths[..k].to_vec();
+            with_plus.push(plus_w);
+            rows_for(&with_plus) <= rows
+        })
+        .unwrap_or(0)
 }
 
 /// A rounded tag shape that never breaks its text over two lines: in a wrapping row it
@@ -490,7 +590,7 @@ fn pill(
     // At least a little wider than tall, so even "ui" is a real pill. A chip about as
     // wide as it is tall gave the rounded shape zero-length sides, and with the
     // see-through fill the overlapping edges showed as thin lines on Windows (T-49).
-    let width = (galley.size().x + 2.0 * margin.x).max(height + 6.0);
+    let width = pill_width(galley.size().x, margin, height);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -562,6 +662,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let view = plugin.view.get();
     let shown = view.shown_tags();
     let lk = look(p);
+    let mut column = plugin.ui.column;
 
     if !view.filter.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -591,87 +692,115 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(8.0);
     }
 
-    ui.columns(Status::ALL.len(), |cols| {
-        for (col, status) in cols.iter_mut().zip(Status::ALL) {
-            let frame = Frame::new()
-                .fill(lk.column)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12));
-            let sort = view.sort(status);
-            let cards = board.column(status, sort, &shown);
-            // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
-            let mut prepared = frame.begin(col);
-            {
-                let ui = &mut prepared.content_ui;
-                ui.set_min_height(ui.available_height().max(200.0));
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(r.center(), 4.0, status_color(p, status));
-                    ui.label(RichText::new(status.label()).strong());
-                    ui.label(RichText::new(cards.len().to_string()).color(p.muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // A small text button, so it fits narrow columns too.
-                        let text = if ui.available_width() < 120.0 {
-                            "⇅".to_owned()
-                        } else {
-                            format!("{} ⏷", sort.label(status))
-                        };
-                        let btn = small_button(ui, p, &text).on_hover_text("Sort this column");
-                        let mut s = sort;
-                        egui::Popup::menu(&btn).show(|ui| {
-                            for x in Sort::ALL {
-                                ui.selectable_value(&mut s, x, x.label(status));
-                            }
-                        });
-                        if s != sort {
-                            actions.push(Action::Sort(status, s));
-                        }
-                        if !cards.is_empty() {
-                            let key = egui::Id::unique(("tasks-copy-col", status));
-                            let text = if just_copied(ui, key) { "✓" } else { "⧉" };
-                            let b = small_button(ui, p, text).on_hover_text(format!(
+    // T-57: in narrow windows cards, headers and tags drew over each other. Now a
+    // narrow page shows one column at a time, with a switch above it.
+    let statuses: Vec<Status> = if plugin.ui.one_column {
+        let counts = Status::ALL.map(|s| board.column(s, view.sort(s), &shown).len());
+        column_switch(ui, p, &mut column, counts);
+        ui.add_space(8.0);
+        vec![column]
+    } else {
+        Status::ALL.to_vec()
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let n = statuses.len() as f32;
+    // Narrow pages show one column (see ONE_COLUMN_BELOW), so columns stay usable;
+    // floor() keeps rounding from pushing the last column past the edge.
+    let col_w = ((ui.available_width() - gap * (n - 1.0)) / n).floor();
+    let col_h = ui.available_height();
+    ui.horizontal_top(|ui| {
+        for status in statuses {
+            ui.allocate_ui_with_layout(
+                egui::vec2(col_w, col_h),
+                Layout::top_down_justified(Align::Min),
+                |col| {
+                    col.set_width(col_w);
+                    let frame = Frame::new()
+                        .fill(lk.column)
+                        .stroke(Stroke::new(1.0, p.line))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(12));
+                    let sort = view.sort(status);
+                    let cards = board.column(status, sort, &shown);
+                    // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
+                    let mut prepared = frame.begin(col);
+                    {
+                        let ui = &mut prepared.content_ui;
+                        ui.set_min_height(ui.available_height().max(200.0));
+                        ui.horizontal(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(r.center(), 4.0, status_color(p, status));
+                            ui.label(RichText::new(status.label()).strong());
+                            ui.label(RichText::new(cards.len().to_string()).color(p.muted));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                // A small text button, so it fits narrow columns too.
+                                let text = if ui.available_width() < 120.0 {
+                                    "⇅".to_owned()
+                                } else {
+                                    format!("{} ⏷", sort.label(status))
+                                };
+                                let btn =
+                                    small_button(ui, p, &text).on_hover_text("Sort this column");
+                                let mut s = sort;
+                                egui::Popup::menu(&btn).show(|ui| {
+                                    for x in Sort::ALL {
+                                        ui.selectable_value(&mut s, x, x.label(status));
+                                    }
+                                });
+                                if s != sort {
+                                    actions.push(Action::Sort(status, s));
+                                }
+                                if !cards.is_empty() {
+                                    let key = egui::Id::unique(("tasks-copy-col", status));
+                                    let text = if just_copied(ui, key) { "✓" } else { "⧉" };
+                                    let b = small_button(ui, p, text).on_hover_text(format!(
                                 "Copy all {} cards in this column for Claude, ready to paste",
                                 cards.len()
                             ));
-                            if b.clicked() {
-                                copy(ui, key, claude_prompt(&cards));
-                            }
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-                ScrollArea::vertical()
-                    .id_salt(("tasks-col", status))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let empty = cards.is_empty();
-                        for t in cards {
-                            let c = CardInfo {
-                                selected: selected == Some(t.id),
-                                conflict: board.has_conflict(t),
-                            };
-                            card(ui, p, &lk, board, view, t, c, &mut actions);
-                        }
-                        if empty && board.count(status) > 0 {
-                            ui.label(RichText::new("No cards with these tags").color(p.muted));
-                        }
-                    });
-            }
-            let response = prepared.allocate_space(col);
-            if egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx())
-                && response.contains_pointer()
-            {
-                prepared.frame.stroke = Stroke::new(1.5, p.accent);
-            }
-            prepared.paint(col);
-            if let Some(id) = response.dnd_release_payload::<u64>() {
-                actions.push(Action::Move(*id, status));
-            }
+                                    if b.clicked() {
+                                        copy(ui, key, claude_prompt(&cards));
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                        ScrollArea::vertical()
+                            .id_salt(("tasks-col", status))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let empty = cards.is_empty();
+                                for t in cards {
+                                    let c = CardInfo {
+                                        selected: selected == Some(t.id),
+                                        conflict: board.has_conflict(t),
+                                    };
+                                    card(ui, p, &lk, board, view, t, c, &mut actions);
+                                }
+                                if empty && board.count(status) > 0 {
+                                    ui.label(
+                                        RichText::new("No cards with these tags").color(p.muted),
+                                    );
+                                }
+                            });
+                    }
+                    let response = prepared.allocate_space(col);
+                    if egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx())
+                        && response.contains_pointer()
+                    {
+                        prepared.frame.stroke = Stroke::new(1.5, p.accent);
+                    }
+                    prepared.paint(col);
+                    if let Some(id) = response.dnd_release_payload::<u64>() {
+                        actions.push(Action::Move(*id, status));
+                    }
+                },
+            );
         }
     });
 
+    plugin.ui.column = column;
     for a in actions {
         match a {
             Action::Select(id) => {
@@ -704,6 +833,13 @@ struct CardInfo {
     selected: bool,
     conflict: bool,
 }
+
+/// The narrowest a board column should get.
+const MIN_COLUMN: f32 = 240.0;
+/// Page narrower than this: one column at a time, with ‹ › to switch.
+const ONE_COLUMN_BELOW: f32 = 3.0 * MIN_COLUMN + 100.0;
+/// Page narrower than this: the task panel slides in over the board.
+const OVERLAY_PANEL_BELOW: f32 = ONE_COLUMN_BELOW + 320.0;
 
 const COPY_HINT: &str = "Copy for Claude: the task number, title and description with \
                          \"Lös …, hör av dig om du behöver input\", ready to paste";
@@ -911,14 +1047,72 @@ fn card_body(
     });
     if !t.tags.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for tag in &t.tags {
+            ui.spacing_mut().item_spacing.x = TAG_GAP;
+            // At most two rows of tags; the rest become a "+N" chip (T-57).
+            let widths: Vec<f32> = t.tags.iter().map(|tag| tag_chip_width(ui, tag)).collect();
+            let plus = tag_chip_width(ui, &format!("+{}", t.tags.len()));
+            let shown = tags_that_fit(&widths, ui.available_width(), TAG_GAP, TAG_ROWS, plus);
+            for tag in &t.tags[..shown] {
                 let r = tag_chip(ui, p, tag, board.tag_color(tag), view.is_filtered_by(tag));
                 chips.push((r, tag.clone()));
+            }
+            if shown < t.tags.len() {
+                let hidden = &t.tags[shown..];
+                let r = pill(
+                    ui,
+                    &format!("+{}", hidden.len()),
+                    TAG_SIZE,
+                    TAG_MARGIN,
+                    p.chip,
+                    Stroke::NONE,
+                    p.muted,
+                    Sense::hover(),
+                );
+                r.on_hover_text(hidden.join(", "));
             }
         });
     }
     CardParts { key, chips }
+}
+
+/// "‹  In progress 7  ›" above the board when it shows one column at a time: the
+/// arrows (or a click on a dot) switch column.
+fn column_switch(ui: &mut egui::Ui, p: &Palette, column: &mut Status, counts: [usize; 3]) {
+    let i = Status::ALL.iter().position(|s| s == column).unwrap_or(0);
+    let n = Status::ALL.len();
+    ui.horizontal(|ui| {
+        let arrow = |ui: &mut egui::Ui, text: &str, enabled: bool, tip: &str| {
+            ui.add_enabled(
+                enabled,
+                egui::Button::new(RichText::new(text).size(18.0))
+                    .min_size(egui::vec2(40.0, 34.0))
+                    .corner_radius(CornerRadius::same(8)),
+            )
+            .on_hover_text(tip)
+            .clicked()
+        };
+        if arrow(ui, "◀", i > 0, "Previous column") {
+            *column = Status::ALL[i - 1];
+        }
+        ui.add_space(6.0);
+        for (k, s) in Status::ALL.iter().enumerate() {
+            let on = k == i;
+            let text = RichText::new(format!("{} {}", s.label(), counts[k]))
+                .size(13.0)
+                .color(if on { p.text } else { p.muted });
+            let text = if on { text.strong() } else { text };
+            if ui
+                .add(egui::Button::selectable(on, text).corner_radius(CornerRadius::same(8)))
+                .clicked()
+            {
+                *column = *s;
+            }
+        }
+        ui.add_space(6.0);
+        if arrow(ui, "▶", i + 1 < n, "Next column") {
+            *column = Status::ALL[i + 1];
+        }
+    });
 }
 
 /// The card's frame: lighter than the column, with an edge, a shadow and (for issues
@@ -1463,4 +1657,33 @@ fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
             ui.add(egui::Label::new(&n.text).wrap());
         });
     ui.add_space(4.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tags_that_fit;
+
+    #[test]
+    fn all_tags_shown_when_they_fit_in_two_rows() {
+        // Two per row in a 100 wide row (40 + 6 + 40).
+        assert_eq!(tags_that_fit(&[40.0; 4], 100.0, 6.0, 2, 30.0), 4);
+        assert_eq!(tags_that_fit(&[], 100.0, 6.0, 2, 30.0), 0);
+    }
+
+    #[test]
+    fn extra_tags_become_plus_n() {
+        // 5 chips need 3 rows: keep 3 and the "+2" chip on row two.
+        assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 30.0), 3);
+        // A "+N" chip too wide to share a row leaves only the first row of tags.
+        assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 70.0), 2);
+    }
+
+    #[test]
+    fn a_chip_wider_than_the_row_still_takes_one_row() {
+        assert_eq!(tags_that_fit(&[300.0, 40.0], 100.0, 6.0, 2, 30.0), 2);
+        assert_eq!(
+            tags_that_fit(&[300.0, 300.0, 300.0], 100.0, 6.0, 2, 30.0),
+            1
+        );
+    }
 }
