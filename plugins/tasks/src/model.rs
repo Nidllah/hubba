@@ -576,7 +576,14 @@ impl Board {
             .collect();
         let recent = |a: &&Task, b: &&Task| b.updated_at.cmp(&a.updated_at);
         match sort {
-            Sort::Priority => v.sort_by(|a, b| b.priority.cmp(&a.priority).then(recent(a, b))),
+            // Issues (bugs) always come first, whatever their priority (T-55).
+            Sort::Priority => v.sort_by(|a, b| {
+                let issue = |t: &&Task| t.kind() == Some(Kind::Issue);
+                issue(b)
+                    .cmp(&issue(a))
+                    .then(b.priority.cmp(&a.priority))
+                    .then(recent(a, b))
+            }),
             Sort::Recent => v.sort_by(recent),
             Sort::Oldest => v.sort_by_key(|t| (t.created_at, t.id)),
             Sort::Finished => v.sort_by(|a, b| {
@@ -938,7 +945,8 @@ mod tests {
         let titles = |v: Vec<&Task>| v.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
         assert_eq!(
             titles(b.column(Status::Todo, Sort::Priority, &[])),
-            ["high old", "med", "low new"]
+            // Issues first even when a feature has higher priority (T-55).
+            ["high old", "low new", "med"]
         );
         assert_eq!(
             titles(b.column(Status::Todo, Sort::Recent, &[])),

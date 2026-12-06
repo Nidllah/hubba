@@ -14,6 +14,10 @@ KDE Connect kan (då blir det 1.0).
 - **Settings öppnas alltid på General**, oavsett var du var sist (T-42).
 - **"Tag colors" är ihopfälld** varje gång du öppnar Settings → Appearance, även om du lämnade den öppen (T-45).
 
+## Nästa version (inte släppt än)
+
+- Issues (taggen issue/bug) ligger nu alltid överst i kolumnerna när de sorteras på prioritet, oavsett prioritet (T-55).
+
 ## 0.2.10 (2026-12-06)
 
 - **Pilar och ikoner syns på Windows:** pilarna i menyerna (t.ex. "Tasks ⏷", "Priority ⏷"), ✕, ⧉ med flera blev fyrkanter på Windows. hubba har nu en egen liten symbolfont inbakad, så de ser likadana ut på alla datorer (T-48, #42).

@@ -400,7 +400,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards, or null for all tasks). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (high first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards, or null for all tasks). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). Only what you pass changes.",
                 json!({"type": "object", "properties": {
                     "board": {"type": ["string", "null"]},
                     "filter": tags,
