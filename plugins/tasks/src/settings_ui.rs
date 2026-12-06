@@ -81,7 +81,8 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         plugin.store.update(|b| b.set_tag_color(&tag, c));
     }
     if let Some(tag) = delete {
-        plugin.delete_tag(&tag);
+        crate::safety_ui::tag_removed(plugin, ui.ctx(), &tag);
         plugin.ui.confirm_tag_delete = None;
     }
+    crate::safety_ui::show(plugin, ui, &p);
 }

@@ -252,6 +252,10 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
             changed = true;
         }
     }
+    if remote.trash_emptied > local.trash_emptied {
+        local.trash_emptied = remote.trash_emptied;
+        changed = true;
+    }
     for (key, rb) in remote.boards {
         let newer = match local.boards.get(&key) {
             None => true,
@@ -657,6 +661,25 @@ mod tests {
         sync(&mut a, &ma, &mut b, &mb);
         assert!(b.tasks.is_empty());
         assert_eq!(b.deleted.len(), 1, "kept as deleted, never lost");
+    }
+
+    #[test]
+    fn restore_from_trash_reaches_other_device() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.remove(1);
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(b.tasks.is_empty());
+        // B restores it from its trash; A gets it back too.
+        assert!(b.restore(1).is_some());
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.tasks.len(), 1);
+        assert!(a.deleted.is_empty() && b.deleted.is_empty());
+        // Emptying the trash syncs.
+        a.remove(1);
+        a.empty_trash();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(b.trash(hubba_core::time::now_unix()).is_empty());
+        assert_eq!(b.trash_emptied, a.trash_emptied);
     }
 
     #[test]

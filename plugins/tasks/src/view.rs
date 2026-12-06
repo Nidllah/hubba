@@ -24,6 +24,9 @@ pub struct View {
     /// The board open on this computer (its name); None = all tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
+    /// "Don't ask again for Done tasks": deleting a Done task needs no "Are you sure?".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_confirm_done: bool,
 }
 
 impl View {

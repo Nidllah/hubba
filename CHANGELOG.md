@@ -17,6 +17,7 @@ KDE Connect kan (då blir det 1.0).
 - **Hjälp i task-panelen:** ett litet ? nere till höger förklarar fälten (Description, Notes, Taggar, Bilder …). Blått tills du öppnat det en gång, sen diskret grått (#37).
 - **Flera task-boards:** klicka på "Tasks: hubba ⏷" högst upp för att byta board, söka, skapa nya eller se alla tasks. Varje board är en tagg, och nya tasks hamnar i den board du står i. Antalet tasks syns bara i menyn (#38).
 - **AI-verktygen:** skriver en AI fel namn på ett verktyg får den nu veta det, och vilka verktyg som finns, i stället för att få höra att Tasks är avstängt (#39).
+- **Säker borttagning:** allt som tas bort frågar "Är du säker?" först (klara tasks kan hoppa över frågan), en "Undo"-notis visas i 8 sekunder (eller Ctrl+Z), och borttagna tasks hamnar i en papperskorg längst ned i board-menyn där de kan återställas i 30 dagar (#40).
 
 ## 0.2.8 (2026-12-05)
 

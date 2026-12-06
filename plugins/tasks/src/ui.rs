@@ -22,7 +22,7 @@ pub struct UiState {
     pub external_change: bool,
     new_title: String,
     draft: Draft,
-    confirm_delete: bool,
+    pub safety: crate::safety_ui::Safety,
     /// The task whose "changed on two devices" dialog is open.
     conflict: Option<u64>,
     pictures: crate::pictures_ui::Pictures,
@@ -120,7 +120,11 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             header(plugin, ui, &p);
             ui.add_space(12.0);
-            board(plugin, ui, &p);
+            if plugin.ui.safety.trash_open {
+                crate::safety_ui::trash(plugin, ui, &p);
+            } else {
+                board(plugin, ui, &p);
+            }
         });
 
     if let Some(id) = plugin.ui.conflict {
@@ -140,6 +144,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             None => {}
         }
     }
+    crate::safety_ui::show(plugin, ui, &p);
 }
 
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
@@ -168,6 +173,12 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             {
                 plugin.ui.conflict = Some(id);
             }
+        }
+        if plugin.ui.safety.trash_open {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                crate::safety_ui::empty_button(plugin, ui, p);
+            });
+            return;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = ui.add(
@@ -207,6 +218,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let current = plugin.view.get().board.clone();
     let title = match &current {
+        _ if plugin.ui.safety.trash_open => "Tasks: Trash ⏷".to_owned(),
         Some(b) => format!("Tasks: {b} ⏷"),
         None if plugin.board().board_list().is_empty() => "Tasks ⏷".to_owned(),
         None => "Tasks: All tasks ⏷".to_owned(),
@@ -223,6 +235,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut create = None;
     let mut rename = None;
     let mut remove = None;
+    let mut open_trash = false;
     egui::Popup::menu(&btn)
         .id(egui::Id::unique("hubba-tasks-board-picker"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -313,6 +326,15 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             if let Some(err) = &st.board_error {
                 ui.label(RichText::new(err).size(12.0).color(p.warning));
             }
+            if q.is_empty() {
+                let n = plugin.store.get().trash(now_unix()).len();
+                if crate::safety_ui::trash_row(ui, p, n, st.safety.trash_open)
+                    .on_hover_text("Deleted tasks, kept for 30 days")
+                    .clicked()
+                {
+                    open_trash = true;
+                }
+            }
         });
     plugin.ui.board_error = None;
     if let Some(name) = create {
@@ -335,15 +357,20 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         }
     }
     if let Some(name) = remove {
-        plugin.store.update(|b| b.remove_board(&name));
-        if current
-            .as_deref()
-            .is_some_and(|c| tag_key(c) == tag_key(&name))
-        {
-            open = Some(None);
-        }
+        plugin
+            .ui
+            .safety
+            .request(crate::safety_ui::Removal::Board(name));
+        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
+    }
+    if open_trash {
+        plugin.ui.safety.trash_open = true;
+        plugin.ui.selected = None;
+        plugin.ui.board_search.clear();
+        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
     }
     if let Some(b) = open {
+        plugin.ui.safety.trash_open = false;
         plugin.view.update(|v| v.board = b);
         plugin.ui.board_search.clear();
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
@@ -593,7 +620,6 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         match a {
             Action::Select(id) => {
                 plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
-                plugin.ui.confirm_delete = false;
             }
             Action::Move(id, status) => plugin.store.update(|b| {
                 if let Some(t) = b.get_mut(id) {
@@ -1139,6 +1165,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let all_tags = plugin.board().tags();
     let draft = &mut plugin.ui.draft;
     let pictures = &mut plugin.ui.pictures;
+    let safety = &mut plugin.ui.safety;
     let images = &plugin.images;
     let store = &mut plugin.store;
     let open_conflict = &mut plugin.ui.conflict;
@@ -1293,7 +1320,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(12.0);
             theme::section_label(ui, p, "Pictures");
             if let Some(pic) = pictures.section(ui, p, images, &task) {
-                store.update(|b| b.get_mut(id).map(|t| t.remove_image(&pic)));
+                safety.request(crate::safety_ui::Removal::Picture(id, pic));
             }
 
             ui.add_space(12.0);
@@ -1352,29 +1379,11 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 });
             });
             ui.add_space(8.0);
-            if plugin.ui.confirm_delete {
-                ui.horizontal(|ui| {
-                    ui.label("Delete this task?");
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Delete").color(Color32::WHITE))
-                                .fill(p.warning),
-                        )
-                        .clicked()
-                    {
-                        store.update(|b| b.remove(id));
-                        plugin.ui.selected = None;
-                        plugin.ui.confirm_delete = false;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        plugin.ui.confirm_delete = false;
-                    }
-                });
-            } else if ui
+            if ui
                 .add(egui::Button::new(RichText::new("Delete task").color(p.warning)).frame(false))
                 .clicked()
             {
-                plugin.ui.confirm_delete = true;
+                safety.request(crate::safety_ui::Removal::Task(id));
             }
         });
 }
