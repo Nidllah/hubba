@@ -265,16 +265,6 @@ impl Plugin for TasksPlugin {
         "☑"
     }
 
-    fn badge(&self) -> Option<String> {
-        let open = self
-            .board()
-            .tasks
-            .iter()
-            .filter(|t| t.status != Status::Done)
-            .count();
-        Some(open.to_string())
-    }
-
     fn refresh(&mut self) {
         self.view.reload_if_changed();
         if self.store.reload_if_changed() {

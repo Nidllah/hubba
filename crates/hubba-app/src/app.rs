@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use hubba_core::search::Matcher;
 use hubba_core::theme::{hex, Palette};
-use hubba_core::{JsonStore, Plugin, PluginContext};
+use hubba_core::{JsonStore, NavStatus, Plugin, PluginContext};
 
 use crate::settings::{Settings, ACCENTS};
 use crate::tray::{Request, Requests, Tray};
@@ -253,7 +253,7 @@ impl HubApp {
                 continue;
             }
             let on = i == self.selected && !self.show_settings;
-            if nav_row(ui, p, plugin.icon(), plugin.name(), plugin.badge(), on) {
+            if nav_row(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on) {
                 clicked = Some(i);
             }
         }
@@ -281,7 +281,7 @@ impl HubApp {
             ui.add_space(6.0);
             ui.horizontal(|ui| self.theme_controls(ui, p));
             ui.add_space(6.0);
-            if nav_row(ui, p, "⚙", "Settings", None, self.show_settings) {
+            if nav_row(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
             }
             self.update_banner(ui, p);
@@ -318,7 +318,7 @@ impl HubApp {
                 continue;
             }
             let on = i == self.selected && !self.show_settings;
-            if nav_icon(ui, p, plugin.icon(), plugin.name(), on) {
+            if nav_icon(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on) {
                 clicked = Some(i);
             }
         }
@@ -328,23 +328,37 @@ impl HubApp {
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(2.0);
             let dark = self.settings.get().dark;
-            if nav_icon(ui, p, if dark { "☀" } else { "🌙" }, "Switch theme", false) {
+            if nav_icon(
+                ui,
+                p,
+                if dark { "☀" } else { "🌙" },
+                "Switch theme",
+                NavStatus::Idle,
+                false,
+            ) {
                 self.settings.update(|s| s.dark = !dark);
             }
             ui.add_space(4.0);
-            if nav_icon(ui, p, "⚙", "Settings", self.show_settings) {
+            if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
             }
             use crate::updater::State;
             match self.updater.state() {
                 State::Available { build, .. } => {
                     let text = format!("Update to {}", crate::updater::version_for(Some(build)));
-                    if nav_icon(ui, p, "⬆", &text, true) {
+                    if nav_icon(ui, p, "⬆", &text, NavStatus::Idle, true) {
                         self.updater.install();
                     }
                 }
                 State::Installed { .. }
-                    if nav_icon(ui, p, "↻", "Restart to finish update", true) =>
+                    if nav_icon(
+                        ui,
+                        p,
+                        "↻",
+                        "Restart to finish update",
+                        NavStatus::Idle,
+                        true,
+                    ) =>
                 {
                     if let Err(e) = crate::updater::restart() {
                         self.updater.fail(e);
@@ -955,13 +969,39 @@ impl eframe::App for HubApp {
     }
 }
 
-/// One row in the sidebar (icon, name, optional badge). Returns true when clicked.
+/// Text colour of a sidebar entry: faint green while a plugin is [`NavStatus::Active`] (T-53).
+fn nav_fg(p: &Palette, status: NavStatus, on: bool) -> Color32 {
+    let base = if on { p.text } else { p.muted };
+    if status == NavStatus::Active {
+        lerp_color(base, p.success, 0.6)
+    } else {
+        base
+    }
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// A small "!" for [`NavStatus::Attention`], centred on `pos`.
+fn attention_mark(painter: &egui::Painter, p: &Palette, pos: egui::Pos2, size: f32) {
+    painter.text(
+        pos,
+        egui::Align2::CENTER_CENTER,
+        "!",
+        egui::FontId::proportional(size),
+        p.warning,
+    );
+}
+
+/// One row in the sidebar (icon, name, status look). Returns true when clicked.
 fn nav_row(
     ui: &mut egui::Ui,
     p: &Palette,
     icon: &str,
     name: &str,
-    badge: Option<String>,
+    status: NavStatus,
     on: bool,
 ) -> bool {
     let (rect, resp) =
@@ -974,7 +1014,7 @@ fn nav_row(
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
-    let fg = if on { p.text } else { p.muted };
+    let fg = nav_fg(p, status, on);
     let left = rect.left_center() + egui::vec2(12.0, 0.0);
     let painter = ui.painter();
     painter.text(
@@ -991,13 +1031,12 @@ fn nav_row(
         egui::FontId::proportional(14.0),
         fg,
     );
-    if let Some(b) = badge {
-        painter.text(
-            rect.right_center() - egui::vec2(12.0, 0.0),
-            egui::Align2::RIGHT_CENTER,
-            b,
-            egui::FontId::proportional(12.0),
-            p.muted,
+    if status == NavStatus::Attention {
+        attention_mark(
+            painter,
+            p,
+            rect.right_center() - egui::vec2(16.0, 0.0),
+            13.0,
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1008,7 +1047,14 @@ fn nav_row(
 const COMPACT_BELOW: f32 = 1000.0;
 
 /// One icon in the narrow sidebar; its name shows on hover. Returns true when clicked.
-fn nav_icon(ui: &mut egui::Ui, p: &Palette, icon: &str, name: &str, on: bool) -> bool {
+fn nav_icon(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: &str,
+    name: &str,
+    status: NavStatus,
+    on: bool,
+) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
     let bg = if on {
         p.chip
@@ -1023,8 +1069,16 @@ fn nav_icon(ui: &mut egui::Ui, p: &Palette, icon: &str, name: &str, on: bool) ->
         egui::Align2::CENTER_CENTER,
         icon,
         egui::FontId::proportional(16.0),
-        if on { p.text } else { p.muted },
+        nav_fg(p, status, on),
     );
+    if status == NavStatus::Attention {
+        attention_mark(
+            ui.painter(),
+            p,
+            rect.right_top() + egui::vec2(-7.0, 9.0),
+            11.0,
+        );
+    }
     resp.on_hover_text(name)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()

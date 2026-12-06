@@ -25,7 +25,9 @@ use std::time::Instant;
 
 use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
-use hubba_core::{egui, JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+use hubba_core::{
+    egui, JsonStore, NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec,
+};
 
 use model::{Action, Outbox, OutboxItem, Settings, Snapshot};
 use service::Service;
@@ -216,21 +218,21 @@ impl Plugin for DevicesPlugin {
         "⇄"
     }
 
-    fn badge(&self) -> Option<String> {
-        let st = self.service.as_ref()?.status();
-        let n = st
+    fn nav_status(&self) -> NavStatus {
+        let Some(svc) = self.service.as_ref() else {
+            return NavStatus::Idle;
+        };
+        let st = svc.status();
+        if st
             .devices
             .iter()
-            .filter(|d| d.paired && d.connected)
-            .count();
-        let asks = st
-            .devices
-            .iter()
-            .any(|d| matches!(d.pairing, service::Pairing::Incoming { .. }));
-        if asks {
-            Some("!".into())
+            .any(|d| matches!(d.pairing, service::Pairing::Incoming { .. }))
+        {
+            NavStatus::Attention
+        } else if st.devices.iter().any(|d| d.paired && d.connected) {
+            NavStatus::Active
         } else {
-            (n > 0).then(|| format!("● {n}"))
+            NavStatus::Idle
         }
     }
 
