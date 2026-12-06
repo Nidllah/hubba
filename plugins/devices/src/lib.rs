@@ -13,6 +13,7 @@
 
 mod commands;
 mod crypto;
+mod cursor;
 mod link;
 mod links;
 mod model;
@@ -272,7 +273,7 @@ impl Plugin for DevicesPlugin {
     }
 
     fn open_item(&mut self, item_id: &str) {
-        self.ui.highlight = Some(item_id.to_owned());
+        self.ui.open_device(item_id);
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
