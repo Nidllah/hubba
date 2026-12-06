@@ -7,7 +7,7 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
-## Kommande version
+## 0.2.9 (2026-12-06)
 
 - **"Restart to finish update" startar om hubba på Linux** igen (#32).
 - **Bilder i tasks:** klistra in en skärmbild (Ctrl+V) i en uppgift, klicka för full storlek (#33).
