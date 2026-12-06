@@ -9,7 +9,8 @@ KDE Connect kan (då blir det 1.0).
 
 ## Nästa version (inte släppt än)
 
-- **"ui"-taggen ser normal ut på Windows:** korta taggar (som "ui") var nästan runda, och då ritades tunna streck genom dem på Windows. Korta taggar är nu alltid lite bredare än höga, så de blir riktiga piller (T-49).
+- **"ui"-taggen ser normal ut på Windows:** korta taggar (som "ui") var nästan runda, och då ritades tunna streck genom dem på Windows. Korta taggar är nu alltid lite bredare än höga, så de blir riktiga piller (T-49, #44).
+- **Smala fönster (mobil-stil):** när fönstret blir smalt visas en kolumn i taget, med ◀ ▶ och flikar (To do / In progress / Done) överst för att byta. Sidomenyn krymper till bara ikoner (namnen syns när du håller musen över), och task-panelen glider in från höger över kolumnen. Kort visar högst två rader taggar, resten blir "+N" (håll musen över för att se dem). Fönstret kan nu göras mycket smalare än förut (T-57).
 
 ## 0.2.10 (2026-12-06)
 

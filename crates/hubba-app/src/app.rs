@@ -89,7 +89,7 @@ pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> efram
     let options = eframe::NativeOptions {
         viewport: viewport
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([860.0, 560.0]),
+            .with_min_inner_size([640.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -276,6 +276,64 @@ impl HubApp {
                 self.show_settings = true;
             }
             self.update_banner(ui, p);
+        });
+    }
+
+    /// The sidebar in a narrow window: the logo and one icon per page, names on hover.
+    fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        ui.add_space(4.0);
+        ui.vertical_centered(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(8), p.accent);
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                "h",
+                egui::FontId::proportional(16.0),
+                Color32::WHITE,
+            );
+        });
+        ui.add_space(18.0);
+        let mut clicked = None;
+        for (i, plugin) in self.plugins.iter().enumerate() {
+            if !self.settings.get().is_enabled(plugin.id()) {
+                continue;
+            }
+            let on = i == self.selected && !self.show_settings;
+            if nav_icon(ui, p, plugin.icon(), plugin.name(), on) {
+                clicked = Some(i);
+            }
+        }
+        if let Some(i) = clicked {
+            self.select(i);
+        }
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            ui.add_space(2.0);
+            let dark = self.settings.get().dark;
+            if nav_icon(ui, p, if dark { "☀" } else { "🌙" }, "Switch theme", false) {
+                self.settings.update(|s| s.dark = !dark);
+            }
+            ui.add_space(4.0);
+            if nav_icon(ui, p, "⚙", "Settings", self.show_settings) {
+                self.show_settings = true;
+            }
+            use crate::updater::State;
+            match self.updater.state() {
+                State::Available { build, .. } => {
+                    let text = format!("Update to {}", crate::updater::version_for(Some(build)));
+                    if nav_icon(ui, p, "⬆", &text, true) {
+                        self.updater.install();
+                    }
+                }
+                State::Installed { .. }
+                    if nav_icon(ui, p, "↻", "Restart to finish update", true) =>
+                {
+                    if let Err(e) = crate::updater::restart() {
+                        self.updater.fail(e);
+                    }
+                }
+                _ => {}
+            }
         });
     }
 
@@ -798,16 +856,24 @@ impl eframe::App for HubApp {
             self.applied_palette = Some(p);
         }
 
+        // In a narrow window the sidebar shows only icons (T-57).
+        let compact = ui.ctx().content_rect().width() < COMPACT_BELOW;
         egui::Panel::left("hubba-sidebar")
             .resizable(false)
-            .exact_size(232.0)
+            .exact_size(if compact { 64.0 } else { 232.0 })
             .frame(
                 Frame::new()
                     .fill(p.sidebar)
                     .inner_margin(Margin::same(14))
                     .stroke(Stroke::new(1.0, p.line)),
             )
-            .show(ui, |ui| self.sidebar(ui, &p));
+            .show(ui, |ui| {
+                if compact {
+                    self.sidebar_icons(ui, &p)
+                } else {
+                    self.sidebar(ui, &p)
+                }
+            });
 
         egui::Panel::top("hubba-topbar")
             .resizable(false)
@@ -881,6 +947,32 @@ fn nav_row(
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// Below this window width the sidebar shows only icons.
+const COMPACT_BELOW: f32 = 1000.0;
+
+/// One icon in the narrow sidebar; its name shows on hover. Returns true when clicked.
+fn nav_icon(ui: &mut egui::Ui, p: &Palette, icon: &str, name: &str, on: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
+    let bg = if on {
+        p.chip
+    } else if resp.hovered() {
+        p.chip.gamma_multiply(0.6)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::proportional(16.0),
+        if on { p.text } else { p.muted },
+    );
+    resp.on_hover_text(name)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
