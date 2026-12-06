@@ -182,6 +182,19 @@ impl Task {
         }
     }
 
+    /// Undo [`Task::remove_image`].
+    pub fn restore_image(&mut self, id: &str) -> bool {
+        match self.pictures.iter_mut().find(|i| i.id == id && i.removed) {
+            Some(i) => {
+                i.removed = false;
+                i.at = now_unix().max(i.at + 1);
+                self.touch();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Has every tag in `tags` (compared with [`tag_key`]). An empty list matches all.
     pub fn has_tags(&self, tags: &[String]) -> bool {
         tags.iter()
@@ -289,6 +302,27 @@ pub struct Board {
     /// the tasks that have its name as a tag. Synced: the newest change wins.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub boards: BTreeMap<String, BoardDef>,
+    /// Unix seconds when the trash was last emptied: tasks deleted before then are no
+    /// longer shown in the trash (they stay in [`Board::deleted`] so the deletion
+    /// syncs). Synced: the latest wins.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trash_emptied: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// Days a deleted task stays in the trash.
+pub const TRASH_DAYS: i64 = 30;
+
+/// When a deleted task was deleted (unix seconds).
+pub fn deleted_at(t: &Task) -> i64 {
+    t.clocks
+        .get("deleted")
+        .map(|c| c.at)
+        .unwrap_or(t.updated_at)
+        .max(t.updated_at)
 }
 
 /// A task board. Removing one keeps it here (`removed`) so the removal syncs; the
@@ -475,6 +509,46 @@ impl Board {
         Some(t)
     }
 
+    /// Deleted tasks that can still be restored, newest first: deleted in the last
+    /// [`TRASH_DAYS`] days and after the trash was last emptied.
+    pub fn trash(&self, now: i64) -> Vec<&Task> {
+        let since = (now - TRASH_DAYS * 86_400).max(self.trash_emptied);
+        let mut list: Vec<&Task> = self
+            .deleted
+            .iter()
+            .filter(|t| deleted_at(t) > since)
+            .collect();
+        list.sort_by_key(|t| std::cmp::Reverse((deleted_at(t), t.id)));
+        list
+    }
+
+    /// Bring a deleted task back, as it was. `None` if it isn't in the trash.
+    pub fn restore(&mut self, id: u64) -> Option<&Task> {
+        let now = now_unix();
+        let uid = self
+            .trash(now)
+            .into_iter()
+            .find(|t| t.id == id)?
+            .uid
+            .clone();
+        let i = self
+            .deleted
+            .iter()
+            .position(|t| t.id == id && t.uid == uid)?;
+        let mut t = self.deleted.remove(i);
+        t.touch();
+        self.tasks.push(t);
+        self.tasks.last()
+    }
+
+    /// Empty the trash. Returns how many tasks it held.
+    pub fn empty_trash(&mut self) -> usize {
+        let now = now_unix();
+        let n = self.trash(now).len();
+        self.trash_emptied = now;
+        n
+    }
+
     pub fn by_uid(&self, uid: &str) -> Option<&Task> {
         self.tasks.iter().find(|t| !uid.is_empty() && t.uid == uid)
     }
@@ -654,6 +728,33 @@ impl Board {
     }
 
     /// A time newer than the board's last change, even if the clock went back.
+    /// Undo [`Board::remove_board`].
+    pub fn restore_board(&mut self, name: &str) -> bool {
+        let key = tag_key(name);
+        let at = self.next_board_at(&key);
+        match self.boards.get_mut(&key) {
+            Some(b) if b.removed => {
+                b.removed = false;
+                b.at = at;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Undo [`Board::delete_tag`]: put `tag` back on these tasks and its colour back.
+    pub fn restore_tag(&mut self, tag: &str, tasks: &[u64], color: Option<u32>) {
+        for t in self.tasks.iter_mut().filter(|t| tasks.contains(&t.id)) {
+            if !t.tags.iter().any(|x| tag_key(x) == tag_key(tag)) {
+                t.tags.push(tag.to_owned());
+                t.touch();
+            }
+        }
+        if color.is_some() {
+            self.set_tag_color(tag, color);
+        }
+    }
+
     fn next_board_at(&self, key: &str) -> i64 {
         self.boards
             .get(key)

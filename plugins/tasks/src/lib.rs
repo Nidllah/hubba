@@ -11,6 +11,7 @@ mod conflict_ui;
 mod images;
 mod model;
 mod pictures_ui;
+mod safety_ui;
 mod settings_ui;
 mod sync;
 mod ui;
@@ -466,8 +467,23 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "delete_task",
-                "Delete a task permanently. Prefer setting status to `done` unless asked to delete.",
+                "Delete a task: it moves to the trash, where it can be restored for 30 days (restore_task). Prefer setting status to `done` unless asked to delete.",
                 json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+            ),
+            ToolSpec::new(
+                "list_trash",
+                "Deleted tasks that can still be restored (deleted in the last 30 days), newest first, with when they were deleted (unix seconds).",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "restore_task",
+                "Bring a task back from the trash, exactly as it was (same number, tags, notes and pictures).",
+                json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+            ),
+            ToolSpec::new(
+                "empty_trash",
+                "Empty the trash so its tasks can no longer be restored. Only do this when the person asks for it.",
+                json!({"type": "object", "properties": {}}),
             ),
         ]
     }
@@ -800,8 +816,37 @@ impl Plugin for TasksPlugin {
                 let id = id_arg(&a)?;
                 self.store
                     .update(|b| b.remove(id))
-                    .map(|t| json!({ "deleted": t.key() }))
+                    .map(|t| json!({ "deleted": t.key(), "restore_with": "restore_task" }))
                     .ok_or_else(|| format!("no task T-{id}"))
+            }
+            "list_trash" => {
+                let now = hubba_core::time::now_unix();
+                let list: Vec<Value> = self
+                    .board()
+                    .trash(now)
+                    .into_iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.key(),
+                            "title": t.title,
+                            "tags": t.tags,
+                            "status": t.status,
+                            "deleted_at": model::deleted_at(t),
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "trash": list, "days_kept": model::TRASH_DAYS }))
+            }
+            "restore_task" => {
+                let id = id_arg(&a)?;
+                self.store
+                    .update(|b| b.restore(id).map(|t| t.key()))
+                    .map(|k| json!({ "restored": k }))
+                    .ok_or_else(|| format!("T-{id} is not in the trash"))
+            }
+            "empty_trash" => {
+                let n = self.store.update(|b| b.empty_trash());
+                Ok(json!({ "emptied": n }))
             }
             _ => Err(format!("unknown tool: {name}")),
         }
@@ -976,6 +1021,17 @@ mod tests {
 
         p.call_tool("delete_task", json!({"id": "T-1"})).unwrap();
         assert!(p.board().tasks.is_empty());
+        // Deleted tasks go to the trash and can come back.
+        let trash = p.call_tool("list_trash", json!({})).unwrap();
+        assert_eq!(trash["trash"][0]["id"], "T-1");
+        p.call_tool("restore_task", json!({"id": "T-1"})).unwrap();
+        assert_eq!(p.board().tasks.len(), 1);
+        assert!(p.call_tool("restore_task", json!({"id": "T-1"})).is_err());
+        p.call_tool("delete_task", json!({"id": "T-1"})).unwrap();
+        let r = p.call_tool("empty_trash", json!({})).unwrap();
+        assert_eq!(r["emptied"], 1);
+        assert!(p.call_tool("restore_task", json!({"id": "T-1"})).is_err());
+        assert_eq!(p.board().deleted.len(), 1, "kept so the deletion syncs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
