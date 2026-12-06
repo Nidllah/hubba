@@ -14,6 +14,7 @@
 //! - Notes are only ever added, so they are simply combined.
 //! - Pictures are combined too; for each picture the newest add/remove wins.
 //! - Tag colours: the newest choice wins (no conflict; it's only a colour).
+//! - Boards (create, rename, remove): the newest change wins.
 //!
 //! [`stamp`] records local changes (it compares each field with the hash in its clock, so
 //! it also catches changes made by agents through `hubba mcp`). [`merge`] takes in
@@ -248,6 +249,16 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
         };
         if newer {
             local.tag_colors.insert(tag, rc);
+            changed = true;
+        }
+    }
+    for (key, rb) in remote.boards {
+        let newer = match local.boards.get(&key) {
+            None => true,
+            Some(lb) => (rb.at, rb.removed) > (lb.at, lb.removed),
+        };
+        if newer {
+            local.boards.insert(key, rb);
             changed = true;
         }
     }

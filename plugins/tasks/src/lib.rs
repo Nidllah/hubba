@@ -211,7 +211,7 @@ fn view_json(v: &View) -> Value {
         .iter()
         .map(|s| (s.as_str().to_owned(), json!(v.sort(*s).as_str())))
         .collect();
-    json!({ "filter": v.filter, "sort": sort })
+    json!({ "board": v.board, "filter": v.filter, "sort": sort })
 }
 
 fn id_arg(a: &Value) -> Result<u64, String> {
@@ -281,6 +281,12 @@ impl Plugin for TasksPlugin {
         }
         self.sync_tick();
         self.image_sync_tick();
+        // The open board was removed (maybe on another device): show all tasks.
+        if let Some(b) = self.view.get().board.clone() {
+            if self.board().find_board(&b).is_none() {
+                self.view.update(|v| v.board = None);
+            }
+        }
     }
 
     fn search_items(&self) -> Vec<SearchItem> {
@@ -388,13 +394,14 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "get_board_view",
-                "How the board is shown on this computer: the tag filter (only cards with all these tags are shown) and each column's sort order.",
+                "How the board is shown on this computer: the open task board (null = all tasks), the tag filter (only cards with all these tags are shown) and each column's sort order.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (high first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards, or null for all tasks). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (high first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). Only what you pass changes.",
                 json!({"type": "object", "properties": {
+                    "board": {"type": ["string", "null"]},
                     "filter": tags,
                     "sort": {"type": "object", "properties": {
                         "todo": {"type": "string"}, "in_progress": {"type": "string"}, "done": {"type": "string"}
@@ -429,6 +436,28 @@ impl Plugin for TasksPlugin {
                 json!({"type": "object", "properties": {
                     "id": id, "image": {"type": "string"}
                 }, "required": ["id", "image"]}),
+            ),
+            ToolSpec::new(
+                "list_boards",
+                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. A board shows the tasks tagged with its name, so to put a task on a board, give it that tag.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "create_board",
+                "Make a new task board. Its name is also the tag its tasks get.",
+                json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+            ),
+            ToolSpec::new(
+                "rename_board",
+                "Rename a task board; the tag on all its tasks is renamed with it.",
+                json!({"type": "object", "properties": {
+                    "name": {"type": "string"}, "new_name": {"type": "string"}
+                }, "required": ["name", "new_name"]}),
+            ),
+            ToolSpec::new(
+                "remove_board",
+                "Remove a task board. Its tasks are kept (with their tag) and still show under all tasks.",
+                json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
             ),
             ToolSpec::new(
                 "help",
@@ -648,6 +677,49 @@ impl Plugin for TasksPlugin {
                 let n = self.delete_tag(&tag);
                 Ok(json!({ "tag": tag, "removed_from_tasks": n }))
             }
+            "list_boards" => {
+                let b = self.board();
+                let list: Vec<Value> = b
+                    .board_list()
+                    .into_iter()
+                    .map(|d| {
+                        let n = b
+                            .tasks
+                            .iter()
+                            .filter(|t| t.has_tags(std::slice::from_ref(&d.name)))
+                            .count();
+                        json!({"name": d.name, "tasks": n})
+                    })
+                    .collect();
+                Ok(json!({ "boards": list, "open": self.view.get().board }))
+            }
+            "create_board" => {
+                let name = args::required_str(&a, "name")?.to_owned();
+                let n = self.store.update(|b| b.create_board(&name))?;
+                Ok(json!({ "board": n }))
+            }
+            "rename_board" => {
+                let old = args::required_str(&a, "name")?.to_owned();
+                let new = args::required_str(&a, "new_name")?.to_owned();
+                let n = self.store.update(|b| b.rename_board(&old, &new))?;
+                if self
+                    .view
+                    .get()
+                    .board
+                    .as_deref()
+                    .is_some_and(|c| model::tag_key(c) == model::tag_key(&old))
+                {
+                    self.view.update(|v| v.board = Some(n.clone()));
+                }
+                Ok(json!({ "board": n }))
+            }
+            "remove_board" => {
+                let name = args::required_str(&a, "name")?.to_owned();
+                if !self.store.update(|b| b.remove_board(&name)) {
+                    return Err(format!("no board called `{name}`"));
+                }
+                Ok(json!({ "removed": name }))
+            }
             "help" => Ok(json!({
                 "help": model::TASK_HELP
                     .iter()
@@ -672,9 +744,29 @@ impl Plugin for TasksPlugin {
                         sorts.push((status, sort));
                     }
                 }
+                let board = match a.get("board") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(s))
+                        if s.trim().is_empty() || s.eq_ignore_ascii_case("all") =>
+                    {
+                        Some(None)
+                    }
+                    Some(Value::String(s)) => Some(Some(
+                        self.board()
+                            .find_board(s)
+                            .ok_or_else(|| format!("no board called `{s}` (see list_boards)"))?
+                            .name
+                            .clone(),
+                    )),
+                    Some(_) => return Err("`board` must be a board name or null".into()),
+                };
                 let v = self.view.update(|v| {
                     if let Some(f) = filter {
                         v.filter = f;
+                    }
+                    if let Some(b) = board {
+                        v.board = b;
                     }
                     for (s, sort) in sorts {
                         v.set_sort(s, sort);
@@ -695,7 +787,7 @@ impl Plugin for TasksPlugin {
                 } else if let Some(s) = args::str(&a, "status") {
                     let s = Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?;
                     let v = self.view.get();
-                    board.column(s, v.sort(s), &v.filter)
+                    board.column(s, v.sort(s), &v.shown_tags())
                 } else {
                     return Err("pass `ids` or `status`".into());
                 };
@@ -735,6 +827,38 @@ impl Plugin for TasksPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boards_through_agent_tools() {
+        let dir = std::env::temp_dir().join(format!("hubba-boards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        p.call_tool("create_task", json!({"title": "A", "tags": ["hubba"]}))
+            .unwrap();
+        p.call_tool("create_task", json!({"title": "B"})).unwrap();
+        p.call_tool("create_board", json!({"name": "hubba"}))
+            .unwrap();
+        let l = p.call_tool("list_boards", json!({})).unwrap();
+        assert_eq!(l["boards"], json!([{"name": "hubba", "tasks": 1}]));
+        p.call_tool("set_board_view", json!({"board": "HUBBA"}))
+            .unwrap();
+        let c = p
+            .call_tool("copy_for_claude", json!({"status": "todo"}))
+            .unwrap();
+        let text = c.to_string();
+        assert!(text.contains("T-1") && !text.contains("T-2"), "{text}");
+        assert!(p
+            .call_tool("set_board_view", json!({"board": "nope"}))
+            .is_err());
+        p.call_tool("rename_board", json!({"name": "hubba", "new_name": "app"}))
+            .unwrap();
+        assert_eq!(p.view.get().board.as_deref(), Some("app"));
+        p.call_tool("remove_board", json!({"name": "app"})).unwrap();
+        p.refresh();
+        assert_eq!(p.view.get().board, None);
+        assert_eq!(p.board().get(1).unwrap().tags, ["app"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Two computers: a picture added on A reaches B (only because B asks for it), and A
     /// stops offering it once B has it.
