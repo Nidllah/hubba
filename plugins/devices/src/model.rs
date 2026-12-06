@@ -40,7 +40,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             name: String::new(),
-            clipboard_sync: true,
+            // Off for new installs; saved settings keep whatever was chosen.
+            clipboard_sync: false,
             download_dir: String::new(),
             paired: Vec::new(),
             allow_commands: true,
@@ -364,6 +365,18 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_installs_dont_share_the_clipboard_but_saved_choices_stay() {
+        let new = Settings::default();
+        assert!(!new.clipboard_sync);
+        assert!(new.allow_commands && new.allow_links && new.notify_on_receive);
+        let saved: Settings =
+            hubba_core::serde_json::from_str(r#"{"clipboard_sync": true, "allow_links": false}"#)
+                .unwrap();
+        assert!(saved.clipboard_sync);
+        assert!(!saved.allow_links);
+    }
 
     #[test]
     fn file_names_are_made_safe() {

@@ -144,3 +144,28 @@ pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
             .color(p.muted),
     );
 }
+
+/// An on/off switch, for settings (calmer than a column of checkboxes).
+/// Returns the response; `changed()` is true on the frame it was flipped.
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let p = palette(ui.ctx());
+    let size = egui::vec2(34.0, 19.0);
+    let (rect, mut r) = ui.allocate_exact_size(size, egui::Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, ""));
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(r.id, *on);
+        let off = if r.hovered() { p.muted } else { p.line };
+        let track = if *on { p.accent } else { off };
+        let radius = rect.height() / 2.0;
+        ui.painter().rect_filled(rect, radius, track);
+        let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
+        let knob = if *on { Color32::WHITE } else { p.text };
+        ui.painter()
+            .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, knob);
+    }
+    r
+}

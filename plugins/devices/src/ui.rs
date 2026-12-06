@@ -1,12 +1,13 @@
-//! The Devices page: paired devices, devices found on the network, transfers.
-//! Only draws and sends commands; all decisions are in `service.rs`.
+//! The Devices page: this computer, paired devices (settings in a panel from the right),
+//! devices found on the network, transfers. Only draws and sends commands; all decisions are in
+//! `service.rs`.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hubba_core::egui::{
-    self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText,
-    ScrollArea, Stroke, TextEdit,
+    self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, ProgressBar, Rect, RichText,
+    ScrollArea, Sense, Stroke, TextEdit, UiBuilder,
 };
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::relative;
@@ -18,13 +19,26 @@ use crate::service::{
 };
 use crate::wire::ScriptInfo;
 
+/// Which page of Devices is open.
+#[derive(Default, Clone, PartialEq, Debug)]
+pub enum View {
+    #[default]
+    List,
+    ThisComputer,
+    Device(String),
+}
+
 #[derive(Default)]
 pub struct UiState {
-    /// Device picked from the global search.
-    pub highlight: Option<String>,
-    /// Files dropped on the window while more than one device could receive them.
+    pub view: View,
+    /// What the side panel showed last, so it can slide out after closing.
+    panel_last: View,
+    /// Files dropped where it wasn't clear which device should get them.
     dropped: Vec<PathBuf>,
+    /// Where each paired card was drawn last frame, to know which card files land on.
+    card_rects: Vec<(String, Rect)>,
     address: String,
+    show_address: bool,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
     /// "Open link there" field: (device id, what is typed).
@@ -37,7 +51,48 @@ pub struct UiState {
     addresses: Option<(Instant, Vec<String>)>,
 }
 
-/// This computer's IPv4 addresses on the local network (for "Connect by address").
+impl UiState {
+    /// Open a paired device's page (from the global search).
+    pub fn open_device(&mut self, id: &str) {
+        self.view = View::Device(id.to_owned());
+    }
+
+    fn addresses(&mut self) -> String {
+        let stale = self
+            .addresses
+            .as_ref()
+            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(10));
+        if stale {
+            self.addresses = Some((Instant::now(), local_addresses()));
+        }
+        self.addresses
+            .as_ref()
+            .map(|(_, a)| a.join(", "))
+            .unwrap_or_default()
+    }
+}
+
+/// Files are being dragged over the window: how many, and where the pointer is (if the
+/// system can tell us, see `cursor.rs`).
+#[derive(Clone, Copy)]
+struct Drag {
+    files: usize,
+    pos: Option<egui::Pos2>,
+}
+
+fn drag_state(ctx: &egui::Context) -> Option<Drag> {
+    let files = ctx.input(|i| i.raw.hovered_files.len());
+    if files == 0 {
+        return None;
+    }
+    // The window gets no events while a file hovers, so keep looking.
+    ctx.request_repaint_after(Duration::from_millis(50));
+    Some(Drag {
+        files,
+        pos: crate::cursor::pointer_in_window(ctx),
+    })
+}
+
 pub(crate) fn local_addresses() -> Vec<String> {
     let mut v: Vec<String> = if_addrs::get_if_addrs()
         .unwrap_or_default()
@@ -71,249 +126,1067 @@ fn page(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         Frame::new()
             .inner_margin(Margin::symmetric(28, 22))
             .show(ui, |ui| {
-                ui.set_max_width(900.0);
+                // The space we get can be wider than the window: stay inside what's visible.
+                let visible = ui.clip_rect().right() - ui.max_rect().left() - 28.0;
+                ui.set_max_width(visible.clamp(200.0, 900.0));
                 add(ui);
             });
     });
 }
-
 pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
     let p = theme::palette(ui.ctx());
     let st = service.status();
     let send = |c: Command| service.send(c);
+    let page_rect = ui.max_rect().intersect(ui.clip_rect());
 
+    // A device that went away (unpaired, maybe by an agent): close its panel.
+    if let View::Device(id) = &st_ui.view {
+        if !st.devices.iter().any(|d| d.paired && &d.id == id) {
+            st_ui.view = View::List;
+        }
+    }
+    let drag = drag_state(ui.ctx());
     handle_drops(ui, &st, st_ui, &send);
     pairing_dialogs(ui, &p, &st, &send);
+    drop_chooser(ui, &st, st_ui, &send);
 
-    page(ui, |ui| {
-        header(ui, &p, &st, st_ui, &send);
-        for problem in &st.problems {
+    let before = st_ui.view.clone();
+    page(ui, |ui| list(ui, &p, &st, st_ui, drag, &send));
+    side_panel(ui, &p, &st, st_ui, page_rect, &before, &send);
+}
+
+/// This computer's or a paired device's settings, in a panel sliding in from the right
+/// over the list (like a task on the Tasks page). ✕, Esc or a click beside it closes it.
+fn side_panel(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    page_rect: Rect,
+    before: &View,
+    send: &dyn Fn(Command),
+) {
+    let open = st_ui.view != View::List;
+    if open {
+        st_ui.panel_last = st_ui.view.clone();
+    }
+    let shown = ui
+        .ctx()
+        .animate_bool(egui::Id::unique("devices-panel-slide"), open);
+    if shown <= 0.0 {
+        return;
+    }
+    ui.painter().rect_filled(
+        page_rect,
+        0.0,
+        Color32::from_black_alpha((70.0 * shown) as u8),
+    );
+    let w = (page_rect.width() * 0.9).clamp(300.0, 420.0);
+    let x = page_rect.right() - w * shown;
+    let rect = Rect::from_min_size(
+        egui::pos2(x, page_rect.top()),
+        egui::vec2(w, page_rect.height()),
+    );
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && st_ui.renaming.is_none();
+    let mut close = false;
+    egui::Area::new(egui::Id::unique("devices-panel"))
+        .order(egui::Order::Middle)
+        .fixed_pos(rect.min)
+        .constrain(false)
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(p.panel)
+                .inner_margin(Margin::same(20))
+                .stroke(Stroke::new(1.0, p.line))
+                .shadow(egui::Shadow {
+                    offset: [-6, 0],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(90),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(w - 40.0);
+                    ui.set_height(page_rect.height() - 40.0);
+                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        match st_ui.panel_last.clone() {
+                            View::ThisComputer => {
+                                close = this_computer_page(ui, p, st, st_ui, send);
+                            }
+                            View::Device(id) => {
+                                if let Some(d) = st.devices.iter().find(|d| d.id == id) {
+                                    close = device_page(ui, p, d, st_ui, send);
+                                }
+                            }
+                            View::List => {}
+                        }
+                    });
+                });
+        });
+    // A click beside the panel closes it, unless that click opened another device.
+    let clicked_beside = ui.input(|i| {
+        i.pointer.primary_clicked()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| page_rect.contains(pos) && !rect.contains(pos))
+    });
+    if open && (close || esc || (clicked_beside && st_ui.view == *before)) {
+        st_ui.view = View::List;
+        st_ui.confirm_unpair = None;
+        st_ui.renaming = None;
+    }
+}
+
+/// Warnings and short-lived notices ("Sent photo.jpg to Laptop").
+fn notices(ui: &mut egui::Ui, p: &Palette, st: &Status) {
+    for problem in &st.problems {
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("⚠ {problem}")).color(p.warning));
+    }
+    if let Some((at, text)) = st.notices.last() {
+        if hubba_core::time::now_unix() - at < 20 {
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("⚠ {problem}")).color(p.warning));
+            ui.label(RichText::new(text).color(p.muted));
         }
-        if let Some((at, text)) = st.notices.last() {
-            if hubba_core::time::now_unix() - at < 20 {
-                ui.add_space(6.0);
-                ui.label(RichText::new(text).color(p.muted));
-            }
-        }
-
-        ui.add_space(18.0);
-        theme::section_label(ui, &p, "Paired");
-        ui.add_space(4.0);
-        let paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
-        if paired.is_empty() {
+    }
+    if let Some((from, at)) = &st.last_clipboard_from {
+        if hubba_core::time::now_unix() - at < 60 {
+            ui.add_space(6.0);
             ui.label(
-                RichText::new(
-                    "No paired devices yet. Open hubba on your other computer, then pair with it below.",
-                )
-                .color(p.muted),
+                RichText::new(format!("Clipboard from {from} {}", relative(*at)))
+                    .size(12.5)
+                    .color(p.muted),
             );
         }
-        for d in &paired {
-            paired_card(ui, &p, d, st_ui, &send);
-            ui.add_space(8.0);
-        }
-        if !paired.is_empty() {
-            drop_zone(ui, &p, st_ui, &paired, &send);
-        }
+    }
+}
 
-        ui.add_space(18.0);
-        my_commands(ui, &p, &st, st_ui, &send);
+fn list(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    drag: Option<Drag>,
+    send: &dyn Fn(Command),
+) {
+    ui.label(RichText::new("Devices").size(22.0).strong());
+    notices(ui, p, st);
 
-        ui.add_space(18.0);
-        theme::section_label(ui, &p, "Found on this network");
-        ui.add_space(4.0);
-        let found: Vec<&DeviceView> = st.devices.iter().filter(|d| !d.paired).collect();
-        if found.is_empty() {
-            ui.label(RichText::new("Looking for other computers running hubba…").color(p.muted));
-        }
-        for d in found {
-            found_row(ui, &p, d, &send);
-            ui.add_space(6.0);
-        }
+    ui.add_space(14.0);
+    theme::section_label(ui, p, "This computer");
+    ui.add_space(4.0);
+    this_computer_card(ui, p, st, st_ui);
+
+    ui.add_space(14.0);
+    theme::section_label(ui, p, "Paired");
+    ui.add_space(4.0);
+    let paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
+    if paired.is_empty() {
+        ui.label(
+            RichText::new(
+                "No paired devices yet. Open hubba on your other computer, then pair with it below.",
+            )
+            .color(p.muted),
+        );
+    }
+    st_ui.card_rects.clear();
+    for d in &paired {
+        let rect = paired_card(ui, p, d, st_ui, drag, send);
+        st_ui.card_rects.push((d.id.clone(), rect));
+        ui.add_space(8.0);
+    }
+
+    transfers(ui, p, st, send);
+
+    ui.add_space(14.0);
+    theme::section_label(ui, p, "Found on this network");
+    ui.add_space(4.0);
+    let found: Vec<&DeviceView> = st.devices.iter().filter(|d| !d.paired).collect();
+    if found.is_empty() {
+        ui.label(RichText::new("Looking for other computers running hubba…").color(p.muted));
+    }
+    for d in found {
+        found_row(ui, p, d, send);
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Not showing up? Connect by address:").color(p.muted))
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if st_ui.show_address {
+            ui.label(RichText::new("Connect by address:").color(p.muted))
                 .on_hover_text(
-                    "Use the address shown at the bottom of the Devices page on the other \
-                     computer. If that doesn't work either, check the firewall (see the README).",
+                    "Use the address shown under This computer on the other computer. If \
+                     that doesn't work either, check the firewall (see the README).",
                 );
-            ui.add(
+            let field = ui.add(
                 TextEdit::singleline(&mut st_ui.address)
                     .hint_text("192.168.1.20")
-                    .desired_width(150.0),
+                    .desired_width(140.0),
             );
-            if ui.button("Connect").clicked() && !st_ui.address.trim().is_empty() {
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button("Connect").clicked() || entered) && !st_ui.address.trim().is_empty() {
                 send(Command::ConnectTo(std::mem::take(&mut st_ui.address)));
             }
-        });
-
-        if !st.transfers.is_empty() {
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                theme::section_label(ui, &p, "Transfers");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if st.transfers.iter().any(|t| t.state.finished())
-                        && ui.small_button("Clear finished").clicked()
-                    {
-                        send(Command::ClearFinished);
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            for t in st.transfers.iter().rev() {
-                transfer_row(ui, &p, t, &send);
-                ui.add_space(6.0);
+            if ui.small_button("Cancel").clicked() {
+                st_ui.show_address = false;
+            }
+        } else {
+            let link = Button::new(
+                RichText::new("Not showing up? Connect by address")
+                    .size(12.5)
+                    .color(p.accent),
+            )
+            .frame(false);
+            if ui.add(link).clicked() {
+                st_ui.show_address = true;
             }
         }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            refresh_button(ui, p, st_ui, send);
+        });
+    });
+}
 
-        ui.add_space(18.0);
+fn refresh_button(ui: &mut egui::Ui, p: &Palette, st_ui: &mut UiState, send: &dyn Fn(Command)) {
+    let searching = st_ui.searching_until.is_some_and(|t| Instant::now() < t);
+    if searching {
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+        ui.label(RichText::new("Searching…").size(12.5).color(p.muted));
+        ui.spinner();
+    } else if ui
+        .add(Button::new(RichText::new("⟳  Refresh").size(12.5).color(p.muted)).frame(false))
+        .on_hover_text(
+            "Look for your other computers again and reconnect to paired ones. \
+             Use it if a computer with hubba open doesn't show up.",
+        )
+        .clicked()
+    {
+        send(Command::Rescan);
+        st_ui.searching_until = Some(Instant::now() + Duration::from_secs(4));
+    }
+}
+
+/// A card that opens something when clicked anywhere that isn't one of its buttons.
+/// Returns the card's rect and whether it was clicked.
+fn clickable_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    fill: Color32,
+    selected: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) -> (Rect, bool) {
+    let r = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+        let hovered = ui.response().contains_pointer();
+        let stroke = if selected {
+            p.accent
+        } else if hovered {
+            p.muted
+        } else {
+            p.line
+        };
+        Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui);
+            });
+    });
+    let clicked = r.response.clicked();
+    let rect = r.response.rect;
+    if r.response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (rect, clicked)
+}
+
+fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut UiState) {
+    let addrs = st_ui.addresses();
+    let dir = st.download_dir.display().to_string();
+    let mut open = false;
+    let selected = st_ui.view == View::ThisComputer;
+    let (_, clicked) = clickable_card(ui, p, p.panel, selected, |ui| {
+        ui.horizontal(|ui| {
+            device_icon(ui, p, None);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&st.my_name).strong());
+                let where_ = if addrs.is_empty() {
+                    "not on a network".to_string()
+                } else {
+                    addrs.clone()
+                };
+                ui.label(
+                    RichText::new(format!("{where_} · files go to {}", short_path(&dir)))
+                        .size(12.5)
+                        .color(p.muted),
+                )
+                .on_hover_text(&dir);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let b = Button::new(RichText::new("⚙  Settings  ▸").size(12.5).color(p.muted))
+                    .frame(false);
+                if ui.add(b).clicked() {
+                    open = true;
+                }
+            });
+        });
+    });
+    if clicked || open {
+        st_ui.view = View::ThisComputer;
+    }
+}
+
+/// "…/Downloads/hubba" instead of the whole path.
+fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 2 {
+        return path.to_owned();
+    }
+    format!("…/{}", parts[parts.len() - 2..].join("/"))
+}
+
+/// One paired device: status, the quick actions (send files, send clipboard, ··· for
+/// commands and links) and a drop target for files. Clicking it opens its panel.
+fn paired_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    d: &DeviceView,
+    st_ui: &mut UiState,
+    drag: Option<Drag>,
+    send: &dyn Fn(Command),
+) -> Rect {
+    let fill = if d.connected { p.panel } else { p.column };
+    let mut open = false;
+    let compact = ui.available_width() < 600.0;
+    let selected = st_ui.view == View::Device(d.id.clone());
+    let (rect, clicked) = clickable_card(ui, p, fill, selected, |ui| {
+        ui.horizontal(|ui| {
+            device_icon(ui, p, Some(d.connected));
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&d.name).strong());
+                status_line(ui, p, d);
+                if d.connected {
+                    ui.label(
+                        RichText::new("Drop files here to send them")
+                            .size(11.5)
+                            .color(p.muted.gamma_multiply(0.75)),
+                    );
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(a) = more_menu(ui, d) {
+                    match a {
+                        More::Run(run) => send(Command::RunOn(d.id.clone(), run)),
+                        More::OpenPanel => open = true,
+                    }
+                }
+                quick_actions(ui, p, d, compact, send);
+            });
+        });
+    });
+    if clicked || open {
+        st_ui.view = View::Device(d.id.clone());
+    }
+    if let Some(drag) = drag {
+        if drag.pos.is_some_and(|pos| rect.contains(pos)) {
+            drop_overlay(ui, p, rect, d, drag.files);
+        } else if d.connected {
+            // Files are on their way: show every card that can take them.
+            dashed_outline(ui, p, rect);
+        }
+    }
+    rect
+}
+
+/// A dashed accent border around a card that files can be dropped on.
+fn dashed_outline(ui: &egui::Ui, p: &Palette, rect: Rect) {
+    let r = rect.shrink(1.0);
+    let points = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
+    ui.painter().extend(egui::Shape::dashed_line(
+        &points,
+        Stroke::new(1.5, p.accent),
+        6.0,
+        4.0,
+    ));
+}
+
+/// "Connected · hubba 0.2.6" or "Not reachable · last seen 2 h ago".
+fn status_line(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) {
+    if d.connected {
+        let font = egui::FontId::proportional(12.5);
+        let fmt = |color| egui::TextFormat::simple(font.clone(), color);
+        let mut job = egui::text::LayoutJob::default();
+        job.append("Connected", 0.0, fmt(p.success));
+        if !d.app.is_empty() {
+            let (text, warn) = version_text(d);
+            job.append(" · ", 0.0, fmt(p.muted));
+            job.append(&text, 0.0, fmt(if warn { p.warning } else { p.muted }));
+        }
+        ui.label(job).on_hover_text(
+            "Computers with different hubba versions still share what both know \
+             (clipboard, files, tasks). Update to get new features on both.",
+        );
+    } else {
+        let text = if d.last_seen > 0 {
+            format!("Not reachable · last seen {}", relative(d.last_seen))
+        } else {
+            "Not reachable".to_string()
+        };
+        ui.label(RichText::new(text).size(12.5).color(p.muted));
+    }
+}
+
+/// The highlighted card while files hover over it.
+fn drop_overlay(ui: &egui::Ui, p: &Palette, rect: Rect, d: &DeviceView, files: usize) {
+    let text = if !d.connected {
+        format!("{} is not connected", d.name)
+    } else if files == 1 {
+        format!("⬇  Drop to send it to {}", d.name)
+    } else {
+        format!("⬇  Drop to send {files} files to {}", d.name)
+    };
+    let fill = p.accent.gamma_multiply(0.25).to_opaque();
+    let fill = Color32::from_rgb(
+        fill.r().saturating_add(p.panel.r() / 2),
+        fill.g().saturating_add(p.panel.g() / 2),
+        fill.b().saturating_add(p.panel.b() / 2),
+    );
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(10),
+        fill,
+        Stroke::new(2.0, p.accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(15.0),
+        Color32::WHITE,
+    );
+}
+
+/// "📁 Send files…" and "📋 Send clipboard" (icons only when the window is narrow).
+fn quick_actions(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    d: &DeviceView,
+    compact: bool,
+    send: &dyn Fn(Command),
+) {
+    let label = |icon: &str, text: &str| {
+        if compact {
+            icon.to_owned()
+        } else {
+            format!("{icon}  {text}")
+        }
+    };
+    let clip = Button::new(RichText::new(label("📋", "Send clipboard")));
+    if ui
+        .add_enabled(d.connected, clip)
+        .on_hover_text("Put what you copied on this computer on that device's clipboard")
+        .clicked()
+    {
+        send(Command::SendClipboard(d.id.clone()));
+    }
+    let files = Button::new(
+        RichText::new(label("📁", "Send files…"))
+            .color(Color32::WHITE)
+            .strong(),
+    )
+    .fill(p.accent);
+    if ui
+        .add_enabled(d.connected, files)
+        .on_hover_text("Pick files to send, or drop them on this card")
+        .clicked()
+    {
+        if let Some(files) = rfd::FileDialog::new().pick_files() {
+            send(Command::SendFiles(d.id.clone(), files));
+        }
+    }
+}
+
+enum More {
+    Run(Run),
+    OpenPanel,
+}
+
+/// "⋯": lock, sleep, restart, shut down, that computer's own commands, open a link.
+fn more_menu(ui: &mut egui::Ui, d: &DeviceView) -> Option<More> {
+    let b = ui
+        .add_enabled(d.connected, Button::new(RichText::new("···").strong()))
+        .on_hover_text("Lock, sleep, restart, shut down, run a command or open a link there");
+    let mut picked = None;
+    egui::Popup::menu(&b).show(|ui| {
+        let (built_in, scripts) = menu_actions(&d.scripts);
+        let allowed = d.commands_allowed == Some(true);
+        let why = commands_off_reason(d);
+        for a in built_in {
+            let r = ui.add_enabled(allowed, Button::new(format!("{}  {}", a.icon(), a.label())));
+            if r.clicked() {
+                picked = Some(More::Run(a));
+            }
+            if let Some(why) = why {
+                r.on_disabled_hover_text(why);
+            }
+        }
+        if allowed && !scripts.is_empty() {
+            ui.separator();
+            for (a, name) in scripts {
+                if ui.button(format!("{}  {name}", a.icon())).clicked() {
+                    picked = Some(More::Run(a));
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("🔗  Open link there…").clicked() {
+            picked = Some(More::OpenPanel);
+        }
+    });
+    picked
+}
+
+fn commands_off_reason(d: &DeviceView) -> Option<&'static str> {
+    match d.commands_allowed {
+        Some(true) => None,
+        Some(false) => Some("Commands are turned off on that computer"),
+        None => Some("Update hubba on that computer to use commands"),
+    }
+}
+
+/// The built-in actions, then that computer's own scripts, in menu order.
+fn menu_actions(scripts: &[ScriptInfo]) -> (Vec<Run>, Vec<(Run, String)>) {
+    let built_in = Run::BUILT_IN.to_vec();
+    let scripts = scripts
+        .iter()
+        .map(|s| (Run::Script(s.id.clone()), s.name.clone()))
+        .collect();
+    (built_in, scripts)
+}
+
+/// The panel's title and its ✕. Returns true when ✕ was clicked.
+fn panel_title(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let mut close = false;
+    egui::Sides::new().shrink_left().wrap().show(
+        ui,
+        |ui| {
+            ui.vertical(add);
+        },
+        |ui| {
+            let x = Button::new(RichText::new("✕").color(p.muted)).frame(false);
+            close = ui.add(x).on_hover_text("Close (Esc)").clicked();
+        },
+    );
+    ui.add_space(10.0);
+    close
+}
+
+/// A settings box: rows separated by thin lines.
+fn settings_box(ui: &mut egui::Ui, _p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical(add);
+}
+
+/// Title (and a grey explanation) on the left, a control on the right.
+fn row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(8.0);
+    egui::Sides::new().shrink_left().wrap().show(
+        ui,
+        |ui| {
+            ui.vertical(|ui| {
+                ui.label(title);
+                if !help.is_empty() {
+                    ui.label(RichText::new(help).size(12.0).color(p.muted));
+                }
+            });
+        },
+        right,
+    );
+    ui.add_space(8.0);
+}
+
+/// A row with an on/off switch. Returns the new value when it was flipped.
+fn toggle_row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, on: bool) -> Option<bool> {
+    let mut v = on;
+    let mut changed = false;
+    row(ui, p, title, help, |ui| {
+        changed = theme::toggle(ui, &mut v).changed();
+    });
+    changed.then_some(v)
+}
+
+fn line(ui: &mut egui::Ui, p: &Palette) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), Sense::hover());
+    ui.painter().rect_filled(r, 0.0, p.line);
+}
+
+fn device_page(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    d: &DeviceView,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) -> bool {
+    let close = panel_title(ui, p, |ui| {
+        ui.label(RichText::new(&d.name).size(18.0).strong());
+        status_line(ui, p, d);
+    });
+
+    settings_box(ui, p, |ui| {
+        if let Some(on) = toggle_row(
+            ui,
+            p,
+            "Sync tasks",
+            "Keep your tasks the same on this computer and that one. Both need it on.",
+            d.sync_tasks,
+        ) {
+            send(Command::SetSyncTasks(d.id.clone(), on));
+        }
+        line(ui, p);
+
+        ui.add_space(8.0);
+        ui.label("Run there");
+        ui.add_space(4.0);
+        let why = if d.connected {
+            commands_off_reason(d)
+        } else {
+            Some("Not connected right now")
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Received files are saved in").color(p.muted));
-            ui.label(RichText::new(st.download_dir.display().to_string()).monospace());
-            if ui.small_button("Change…").clicked() {
+            let (built_in, scripts) = menu_actions(&d.scripts);
+            let mut all: Vec<(Run, String)> = built_in
+                .into_iter()
+                .map(|a| {
+                    let label = format!("{}  {}", a.icon(), a.label());
+                    (a, label)
+                })
+                .collect();
+            all.extend(
+                scripts
+                    .into_iter()
+                    .map(|(a, name)| (a.clone(), format!("{}  {name}", a.icon()))),
+            );
+            for (a, label) in all {
+                let r = ui.add_enabled(why.is_none(), Button::new(RichText::new(label).size(13.0)));
+                if r.clicked() {
+                    send(Command::RunOn(d.id.clone(), a));
+                }
+                if let Some(why) = why {
+                    r.on_disabled_hover_text(why);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        line(ui, p);
+
+        ui.add_space(8.0);
+        link_row(ui, d, st_ui, send);
+        ui.add_space(8.0);
+        line(ui, p);
+
+        ui.add_space(8.0);
+        let mut info = format!("id {}", crate::crypto::short_id(&d.id));
+        if !d.address.is_empty() {
+            info = format!("{} · {info}", d.address);
+        }
+        ui.label(RichText::new(info).size(12.0).color(p.muted));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if st_ui.confirm_unpair.as_deref() == Some(d.id.as_str()) {
+                ui.label(RichText::new("Remove this pairing?").color(p.muted));
+                let remove =
+                    Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(p.warning);
+                if ui.add(remove).clicked() {
+                    send(Command::Unpair(d.id.clone()));
+                    st_ui.confirm_unpair = None;
+                    st_ui.view = View::List;
+                }
+                if ui.button("Cancel").clicked() {
+                    st_ui.confirm_unpair = None;
+                }
+            } else if ui
+                .add(Button::new(RichText::new("Unpair").color(p.warning)).frame(false))
+                .on_hover_text("Stop trusting this device")
+                .clicked()
+            {
+                st_ui.confirm_unpair = Some(d.id.clone());
+            }
+        });
+    });
+    close
+}
+
+/// "Open link there": a link typed or pasted here opens in that device's browser.
+fn link_row(ui: &mut egui::Ui, d: &DeviceView, st_ui: &mut UiState, send: &dyn Fn(Command)) {
+    let mut text = if st_ui.link.0 == d.id {
+        st_ui.link.1.clone()
+    } else {
+        String::new()
+    };
+    ui.label("Open link there");
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let hover = match (d.connected, d.links_allowed) {
+            (false, _) => Some("Not connected right now"),
+            (true, Some(true)) => None,
+            (true, Some(false)) => Some("Opening links is turned off on that computer"),
+            (true, None) => Some("Update hubba on that computer to open links there"),
+        };
+        let enabled = hover.is_none();
+        let field = ui.add_enabled(
+            enabled,
+            TextEdit::singleline(&mut text)
+                .hint_text("Paste a link, e.g. youtube.com/…")
+                .desired_width((ui.available_width() - 90.0).clamp(120.0, 360.0)),
+        );
+        if field.changed() {
+            st_ui.link = (d.id.clone(), text.clone());
+        }
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let valid = crate::links::normalize(&text).is_ok();
+        let mut b = ui.add_enabled(enabled && valid, Button::new("🔗  Open"));
+        if let Some(h) = hover {
+            b = b.on_disabled_hover_text(h);
+        } else if !valid && !text.trim().is_empty() {
+            b = b.on_disabled_hover_text("Only web links (http or https) can be opened");
+        }
+        if enabled && valid && (b.clicked() || entered) {
+            send(Command::OpenLink(d.id.clone(), text.trim().to_owned()));
+            st_ui.link = Default::default();
+        }
+    });
+}
+
+fn this_computer_page(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) -> bool {
+    let addrs = st_ui.addresses();
+    let close = panel_title(ui, p, |ui| {
+        if let Some(mut name) = st_ui.renaming.take() {
+            let mut keep = true;
+            ui.horizontal(|ui| {
+                let r = ui.add(TextEdit::singleline(&mut name).desired_width(180.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Save").clicked() || enter {
+                    send(Command::SetName(name.clone()));
+                    keep = false;
+                } else if ui.button("Cancel").clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    keep = false;
+                }
+            });
+            if keep {
+                st_ui.renaming = Some(name);
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&st.my_name).size(18.0).strong());
+                if ui
+                    .add(
+                        Button::new(RichText::new("Rename").size(12.5).color(p.muted)).frame(false),
+                    )
+                    .on_hover_text("The name your other devices see")
+                    .clicked()
+                {
+                    st_ui.renaming = Some(st.my_name.clone());
+                }
+            });
+        }
+        let where_ = if addrs.is_empty() {
+            "none (not on a network?)"
+        } else {
+            addrs.as_str()
+        };
+        ui.label(
+            RichText::new(format!(
+                "This computer · address {where_} · id {} · port {}",
+                crate::crypto::short_id(&st.my_id),
+                st.port
+            ))
+            .size(12.5)
+            .color(p.muted),
+        );
+    });
+
+    settings_box(ui, p, |ui| {
+        if let Some(on) = toggle_row(
+            ui,
+            p,
+            "Share clipboard automatically",
+            "Text you copy here can be pasted on your connected devices, and the other way round.",
+            st.clipboard_sync,
+        ) {
+            send(Command::SetClipboardSync(on));
+        }
+        line(ui, p);
+        if let Some(on) = toggle_row(
+            ui,
+            p,
+            "Notify me when something arrives",
+            "A file, or a clipboard sent with Send clipboard. Automatic sharing stays quiet.",
+            st.notify_on_receive,
+        ) {
+            send(Command::SetNotifyOnReceive(on));
+        }
+        line(ui, p);
+        if let Some(on) = toggle_row(
+            ui,
+            p,
+            "Let my devices open links here",
+            "Links they send open in this computer's browser.",
+            st.allow_links,
+        ) {
+            send(Command::SetAllowLinks(on));
+        }
+        line(ui, p);
+        if let Some(on) = toggle_row(
+            ui,
+            p,
+            "Let my devices run commands here",
+            "Lock, sleep, restart, shut down, and your own commands below.",
+            st.allow_commands,
+        ) {
+            send(Command::SetAllowCommands(on));
+        }
+        line(ui, p);
+        let dir = st.download_dir.display().to_string();
+        row(ui, p, "Received files are saved in", &dir, |ui| {
+            if ui.button("Open").clicked() {
+                let _ = std::fs::create_dir_all(&st.download_dir);
+                crate::notify::open_path(&st.download_dir);
+            }
+            if ui.button("Change…").clicked() {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     send(Command::SetDownloadDir(dir.to_string_lossy().into_owned()));
                 }
             }
-            if ui.small_button("Open").clicked() {
-                let _ = std::fs::create_dir_all(&st.download_dir);
-                crate::notify::open_path(&st.download_dir);
-            }
         });
-        let stale = st_ui
-            .addresses
-            .as_ref()
-            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(10));
-        if stale {
-            st_ui.addresses = Some((Instant::now(), local_addresses()));
-        }
-        let addrs = st_ui
-            .addresses
-            .as_ref()
-            .map(|(_, a)| a.join(", "))
-            .unwrap_or_default();
-        ui.label(
-            RichText::new(format!(
-                "This computer's address: {} · id {} · port {}",
-                if addrs.is_empty() {
-                    "none (not on a network?)"
-                } else {
-                    addrs.as_str()
-                },
-                crate::crypto::short_id(&st.my_id),
-                st.port
-            ))
-            .size(11.0)
-            .color(p.muted),
-        );
     });
+
+    if st.allow_commands {
+        ui.add_space(16.0);
+        my_commands(ui, p, st, st_ui, send);
+    }
+    close
 }
 
-fn header(
+/// The user's own commands: they become buttons on the other devices.
+fn my_commands(
     ui: &mut egui::Ui,
     p: &Palette,
     st: &Status,
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("Devices").size(22.0).strong());
+    theme::section_label(ui, p, "My commands");
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(
+            "They show up as buttons on your other devices; only the name is sent, the \
+             command itself stays here.",
+        )
+        .size(12.5)
+        .color(p.muted),
+    );
+    ui.add_space(6.0);
+    let mut remove = None;
+    settings_box(ui, p, |ui| {
+        for (i, s) in st.scripts.iter().enumerate() {
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if let Some(name) = &mut st_ui.renaming {
-                    let r = ui.add(TextEdit::singleline(name).desired_width(200.0));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.button("Save").clicked() || enter {
-                        send(Command::SetName(name.clone()));
-                        st_ui.renaming = None;
-                    } else if ui.button("Cancel").clicked() {
-                        st_ui.renaming = None;
+                ui.label(RichText::new("▶").color(p.muted));
+                ui.label(RichText::new(&s.name).strong());
+                ui.label(
+                    RichText::new(&s.command)
+                        .monospace()
+                        .size(12.0)
+                        .color(p.muted),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            Button::new(RichText::new("Remove").size(12.5).color(p.muted))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        remove = Some(i);
                     }
-                } else {
-                    ui.label(RichText::new("This computer is").color(p.muted));
-                    ui.label(RichText::new(&st.my_name).strong());
-                    ui.label(RichText::new("on the network.").color(p.muted));
-                    if ui.small_button("Rename").clicked() {
-                        st_ui.renaming = Some(st.my_name.clone());
-                    }
-                }
+                });
             });
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let searching = st_ui.searching_until.is_some_and(|t| Instant::now() < t);
-            if searching {
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-                ui.add_enabled(false, Button::new("Searching…"));
-                ui.spinner();
-            } else if ui
-                .add(Button::new("⟳  Refresh").min_size(egui::vec2(0.0, 30.0)))
-                .on_hover_text(
-                    "Look for your other computers again and reconnect to paired ones. \
-                     Use it if a computer with hubba open doesn't show up.",
-                )
-                .clicked()
-            {
-                send(Command::Rescan);
-                st_ui.searching_until = Some(Instant::now() + Duration::from_secs(4));
-            }
-            ui.add_space(12.0);
-            let mut on = st.clipboard_sync;
-            if ui
-                .checkbox(&mut on, "Share clipboard")
-                .on_hover_text("Text you copy here can be pasted on your connected paired devices, and the other way round.")
-                .changed()
-            {
-                send(Command::SetClipboardSync(on));
-            }
-            ui.add_space(12.0);
-            let mut notify = st.notify_on_receive;
-            if ui
-                .checkbox(&mut notify, "Notify me")
-                .on_hover_text(
-                    "Show a notification on this computer when a file arrives, or when \
-                     another device sends its clipboard here. Automatic clipboard sharing \
-                     stays quiet.",
-                )
-                .changed()
-            {
-                send(Command::SetNotifyOnReceive(notify));
+            ui.add_space(6.0);
+            line(ui, p);
+        }
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            let (name, cmd) = &mut st_ui.new_script;
+            ui.add(
+                TextEdit::singleline(name)
+                    .hint_text("Name, e.g. Mute sound")
+                    .desired_width(f32::INFINITY),
+            );
+            let example = if cfg!(windows) {
+                "Command, e.g. start spotify:"
+            } else {
+                "Command, e.g. pactl set-sink-mute @DEFAULT_SINK@ 1"
+            };
+            ui.add(
+                TextEdit::singleline(cmd)
+                    .hint_text(example)
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Monospace),
+            );
+            let ready = !name.trim().is_empty() && !cmd.trim().is_empty();
+            if ui.add_enabled(ready, Button::new("Add")).clicked() {
+                let mut list = st.scripts.clone();
+                list.push(Script {
+                    id: commands::new_script_id(&list),
+                    name: crate::wire::clean_name(name),
+                    command: cmd.trim().to_owned(),
+                });
+                send(Command::SetScripts(list));
+                st_ui.new_script = Default::default();
             }
         });
+        ui.add_space(8.0);
     });
-    if let Some((from, at)) = &st.last_clipboard_from {
-        ui.label(
-            RichText::new(format!("Clipboard from {from} {}", relative(*at)))
-                .size(12.0)
-                .color(p.muted),
-        );
+    if let Some(i) = remove {
+        let mut list = st.scripts.clone();
+        list.remove(i);
+        send(Command::SetScripts(list));
     }
 }
 
-/// "hubba 0.2.6", plus what to do when that computer's version doesn't match this one.
-fn version_line(ui: &mut hubba_core::egui::Ui, p: &Palette, d: &DeviceView) {
-    if !d.connected || d.app.is_empty() {
+fn transfers(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
+    if st.transfers.is_empty() {
         return;
     }
-    let version = format!("hubba {}", d.app);
-    let (hint, warn) = match d.compat {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        theme::section_label(ui, p, "Transfers");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if st.transfers.iter().any(|t| t.state.finished())
+                && ui.small_button("Clear finished").clicked()
+            {
+                send(Command::ClearFinished);
+            }
+        });
+    });
+    ui.add_space(4.0);
+    for t in st.transfers.iter().rev() {
+        transfer_row(ui, p, t, send);
+        ui.add_space(6.0);
+    }
+}
+
+/// Files were dropped on the window. On a device's card (or its page): send them there.
+/// Elsewhere: to the only connected device, or ask which one.
+fn handle_drops(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(Command)) {
+    let files: Vec<PathBuf> = ui.ctx().input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .filter(|p| p.is_file())
+            .collect()
+    });
+    if files.is_empty() {
+        return;
+    }
+    let connected = |id: &str| {
+        st.devices
+            .iter()
+            .any(|d| d.id == id && d.paired && d.connected)
+    };
+    let target = match &st_ui.view {
+        View::Device(id) => Some(id.clone()),
+        View::List => crate::cursor::pointer_in_window(ui.ctx()).and_then(|pos| {
+            st_ui
+                .card_rects
+                .iter()
+                .find(|(_, r)| r.contains(pos))
+                .map(|(id, _)| id.clone())
+        }),
+        View::ThisComputer => None,
+    };
+    if let Some(id) = target.filter(|id| connected(id)) {
+        send(Command::SendFiles(id, files));
+        return;
+    }
+    let targets: Vec<&DeviceView> = st
+        .devices
+        .iter()
+        .filter(|d| d.paired && d.connected)
+        .collect();
+    match targets.as_slice() {
+        [] => {}
+        [one] => send(Command::SendFiles(one.id.clone(), files)),
+        _ => st_ui.dropped = files,
+    }
+}
+
+/// "Send 3 files to: Laptop · Stationara" when it wasn't clear where dropped files go.
+fn drop_chooser(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(Command)) {
+    if st_ui.dropped.is_empty() {
+        return;
+    }
+    egui::Modal::new(egui::Id::unique("hubba-devices-drop")).show(ui.ctx(), |ui| {
+        ui.set_width(340.0);
+        let n = st_ui.dropped.len();
+        let what = if n == 1 {
+            "this file".to_string()
+        } else {
+            format!("{n} files")
+        };
+        ui.label(
+            RichText::new(format!("Send {what} to…"))
+                .size(17.0)
+                .strong(),
+        );
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            for d in st.devices.iter().filter(|d| d.paired && d.connected) {
+                if ui.button(&d.name).clicked() {
+                    send(Command::SendFiles(
+                        d.id.clone(),
+                        std::mem::take(&mut st_ui.dropped),
+                    ));
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                st_ui.dropped.clear();
+            }
+        });
+    });
+}
+
+/// "hubba 0.2.6", plus what to do when that computer's version doesn't match this one.
+/// The text and whether it's a warning.
+fn version_text(d: &DeviceView) -> (String, bool) {
+    let hint = match d.compat {
         Compat::Same => ("", false),
         Compat::Older => (" · older, update it for the newest features", false),
         Compat::Newer => (" · newer, update this computer", false),
         Compat::TooOld => (" · too old, update hubba on that computer", true),
         Compat::TooNew => (" · too new, update hubba on this computer", true),
     };
-    let color = if warn { p.warning } else { p.muted };
-    ui.label(
-        RichText::new(format!("{version}{hint}"))
-            .size(12.5)
-            .color(color),
-    )
-    .on_hover_text(
-        "Computers with different hubba versions still share what both know \
-             (clipboard, files, tasks). Update to get new features on both.",
-    );
+    (format!("hubba {}{}", d.app, hint.0), hint.1)
 }
 
 /// The computer icon. `online`: `Some(true)` adds a green dot (connected), `Some(false)`
@@ -333,409 +1206,6 @@ fn device_icon(ui: &mut egui::Ui, p: &Palette, online: Option<bool>) {
     }
     if online == Some(true) {
         r.on_hover_text("Connected");
-    }
-}
-
-fn paired_card(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    d: &DeviceView,
-    st_ui: &mut UiState,
-    send: &dyn Fn(Command),
-) {
-    let selected = st_ui.highlight.as_deref() == Some(d.id.as_str());
-    theme::card(p, selected).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            device_icon(ui, p, Some(d.connected));
-            ui.vertical(|ui| {
-                ui.label(RichText::new(&d.name).strong());
-                let (text, color) = if d.connected {
-                    (format!("Connected · {}", d.address), p.success)
-                } else if d.last_seen > 0 {
-                    (
-                        format!("Not reachable · last seen {}", relative(d.last_seen)),
-                        p.muted,
-                    )
-                } else {
-                    ("Not reachable".to_string(), p.muted)
-                };
-                ui.label(RichText::new(text).size(13.0).color(color));
-                version_line(ui, p, d);
-                let mut on = d.sync_tasks;
-                if ui
-                    .checkbox(&mut on, RichText::new("Sync tasks").size(13.0))
-                    .on_hover_text(
-                        "Keep your tasks the same on this computer and that one. \
-                         Both computers need it switched on.",
-                    )
-                    .changed()
-                {
-                    send(Command::SetSyncTasks(d.id.clone(), on));
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if st_ui.confirm_unpair.as_deref() == Some(d.id.as_str()) {
-                    if ui.button("Cancel").clicked() {
-                        st_ui.confirm_unpair = None;
-                    }
-                    if ui
-                        .add(
-                            Button::new(RichText::new("Remove").color(Color32::WHITE))
-                                .fill(p.warning),
-                        )
-                        .clicked()
-                    {
-                        send(Command::Unpair(d.id.clone()));
-                        st_ui.confirm_unpair = None;
-                    }
-                    ui.label(RichText::new("Remove this pairing?").color(p.muted));
-                } else {
-                    if ui
-                        .small_button("Unpair")
-                        .on_hover_text("Stop trusting this device")
-                        .clicked()
-                    {
-                        st_ui.confirm_unpair = Some(d.id.clone());
-                    }
-                    let clip = Button::new(RichText::new("📋  Send clipboard").strong());
-                    if ui
-                        .add_enabled(d.connected, clip)
-                        .on_hover_text(
-                            "Put what you copied on this computer on that device's clipboard",
-                        )
-                        .clicked()
-                    {
-                        send(Command::SendClipboard(d.id.clone()));
-                    }
-                    let files = Button::new(
-                        RichText::new("📁  Send files…")
-                            .color(Color32::WHITE)
-                            .strong(),
-                    )
-                    .fill(p.accent);
-                    if ui
-                        .add_enabled(d.connected, files)
-                        .on_hover_text("Pick files to send (or drop them on the window)")
-                        .clicked()
-                    {
-                        if let Some(files) = rfd::FileDialog::new().pick_files() {
-                            send(Command::SendFiles(d.id.clone(), files));
-                        }
-                    }
-                }
-            });
-        });
-        if d.connected {
-            command_row(ui, p, d, send);
-            link_row(ui, p, d, st_ui, send);
-        }
-    });
-}
-
-/// Run something on that device: a split button with Lock as the main action and an
-/// arrow beside it that opens the rest (sleep, restart, shut down and the scripts that
-/// computer offers). No extra confirmation, on purpose.
-fn command_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Command)) {
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Run there:").size(12.5).color(p.muted));
-        if d.commands_allowed == Some(false) {
-            ui.label(
-                RichText::new("commands are turned off on that computer")
-                    .size(12.5)
-                    .color(p.muted),
-            );
-            return;
-        }
-        // Older hubba versions don't know commands yet.
-        let enabled = d.commands_allowed == Some(true);
-        if let Some(action) = split_button(ui, enabled, d) {
-            send(Command::RunOn(d.id.clone(), action));
-        }
-    });
-}
-
-/// "Open link there": a link typed or pasted here opens in that device's browser.
-fn link_row(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    d: &DeviceView,
-    st_ui: &mut UiState,
-    send: &dyn Fn(Command),
-) {
-    let mut text = if st_ui.link.0 == d.id {
-        st_ui.link.1.clone()
-    } else {
-        String::new()
-    };
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Open link there:").size(12.5).color(p.muted));
-        let hover = match d.links_allowed {
-            Some(true) => None,
-            Some(false) => Some("Opening links is turned off on that computer"),
-            None => Some("Update hubba on that computer to open links there"),
-        };
-        let enabled = hover.is_none();
-        let field = ui.add_enabled(
-            enabled,
-            TextEdit::singleline(&mut text)
-                .hint_text("Paste a link, e.g. youtube.com/…")
-                .desired_width(320.0),
-        );
-        if field.changed() {
-            st_ui.link = (d.id.clone(), text.clone());
-        }
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let valid = crate::links::normalize(&text).is_ok();
-        let mut b = ui.add_enabled(
-            enabled && valid,
-            Button::new(RichText::new("🔗  Open").size(12.5)),
-        );
-        if let Some(h) = hover {
-            b = b.on_disabled_hover_text(h);
-        } else if !valid && !text.trim().is_empty() {
-            b = b.on_disabled_hover_text("Only web links (http or https) can be opened");
-        }
-        if enabled && valid && (b.clicked() || entered) {
-            send(Command::OpenLink(d.id.clone(), text.trim().to_owned()));
-            st_ui.link = Default::default();
-        }
-    });
-}
-
-/// The other actions in the split button's menu, in menu order: the built-ins after
-/// Lock, then that computer's own scripts.
-fn menu_actions(scripts: &[ScriptInfo]) -> (Vec<Run>, Vec<(Run, String)>) {
-    let built_in = Run::BUILT_IN
-        .iter()
-        .filter(|a| **a != Run::Lock)
-        .cloned()
-        .collect();
-    let scripts = scripts
-        .iter()
-        .map(|s| (Run::Script(s.id.clone()), s.name.clone()))
-        .collect();
-    (built_in, scripts)
-}
-
-/// "🔒 Lock | ⏷": the left half locks, the arrow opens a menu with the other actions.
-/// Returns the action that was picked this frame.
-fn split_button(ui: &mut egui::Ui, enabled: bool, d: &DeviceView) -> Option<Run> {
-    let hover = "Update hubba on that computer to use commands";
-    let mut picked = None;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        let r = ui.visuals().widgets.inactive.corner_radius;
-        let left = Button::new(
-            RichText::new(format!("{}  {}", Run::Lock.icon(), Run::Lock.label())).size(12.5),
-        )
-        .corner_radius(egui::CornerRadius { ne: 0, se: 0, ..r });
-        let mut main = ui.add_enabled(enabled, left);
-        main = if enabled {
-            main.on_hover_text("Lock that computer's screen")
-        } else {
-            main.on_disabled_hover_text(hover)
-        };
-        if main.clicked() {
-            picked = Some(Run::Lock);
-        }
-        let right = Button::new(RichText::new("⏷").size(12.5)).corner_radius(egui::CornerRadius {
-            nw: 0,
-            sw: 0,
-            ..r
-        });
-        let mut arrow = ui.add_enabled(enabled, right);
-        arrow = if enabled {
-            arrow.on_hover_text("Sleep, restart, shut down or run a script")
-        } else {
-            arrow.on_disabled_hover_text(hover)
-        };
-        let (built_in, scripts) = menu_actions(&d.scripts);
-        egui::Popup::menu(&arrow).show(|ui| {
-            for a in built_in {
-                if ui.button(format!("{}  {}", a.icon(), a.label())).clicked() {
-                    picked = Some(a);
-                }
-            }
-            if !scripts.is_empty() {
-                ui.separator();
-                for (a, name) in scripts {
-                    if ui.button(format!("{}  {name}", a.icon())).clicked() {
-                        picked = Some(a);
-                    }
-                }
-            }
-        });
-    });
-    picked
-}
-
-/// "Commands on this computer": allow paired devices to run commands here, and the
-/// user's own scripts (which become buttons on the other devices).
-fn my_commands(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    st: &Status,
-    st_ui: &mut UiState,
-    send: &dyn Fn(Command),
-) {
-    theme::section_label(ui, p, "Commands on this computer");
-    ui.add_space(4.0);
-    let mut links = st.allow_links;
-    if ui
-        .checkbox(
-            &mut links,
-            "Let my paired devices open web links in this computer's browser",
-        )
-        .changed()
-    {
-        send(Command::SetAllowLinks(links));
-    }
-    let mut allow = st.allow_commands;
-    if ui
-        .checkbox(
-            &mut allow,
-            "Let my paired devices lock, sleep, restart or shut down this computer, and run my scripts",
-        )
-        .changed()
-    {
-        send(Command::SetAllowCommands(allow));
-    }
-    if !st.allow_commands {
-        return;
-    }
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(
-            "Your own commands. They show up as buttons on your other computers; only the \
-             name is sent, the command itself stays here.",
-        )
-        .size(12.5)
-        .color(p.muted),
-    );
-    ui.add_space(4.0);
-    let mut remove = None;
-    for (i, s) in st.scripts.iter().enumerate() {
-        theme::card(p, false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("▶").color(p.muted));
-                ui.label(RichText::new(&s.name).strong());
-                ui.label(
-                    RichText::new(&s.command)
-                        .monospace()
-                        .size(12.0)
-                        .color(p.muted),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                });
-            });
-        });
-        ui.add_space(4.0);
-    }
-    if let Some(i) = remove {
-        let mut list = st.scripts.clone();
-        list.remove(i);
-        send(Command::SetScripts(list));
-    }
-    ui.horizontal_wrapped(|ui| {
-        let (name, cmd) = &mut st_ui.new_script;
-        ui.add(
-            TextEdit::singleline(name)
-                .hint_text("Name, e.g. Mute sound")
-                .desired_width(170.0),
-        );
-        let example = if cfg!(windows) {
-            "Command, e.g. start spotify:"
-        } else {
-            "Command, e.g. pactl set-sink-mute @DEFAULT_SINK@ 1"
-        };
-        ui.add(
-            TextEdit::singleline(cmd)
-                .hint_text(example)
-                .desired_width(360.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        let ready = !name.trim().is_empty() && !cmd.trim().is_empty();
-        if ui.add_enabled(ready, Button::new("Add")).clicked() {
-            let mut list = st.scripts.clone();
-            list.push(Script {
-                id: commands::new_script_id(&list),
-                name: crate::wire::clean_name(name),
-                command: cmd.trim().to_owned(),
-            });
-            send(Command::SetScripts(list));
-            st_ui.new_script = Default::default();
-        }
-    });
-}
-
-fn drop_zone(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    st_ui: &mut UiState,
-    paired: &[&DeviceView],
-    send: &dyn Fn(Command),
-) {
-    let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-    let stroke = Stroke::new(2.0, if hovering { p.accent } else { p.line });
-    Frame::new()
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(16, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if st_ui.dropped.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new("Drop files here to send them to a connected device")
-                            .color(if hovering { p.text } else { p.muted }),
-                    );
-                });
-                return;
-            }
-            ui.label(format!("Send {} file(s) to:", st_ui.dropped.len()));
-            ui.horizontal_wrapped(|ui| {
-                for d in paired.iter().filter(|d| d.connected) {
-                    if ui.button(&d.name).clicked() {
-                        send(Command::SendFiles(
-                            d.id.clone(),
-                            std::mem::take(&mut st_ui.dropped),
-                        ));
-                    }
-                }
-                if ui.button("Cancel").clicked() {
-                    st_ui.dropped.clear();
-                }
-            });
-        });
-}
-
-fn handle_drops(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(Command)) {
-    let files: Vec<PathBuf> = ui.ctx().input(|i| {
-        i.raw
-            .dropped_files
-            .iter()
-            .map(|f| f.path().to_path_buf())
-            .filter(|p| p.is_file())
-            .collect()
-    });
-    if files.is_empty() {
-        return;
-    }
-    let targets: Vec<&DeviceView> = st
-        .devices
-        .iter()
-        .filter(|d| d.paired && d.connected)
-        .collect();
-    match targets.as_slice() {
-        [one] => send(Command::SendFiles(one.id.clone(), files)),
-        _ => st_ui.dropped = files,
     }
 }
 
@@ -878,13 +1348,16 @@ mod split_button_tests {
     use super::*;
 
     #[test]
-    fn menu_has_everything_but_lock_and_scripts_last() {
+    fn menu_has_the_built_ins_then_scripts() {
         let scripts = vec![ScriptInfo {
             id: "s1".into(),
             name: "Backup".into(),
         }];
         let (built_in, scripts) = menu_actions(&scripts);
-        assert_eq!(built_in, vec![Run::Sleep, Run::Restart, Run::Shutdown]);
+        assert_eq!(
+            built_in,
+            vec![Run::Lock, Run::Sleep, Run::Restart, Run::Shutdown]
+        );
         assert_eq!(scripts, vec![(Run::Script("s1".into()), "Backup".into())]);
     }
 }

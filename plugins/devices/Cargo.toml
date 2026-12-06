@@ -20,6 +20,11 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # System notifications ("Received photo.jpg from Laptop").
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
+# Where the mouse is while files are dragged over a device card (see cursor.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = "0.13"
 
 # 4.18+ needs Rust 1.89 and a second zbus; 4.17 shares zbus 5 with the window.
 [target.'cfg(not(windows))'.dependencies]
