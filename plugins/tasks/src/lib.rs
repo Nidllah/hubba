@@ -27,6 +27,7 @@ use hubba_core::{JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolS
 
 pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
 pub use sync::Keep;
+pub use ui::ONE_COLUMN_BELOW;
 pub use view::View;
 
 pub const ID: &str = "tasks";
