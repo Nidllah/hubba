@@ -126,11 +126,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         });
                     } else {
                         ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("✎").color(p.muted))
-                                        .frame(false),
-                                )
+                            if theme::text_button(ui, "✎", 14.0, theme::Tone::Quiet)
                                 .on_hover_text("Rename this tag (on every task)")
                                 .clicked()
                             {
@@ -145,11 +141,10 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                             }
                             // A board's tag goes with the board (T-59), not here.
                             if ui
-                                .add_enabled(
-                                    !board.is_board(&t.name),
-                                    egui::Button::new(RichText::new("✕").color(p.muted))
-                                        .frame(false),
-                                )
+                                .add_enabled_ui(!board.is_board(&t.name), |ui| {
+                                    theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                                })
+                                .inner
                                 .on_hover_text("Delete this tag (removes it from every task)")
                                 .on_disabled_hover_text(
                                     "This tag is a board. Remove the board in the Tasks \

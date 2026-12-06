@@ -426,8 +426,15 @@ impl HubApp {
                     if on {
                         ui.painter()
                             .circle_stroke(r.center(), 9.5, Stroke::new(1.5, p.text));
+                    } else if resp.hovered() {
+                        ui.painter()
+                            .circle_stroke(r.center(), 8.5, Stroke::new(1.0, p.muted));
                     }
-                    if resp.on_hover_text(name).clicked() {
+                    if resp
+                        .on_hover_text(name)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         self.settings.update(|s| s.accent = c);
                     }
                 }
