@@ -304,7 +304,11 @@ impl HubApp {
         if ui.add_enabled(action != 0, btn).clicked() {
             match action {
                 1 => self.updater.install(),
-                2 => crate::updater::restart(),
+                2 => {
+                    if let Err(e) = crate::updater::restart() {
+                        self.updater.fail(e);
+                    }
+                }
                 _ => {}
             }
         }

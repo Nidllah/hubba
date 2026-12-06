@@ -110,6 +110,8 @@ fn main() {
 
     match command.as_deref() {
         None | Some("gui") => {
+            // Started by "Restart to finish update": let the old copy quit first.
+            updater::wait_for_old_copy(&data_dir);
             // Already open (maybe hidden in the tray)? Then bring that window back instead.
             let listener = match instance::claim(&data_dir) {
                 instance::Claim::Shown => return,

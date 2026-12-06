@@ -109,6 +109,11 @@ impl Updater {
         self.state.lock().map(|s| s.clone()).unwrap_or(State::Idle)
     }
 
+    /// Show an error in place of the update button (e.g. the restart failed).
+    pub fn fail(&self, message: String) {
+        self.set(State::Failed(message));
+    }
+
     fn set(&self, s: State) {
         if let Ok(mut g) = self.state.lock() {
             *g = s;
@@ -427,18 +432,96 @@ fn download_to(
     Ok(done)
 }
 
-/// Start the (new) binary again and quit this one.
-pub fn restart() {
-    if let Ok(exe) = std::env::current_exe() {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if std::process::Command::new(exe).args(args).spawn().is_ok() {
-            std::process::exit(0);
-        }
+/// Set for the new copy started by [`restart`]: it waits for this copy to quit before it
+/// opens its window, instead of finding this window still running and just showing it.
+pub const RESTART_ENV: &str = "HUBBA_RESTARTED";
+
+/// The path of the running binary, as a path that names the file on disk now.
+///
+/// On Linux, `current_exe()` reads `/proc/self/exe`. Once the update has put the new file
+/// in place, that link points at the old, removed file and reads `…/hubba (deleted)`, a
+/// path that does not exist. The new binary sits at the path without that suffix.
+fn exe_path() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(strip_deleted(exe))
+}
+
+fn strip_deleted(exe: std::path::PathBuf) -> std::path::PathBuf {
+    if exe.exists() {
+        return exe;
+    }
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => std::path::PathBuf::from(s),
+        None => exe,
+    }
+}
+
+/// Start the (new) binary again and quit this one. Returns an error (and keeps running)
+/// if the new copy could not be started.
+pub fn restart() -> Result<(), String> {
+    let exe = exe_path().map_err(|e| format!("Could not restart hubba: {e}"))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::Command::new(&exe)
+        .args(args)
+        .env(RESTART_ENV, "1")
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "Could not restart hubba ({}): {e}. Close hubba and open it again to finish the update.",
+                exe.display()
+            )
+        })?;
+    std::process::exit(0);
+}
+
+/// In the copy started by [`restart`]: wait (at most 10 s) until the old copy has quit.
+pub fn wait_for_old_copy(data_dir: &std::path::Path) {
+    if std::env::var_os(RESTART_ENV).is_none() {
+        return;
+    }
+    // Don't pass it on to anything this copy starts.
+    // SAFETY: called at startup, before any other thread exists.
+    unsafe { std::env::remove_var(RESTART_ENV) };
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while crate::instance::is_running(data_dir) && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// After the update replaced the file, Linux names the running binary
+    /// "…/hubba (deleted)": restart must start the new file at the real path.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn restart_finds_the_new_binary_after_replace() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hubba-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("hubba");
+        // A plain shell (not a multi-call binary that cares about its own name).
+        std::fs::copy("/bin/sh", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args(["-c", "sleep 5"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Replace it the way the update does (new file renamed over the old one).
+        let tmp = dir.join("hubba.update.tmp");
+        std::fs::copy("/bin/sh", &tmp).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &exe).unwrap();
+        let seen = std::fs::read_link(format!("/proc/{}/exe", child.id())).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(seen.to_string_lossy().ends_with(" (deleted)"), "{seen:?}");
+        assert_eq!(super::strip_deleted(seen), exe);
+        // A path that exists is left alone.
+        assert_eq!(super::strip_deleted(exe.clone()), exe);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn percent_text() {
         assert_eq!(super::percent(50, 200), "25%");
