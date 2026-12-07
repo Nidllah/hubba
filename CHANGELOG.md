@@ -7,6 +7,15 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## 0.2.14 (2026-12-07)
+
+Första versionen av att dela mus och tangentbord över skärmkanten (T-12). Inte testat på riktiga datorer än, så säg till om något krånglar.
+
+- **Dra musen över skärmkanten till en annan enhet** (Windows → t.ex. Steam Deck i skrivbordsläge eller Linux Mint): tangentbordet skriver där, och du drar tillbaka över samma kant för att komma hem. Att skicka mus från Linux kommer senare (T-12).
+- **Placera enheterna bredvid skärmarna:** Devices → This computer → **Arrange…** vid "Screen layout". Dra enheten dit du vill ha den så fäster den mot närmaste skärmkant, som i Windows skärminställningar. En AI kan göra samma sak med `devices_place_screen` (T-12).
+- **Urklippet följer med musen:** kopiera på PC:n, dra musen till Steam Decken och klistra in där, och tvärtom. Gäller även när automatisk urklippsdelning är avstängd, utan notis (T-12).
+- **Ny brytare:** "Let my devices control the mouse and keyboard here". Stäng av den om en dator inte ska kunna styras från en annan (T-12).
+
 ## 0.2.13 (2026-12-06)
 
 - **Ctrl+Z flyttar tillbaka kort** på Tasks-sidan, senaste flytten först (upp till 30). Gäller både dra-och-släpp och status-knapparna. En liten notis visar vad som hände, t.ex. "T-12 moved back to In progress". Har kortet ändrats av någon annan sedan (AI via MCP, annan dator) rörs det inte. Ctrl+Z i ett textfält ångrar text som vanligt (T-68).
