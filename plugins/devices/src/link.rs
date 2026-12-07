@@ -13,8 +13,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
@@ -23,7 +23,7 @@ use crate::crypto::{fingerprint, hex};
 use crate::input::InputIn;
 use crate::model::{part_path, safe_file_name, unique_path};
 use crate::service::{Event, Shared, TransferKey, TransferState, TransferUpdate};
-use crate::wire::{self, Frame, Msg};
+use crate::wire::{self, Frame, InputEv, Msg};
 
 /// What the service can ask a link to do.
 pub enum LinkCmd {
@@ -31,6 +31,64 @@ pub enum LinkCmd {
     SendFile { tid: u64, path: PathBuf },
     Cancel { tid: u64, incoming: bool },
     Close,
+}
+
+/// What wakes a link thread: bytes from the socket, or a request waiting.
+enum Inbound {
+    /// From the socket reader. An empty chunk means the other side closed the
+    /// connection.
+    Data(io::Result<Vec<u8>>),
+    Wake,
+}
+
+/// Hands requests to a link and wakes it at once, instead of when it next looks
+/// (it may be waiting for the network). Mouse moves can't wait.
+#[derive(Clone)]
+pub struct LinkTx {
+    tx: Sender<LinkCmd>,
+    wake: SyncSender<Inbound>,
+    /// Mouse and keyboard events not sent yet. A busy link sends what piled up as
+    /// one message.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    input: Arc<Mutex<Vec<InputEv>>>,
+}
+
+impl LinkTx {
+    pub fn send(&self, cmd: LinkCmd) -> Result<(), ()> {
+        self.tx.send(cmd).map_err(|_| ())?;
+        self.wake();
+        Ok(())
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn send_input(&self, evs: impl IntoIterator<Item = InputEv>) {
+        if let Ok(mut q) = self.input.lock() {
+            q.extend(evs);
+            // A link that stopped reading would grow this without end.
+            if q.len() > 4096 {
+                q.drain(..2048);
+            }
+        }
+        self.wake();
+    }
+
+    fn wake(&self) {
+        // Full means the link has plenty to wake up for already.
+        let _ = self.wake.try_send(Inbound::Wake);
+    }
+}
+
+/// Pending input as one message, keeping only the last of consecutive mouse moves
+/// (positions are absolute, so the ones in between don't matter).
+fn coalesce(evs: Vec<InputEv>) -> Vec<InputEv> {
+    let mut out: Vec<InputEv> = Vec::with_capacity(evs.len());
+    for ev in evs {
+        if let (InputEv::Move { .. }, Some(InputEv::Move { .. })) = (&ev, out.last()) {
+            out.pop();
+        }
+        out.push(ev);
+    }
+    out
 }
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -72,7 +130,7 @@ struct Tls {
     sock: TcpStream,
     /// Raw bytes from the socket reader thread, once the link is up. An empty chunk
     /// means the other side closed the connection.
-    from_reader: Option<Receiver<io::Result<Vec<u8>>>>,
+    from_reader: Option<Receiver<Inbound>>,
 }
 
 impl Tls {
@@ -155,6 +213,9 @@ impl Tls {
                 Err(RecvTimeoutError::Disconnected) => return Ok(false),
             }
         };
+        let Inbound::Data(chunk) = chunk else {
+            return Ok(true);
+        };
         let bytes = chunk?;
         if bytes.is_empty() {
             return Ok(false);
@@ -182,20 +243,22 @@ impl Tls {
     /// Waiting on the socket with a short read timeout is not safe on Windows: once a
     /// receive times out the socket's state is undefined, and the link sooner or later
     /// dies with "Overlapped I/O operation is in progress" (os error 997).
-    fn start_reader(&mut self) -> io::Result<()> {
+    /// Returns a sender that can wake the link (see [`LinkTx`]).
+    fn start_reader(&mut self) -> io::Result<SyncSender<Inbound>> {
         self.sock.set_read_timeout(None)?;
         let mut sock = self.sock.try_clone()?;
         let (tx, rx) = std::sync::mpsc::sync_channel(READ_AHEAD);
+        let wake = tx.clone();
         std::thread::Builder::new()
             .name("hubba-devices-read".into())
             .spawn(move || read_socket(&mut sock, &tx))?;
         self.from_reader = Some(rx);
-        Ok(())
+        Ok(wake)
     }
 }
 
 /// Read the socket until it closes or the link goes away.
-fn read_socket(sock: &mut TcpStream, tx: &SyncSender<io::Result<Vec<u8>>>) {
+fn read_socket(sock: &mut TcpStream, tx: &SyncSender<Inbound>) {
     loop {
         let mut buf = vec![0u8; 64 * 1024];
         let chunk = match sock.read(&mut buf) {
@@ -207,7 +270,7 @@ fn read_socket(sock: &mut TcpStream, tx: &SyncSender<io::Result<Vec<u8>>>) {
             Err(e) => Err(e),
         };
         let last = !matches!(&chunk, Ok(b) if !b.is_empty());
-        if tx.send(chunk).is_err() || last {
+        if tx.send(Inbound::Data(chunk)).is_err() || last {
             return;
         }
     }
@@ -249,14 +312,20 @@ fn run(
             return;
         }
     }
-    if tls.start_reader().is_err() {
+    let Ok(wake) = tls.start_reader() else {
         if expect.is_some() {
             let _ = shared.events.send(Event::ConnectFailed { addr, expect });
         }
         return;
-    }
+    };
 
     let (tx, rx) = std::sync::mpsc::channel();
+    let input = Arc::new(Mutex::new(Vec::new()));
+    let tx = LinkTx {
+        tx,
+        wake,
+        input: input.clone(),
+    };
     let conn_id = shared.next_id();
     let _ = shared.events.send(Event::Up {
         conn: conn_id,
@@ -273,6 +342,7 @@ fn run(
         incoming: HashMap::new(),
         last_sent: Instant::now(),
         last_recv: Instant::now(),
+        input,
     };
     let why = link.run(&mut tls, &rx, &mut inbuf);
     if let Err(e) = &why {
@@ -358,6 +428,8 @@ struct Link {
     incoming: HashMap<u64, InFile>,
     last_sent: Instant,
     last_recv: Instant,
+    /// Mouse and keyboard events to send (see [`LinkTx::send_input`]).
+    input: Arc<Mutex<Vec<InputEv>>>,
 }
 
 impl Link {
@@ -380,6 +452,14 @@ impl Link {
                     Ok(LinkCmd::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
                     Err(TryRecvError::Empty) => break,
                 }
+            }
+            let evs = self
+                .input
+                .lock()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default();
+            if !evs.is_empty() {
+                self.send(tls, &Msg::Input { ev: coalesce(evs) })?;
             }
             // 2. Files going out.
             let busy = self.pump_out(tls)?;
@@ -861,5 +941,21 @@ impl Link {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesce_keeps_the_last_of_each_run_of_moves() {
+        let m = |x| InputEv::Move { x, y: 0 };
+        let click = InputEv::Button { b: 1, down: true };
+        assert_eq!(
+            coalesce(vec![m(1), m(2), m(3), click, m(4), m(5)]),
+            vec![m(3), click, m(5)]
+        );
+        assert!(coalesce(Vec::new()).is_empty());
     }
 }

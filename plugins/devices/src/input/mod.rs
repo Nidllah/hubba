@@ -18,7 +18,10 @@
 //! Whatever is still held down is let go when the sender says [`InputEv::Leave`], when
 //! the link drops, or after [`STUCK_AFTER`] without events.
 
+#[cfg(windows)]
+mod capture_win;
 pub mod keys;
+pub mod layout;
 #[cfg(target_os = "linux")]
 mod uinput;
 #[cfg(windows)]
@@ -30,7 +33,9 @@ use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use crate::link::LinkTx;
 use crate::wire::{InputEv, Screen};
+use layout::{Rect, Target};
 
 /// Let go of held keys and buttons after this long without events from the sender
 /// (it may have crashed or lost its network without saying goodbye).
@@ -68,6 +73,55 @@ impl Wheel {
         self.x -= nx * 120;
         self.y -= ny * 120;
         (nx, ny)
+    }
+}
+
+/// What the sending side needs to know, kept up to date by the service: this
+/// computer's monitors, the devices the mouse can go to, and their links.
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Routes {
+    pub monitors: Vec<Rect>,
+    pub targets: Vec<Target>,
+    /// One per target, same order.
+    pub links: Vec<LinkTx>,
+}
+
+/// Watches this computer's mouse and keyboard while devices are placed next to its
+/// screen, and sends them over when the mouse crosses the edge. Stops when dropped.
+pub struct Capture {
+    #[cfg(windows)]
+    _inner: capture_win::Capture,
+}
+
+impl Capture {
+    /// `None` where we can't (yet) capture input.
+    pub fn start(routes: std::sync::Arc<std::sync::RwLock<Routes>>) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            Some(Self {
+                _inner: capture_win::Capture::start(routes)?,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = routes;
+            None
+        }
+    }
+}
+
+/// This computer's monitors, in desktop pixels, left to right.
+pub fn monitors() -> Vec<Rect> {
+    #[cfg(windows)]
+    {
+        let mut m = capture_win::monitors();
+        m.sort_by_key(|r| (r.x, r.y));
+        m
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
