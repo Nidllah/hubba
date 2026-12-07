@@ -342,6 +342,12 @@ pub struct Status {
     /// Last clipboard text that came from another device: (device name, unix time).
     pub last_clipboard_from: Option<(String, i64)>,
     pub allow_commands: bool,
+    /// Paired devices may control the mouse and keyboard here.
+    pub allow_input: bool,
+    /// This computer's monitors, left to right (empty where they can't be read yet).
+    pub monitors: Vec<Rect>,
+    /// Devices the mouse can go to, and where their screens sit.
+    pub screens: Vec<input::layout::Target>,
     pub scripts: Vec<Script>,
     pub allow_links: bool,
 }
@@ -2081,6 +2087,13 @@ impl Core {
             last_clipboard_from: self.last_clipboard_from.clone(),
             allow_commands: self.settings.get().allow_commands,
             allow_links: self.settings.get().allow_links,
+            allow_input: self.settings.get().allow_input,
+            monitors: self.monitors.clone(),
+            screens: self
+                .routes
+                .read()
+                .map(|r| r.targets.clone())
+                .unwrap_or_default(),
             scripts: self.settings.get().scripts.clone(),
         };
         if let Ok(mut s) = self.status.lock() {

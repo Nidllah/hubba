@@ -53,6 +53,16 @@ pub struct UiState {
     searching_until: Option<Instant>,
     /// This computer's addresses on the network, and when they were read.
     addresses: Option<(Instant, Vec<String>)>,
+    /// The "Arrange screens" window is open.
+    arrange_open: bool,
+    /// A device's screen being dragged there: its id, top-left corner (desktop px), and
+    /// where on it the pointer grabbed it (canvas points from its corner).
+    arrange_drag: Option<(String, egui::Pos2, egui::Vec2)>,
+    /// Where a screen was just dropped, shown until the service has it.
+    arrange_dropped: Option<(String, (i32, i32), Instant)>,
+    /// The canvas' scale and origin, kept still while dragging (it would otherwise
+    /// re-fit around the moving screen and run away from the pointer).
+    arrange_view: Option<(f32, egui::Pos2)>,
 }
 
 impl UiState {
@@ -170,6 +180,7 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
     handle_drops(ui, &st, st_ui, &send);
     pairing_dialogs(ui, &p, &st, &send);
     drop_chooser(ui, &st, st_ui, &send);
+    arrange_dialog(ui, &p, &st, st_ui, &send);
 
     let before = st_ui.view.clone();
     page(ui, |ui| list(ui, &p, &st, st_ui, drag, &send));
@@ -208,7 +219,9 @@ fn side_panel(
         egui::pos2(x, page_rect.top()),
         egui::vec2(w, page_rect.height()),
     );
-    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && st_ui.renaming.is_none();
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape))
+        && st_ui.renaming.is_none()
+        && !st_ui.arrange_open;
     let mut close = false;
     egui::Area::new(egui::Id::unique("devices-panel"))
         .order(egui::Order::Middle)
@@ -979,6 +992,28 @@ fn this_computer_page(
             send(Command::SetAllowCommands(on));
         }
         line(ui, p);
+        if let Some(on) = toggle_row(
+            ui,
+            p,
+            "Let my devices control the mouse and keyboard here",
+            "When their mouse crosses the screen edge onto this one.",
+            st.allow_input,
+        ) {
+            send(Command::SetAllowInput(on));
+        }
+        line(ui, p);
+        row(
+            ui,
+            p,
+            "Screen layout",
+            "Where your devices sit next to your screens.",
+            |ui| {
+                if ui.button("Arrange…").clicked() {
+                    st_ui.arrange_open = true;
+                }
+            },
+        );
+        line(ui, p);
         let dir = st.download_dir.display().to_string();
         row(ui, p, "Received files are saved in", &dir, |ui| {
             if ui.button("Open").clicked() {
@@ -1210,6 +1245,225 @@ fn drop_chooser(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
             }
         });
     });
+}
+
+/// "Arrange screens": this computer's monitors and the devices next to them, like
+/// Windows' display settings. Drag a device's screen; it snaps against the nearest
+/// monitor side (see `layout::snap`), and the mouse goes over across that edge.
+fn arrange_dialog(
+    ui: &egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    if !st_ui.arrange_open {
+        return;
+    }
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::unique("hubba-arrange-screens")).show(ui.ctx(), |ui| {
+        ui.set_width(620.0);
+        egui::Sides::new().show(
+            ui,
+            |ui| {
+                ui.label(RichText::new("Arrange screens").size(17.0).strong());
+            },
+            |ui| {
+                close |= theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                    .on_hover_text("Close (Esc)")
+                    .clicked();
+            },
+        );
+        ui.label(
+            RichText::new(
+                "Drag a device next to one of your screens, like in Windows display settings. \
+                 Screens are numbered left to right.",
+            )
+            .size(12.5)
+            .color(p.muted),
+        );
+        ui.add_space(10.0);
+        if !crate::input::CAN_SEND {
+            ui.label(
+                RichText::new(
+                    "Moving the mouse over to your devices works from Windows so far; \
+                     from here, soon.",
+                )
+                .color(p.warning),
+            );
+            ui.add_space(6.0);
+        }
+        if st.monitors.is_empty() {
+            ui.label("This computer's screens can't be read here.");
+        } else if st.screens.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No device to place right now. A device shows up here when it's connected \
+                     and lets this computer control its mouse and keyboard.",
+                )
+                .color(p.muted),
+            );
+        } else {
+            screens_canvas(ui, p, st, st_ui, send);
+        }
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let done =
+                Button::new(RichText::new("Done").color(Color32::WHITE).strong()).fill(p.accent);
+            close |= ui.add(done).clicked();
+        });
+    });
+    if close || modal.should_close() {
+        st_ui.arrange_open = false;
+        st_ui.arrange_drag = None;
+        st_ui.arrange_view = None;
+    }
+}
+
+fn screens_canvas(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    use crate::input::layout::{self, Rect as R};
+    // Where each device's screen is drawn: being dragged, just dropped, or saved.
+    if st_ui.arrange_dropped.as_ref().is_some_and(|(id, at, t)| {
+        t.elapsed() > Duration::from_secs(2)
+            || st
+                .screens
+                .iter()
+                .any(|s| &s.id == id && (s.rect.x, s.rect.y) == *at)
+    }) {
+        st_ui.arrange_dropped = None;
+    }
+    let screens: Vec<(String, R)> = st
+        .screens
+        .iter()
+        .map(|s| {
+            let mut r = s.rect;
+            if let Some((_, (x, y), _)) = st_ui.arrange_dropped.as_ref().filter(|d| d.0 == s.id) {
+                (r.x, r.y) = (*x, *y);
+            }
+            if let Some((_, at, _)) = st_ui.arrange_drag.as_ref().filter(|d| d.0 == s.id) {
+                (r.x, r.y) = (at.x.round() as i32, at.y.round() as i32);
+            }
+            (s.id.clone(), r)
+        })
+        .collect();
+
+    // Fit everything, with room around it to drag a screen to any side.
+    let all = st.monitors.iter().chain(screens.iter().map(|(_, r)| r));
+    let pad = screens.iter().map(|(_, r)| r.w.max(r.h)).max().unwrap_or(0) as f32 * 0.6;
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for r in all {
+        x0 = x0.min(r.x as f32);
+        y0 = y0.min(r.y as f32);
+        x1 = x1.max((r.x + r.w) as f32);
+        y1 = y1.max((r.y + r.h) as f32);
+    }
+    let (x0, y0, x1, y1) = (x0 - pad, y0 - pad, x1 + pad, y1 + pad);
+    let size = egui::vec2(ui.available_width(), 240.0);
+    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(area, CornerRadius::same(8), p.bg);
+    ui.painter().rect_stroke(
+        area,
+        CornerRadius::same(8),
+        Stroke::new(1.0, p.line),
+        egui::StrokeKind::Inside,
+    );
+    let (scale, origin) = st_ui.arrange_view.unwrap_or_else(|| {
+        let scale = (size.x / (x1 - x0)).min(size.y / (y1 - y0));
+        let origin = area.center() - egui::vec2((x0 + x1) / 2.0 * scale, (y0 + y1) / 2.0 * scale);
+        (scale, origin)
+    });
+    let to_screen = |r: &R| {
+        Rect::from_min_size(
+            origin + egui::vec2(r.x as f32, r.y as f32) * scale,
+            egui::vec2(r.w as f32, r.h as f32) * scale,
+        )
+    };
+    let painter = ui.painter_at(area);
+    for (i, m) in st.monitors.iter().enumerate() {
+        let r = to_screen(m).shrink(1.0);
+        painter.rect_filled(r, CornerRadius::same(4), p.chip);
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(4),
+            Stroke::new(1.0, p.line),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            (i + 1).to_string(),
+            egui::FontId::proportional(18.0),
+            p.text,
+        );
+    }
+    for (id, s) in &screens {
+        let r = to_screen(s).shrink(1.0);
+        let resp = ui
+            .interact(r, egui::Id::unique(("hubba-arrange", id)), Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        let dragging = resp.dragged();
+        if dragging {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            st_ui.arrange_view.get_or_insert((scale, origin));
+            if let Some(pointer) = resp.interact_pointer_pos() {
+                // Follow the pointer itself (adding up deltas drifts, and the first one
+                // can include a jump from before the press).
+                let grab = st_ui
+                    .arrange_drag
+                    .as_ref()
+                    .filter(|d| &d.0 == id)
+                    .map_or(pointer - r.min, |d| d.2);
+                let corner = (pointer - grab - origin) / scale;
+                st_ui.arrange_drag = Some((id.clone(), corner.to_pos2(), grab));
+            }
+        }
+        if resp.drag_stopped() {
+            st_ui.arrange_view = None;
+            if let Some((_, at, _)) = st_ui.arrange_drag.take() {
+                let want = (at.x.round() as i32, at.y.round() as i32);
+                let (x, y) = layout::snap(&st.monitors, (s.w, s.h), want);
+                send(Command::PlaceScreen(id.clone(), x, y));
+                st_ui.arrange_dropped = Some((id.clone(), (x, y), Instant::now()));
+            }
+        }
+        let hot = dragging || resp.hovered();
+        painter.rect_filled(
+            r,
+            CornerRadius::same(4),
+            p.accent.gamma_multiply(if hot { 0.38 } else { 0.24 }),
+        );
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(4),
+            Stroke::new(if hot { 2.5 } else { 2.0 }, p.accent),
+            egui::StrokeKind::Inside,
+        );
+        let name = st
+            .devices
+            .iter()
+            .find(|d| &d.id == id)
+            .map_or("Device", |d| d.name.as_str());
+        painter.text(
+            r.center() - egui::vec2(0.0, 7.0),
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(13.0),
+            p.text,
+        );
+        painter.text(
+            r.center() + egui::vec2(0.0, 9.0),
+            egui::Align2::CENTER_CENTER,
+            format!("{}×{}", s.w, s.h),
+            egui::FontId::proportional(11.0),
+            p.muted,
+        );
+    }
 }
 
 /// "hubba 0.2.6", plus what to do when that computer's version doesn't match this one.

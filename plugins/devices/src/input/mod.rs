@@ -126,11 +126,20 @@ pub fn monitors() -> Vec<Rect> {
         m.sort_by_key(|r| (r.x, r.y));
         m
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut m = x11::monitors();
+        m.sort_by_key(|r| (r.x, r.y));
+        m
+    }
+    #[cfg(target_os = "macos")]
     {
         Vec::new()
     }
 }
+
+/// Whether moving the mouse over to other devices works from this computer yet.
+pub const CAN_SEND: bool = cfg!(windows);
 
 /// What the link threads hand to the input thread.
 pub enum InputIn {
