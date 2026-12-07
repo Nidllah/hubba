@@ -159,6 +159,11 @@ pub enum Event {
     Clipboard(String),
     /// The local clipboard, read because the user asked to send it to one device.
     ClipboardFor(String, String),
+    /// The mouse went over to this device, or came back from it: send it our
+    /// clipboard (read by the clipboard thread, then [`Event::ClipboardFollows`]).
+    MouseCrossed(String),
+    /// The local clipboard, read because the mouse crossed to or from this device.
+    ClipboardFollows(String, String),
     Problem(String),
     Cmd(Command),
     /// A command another device asked for has finished here.
@@ -750,6 +755,9 @@ fn discovery(shared: Arc<Shared>) {
 enum ClipReq {
     /// Put text on the local clipboard (it came from another device).
     Set(String),
+    /// Read the local clipboard and send it along with the mouse (see
+    /// [`Event::MouseCrossed`]).
+    Follow(String),
     /// Read the local clipboard now and send it to this device.
     SendTo(String),
 }
@@ -777,6 +785,11 @@ fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
             Ok(ClipReq::SendTo(peer)) => {
                 let text = cb.get_text().unwrap_or_default();
                 let _ = shared.events.send(Event::ClipboardFor(peer, text));
+                continue;
+            }
+            Ok(ClipReq::Follow(peer)) => {
+                let text = cb.get_text().unwrap_or_default();
+                let _ = shared.events.send(Event::ClipboardFollows(peer, text));
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -1181,9 +1194,29 @@ impl Core {
                             text,
                             at_ms: now_ms(),
                             manual: true,
+                            follow: false,
                         },
                     );
                     self.notice(format!("Sent the clipboard to {name}."));
+                }
+            }
+            Event::MouseCrossed(peer) => {
+                if self.shared.is_paired(&peer) {
+                    let _ = self.clip_tx.send(ClipReq::Follow(peer));
+                }
+            }
+            Event::ClipboardFollows(peer, text) => {
+                if !text.is_empty() && text.len() <= wire::MAX_CLIPBOARD {
+                    self.last_clip = text.clone();
+                    self.send_to(
+                        &peer,
+                        Msg::Clipboard {
+                            text,
+                            at_ms: now_ms(),
+                            manual: false,
+                            follow: true,
+                        },
+                    );
                 }
             }
             Event::Problem(p) => {
@@ -1320,11 +1353,15 @@ impl Core {
                     self.notice(format!("{} removed the pairing.", self.name_of(&peer)));
                 }
             }
-            Msg::Clipboard { text, manual, .. }
-                if paired
-                    && (manual || self.settings.get().clipboard_sync)
-                    && text.len() <= wire::MAX_CLIPBOARD
-                    && text != self.last_clip =>
+            Msg::Clipboard {
+                text,
+                manual,
+                follow,
+                ..
+            } if paired
+                && (manual || follow || self.settings.get().clipboard_sync)
+                && text.len() <= wire::MAX_CLIPBOARD
+                && text != self.last_clip =>
             {
                 self.last_clip = text.clone();
                 let _ = self.clip_tx.send(ClipReq::Set(text));
@@ -1403,6 +1440,7 @@ impl Core {
             text,
             at_ms: now_ms(),
             manual: false,
+            follow: false,
         };
         for (id, l) in &self.links {
             if self.shared.is_paired(id) {
@@ -1539,6 +1577,7 @@ impl Core {
                             text,
                             at_ms: now_ms(),
                             manual: true,
+                            follow: false,
                         },
                     );
                 }
@@ -1717,7 +1756,13 @@ impl Core {
             };
         }
         if any && self.capture.is_none() {
-            self.capture = input::Capture::start(self.routes.clone());
+            let events = self.shared.events.clone();
+            self.capture = input::Capture::start(
+                self.routes.clone(),
+                Box::new(move |id: &str| {
+                    let _ = events.send(Event::MouseCrossed(id.to_owned()));
+                }),
+            );
         } else if !any {
             self.capture = None;
         }

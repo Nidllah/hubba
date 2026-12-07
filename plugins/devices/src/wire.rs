@@ -114,6 +114,10 @@ pub enum Msg {
         at_ms: i64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         manual: bool,
+        /// The mouse just went over to the receiver (or came back from it): the
+        /// clipboard goes along, applied even when automatic sharing is off, quietly.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow: bool,
     },
     /// "I want to send you this file."
     FileOffer {
@@ -310,6 +314,7 @@ mod tests {
             text: "hej".into(),
             at_ms: 5,
             manual: false,
+            follow: false,
         });
         buf.extend(encode_chunk(7, b"abc"));
         // Feed it one byte at a time, like a slow network.
@@ -328,6 +333,7 @@ mod tests {
                     text: "hej".into(),
                     at_ms: 5,
                     manual: false,
+                    follow: false,
                 }),
                 Frame::Chunk {
                     id: 7,

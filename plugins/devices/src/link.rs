@@ -676,6 +676,13 @@ impl Link {
                 if self.shared.is_paired(&self.peer)
                     && self.shared.allow_input.load(Ordering::Relaxed)
                 {
+                    // The mouse went back: our clipboard goes along.
+                    if ev.contains(&InputEv::Leave) {
+                        let _ = self
+                            .shared
+                            .events
+                            .send(Event::MouseCrossed(self.peer.clone()));
+                    }
                     let _ = self
                         .shared
                         .input
