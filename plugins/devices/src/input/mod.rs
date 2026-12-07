@@ -87,6 +87,9 @@ pub struct Routes {
     pub links: Vec<LinkTx>,
 }
 
+/// Called with a device's id when the mouse goes over to it.
+pub type Crossed = Box<dyn Fn(&str) + Send>;
+
 /// Watches this computer's mouse and keyboard while devices are placed next to its
 /// screen, and sends them over when the mouse crosses the edge. Stops when dropped.
 pub struct Capture {
@@ -95,17 +98,21 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// `None` where we can't (yet) capture input.
-    pub fn start(routes: std::sync::Arc<std::sync::RwLock<Routes>>) -> Option<Self> {
+    /// `None` where we can't (yet) capture input. `crossed` is told the device the
+    /// mouse just went over to (its clipboard goes along).
+    pub fn start(
+        routes: std::sync::Arc<std::sync::RwLock<Routes>>,
+        crossed: Crossed,
+    ) -> Option<Self> {
         #[cfg(windows)]
         {
             Some(Self {
-                _inner: capture_win::Capture::start(routes)?,
+                _inner: capture_win::Capture::start(routes, crossed)?,
             })
         }
         #[cfg(not(windows))]
         {
-            let _ = routes;
+            let _ = (routes, crossed);
             None
         }
     }

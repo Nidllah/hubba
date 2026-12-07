@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::layout::{self, Rect, Step};
 use super::win::REPLAYED;
-use super::{keys, Routes};
+use super::{keys, Crossed, Routes};
 use crate::wire::InputEv;
 
 /// This computer's monitors, in desktop pixels.
@@ -82,11 +82,11 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(routes: Arc<RwLock<Routes>>) -> Option<Self> {
+    pub fn start(routes: Arc<RwLock<Routes>>, crossed: Crossed) -> Option<Self> {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("hubba-capture".into())
-            .spawn(move || run(routes, tx))
+            .spawn(move || run(routes, crossed, tx))
             .ok()?;
         match rx.recv() {
             Ok(Some(thread_id)) => Some(Self {
@@ -115,8 +115,8 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-fn run(routes: Arc<RwLock<Routes>>, started: mpsc::Sender<Option<u32>>) {
-    STATE.with(|s| *s.borrow_mut() = Some(State::new(routes)));
+fn run(routes: Arc<RwLock<Routes>>, crossed: Crossed, started: mpsc::Sender<Option<u32>>) {
+    STATE.with(|s| *s.borrow_mut() = Some(State::new(routes, crossed)));
     // SAFETY: standard hook setup; the procs below match HOOKPROC.
     let (mouse, keyboard) = unsafe {
         let module = GetModuleHandleW(std::ptr::null());
@@ -210,6 +210,7 @@ struct Away {
 
 struct State {
     routes: Arc<RwLock<Routes>>,
+    crossed: Crossed,
     away: Option<Away>,
     /// The last pointer position seen while home.
     last: Option<(i32, i32)>,
@@ -220,9 +221,10 @@ struct State {
 }
 
 impl State {
-    fn new(routes: Arc<RwLock<Routes>>) -> Self {
+    fn new(routes: Arc<RwLock<Routes>>, crossed: Crossed) -> Self {
         Self {
             routes,
+            crossed,
             away: None,
             last: None,
             held_home: HashSet::new(),
@@ -295,6 +297,7 @@ impl State {
                 parked,
             };
             drop(r);
+            (self.crossed)(&away.id);
             self.away = Some(away);
             return true;
         };
@@ -372,6 +375,7 @@ impl State {
                 if let Some(a) = self.away.as_mut() {
                     a.at = (x, y);
                     if let Some(id) = switched {
+                        (self.crossed)(&id);
                         a.id = id;
                     }
                 }
