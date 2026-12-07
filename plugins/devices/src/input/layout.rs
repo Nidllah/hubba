@@ -174,6 +174,54 @@ pub fn step(monitors: &[Rect], targets: &[Target], on: usize, to: (i32, i32)) ->
     Step::Stay((c.0 - r.x, c.1 - r.y))
 }
 
+/// How much of a screen's edge must touch a monitor's edge, at least (in pixels), so
+/// there is room to move the mouse across.
+const MIN_TOUCH: i32 = 100;
+/// A dropped screen this close to lining up with a monitor's top/bottom (or left/right)
+/// edge lines up exactly.
+const ALIGN: i32 = 40;
+
+/// Where a `w`×`h` screen dropped at `want` (its top-left corner) ends up: against the
+/// nearest monitor side, touching it by at least [`MIN_TOUCH`], and not over any
+/// monitor. `want` as it is when no side fits.
+pub fn snap(monitors: &[Rect], (w, h): (i32, i32), want: (i32, i32)) -> (i32, i32) {
+    let along = |v: i32, start: i32, len: i32, size: i32| {
+        let touch = MIN_TOUCH.min(size).min(len);
+        let v = v.clamp(start - size + touch, start + len - touch);
+        if (v - start).abs() <= ALIGN {
+            start
+        } else if (v + size - (start + len)).abs() <= ALIGN {
+            start + len - size
+        } else {
+            v
+        }
+    };
+    let overlaps = |r: Rect| {
+        monitors
+            .iter()
+            .any(|m| r.x < m.x + m.w && m.x < r.x + r.w && r.y < m.y + m.h && m.y < r.y + r.h)
+    };
+    let mut best: Option<((i32, i32), i64)> = None;
+    for m in monitors {
+        let candidates = [
+            (m.x + m.w, along(want.1, m.y, m.h, h)),
+            (m.x - w, along(want.1, m.y, m.h, h)),
+            (along(want.0, m.x, m.w, w), m.y + m.h),
+            (along(want.0, m.x, m.w, w), m.y - h),
+        ];
+        for (x, y) in candidates {
+            if overlaps(Rect { x, y, w, h }) {
+                continue;
+            }
+            let d = ((x - want.0) as i64).pow(2) + ((y - want.1) as i64).pow(2);
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some(((x, y), d));
+            }
+        }
+    }
+    best.map_or(want, |(p, _)| p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +313,26 @@ mod tests {
         assert_eq!(beside(mon, Side::Left, 0, (1280, 800)), (640, 0));
         assert_eq!(beside(mon, Side::Top, 10, (1280, 800)), (1930, -800));
         assert_eq!(beside(mon, Side::Bottom, 0, (1280, 800)), (1920, 1440));
+    }
+
+    #[test]
+    fn dropping_snaps_to_the_nearest_side() {
+        let (m, _) = desk();
+        let deck = (1280, 800);
+        // Dropped a bit right of monitor 2, near its top: right side, lined up at the top.
+        assert_eq!(snap(&m, deck, (4600, 25)), (4480, 0));
+        // Halfway down: stays at that height.
+        assert_eq!(snap(&m, deck, (4500, 500)), (4480, 500));
+        // Low on the right edge: at least 100 px of it still touch.
+        assert_eq!(snap(&m, deck, (4600, 1500)), (4480, 1340));
+        // Further down it is nearer under the monitor, still touching by 100 px.
+        assert_eq!(snap(&m, deck, (4480, 3000)), (4380, 1440));
+        // Dropped left of monitor 1: against its left side.
+        assert_eq!(snap(&m, deck, (-600, 200)), (-1280, 200));
+        // Below monitor 1 (which is shorter than monitor 2): under it.
+        assert_eq!(snap(&m, deck, (300, 1300)), (300, 1080));
+        // No monitors: left where it was dropped.
+        assert_eq!(snap(&[], deck, (5, 6)), (5, 6));
     }
 
     #[test]

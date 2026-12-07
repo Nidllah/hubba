@@ -18,6 +18,34 @@ pub fn screen() -> Option<(u32, u32)> {
     Some((s.width_in_pixels.into(), s.height_in_pixels.into()))
 }
 
+/// The monitors (RandR), in X screen pixels.
+pub fn monitors() -> Vec<crate::input::layout::Rect> {
+    use x11rb::protocol::randr::ConnectionExt as _;
+    let Ok((conn, n)) = x11rb::connect(None) else {
+        return Vec::new();
+    };
+    let Some(root) = conn.setup().roots.get(n).map(|s| s.root) else {
+        return Vec::new();
+    };
+    let Some(reply) = conn
+        .randr_get_monitors(root, true)
+        .ok()
+        .and_then(|c| c.reply().ok())
+    else {
+        return Vec::new();
+    };
+    reply
+        .monitors
+        .iter()
+        .map(|m| crate::input::layout::Rect {
+            x: m.x.into(),
+            y: m.y.into(),
+            w: m.width.into(),
+            h: m.height.into(),
+        })
+        .collect()
+}
+
 pub struct Injector {
     conn: RustConnection,
     root: u32,
