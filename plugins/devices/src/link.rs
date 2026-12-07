@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use rustls::pki_types::ServerName;
 
 use crate::crypto::{fingerprint, hex};
+use crate::input::InputIn;
 use crate::model::{part_path, safe_file_name, unique_path};
 use crate::service::{Event, Shared, TransferKey, TransferState, TransferUpdate};
 use crate::wire::{self, Frame, Msg};
@@ -277,6 +278,7 @@ fn run(
     if let Err(e) = &why {
         eprintln!("hubba devices: link to {addr} ended: {e}");
     }
+    let _ = shared.input.send(InputIn::Gone(peer_id.clone()));
     tls.conn.send_close_notify();
     let _ = tls.flush();
     // Wakes the reader thread, which then ends.
@@ -589,6 +591,17 @@ impl Link {
         match msg {
             Msg::Ping => self.send(tls, &Msg::Pong)?,
             Msg::Pong | Msg::Unknown | Msg::Hello { .. } => {}
+            // Straight to the input thread (see `input`), not through the service.
+            Msg::Input { ev } => {
+                if self.shared.is_paired(&self.peer)
+                    && self.shared.allow_input.load(Ordering::Relaxed)
+                {
+                    let _ = self
+                        .shared
+                        .input
+                        .send(InputIn::Events(self.peer.clone(), ev));
+                }
+            }
             Msg::FileOffer { id, name, size, .. } => self.on_offer(tls, id, &name, size)?,
             Msg::FileAccept { id, offset } => self.on_accept(tls, id, offset)?,
             Msg::FileDone { id, sha256 } => self.on_done(tls, id, &sha256)?,

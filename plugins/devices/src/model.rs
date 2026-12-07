@@ -24,6 +24,9 @@ pub struct Settings {
     pub notify_on_receive: bool,
     /// Paired devices may open web links in this computer's browser.
     pub allow_links: bool,
+    /// Paired devices may move this computer's mouse and type on it, when their mouse
+    /// crosses the screen edge onto this one.
+    pub allow_input: bool,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -48,6 +51,7 @@ impl Default for Settings {
             scripts: Vec::new(),
             notify_on_receive: true,
             allow_links: true,
+            allow_input: true,
         }
     }
 }
@@ -172,6 +176,9 @@ pub enum Action {
     SetAllowLinks {
         on: bool,
     },
+    SetAllowInput {
+        on: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -226,6 +233,9 @@ pub struct SnapshotDevice {
     /// The device opens links we send (None: not known yet, or an older version).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links_allowed: Option<bool>,
+    /// Its screen, if it lets us control its mouse and keyboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<crate::wire::Screen>,
     /// "outgoing" (we asked) or "incoming" (they asked), with the code shown on both
     /// screens. Empty when no pairing is going on.
     #[serde(default)]
