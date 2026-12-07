@@ -53,12 +53,13 @@ pub trait Injector: Send {
 /// Turns scroll amounts (120 per notch, maybe in smaller steps from a touchpad) into
 /// whole notches, for systems that only scroll in notches.
 #[derive(Default)]
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub struct Wheel {
     x: i32,
     y: i32,
 }
 
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 impl Wheel {
     pub fn notches(&mut self, dx: i32, dy: i32) -> (i32, i32) {
         self.x += dx;
