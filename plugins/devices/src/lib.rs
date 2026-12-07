@@ -437,6 +437,16 @@ impl Plugin for DevicesPlugin {
                 }, "required": ["allow"]}),
             ),
             ToolSpec::new(
+                "place_screen",
+                "Put a paired device's screen next to one of THIS computer's monitors, like arranging monitors in Windows display settings. Moving the mouse over that edge then moves it on the device, and the keyboard types there; moving back over the same edge returns. Monitors are numbered left to right (list_devices: this_computer.monitors). The device must be connected and allow it (list_devices: can_be_controlled). Devices never placed sit right of the rightmost monitor.",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "side": {"type": "string", "enum": ["left", "right", "top", "bottom"]},
+                    "monitor": {"type": "integer", "description": "Monitor number, 1 = leftmost. Default: the outermost monitor on that side."},
+                    "offset": {"type": "integer", "description": "Pixels along that side, from its top (left/right) or left end (top/bottom). Default 0."}
+                }, "required": ["device", "side"]}),
+            ),
+            ToolSpec::new(
                 "set_allow_commands",
                 "Allow or forbid paired devices to run commands (lock, sleep, restart, shut down, scripts) on THIS computer.",
                 json!({"type": "object", "properties": {
@@ -488,6 +498,8 @@ impl Plugin for DevicesPlugin {
                         "allow_commands": s.allow_commands,
                         "allow_links": s.allow_links,
                         "allow_input": s.allow_input,
+                        "monitors": input::monitors().iter().enumerate().map(|(i, m)| json!({"number": i + 1, "x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
+                        "screen_layout": s.screen_layout.iter().map(|p| json!({"device_id": p.device_id, "x": p.x, "y": p.y})).collect::<Vec<_>>(),
                         "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
                     },
                     "note": if snap.running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
@@ -734,6 +746,62 @@ impl Plugin for DevicesPlugin {
                 Ok(self.set(Action::SetAllowLinks { on: allow }, |s| {
                     s.allow_links = allow
                 }))
+            }
+            "place_screen" => {
+                let id = self.find_device(args::required_str(&a, "device")?)?;
+                let side: input::layout::Side =
+                    hubba_core::serde_json::from_value(a.get("side").cloned().unwrap_or_default())
+                        .map_err(|_| "`side` must be left, right, top or bottom")?;
+                let snap = self.snapshot.get();
+                let screen = snap
+                    .devices
+                    .iter()
+                    .find(|d| d.id == id && d.connected)
+                    .and_then(|d| d.screen)
+                    .ok_or("that device isn't connected, or doesn't allow being controlled")?;
+                let monitors = input::monitors();
+                if monitors.is_empty() {
+                    return Err("this computer's monitors can't be read here (yet)".into());
+                }
+                let monitor = match a.get("monitor").and_then(Value::as_u64) {
+                    Some(n) => *monitors
+                        .get((n as usize).wrapping_sub(1))
+                        .ok_or(format!("there are {} monitors", monitors.len()))?,
+                    None => {
+                        use input::layout::Side;
+                        let key = |m: &&input::layout::Rect| match side {
+                            Side::Right => m.x + m.w,
+                            Side::Left => -m.x,
+                            Side::Bottom => m.y + m.h,
+                            Side::Top => -m.y,
+                        };
+                        *monitors.iter().max_by_key(key).expect("not empty")
+                    }
+                };
+                let offset = a.get("offset").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let (x, y) = input::layout::beside(
+                    monitor,
+                    side,
+                    offset,
+                    (screen.w as i32, screen.h as i32),
+                );
+                let mut r = self.set(
+                    Action::PlaceScreen {
+                        device_id: id.clone(),
+                        x,
+                        y,
+                    },
+                    |s| {
+                        s.screen_layout.retain(|p| p.device_id != id);
+                        s.screen_layout.push(input::layout::Placement {
+                            device_id: id.clone(),
+                            x,
+                            y,
+                        });
+                    },
+                );
+                r["placed_at"] = json!({"x": x, "y": y, "width": screen.w, "height": screen.h});
+                Ok(r)
             }
             "set_allow_input" => {
                 let allow = a

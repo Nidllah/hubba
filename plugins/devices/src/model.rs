@@ -27,6 +27,10 @@ pub struct Settings {
     /// Paired devices may move this computer's mouse and type on it, when their mouse
     /// crosses the screen edge onto this one.
     pub allow_input: bool,
+    /// Where other devices' screens sit next to this computer's monitors (the mouse
+    /// goes over to them across that edge). Devices not listed sit right of the
+    /// rightmost monitor.
+    pub screen_layout: Vec<crate::input::layout::Placement>,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -52,6 +56,7 @@ impl Default for Settings {
             notify_on_receive: true,
             allow_links: true,
             allow_input: true,
+            screen_layout: Vec::new(),
         }
     }
 }
@@ -178,6 +183,12 @@ pub enum Action {
     },
     SetAllowInput {
         on: bool,
+    },
+    /// Put a device's screen here (top-left corner, this computer's desktop pixels).
+    PlaceScreen {
+        device_id: String,
+        x: i32,
+        y: i32,
     },
 }
 

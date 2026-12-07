@@ -29,8 +29,9 @@ use hubba_core::{egui, JsonStore, PluginContext};
 
 use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
+use crate::input::layout::{Placement, Rect};
 use crate::input::{self, InputIn};
-use crate::link::{self, LinkCmd};
+use crate::link::{self, LinkCmd, LinkTx};
 use crate::links;
 use crate::model::{
     now_ms, Action, CommandResult, Outbox, PairedDevice, Script, Settings, Snapshot,
@@ -139,7 +140,7 @@ pub enum Event {
         addr: SocketAddr,
         /// We made the connection (rather than accepted it).
         outgoing: bool,
-        tx: Sender<LinkCmd>,
+        tx: LinkTx,
     },
     Down {
         conn: u64,
@@ -202,6 +203,8 @@ pub enum Command {
     /// Let paired devices open links on this computer (or not).
     SetAllowLinks(bool),
     SetAllowInput(bool),
+    /// Put a device's screen at (x, y) next to this computer's monitors.
+    PlaceScreen(String, i32, i32),
     /// An agent asked for something that can't be done (e.g. an unknown command).
     Nothing,
 }
@@ -370,6 +373,7 @@ fn action_command(a: Action) -> Command {
         Action::OpenLink { device_id, url } => Command::OpenLink(device_id, url),
         Action::SetAllowLinks { on } => Command::SetAllowLinks(on),
         Action::SetAllowInput { on } => Command::SetAllowInput(on),
+        Action::PlaceScreen { device_id, x, y } => Command::PlaceScreen(device_id, x, y),
         Action::SetScripts { scripts } => Command::SetScripts(scripts),
     }
 }
@@ -534,6 +538,9 @@ impl Service {
             remote_screens: HashMap::new(),
             screen: None,
             last_screen_check: None,
+            monitors: Vec::new(),
+            routes: Arc::default(),
+            capture: None,
             sent_commands: HashMap::new(),
             command_results: Vec::new(),
         };
@@ -793,7 +800,7 @@ fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
 struct LinkInfo {
     conn: u64,
     outgoing: bool,
-    tx: Sender<LinkCmd>,
+    tx: LinkTx,
     addr: SocketAddr,
     name: String,
     /// Protocol and hubba version the other side said it runs.
@@ -852,6 +859,12 @@ struct Core {
     /// Our own screen as we last told paired devices (`None`: not controllable).
     screen: Option<Screen>,
     last_screen_check: Option<Instant>,
+    /// This computer's monitors (for the mouse going over to other devices).
+    monitors: Vec<Rect>,
+    /// What the mouse watcher needs; see [`input::Routes`].
+    routes: Arc<RwLock<input::Routes>>,
+    /// Watches the mouse while some device can be controlled.
+    capture: Option<input::Capture>,
     /// Commands we sent and wait to hear back about: id -> (device id, name, what).
     sent_commands: HashMap<u64, (String, String, String)>,
     command_results: Vec<CommandResult>,
@@ -865,6 +878,9 @@ const DISCOVERED_TTL: Duration = Duration::from_secs(100);
 
 impl Core {
     fn run(mut self, rx: Receiver<Event>) {
+        self.screen = self.my_screen();
+        self.monitors = input::monitors();
+        self.last_screen_check = Some(Instant::now());
         self.publish();
         let mut last_tick = Instant::now();
         loop {
@@ -914,6 +930,7 @@ impl Core {
         // Settings changed by an agent (scripts, allow commands): tell paired devices.
         if self.settings.reload_if_changed() {
             self.broadcast_commands();
+            self.update_routes();
             changed = true;
         }
         // Agent requests.
@@ -985,6 +1002,11 @@ impl Core {
             if screen != self.screen {
                 self.screen = screen;
                 self.broadcast_commands();
+            }
+            let monitors = input::monitors();
+            if monitors != self.monitors {
+                self.monitors = monitors;
+                self.update_routes();
             }
         }
         if changed {
@@ -1091,7 +1113,9 @@ impl Core {
                     self.links.remove(&peer);
                     self.remote_commands.remove(&peer);
                     self.remote_links.remove(&peer);
-                    self.remote_screens.remove(&peer);
+                    if self.remote_screens.remove(&peer).is_some() {
+                        self.update_routes();
+                    }
                     self.sync_sent.remove(&peer);
                     self.sync_recv.remove(&peer);
                     for t in &mut self.transfers {
@@ -1185,7 +1209,7 @@ impl Core {
         hello: wire::PeerHello,
         addr: SocketAddr,
         outgoing: bool,
-        tx: Sender<LinkCmd>,
+        tx: LinkTx,
     ) {
         let wire::PeerHello { name, proto, app } = hello;
         self.connecting.remove(&addr);
@@ -1330,10 +1354,15 @@ impl Core {
                     Some(on) => self.remote_links.insert(peer.clone(), on),
                     None => self.remote_links.remove(&peer),
                 };
-                match screen.filter(|s| s.w > 0 && s.h > 0 && s.w <= 100_000 && s.h <= 100_000) {
+                let screen =
+                    screen.filter(|s| s.w > 0 && s.h > 0 && s.w <= 100_000 && s.h <= 100_000);
+                let old = match screen {
                     Some(s) => self.remote_screens.insert(peer.clone(), s),
                     None => self.remote_screens.remove(&peer),
                 };
+                if old != screen {
+                    self.update_routes();
+                }
                 let scripts = scripts
                     .into_iter()
                     .take(50)
@@ -1626,6 +1655,17 @@ impl Core {
                 self.settings.update(|s| s.allow_input = on);
                 self.broadcast_commands();
             }
+            Command::PlaceScreen(id, x, y) => {
+                self.settings.update(|s| {
+                    s.screen_layout.retain(|p| p.device_id != id);
+                    s.screen_layout.push(Placement {
+                        device_id: id,
+                        x,
+                        y,
+                    });
+                });
+                self.update_routes();
+            }
             Command::Nothing => {}
         }
     }
@@ -1645,6 +1685,41 @@ impl Core {
                     name: x.name.clone(),
                 })
                 .collect(),
+        }
+    }
+
+    /// Tell the mouse watcher where other devices' screens are now, and start or stop
+    /// it.
+    fn update_routes(&mut self) {
+        let mut screens: Vec<(String, (i32, i32))> = self
+            .remote_screens
+            .iter()
+            .filter(|(id, _)| self.shared.is_paired(id) && self.links.contains_key(*id))
+            .map(|(id, s)| (id.clone(), (s.w as i32, s.h as i32)))
+            .collect();
+        screens.sort();
+        let placements = self.settings.get().screen_layout.clone();
+        let targets = if self.monitors.is_empty() {
+            Vec::new()
+        } else {
+            input::layout::targets(&self.monitors, &placements, &screens)
+        };
+        let links = targets
+            .iter()
+            .filter_map(|t| self.links.get(&t.id).map(|l| l.tx.clone()))
+            .collect::<Vec<_>>();
+        let any = !targets.is_empty();
+        if let Ok(mut r) = self.routes.write() {
+            *r = input::Routes {
+                monitors: self.monitors.clone(),
+                targets,
+                links,
+            };
+        }
+        if any && self.capture.is_none() {
+            self.capture = input::Capture::start(self.routes.clone());
+        } else if !any {
+            self.capture = None;
         }
     }
 
