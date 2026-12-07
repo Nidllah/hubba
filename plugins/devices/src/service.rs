@@ -29,13 +29,14 @@ use hubba_core::{egui, JsonStore, PluginContext};
 
 use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
+use crate::input::{self, InputIn};
 use crate::link::{self, LinkCmd};
 use crate::links;
 use crate::model::{
     now_ms, Action, CommandResult, Outbox, PairedDevice, Script, Settings, Snapshot,
     SnapshotDevice, SnapshotTransfer,
 };
-use crate::wire::{self, Announce, Msg, ScriptInfo};
+use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
 
 // ---------------------------------------------------------------------------------------
 // Shared between threads
@@ -51,6 +52,10 @@ pub struct Shared {
     pub rescan: AtomicBool,
     /// Clipboard watching is only needed while a paired device is connected.
     pub clipboard_active: AtomicBool,
+    /// Paired devices may control the mouse and keyboard here (settings' `allow_input`).
+    pub allow_input: AtomicBool,
+    /// Mouse and keyboard events from other devices, straight to the input thread.
+    pub input: Sender<InputIn>,
     paired: RwLock<HashSet<String>>,
     download_dir: RwLock<PathBuf>,
     name: RwLock<String>,
@@ -196,6 +201,7 @@ pub enum Command {
     OpenLink(String, String),
     /// Let paired devices open links on this computer (or not).
     SetAllowLinks(bool),
+    SetAllowInput(bool),
     /// An agent asked for something that can't be done (e.g. an unknown command).
     Nothing,
 }
@@ -231,6 +237,8 @@ pub struct DeviceView {
     pub scripts: Vec<ScriptInfo>,
     /// It opens links we send (None: it hasn't said, e.g. an older version).
     pub links_allowed: Option<bool>,
+    /// Its screen, if it lets us control its mouse and keyboard.
+    pub screen: Option<Screen>,
     /// Tasks are kept the same with this device (paired devices only).
     pub sync_tasks: bool,
     /// Its hubba version, e.g. "0.2.6" (empty while not connected).
@@ -361,6 +369,7 @@ fn action_command(a: Action) -> Command {
         Action::SetAllowCommands { on } => Command::SetAllowCommands(on),
         Action::OpenLink { device_id, url } => Command::OpenLink(device_id, url),
         Action::SetAllowLinks { on } => Command::SetAllowLinks(on),
+        Action::SetAllowInput { on } => Command::SetAllowInput(on),
         Action::SetScripts { scripts } => Command::SetScripts(scripts),
     }
 }
@@ -382,6 +391,7 @@ fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
         commands_allowed: d.commands_allowed,
         scripts: d.scripts.clone(),
         links_allowed: d.links_allowed,
+        screen: d.screen,
         app_version: d.app.clone(),
         version_compat: if d.connected {
             d.compat.as_str().into()
@@ -441,6 +451,7 @@ impl Service {
         let tls = TlsConfigs::new(&identity)?;
         let settings: JsonStore<Settings> = ctx.store(crate::ID, "devices.json");
         let (events, rx) = mpsc::channel();
+        let (input, input_rx) = mpsc::channel();
         let hub = ctx.sync_hub();
         hub.set_device_name(&settings.get().display_name());
         let shared = Arc::new(Shared {
@@ -451,6 +462,8 @@ impl Service {
             heartbeat: AtomicI64::new(now_unix()),
             rescan: AtomicBool::new(false),
             clipboard_active: AtomicBool::new(false),
+            allow_input: AtomicBool::new(settings.get().allow_input),
+            input,
             paired: RwLock::new(settings.get().paired.iter().map(|d| d.id.clone()).collect()),
             download_dir: RwLock::new(settings.get().download_dir()),
             name: RwLock::new(settings.get().display_name()),
@@ -480,6 +493,16 @@ impl Service {
         let (clip_tx, clip_rx) = mpsc::channel();
         let s = shared.clone();
         spawn("hubba-clipboard", move || clipboard(s, clip_rx));
+        let s = shared.clone();
+        spawn("hubba-input", move || {
+            input::run(
+                input_rx,
+                || s.stop.load(Ordering::Relaxed),
+                |p| {
+                    let _ = s.events.send(Event::Problem(p));
+                },
+            )
+        });
 
         let core = Core {
             shared: shared.clone(),
@@ -508,6 +531,9 @@ impl Service {
             sync_too_big: false,
             remote_commands: HashMap::new(),
             remote_links: HashMap::new(),
+            remote_screens: HashMap::new(),
+            screen: None,
+            last_screen_check: None,
             sent_commands: HashMap::new(),
             command_results: Vec::new(),
         };
@@ -821,6 +847,11 @@ struct Core {
     remote_commands: HashMap<String, (bool, Vec<ScriptInfo>)>,
     /// Connected devices that said whether they open links we send.
     remote_links: HashMap<String, bool>,
+    /// Connected devices whose mouse and keyboard we may control: their screen.
+    remote_screens: HashMap<String, Screen>,
+    /// Our own screen as we last told paired devices (`None`: not controllable).
+    screen: Option<Screen>,
+    last_screen_check: Option<Instant>,
     /// Commands we sent and wait to hear back about: id -> (device id, name, what).
     sent_commands: HashMap<u64, (String, String, String)>,
     command_results: Vec<CommandResult>,
@@ -944,6 +975,18 @@ impl Core {
             .retain(|_, t| t.elapsed() < Duration::from_secs(15));
         self.auto_connect();
         self.push_sync();
+        // Monitors plugged in or out: tell paired devices our new screen size.
+        if self
+            .last_screen_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+        {
+            self.last_screen_check = Some(Instant::now());
+            let screen = self.my_screen();
+            if screen != self.screen {
+                self.screen = screen;
+                self.broadcast_commands();
+            }
+        }
         if changed {
             self.publish();
         }
@@ -1048,6 +1091,7 @@ impl Core {
                     self.links.remove(&peer);
                     self.remote_commands.remove(&peer);
                     self.remote_links.remove(&peer);
+                    self.remote_screens.remove(&peer);
                     self.sync_sent.remove(&peer);
                     self.sync_recv.remove(&peer);
                     for t in &mut self.transfers {
@@ -1280,10 +1324,15 @@ impl Core {
                 allowed,
                 scripts,
                 links,
+                screen,
             } if paired => {
                 match links {
                     Some(on) => self.remote_links.insert(peer.clone(), on),
                     None => self.remote_links.remove(&peer),
+                };
+                match screen.filter(|s| s.w > 0 && s.h > 0 && s.w <= 100_000 && s.h <= 100_000) {
+                    Some(s) => self.remote_screens.insert(peer.clone(), s),
+                    None => self.remote_screens.remove(&peer),
                 };
                 let scripts = scripts
                     .into_iter()
@@ -1573,6 +1622,10 @@ impl Core {
                 self.settings.update(|s| s.allow_links = on);
                 self.broadcast_commands();
             }
+            Command::SetAllowInput(on) => {
+                self.settings.update(|s| s.allow_input = on);
+                self.broadcast_commands();
+            }
             Command::Nothing => {}
         }
     }
@@ -1582,6 +1635,7 @@ impl Core {
         let s = self.settings.get();
         Msg::Commands {
             links: Some(s.allow_links),
+            screen: if s.allow_input { self.screen } else { None },
             allowed: s.allow_commands,
             scripts: s
                 .scripts
@@ -1594,7 +1648,15 @@ impl Core {
         }
     }
 
+    /// Our screen, if paired devices could control this computer.
+    fn my_screen(&self) -> Option<Screen> {
+        input::screen()
+    }
+
     fn broadcast_commands(&mut self) {
+        self.shared
+            .allow_input
+            .store(self.settings.get().allow_input, Ordering::Relaxed);
         let msg = self.commands_msg();
         for (id, l) in &self.links {
             if self.shared.is_paired(id) {
@@ -1847,6 +1909,7 @@ impl Core {
                 pairing,
                 commands_allowed: self.remote_commands.get(&id).map(|r| r.0),
                 links_allowed: self.remote_links.get(&id).copied(),
+                screen: self.remote_screens.get(&id).copied(),
                 scripts: self
                     .remote_commands
                     .get(&id)

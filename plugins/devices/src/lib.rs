@@ -14,6 +14,7 @@
 mod commands;
 mod crypto;
 mod cursor;
+mod input;
 mod link;
 mod links;
 mod model;
@@ -197,6 +198,9 @@ impl DevicesPlugin {
             },
             "links": {
                 "allow_on_this_computer": st.allow_links,
+            },
+            "mouse_and_keyboard": {
+                "allow_on_this_computer": st.allow_input,
             },
         })
     }
@@ -426,6 +430,13 @@ impl Plugin for DevicesPlugin {
                 }, "required": ["allow"]}),
             ),
             ToolSpec::new(
+                "set_allow_input",
+                "Allow or forbid paired devices to move THIS computer's mouse and type on it when their mouse crosses the screen edge onto this one (on by default). list_devices shows which devices allow it (can_be_controlled).",
+                json!({"type": "object", "properties": {
+                    "allow": {"type": "boolean"}
+                }, "required": ["allow"]}),
+            ),
+            ToolSpec::new(
                 "set_allow_commands",
                 "Allow or forbid paired devices to run commands (lock, sleep, restart, shut down, scripts) on THIS computer.",
                 json!({"type": "object", "properties": {
@@ -461,6 +472,8 @@ impl Plugin for DevicesPlugin {
                             "address": live.map(|s| s.address.clone()).unwrap_or_else(|| d.last_addr.clone()),
                             "commands": commands,
                             "opens_links": snap.running && live.is_some_and(|s| s.connected && s.links_allowed == Some(true)),
+                            "can_be_controlled": snap.running && live.is_some_and(|s| s.connected && s.screen.is_some()),
+                            "screen": live.and_then(|s| s.screen).map(|s| format!("{}x{}", s.w, s.h)),
                             "hubba_version": live.map(|s| s.app_version.clone()).unwrap_or_default(),
                             "version_compat": live.map(|s| s.version_compat.clone()).unwrap_or_default(),
                         })
@@ -474,6 +487,7 @@ impl Plugin for DevicesPlugin {
                     "this_computer": {
                         "allow_commands": s.allow_commands,
                         "allow_links": s.allow_links,
+                        "allow_input": s.allow_input,
                         "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
                     },
                     "note": if snap.running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
@@ -721,6 +735,15 @@ impl Plugin for DevicesPlugin {
                     s.allow_links = allow
                 }))
             }
+            "set_allow_input" => {
+                let allow = a
+                    .get("allow")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing boolean `allow`")?;
+                Ok(self.set(Action::SetAllowInput { on: allow }, |s| {
+                    s.allow_input = allow
+                }))
+            }
             "set_allow_commands" => {
                 let allow = a
                     .get("allow")
@@ -813,6 +836,7 @@ mod agent_tools {
                 version_compat: String::new(),
                 commands_allowed: None,
                 links_allowed: None,
+                screen: None,
                 scripts: Vec::new(),
             });
         });
@@ -884,6 +908,7 @@ mod agent_tools {
                 version_compat: String::new(),
                 commands_allowed: Some(true),
                 links_allowed: Some(true),
+                screen: Some(wire::Screen { w: 1280, h: 800 }),
                 scripts: vec![wire::ScriptInfo {
                     id: "s9".into(),
                     name: "Start music".into(),
@@ -920,7 +945,11 @@ mod agent_tools {
             .is_err());
         let listed = p.call_tool("list_devices", json!({})).unwrap();
         assert_eq!(listed["devices"][0]["opens_links"], true);
+        assert_eq!(listed["devices"][0]["can_be_controlled"], true);
+        assert_eq!(listed["devices"][0]["screen"], "1280x800");
         p.call_tool("set_allow_links", json!({"allow": false}))
+            .unwrap();
+        p.call_tool("set_allow_input", json!({"allow": false}))
             .unwrap();
         assert_eq!(
             p.outbox.get().actions,
@@ -939,6 +968,7 @@ mod agent_tools {
                     url: "https://youtube.com/watch?v=1&t=2".into()
                 },
                 Action::SetAllowLinks { on: false },
+                Action::SetAllowInput { on: false },
             ]
         );
         let _ = std::fs::remove_dir_all(&d);

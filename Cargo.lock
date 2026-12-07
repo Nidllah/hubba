@@ -1710,6 +1710,7 @@ dependencies = [
  "directories",
  "hubba-core",
  "if-addrs",
+ "libc",
  "notify-rust",
  "rcgen",
  "rfd",

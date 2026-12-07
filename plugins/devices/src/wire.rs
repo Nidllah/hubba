@@ -170,6 +170,16 @@ pub enum Msg {
         /// (older versions): it can't open links.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         links: Option<bool>,
+        /// The sender lets paired devices move its mouse and type on it
+        /// ([`Msg::Input`]), and this is its screen. Missing (older versions, or
+        /// switched off): it can't be controlled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<Screen>,
+    },
+    /// Mouse and keyboard events to replay here, from a paired device whose mouse just
+    /// crossed onto our screen. Only accepted if we allow it (see `screen` above).
+    Input {
+        ev: Vec<InputEv>,
     },
     /// "Open this web link in your browser" (http/https only). Answered with
     /// [`Msg::CommandResult`] using the same `id`. Only accepted from paired devices, and
@@ -183,6 +193,34 @@ pub enum Msg {
     SyncRequest,
     Ping,
     Pong,
+    /// Anything a newer version sends that we don't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A screen that paired devices can move the mouse on: the whole desktop, in pixels.
+/// [`InputEv::Move`] positions are inside it, with (0, 0) the top-left corner.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    pub w: u32,
+    pub h: u32,
+}
+
+/// One mouse or keyboard event (see [`Msg::Input`]).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub enum InputEv {
+    /// The pointer is now at (x, y) on the receiver's [`Screen`].
+    Move { x: i32, y: i32 },
+    /// `b`: 1 left, 2 right, 3 middle, 4 back, 5 forward.
+    Button { b: u8, down: bool },
+    /// Scrolling, 120 per wheel notch. `dy` > 0 scrolls up, `dx` > 0 scrolls right.
+    Wheel { dx: i32, dy: i32 },
+    /// A key, as a Linux evdev key code (the same on every OS here: the receiver
+    /// translates it). `down` again while held is the keyboard's auto-repeat.
+    Key { code: u16, down: bool },
+    /// The mouse went back to the sender: let go of every key and button still held.
+    Leave,
     /// Anything a newer version sends that we don't know.
     #[serde(other)]
     Unknown,

@@ -50,6 +50,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/model.rs           Saved data and helpers
   src/notify.rs          System notifications when a file or sent clipboard arrives
   src/links.rs           "Open link there": check web links, open them in the browser
+  src/input/             Mouse/keyboard sharing: replay another device's input here
+                           (Windows SendInput, X11 XTEST, Wayland via /dev/uinput)
   src/ui.rs              The Devices page
 ```
 
