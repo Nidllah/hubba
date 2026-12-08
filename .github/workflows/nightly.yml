@@ -1,0 +1,66 @@
+name: Nightly
+
+# Slow checks that don't need to run on every pull request. Runs every night on main
+# (and by hand: Actions -> Nightly -> Run workflow). A red run shows on the Actions page
+# and GitHub e-mails about it.
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+jobs:
+  # New security advisories appear without any change to hubba.
+  advisories:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  # 300 device reconnects; memory and threads must stay flat (plugins/devices/src/lib.rs).
+  soak:
+    name: Devices soak test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - run: cargo test --release -p hubba-devices soak -- --ignored --nocapture
+
+  # The window left alone for 10 minutes instead of 30 s: memory, CPU and threads must
+  # still be within ci/perf/budget.json.
+  long-idle:
+    name: Long idle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: >
+          sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+          libgl1-mesa-dev xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0
+      - run: cargo build --release
+      - run: xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/perf/measure.py target/release/hubba
+        env:
+          HUBBA_PERF_IDLE_S: "600"
+
+  # Miri runs the pure-logic tests in an interpreter that catches undefined behaviour
+  # (out-of-bounds, use-after-free, data races) in hubba and the crates it calls. The
+  # code that talks to the OS (input hooks, TLS, sockets) can't run under Miri.
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    env:
+      MIRIFLAGS: -Zmiri-disable-isolation
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - run: cargo +nightly miri test -p hubba-core --lib
+      - run: "cargo +nightly miri test -p hubba-tasks --lib -- model:: sync:: view::"
+      - run: "cargo +nightly miri test -p hubba-devices --lib -- wire:: input::layout::"
