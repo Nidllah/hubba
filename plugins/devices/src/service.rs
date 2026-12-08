@@ -1357,6 +1357,8 @@ impl Core {
                     // Same key as before: they lost our pairing (reinstall, unpaired
                     // while offline). Their identity is proven, so accept again.
                     self.send_to(&peer, Msg::PairAccept);
+                    // They ignored what we allow here while unpaired: say it again.
+                    self.send_to(&peer, self.commands_msg());
                 } else if matches!(self.pairing.get(&peer), Some((false, _))) {
                     // We both clicked "Pair": that's agreement.
                     self.send_to(&peer, Msg::PairAccept);
@@ -1985,6 +1987,10 @@ impl Core {
             p.insert(id.to_owned());
         }
         self.notice(format!("Paired with {name}."));
+        // What we allow here (commands, links, mouse and keyboard) is only sent to paired
+        // devices: the link came up before the pairing, so send it now. Otherwise the
+        // other side only learns it at the next reconnect.
+        self.send_to(id, self.commands_msg());
         self.update_clipboard_active();
         self.push_sync();
     }
