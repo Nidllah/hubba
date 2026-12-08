@@ -3,6 +3,10 @@
 //!
 //! Decoding and saving pictures is slow for big screenshots, so both happen on background
 //! threads; the panel shows "Adding picture…" / a grey box until they are done.
+//!
+//! Memory (T-74): a screenshot is ~15 MB of pixels once decoded, so thumbnails are made
+//! small ([`THUMB_PX`]), the full picture is only decoded while it is shown full size, and
+//! everything is let go when no task is open.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -16,6 +20,12 @@ use crate::model::{Image, Task};
 
 /// Thumbnail box (the picture keeps its shape inside it).
 const THUMB: egui::Vec2 = egui::vec2(120.0, 80.0);
+/// Thumbnails are decoded at most this big, in pixels: twice the box, so they stay
+/// sharp on screens scaled up to 200 %.
+const THUMB_PX: (u32, u32) = (240, 160);
+
+/// A texture: the picture's id, and whether it is the full-size one.
+type Key = (String, bool);
 
 enum Tex {
     Loading,
@@ -25,12 +35,12 @@ enum Tex {
 
 /// What a background thread finished.
 enum Done {
-    Decoded(String, Result<egui::ColorImage, String>),
+    Decoded(Key, Result<egui::ColorImage, String>),
     Saved(u64, Result<Image, String>),
 }
 
 pub struct Pictures {
-    textures: HashMap<String, Tex>,
+    textures: HashMap<Key, Tex>,
     /// Which task the textures belong to (they are dropped when another task is opened).
     task: Option<u64>,
     tx: Sender<Done>,
@@ -62,13 +72,22 @@ impl Pictures {
         let mut added = Vec::new();
         while let Ok(done) = self.rx.try_recv() {
             match done {
-                Done::Decoded(id, Ok(img)) => {
-                    let tex = ctx.load_texture(format!("task-image-{id}"), img, Default::default());
-                    self.textures.insert(id, Tex::Ready(tex));
+                // Only if still wanted: another task may have been opened meanwhile.
+                Done::Decoded(key, r) if matches!(self.textures.get(&key), Some(Tex::Loading)) => {
+                    let tex = match r {
+                        Ok(img) => {
+                            let name = format!(
+                                "task-image-{}{}",
+                                key.0,
+                                if key.1 { "" } else { "-thumb" }
+                            );
+                            Tex::Ready(ctx.load_texture(name, img, Default::default()))
+                        }
+                        Err(_) => Tex::Missing,
+                    };
+                    self.textures.insert(key, tex);
                 }
-                Done::Decoded(id, Err(_)) => {
-                    self.textures.insert(id, Tex::Missing);
-                }
+                Done::Decoded(..) => {}
                 Done::Saved(task, Ok(img)) => {
                     self.adding = self.adding.saturating_sub(1);
                     added.push((task, img));
@@ -87,6 +106,16 @@ impl Pictures {
         self.textures.retain(|_, t| !matches!(t, Tex::Missing));
     }
 
+    /// No task is open: let go of every picture.
+    pub fn forget(&mut self) {
+        if self.task.is_some() {
+            self.task = None;
+            self.textures.clear();
+            self.open = None;
+            self.error = None;
+        }
+    }
+
     /// Save a pasted picture in the background; [`Self::poll`] hands it back.
     fn add(&mut self, ctx: &egui::Context, store: &Images, task: u64, img: Arc<egui::ColorImage>) {
         self.adding += 1;
@@ -101,23 +130,32 @@ impl Pictures {
         });
     }
 
-    fn texture(&mut self, ctx: &egui::Context, store: &Images, id: &str) -> Option<&TextureHandle> {
-        if !self.textures.contains_key(id) {
-            self.textures.insert(id.to_owned(), Tex::Loading);
-            let (tx, ctx, id) = (self.tx.clone(), ctx.clone(), id.to_owned());
-            let path = store.path(&id);
+    /// The picture as a thumbnail, or full size. Decoded in the background the first time.
+    fn texture(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Images,
+        id: &str,
+        full: bool,
+    ) -> Option<&TextureHandle> {
+        let key = (id.to_owned(), full);
+        if !self.textures.contains_key(&key) {
+            self.textures.insert(key.clone(), Tex::Loading);
+            let (tx, ctx) = (self.tx.clone(), ctx.clone());
+            let path = store.path(id);
             std::thread::spawn(move || {
+                let fit = (!key.1).then_some(THUMB_PX);
                 let r = path
                     .ok_or_else(|| "bad id".to_owned())
-                    .and_then(|p| crate::images::decode(&p))
+                    .and_then(|p| crate::images::decode(&p, fit))
                     .map(|(w, h, px)| {
                         egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px)
                     });
-                let _ = tx.send(Done::Decoded(id, r));
+                let _ = tx.send(Done::Decoded(key, r));
                 ctx.request_repaint();
             });
         }
-        match self.textures.get(id) {
+        match self.textures.get(&(id.to_owned(), full)) {
             Some(Tex::Ready(t)) => Some(t),
             _ => None,
         }
@@ -197,6 +235,10 @@ impl Pictures {
                 change = Some(c);
             }
         }
+        // The full-size picture is only kept while it is shown.
+        let open = self.open.clone();
+        self.textures
+            .retain(|(id, full), _| !*full || open.as_ref() == Some(id));
         change
     }
 
@@ -208,7 +250,7 @@ impl Pictures {
         img: &Image,
     ) -> egui::Response {
         let size = fit(egui::vec2(img.w as f32, img.h as f32), THUMB);
-        let tex = self.texture(ui.ctx(), store, &img.id).cloned();
+        let tex = self.texture(ui.ctx(), store, &img.id, false).cloned();
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::ZoomIn);
         let radius = CornerRadius::same(6);
@@ -220,7 +262,7 @@ impl Pictures {
             }
             None => {
                 ui.painter().rect_filled(rect, radius, p.column);
-                let text = match self.textures.get(&img.id) {
+                let text = match self.textures.get(&(img.id.clone(), false)) {
                     Some(Tex::Missing) => "Not here yet",
                     _ => "…",
                 };
@@ -254,7 +296,7 @@ impl Pictures {
         let mut change = None;
         let mut close = false;
         let screen = ctx.content_rect();
-        let tex = self.texture(ctx, store, id).cloned();
+        let tex = self.texture(ctx, store, id, true).cloned();
         let modal = egui::Modal::new(egui::Id::unique("task-image-viewer"))
             .backdrop_color(Color32::from_black_alpha(200))
             .frame(egui::Frame::new())

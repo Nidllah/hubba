@@ -111,6 +111,7 @@ pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> efram
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 480.0]),
         event_loop_builder: backend.hook(),
+        wgpu_options: crate::gpu::options(),
         ..Default::default()
     };
     eframe::run_native(

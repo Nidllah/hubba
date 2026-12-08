@@ -15,6 +15,7 @@
 mod app;
 mod claude;
 mod claude_ui;
+mod gpu;
 mod guard;
 mod history;
 mod instance;
