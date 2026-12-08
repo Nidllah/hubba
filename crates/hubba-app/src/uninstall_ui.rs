@@ -36,6 +36,7 @@ pub fn run(ctx: PluginContext) -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
+        wgpu_options: crate::gpu::options(),
         ..Default::default()
     };
     let data_dir = ctx.data_dir().to_path_buf();
