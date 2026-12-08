@@ -1143,6 +1143,17 @@ mod end_to_end {
             sa.devices.iter().any(|d| d.id == b_id && d.paired)
                 && sb.devices.iter().any(|d| d.id == a_id && d.paired)
         });
+        // Both learn right away what the other allows (commands, links, its screen),
+        // without waiting for a reconnect.
+        wait_for(&a, &b, "allowed after pairing", |sa, sb| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.commands_allowed == Some(true))
+                && sb
+                    .devices
+                    .iter()
+                    .any(|d| d.id == a_id && d.commands_allowed == Some(true))
+        });
 
         // Synced data reaches the other device once paired, with the sender's name.
         let start = Instant::now();

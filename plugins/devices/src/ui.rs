@@ -1303,6 +1303,23 @@ fn arrange_dialog(
                 )
                 .color(p.muted),
             );
+            // Connected devices that haven't said they can be controlled: say where the
+            // switch is, so the empty list isn't a dead end.
+            for d in st
+                .devices
+                .iter()
+                .filter(|d| d.paired && d.connected && d.screen.is_none())
+            {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} is connected but doesn't let this computer control it. On {}, \
+                         turn on \"Let my devices control the mouse and keyboard here\".",
+                        d.name, d.name
+                    ))
+                    .color(p.muted),
+                );
+            }
         } else {
             screens_canvas(ui, p, st, st_ui, send);
         }
