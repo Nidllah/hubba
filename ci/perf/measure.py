@@ -26,7 +26,9 @@ What it does, all in a throw-away data folder (never your real data):
   3. The size of the binary.
 
 Every number is compared with its limit in budget.json; any number over its limit fails
-the job. Results also go to the job summary and to perf-results.json.
+the job. Results also go to the job summary and to perf-results.json. Times (first frame,
+MCP session) depend on how busy the shared CI machine is, so their limits only catch
+big regressions; instruction counts and memory are the precise ones.
 
 After a change that is *meant* to cost more (or that saves a lot), update the budget:
 
@@ -49,8 +51,7 @@ TASKS = 200
 SETTLE_S = 10  # after the first frame, before measuring idle
 # The nightly run idles much longer (HUBBA_PERF_IDLE_S=600) to catch slow creep.
 IDLE_S = int(os.environ.get("HUBBA_PERF_IDLE_S", "30"))
-CLK_TCK = os.sysconf("SC_CLK_TCK")
-PAGE = os.sysconf("SC_PAGE_SIZE")
+STARTS = 3  # time to first frame: the fastest of this many starts (runners are noisy)
 
 
 def env_for(data_dir):
@@ -138,37 +139,51 @@ def proc_stat(pid):
     return ticks, kb("VmRSS") / 1024, kb("VmHWM") / 1024, int(status["Threads"])
 
 
-def window_session(exe, env):
+def start_window(exe, env):
+    """Start the window; returns (process, log, ms to first frame)."""
     log = tempfile.TemporaryFile(mode="w+")
     p = subprocess.Popen([exe], env=env, stdout=log, stderr=subprocess.STDOUT)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and p.poll() is None:
+        time.sleep(0.05)
+        log.seek(0)
+        for line in log.read().splitlines():
+            if line.startswith("hubba-perf first_frame_ms="):
+                return p, log, int(line.split("=", 1)[1])
+    log.seek(0)
+    stop(p)
+    sys.exit(f"the window never drew a frame (exit {p.poll()}):\n{log.read()[-3000:]}")
+
+
+def stop(p):
+    p.terminate()
     try:
-        first_frame = None
-        deadline = time.monotonic() + 90
-        while first_frame is None and time.monotonic() < deadline:
-            if p.poll() is not None:
-                break
-            time.sleep(0.05)
-            log.seek(0)
-            for line in log.read().splitlines():
-                if line.startswith("hubba-perf first_frame_ms="):
-                    first_frame = int(line.split("=", 1)[1])
-        if first_frame is None:
-            log.seek(0)
-            sys.exit(f"the window never drew a frame (exit {p.poll()}):\n{log.read()[-3000:]}")
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+
+
+def window_session(exe, env):
+    # The first start also warms the disk cache and Mesa's shader cache, as on a
+    # computer that has run hubba before; the fastest start is the one compared.
+    starts = []
+    for _ in range(STARTS - 1):
+        p, _, ms = start_window(exe, env)
+        stop(p)
+        starts.append(ms)
+    p, _, ms = start_window(exe, env)
+    starts.append(ms)
+    try:
         time.sleep(SETTLE_S)
         t0, _, _, _ = proc_stat(p.pid)
         time.sleep(IDLE_S)
         t1, rss, peak, threads = proc_stat(p.pid)
         if p.poll() is not None:
             sys.exit("hubba quit while it was being measured")
-        idle_cpu = 100.0 * (t1 - t0) / CLK_TCK / IDLE_S
-        return first_frame, idle_cpu, rss, peak, threads
+        idle_cpu = 100.0 * (t1 - t0) / os.sysconf("SC_CLK_TCK") / IDLE_S
+        return min(starts), idle_cpu, rss, peak, threads
     finally:
-        p.terminate()
-        try:
-            p.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            p.kill()
+        stop(p)
 
 
 def main():
@@ -203,7 +218,8 @@ def main():
         "mcp_peak_rss_mb": mcp_mb,
     }
     finish(results, update, "hubba resource budget (Linux, Xvfb, software OpenGL)",
-           f"{TASKS} tasks seeded through MCP; idle measured for {IDLE_S} s after the first frame.")
+           f"{TASKS} tasks seeded through MCP; first frame = fastest of {STARTS} starts; "
+           f"idle measured for {IDLE_S} s.")
 
 
 def finish(results, update, title, note=""):
