@@ -7,6 +7,17 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## 0.2.16 (2026-12-08)
+
+Starta med datorn, säkerhetsfixar och snabbare sök (T-78, T-82).
+
+- **hubba kan starta när du loggar in:** Settings → General → Window → *Start hubba when I log in*. Den startar dold i tray-ikonen, så enheter och synk är igång direkt utan att fönstret hoppar upp. Gäller bara den dator du slår på den på, och är avstängd från början. På Steam Deck startar den bara i skrivbordsläget, aldrig i spelläget. En AI kan slå på/av den med `hubba_update_settings` (`start_at_login`). Avinstallation tar bort den (T-78).
+- **Ljus/mörk-ikonen i den smala sidomenyn** visar nu samma sak som på versionsraden: en måne när det är mörkt (förut en sol) (T-78).
+- **Windows: att hitta andra enheter automatiskt kunde sluta fungera** om hubba startade inom en timme efter att datorn startats om. Fixat, viktigt nu när hubba kan starta med datorn (T-82).
+- **Säkerhet:** biblioteket som läser JSON (data från dina andra enheter och från AI-agenter) hade tre kända säkerhetshål, bland annat att en elak fil från en annan enhet kunde krascha hubba. Uppdaterat (T-82).
+- **Snabbare sökfält:** en sökning över 300 tasks kräver 27 % mindre arbete och 79 % färre minnesallokeringar per tangenttryck (T-82).
+- **Fler automatiska kontroller:** strängare kodgranskning (735 anmärkningar åtgärdade), koll mot säkerhetshål och licenser, och en prestandabudget som stoppar ändringar som gör hubba långsammare, tyngre eller större. Varje natt körs dessutom långtester: 300 uppkopplingar mellan enheter, 10 minuters vila och Miri som letar minnesfel (T-82).
+
 ## 0.2.15 (2026-12-08)
 
 Mindre minne och fixar för Steam Deck (T-74, T-75, T-76).
