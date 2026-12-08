@@ -84,6 +84,7 @@ fn attach_parent_console() {
 }
 
 fn main() {
+    let _ = app::STARTED.set(std::time::Instant::now());
     #[cfg(windows)]
     if std::env::args().len() > 1 && std::env::args().nth(1).as_deref() != Some("mcp") {
         attach_parent_console();

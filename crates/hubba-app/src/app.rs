@@ -1213,7 +1213,22 @@ impl eframe::App for HubApp {
         if let Some(place) = self.place() {
             self.history.visit(place);
         }
+        report_first_frame();
     }
+}
+
+/// When the process started (set first thing in `main`).
+pub static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// With `HUBBA_PERF` set, print once how long it took from start to the first frame.
+/// CI's resource budget (ci/perf) reads it; costs one atomic load per frame otherwise.
+fn report_first_frame() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let (Some(_), Some(t)) = (std::env::var_os("HUBBA_PERF"), STARTED.get()) {
+            eprintln!("hubba-perf first_frame_ms={}", t.elapsed().as_millis());
+        }
+    });
 }
 
 /// Text colour of a sidebar entry: faint green while a plugin is [`NavStatus::Active`] (T-53).

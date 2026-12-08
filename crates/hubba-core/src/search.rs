@@ -44,16 +44,50 @@ pub struct Matcher {
     scopes: Vec<String>,
 }
 
+/// A text prepared for matching: normalized once, words kept as ranges into it (no
+/// String per word: search runs on every keystroke over every item).
 struct Field {
-    words: Vec<String>,
+    text: String,
+    words: Vec<std::ops::Range<usize>>,
     compact: String,
 }
 
 impl Field {
-    fn new(text: &str) -> Self {
-        let words = words(text);
-        let compact = words.concat();
-        Self { words, compact }
+    fn new(parts: &[&str]) -> Self {
+        let mut text = String::with_capacity(parts.iter().map(|p| p.len() + 1).sum());
+        for part in parts {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.extend(
+                part.nfd()
+                    .filter(|c| !is_combining_mark(*c))
+                    .flat_map(char::to_lowercase),
+            );
+        }
+        let mut words = Vec::new();
+        let mut compact = String::with_capacity(text.len());
+        let mut start = None;
+        for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+            match (c.is_alphanumeric(), start) {
+                (true, None) => start = Some(i),
+                (false, Some(s)) => {
+                    words.push(s..i);
+                    compact.push_str(&text[s..i]);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        Self {
+            text,
+            words,
+            compact,
+        }
+    }
+
+    fn words(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(|r| &self.text[r.clone()])
     }
 }
 
@@ -102,8 +136,8 @@ impl Matcher {
         if !self.scopes.iter().all(in_scope) {
             return None;
         }
-        let title = Field::new(&item.title);
-        let rest = Field::new(&format!("{} {}", item.subtitle, item.keywords));
+        let title = Field::new(&[&item.title]);
+        let rest = Field::new(&[&item.subtitle, &item.keywords]);
         let mut total = 0;
         for t in &self.tokens {
             let in_title = token_score(t, &title, true);
@@ -117,10 +151,10 @@ impl Matcher {
 }
 
 fn token_score(token: &str, field: &Field, allow_loose: bool) -> Option<i32> {
-    if field.words.iter().any(|w| w == token) {
+    if field.words().any(|w| w == token) {
         return Some(100);
     }
-    if field.words.iter().any(|w| w.starts_with(token)) {
+    if field.words().any(|w| w.starts_with(token)) {
         return Some(80);
     }
     if field.compact.contains(token) {
@@ -144,29 +178,34 @@ fn token_score(token: &str, field: &Field, allow_loose: bool) -> Option<i32> {
 /// Is there a substring of `hay` within `k` edits of `needle`?
 /// Edits are insert, delete, replace and swapping two neighbouring letters.
 fn approx_contains(hay: &str, needle: &str, k: usize) -> bool {
-    let h: Vec<char> = hay.chars().collect();
     let n: Vec<char> = needle.chars().collect();
     let m = n.len();
-    // Sellers' algorithm (Levenshtein where a match may start anywhere in `hay`),
-    // extended with transpositions ("pluign" -> "plugin" is one edit).
-    let mut prev2: Vec<usize> = vec![0; m + 1];
-    let mut prev: Vec<usize> = (0..=m).collect();
-    if prev[m] <= k {
+    if m <= k {
         return true;
     }
-    for i in 0..h.len() {
-        let mut cur = vec![0usize; m + 1];
+    // Sellers' algorithm (Levenshtein where a match may start anywhere in `hay`),
+    // extended with transpositions ("pluign" -> "plugin" is one edit). Three rows are
+    // reused for the whole text instead of a new one per letter.
+    let mut prev2: Vec<usize> = vec![0; m + 1];
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut cur: Vec<usize> = vec![0; m + 1];
+    let mut last = None;
+    for c in hay.chars() {
+        cur[0] = 0;
         for j in 1..=m {
-            let cost = usize::from(n[j - 1] != h[i]);
+            let cost = usize::from(n[j - 1] != c);
             cur[j] = (prev[j - 1] + cost).min(prev[j] + 1).min(cur[j - 1] + 1);
-            if i > 0 && j > 1 && n[j - 1] == h[i - 1] && n[j - 2] == h[i] {
+            if j > 1 && last == Some(n[j - 1]) && n[j - 2] == c {
                 cur[j] = cur[j].min(prev2[j - 2] + 1);
             }
         }
         if cur[m] <= k {
             return true;
         }
-        prev2 = std::mem::replace(&mut prev, cur);
+        // prev2 <- prev, prev <- cur; the old prev2 is overwritten next round.
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+        last = Some(c);
     }
     false
 }
