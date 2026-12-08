@@ -148,6 +148,15 @@ fn desktop_has_tray() -> bool {
     check().unwrap_or(false)
 }
 
+/// Wait up to `max` for the desktop's tray to appear. At login hubba can start before the
+/// panel is ready; without this it would think there is no tray and stay in sight.
+pub fn wait_for_tray(max: std::time::Duration) {
+    let start = std::time::Instant::now();
+    while !desktop_has_tray() && start.elapsed() < max {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn desktop_has_tray() -> bool {
     true

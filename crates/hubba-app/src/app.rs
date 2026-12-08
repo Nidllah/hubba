@@ -96,9 +96,20 @@ pub struct HubApp {
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
     history: crate::history::History<Place>,
+    /// Frames left in which to hide the window, when started in the tray (T-78).
+    hide_frames: u8,
+    /// Whether hubba starts at login, read from the system when Settings opens (T-78).
+    autostart: Option<bool>,
+    /// Why turning "start at login" on or off failed, if it did.
+    autostart_error: Option<String>,
 }
 
-pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> eframe::Result {
+/// `in_tray`: start hidden in the tray (started at login, T-78).
+pub fn run(
+    ctx: PluginContext,
+    listener: Option<std::net::TcpListener>,
+    in_tray: bool,
+) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("hubba")
         .with_app_id("hubba");
@@ -121,6 +132,9 @@ pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> efram
             hubba_core::fonts::install(&cc.egui_ctx);
             let mut app = HubApp::new(ctx, cc.egui_ctx.clone());
             app.can_hide = backend.can_hide();
+            // eframe shows the window after its first frame whatever the builder says,
+            // so hide it from the first two frames on (no tray: it is minimized instead).
+            app.hide_frames = if in_tray { 2 } else { 0 };
             if let Some(listener) = listener {
                 crate::instance::listen(listener, app.requests.sender());
             }
@@ -168,6 +182,9 @@ impl HubApp {
             data_dir: ctx.data_dir().to_path_buf(),
             uninstall_error: None,
             history: Default::default(),
+            hide_frames: 0,
+            autostart: None,
+            autostart_error: None,
         }
     }
 
@@ -290,7 +307,7 @@ impl HubApp {
                 )
                 .on_hover_text("Open hubba's page on GitHub");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.mode_icon(ui, p);
+                    self.mode_icon(ui, p, egui::vec2(22.0, 20.0));
                 });
             });
             ui.add_space(6.0);
@@ -435,6 +452,8 @@ impl HubApp {
         if !self.show_settings {
             self.settings_section = SettingsSection::General;
             self.fold_plugin_settings = true;
+            // Ask the system again: it may have been changed by an AI or by hand.
+            self.autostart = None;
         }
         self.show_settings = true;
     }
@@ -462,17 +481,8 @@ impl HubApp {
         }
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(2.0);
-            let dark = self.settings.get().dark;
-            if nav_icon(
-                ui,
-                p,
-                if dark { "☀" } else { "🌙" },
-                "Switch theme",
-                NavStatus::Idle,
-                false,
-            ) {
-                self.settings.update(|s| s.dark = !dark);
-            }
+            // The same icon as on the version line, sized like the other sidebar icons.
+            self.mode_icon(ui, p, egui::vec2(38.0, 30.0));
             ui.add_space(4.0);
             if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
@@ -542,10 +552,12 @@ impl HubApp {
     }
 
     /// The small light/dark icon at the right of the version line (T-65). It shows the
-    /// mode you are in now (a moon when dark); click to switch.
-    fn mode_icon(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// mode you are in now (a moon when dark); click to switch. The narrow sidebar shows
+    /// the same icon, bigger.
+    fn mode_icon(&mut self, ui: &mut egui::Ui, p: &Palette, size: egui::Vec2) {
         let dark = self.settings.get().dark;
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 20.0), Sense::click());
+        let k = size.y / 20.0;
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let hot = resp.hovered();
         let bg = if hot { p.chip } else { p.sidebar };
         let fg = if hot { p.text } else { p.muted };
@@ -555,14 +567,14 @@ impl HubApp {
             let c = rect.center();
             if dark {
                 // A crescent: a disc with a disc of the background cut out of it.
-                painter.circle_filled(c, 5.5, fg);
-                painter.circle_filled(c + egui::vec2(3.0, -2.5), 5.0, bg);
+                painter.circle_filled(c, 5.5 * k, fg);
+                painter.circle_filled(c + egui::vec2(3.0, -2.5) * k, 5.0 * k, bg);
             } else {
                 painter.text(
                     c,
                     egui::Align2::CENTER_CENTER,
                     "☀",
-                    egui::FontId::proportional(13.0),
+                    egui::FontId::proportional(13.0 * k),
                     fg,
                 );
             }
@@ -808,6 +820,18 @@ impl HubApp {
     }
 
     fn window_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let mut on = *self.autostart.get_or_insert_with(crate::autostart::is_on);
+        if ui
+            .checkbox(&mut on, "Start hubba when I log in")
+            .on_hover_text("Starts hidden in the tray, so devices and sync are ready")
+            .changed()
+        {
+            self.autostart_error = crate::autostart::set(on, &self.data_dir).err();
+            self.autostart = Some(crate::autostart::is_on());
+        }
+        if let Some(e) = &self.autostart_error {
+            ui.label(RichText::new(e).size(12.5).color(p.warning));
+        }
         let mut v = self.settings.get().close_to_tray;
         if ui
             .checkbox(
@@ -1095,6 +1119,10 @@ impl eframe::App for HubApp {
             self.updater.check();
         }
 
+        if self.hide_frames > 0 {
+            self.hide_frames -= 1;
+            self.requests.sender().send(Request::Hide);
+        }
         while let Some(r) = self.requests.poll() {
             match r {
                 Request::Show => {
