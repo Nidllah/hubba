@@ -82,7 +82,10 @@ pub struct HubApp {
     /// `None` when the desktop has no tray: then closing the window quits.
     tray: Option<Tray>,
     /// Set by "Quit hubba": let the next close go through instead of hiding.
-    quitting: Option<Instant>,
+    quitting: bool,
+    /// The window can really be hidden (false on Wayland without Xwayland, see
+    /// [`Backend`]); otherwise closing it quits instead of doing nothing.
+    can_hide: bool,
     claude: crate::claude_ui::ClaudePanel,
     /// Fold the plugins' settings sections the next time Appearance is shown.
     fold_plugin_settings: bool,
@@ -102,10 +105,12 @@ pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> efram
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
         viewport = viewport.with_icon(icon);
     }
+    let backend = Backend::detect();
     let options = eframe::NativeOptions {
         viewport: viewport
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 480.0]),
+        event_loop_builder: backend.hook(),
         wgpu_options: crate::gpu::options(),
         ..Default::default()
     };
@@ -114,7 +119,8 @@ pub fn run(ctx: PluginContext, listener: Option<std::net::TcpListener>) -> efram
         options,
         Box::new(move |cc| {
             hubba_core::fonts::install(&cc.egui_ctx);
-            let app = HubApp::new(ctx, cc.egui_ctx.clone());
+            let mut app = HubApp::new(ctx, cc.egui_ctx.clone());
+            app.can_hide = backend.can_hide();
             if let Some(listener) = listener {
                 crate::instance::listen(listener, app.requests.sender());
             }
@@ -153,7 +159,8 @@ impl HubApp {
             last_update_check: None,
             requests,
             tray,
-            quitting: None,
+            quitting: false,
+            can_hide: true,
             claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
             settings_section: SettingsSection::General,
             fold_plugin_settings: true,
@@ -811,7 +818,9 @@ impl HubApp {
         {
             self.settings.update(|s| s.close_to_tray = v);
         }
-        let note = if self.tray.is_some() {
+        let note = if self.tray.is_some() && !self.can_hide {
+            "This desktop can't hide windows, so closing the window quits hubba."
+        } else if self.tray.is_some() {
             "Devices stay connected and sync keeps working. Open hubba again from the tray \
              icon or by starting it; quit it from the tray menu."
         } else {
@@ -1094,36 +1103,34 @@ impl eframe::App for HubApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
-                Request::Hide if self.tray.is_some() => {
+                Request::Hide if self.tray.is_some() && self.can_hide => {
                     self.hidden = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
                 Request::Hide => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Request::Quit => {
-                    self.quitting = Some(Instant::now());
+                    self.quitting = true;
+                    exit_soon();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
-        // Safety net: if the window didn't close within a few seconds of "Quit", exit anyway.
-        if self
-            .quitting
-            .is_some_and(|t| t.elapsed() > Duration::from_secs(3))
-        {
-            std::process::exit(0);
-        }
 
         // Closing the window hides it to the tray instead, unless the user quit from the
-        // tray, turned this off, or there is no tray to come back from.
+        // tray, turned this off, there is no tray to come back from, or the window can't
+        // be hidden here (then hiding would do nothing and hubba would look stuck, T-76).
         let close = ctx.input(|i| i.viewport().close_requested());
-        if close
-            && self.quitting.is_none()
+        let hide = !self.quitting
+            && self.can_hide
             && self.tray.is_some()
-            && self.settings.get().close_to_tray
-        {
+            && self.settings.get().close_to_tray;
+        if close && hide {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hidden = true;
+        } else if close && !self.quitting {
+            self.quitting = true;
+            exit_soon();
         }
     }
 
@@ -1414,4 +1421,87 @@ fn brand(ui: &mut egui::Ui, p: &Palette, with_name: bool) -> bool {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Home")
         .clicked()
+}
+
+/// Quitting must always end hubba: if shutting down hangs anywhere (a window that won't
+/// close, a background thread, a plugin's cleanup), exit anyway after a few seconds. Runs
+/// on its own thread because the window may stop ticking once it starts closing.
+fn exit_soon() {
+    let _ = std::thread::Builder::new()
+        .name("hubba-exit".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(3));
+            std::process::exit(0);
+        });
+}
+
+/// Which window system the window talks to. On Linux under Wayland a window can't be
+/// hidden (winit ignores it), so "keep running in the tray" did nothing and the close
+/// button looked broken (T-76, Steam Deck). There hubba runs through Xwayland instead,
+/// where hiding works like on X11 and the hidden window keeps ticking (devices and sync
+/// need that). Only Wayland without Xwayland stays native; then closing quits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    /// Windows, macOS, X11, or Wayland through Xwayland.
+    Default,
+    X11OverWayland,
+    WaylandOnly,
+}
+
+impl Backend {
+    fn detect() -> Self {
+        Self::from_env(cfg!(target_os = "linux"), |k| {
+            std::env::var_os(k).is_some_and(|v| !v.is_empty())
+        })
+    }
+
+    fn from_env(linux: bool, set: impl Fn(&str) -> bool) -> Self {
+        if !linux || !set("WAYLAND_DISPLAY") {
+            Backend::Default
+        } else if set("DISPLAY") {
+            Backend::X11OverWayland
+        } else {
+            Backend::WaylandOnly
+        }
+    }
+
+    fn can_hide(self) -> bool {
+        self != Backend::WaylandOnly
+    }
+
+    fn hook(self) -> Option<eframe::EventLoopBuilderHook> {
+        #[cfg(target_os = "linux")]
+        if self == Backend::X11OverWayland {
+            return Some(Box::new(|b| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                b.with_x11();
+            }));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::Backend;
+
+    #[test]
+    fn wayland_uses_xwayland_when_it_is_there() {
+        let env = |vars: &'static [&'static str]| move |k: &str| vars.contains(&k);
+        assert_eq!(
+            Backend::from_env(false, env(&["WAYLAND_DISPLAY", "DISPLAY"])),
+            Backend::Default
+        );
+        assert_eq!(Backend::from_env(true, env(&["DISPLAY"])), Backend::Default);
+        assert_eq!(
+            Backend::from_env(true, env(&["WAYLAND_DISPLAY", "DISPLAY"])),
+            Backend::X11OverWayland
+        );
+        assert_eq!(
+            Backend::from_env(true, env(&["WAYLAND_DISPLAY"])),
+            Backend::WaylandOnly
+        );
+        assert!(Backend::X11OverWayland.can_hide());
+        assert!(!Backend::WaylandOnly.can_hide());
+    }
 }
