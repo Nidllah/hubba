@@ -130,8 +130,9 @@ pub fn open_path(path: &Path) {
     let r = std::process::Command::new("open").arg(path).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
-    if let Err(e) = r {
-        eprintln!("hubba devices: could not open {}: {e}", path.display());
+    match r {
+        Ok(child) => crate::commands::reap(child),
+        Err(e) => eprintln!("hubba devices: could not open {}: {e}", path.display()),
     }
 }
 
@@ -144,7 +145,8 @@ fn show_in_folder(file: &Path) {
         let r = std::process::Command::new("explorer")
             .raw_arg(format!("/select,\"{}\"", file.display()))
             .spawn();
-        if r.is_ok() {
+        if let Ok(child) = r {
+            crate::commands::reap(child);
             return;
         }
     }

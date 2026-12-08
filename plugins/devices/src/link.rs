@@ -94,7 +94,10 @@ fn coalesce(evs: Vec<InputEv>) -> Vec<InputEv> {
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_AFTER: Duration = Duration::from_secs(15);
 const DEAD_AFTER: Duration = Duration::from_secs(45);
-const IDLE_WAIT: Duration = Duration::from_millis(40);
+/// How long an idle link sleeps before looking at its timers (ping, silence). Anything
+/// that needs it sooner wakes it at once (see [`LinkTx`]): with 40 ms an idle link woke
+/// 25 times a second, all day (T-74).
+const IDLE_WAIT: Duration = Duration::from_secs(1);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How many raw chunks the socket reader may run ahead of the link (about 1 MB).
 const READ_AHEAD: usize = 16;

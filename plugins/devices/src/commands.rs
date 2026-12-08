@@ -155,6 +155,16 @@ fn wait(child: &mut std::process::Child, limit: Duration) -> Result<Option<bool>
     }
 }
 
+/// Let a program we started finish in the background. On Linux a program that ended is
+/// kept as a "zombie" until someone asks how it went; this asks.
+pub fn reap(mut child: std::process::Child) {
+    let _ = std::thread::Builder::new()
+        .name("hubba-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
 /// Do it. Blocks for up to ~10 seconds, so call it on its own thread.
 /// Returns a short message for the device that asked.
 pub fn run(action: &Run, scripts: &[Script]) -> Result<String, String> {
@@ -184,7 +194,10 @@ pub fn run(action: &Run, scripts: &[Script]) -> Result<String, String> {
         return match wait(&mut child, Duration::from_secs(10))? {
             Some(true) => Ok(format!("\"{}\" ran.", script.name)),
             Some(false) => Err(format!("\"{}\" failed.", script.name)),
-            None => Ok(format!("\"{}\" started and is still running.", script.name)),
+            None => {
+                reap(child);
+                Ok(format!("\"{}\" started and is still running.", script.name))
+            }
         };
     }
     let mut last_err = String::from("not supported on this computer");
@@ -199,8 +212,12 @@ pub fn run(action: &Run, scripts: &[Script]) -> Result<String, String> {
             }
         };
         match wait(&mut child, Duration::from_secs(8)) {
+            Ok(Some(true)) => return Ok(format!("{} done.", action.label())),
             // Still going after a while (sleep can block until wake-up): it worked.
-            Ok(Some(true)) | Ok(None) => return Ok(format!("{} done.", action.label())),
+            Ok(None) => {
+                reap(child);
+                return Ok(format!("{} done.", action.label()));
+            }
             Ok(Some(false)) => last_err = format!("{program} failed"),
             Err(e) => last_err = format!("{program}: {e}"),
         }
