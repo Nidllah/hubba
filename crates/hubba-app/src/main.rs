@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! hubba                 open the window
+//! hubba --tray          start hidden in the tray (used when starting at login)
 //! hubba mcp             run the MCP server on stdin/stdout (for AI agents)
 //! hubba tools           print every agent tool as JSON
 //! hubba connect-claude  add hubba to Claude Desktop and Claude Code
@@ -13,6 +14,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod claude;
 mod claude_ui;
 mod gpu;
@@ -38,6 +40,7 @@ hubba - your personal hub
 
 USAGE:
     hubba [--data-dir DIR]          open the app
+    hubba --tray                    start hidden in the tray (as at login)
     hubba mcp [--data-dir DIR]      run the MCP server (stdio) for AI agents
     hubba tools [--data-dir DIR]    list all agent tools as JSON
     hubba connect-claude            add hubba to Claude Desktop and Claude Code
@@ -89,6 +92,7 @@ fn main() {
     let mut data_dir = None;
     let mut yes = false;
     let mut delete_data = false;
+    let mut in_tray = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--data-dir" => data_dir = args.next().map(PathBuf::from),
@@ -98,6 +102,7 @@ fn main() {
             }
             "--yes" | "-y" => yes = true,
             "--delete-data" => delete_data = true,
+            autostart::TRAY_ARG => in_tray = true,
             "-V" | "--version" => {
                 println!("hubba {}", updater::version_label());
                 return;
@@ -122,7 +127,11 @@ fn main() {
                 instance::Claim::Mine(listener) => listener,
             };
             uninstall::register_windows();
-            if let Err(err) = app::run(ctx.with_background_services(true), listener) {
+            if in_tray {
+                // Started at login: the panel (and its tray) may still be on its way.
+                tray::wait_for_tray(std::time::Duration::from_secs(20));
+            }
+            if let Err(err) = app::run(ctx.with_background_services(true), listener, in_tray) {
                 eprintln!("hubba: {err}");
                 std::process::exit(1);
             }

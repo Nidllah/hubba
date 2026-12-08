@@ -48,7 +48,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, data folder.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -58,7 +58,8 @@ fn hub_tools() -> Vec<Value> {
                 "theme": {"type": "string", "enum": ["dark", "light"]},
                 "accent": {"type": "string", "enum": accents},
                 "check_updates": {"type": "boolean", "description": "Look for new versions automatically"},
-                "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"}
+                "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"},
+                "start_at_login": {"type": "boolean", "description": "Start hubba hidden in the tray when the user logs in to this computer (only this computer)"}
             }}
         }),
         json!({
@@ -252,6 +253,7 @@ impl Server {
             "accent": accent,
             "check_updates": s.check_updates,
             "close_to_tray": s.close_to_tray,
+            "start_at_login": crate::autostart::is_on(),
             "version": crate::updater::version_label(),
             "github": crate::updater::repo_url(),
             "data_dir": self.data_dir,
@@ -277,6 +279,9 @@ impl Server {
         };
         let check = a.get("check_updates").and_then(Value::as_bool);
         let tray = a.get("close_to_tray").and_then(Value::as_bool);
+        if let Some(on) = a.get("start_at_login").and_then(Value::as_bool) {
+            crate::autostart::set(on, &self.data_dir)?;
+        }
         self.settings.update(|s| {
             if let Some(t) = tray {
                 s.close_to_tray = t;

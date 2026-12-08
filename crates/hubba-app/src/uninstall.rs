@@ -125,6 +125,11 @@ pub fn uninstall(data_dir: &Path, delete_data: bool) -> Report {
         };
         r.push((true, what.into()));
     }
+    match crate::autostart::remove() {
+        Ok(true) => r.push((true, "hubba no longer starts when you log in.".into())),
+        Ok(false) => {}
+        Err(e) => r.push((false, format!("Couldn't stop hubba starting at login: {e}"))),
+    }
     #[cfg(windows)]
     if unregister_windows() {
         r.push((true, "Removed hubba from Windows' installed apps.".into()));
