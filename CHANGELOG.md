@@ -7,6 +7,16 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## 0.2.15 (2026-12-08)
+
+Mindre minne och fixar för Steam Deck (T-74, T-75, T-76).
+
+- **Windows: ungefär 220 MB mindre minne.** Fönstret ritas nu med OpenGL i stället för Vulkan (i vårt test ca 379 → 107 MB). Datorer utan OpenGL-drivrutin (t.ex. via Fjärrskrivbord) ritar som förut (T-74).
+- **hubba kan stå igång i flera dagar utan att minnet kryper uppåt:** varje gång datorerna tappade och återtog kontakten blev en kopia av en synkad bild kvar i minnet. En uppkoppling mot en annan enhet vaknar nu en gång i sekunden i stället för 25 när inget händer. På Windows läses urklippet bara när något faktiskt kopierats, och på Linux blir program som hubba startar inte kvar som "zombieprocesser" (T-74).
+- **Bilder i uppgifter tar mycket mindre minne:** miniatyrerna laddas i liten storlek, hela bilden bara när du klickar upp den, och allt släpps när du stänger uppgiften (förut ca 15 MB per skärmdump). Miniatyrerna blir också skarpare (T-74).
+- **En nyss parad enhet (t.ex. Steam Deck) syns direkt i Arrange screens**, utan omstart. Kommandon och länkar i ⋯-menyn fungerar också direkt efter parning. Är listan tom fast en enhet är ansluten står det vilken knapp som ska slås på där (T-75).
+- **Krysset fungerar på Steam Deck och andra Wayland-skrivbord** (KDE Plasma, GNOME): hubba läggs i tray-ikonen som på Linux Mint och Windows. "Quit hubba" avslutar alltid helt inom några sekunder (T-76).
+
 ## 0.2.14 (2026-12-07)
 
 Första versionen av att dela mus och tangentbord över skärmkanten (T-12). Inte testat på riktiga datorer än, så säg till om något krånglar.
