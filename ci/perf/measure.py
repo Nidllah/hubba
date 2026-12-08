@@ -37,7 +37,6 @@ and commit budget.json with the reason in the pull request.
 
 import json
 import os
-import resource
 import subprocess
 import sys
 import tempfile
@@ -90,6 +89,8 @@ def mcp_session(exe, env):
             calls.append(tool("tasks_add_note", {"id": i + 1, "text": f"Looked at {a}."}))
     for q in ["sync login", "drag board", "notes clipbrd", "@hubba theme", "zzz"]:
         calls.append(tool("hubba_search", {"query": q}))
+    import resource  # Unix only; this part runs on Linux
+
     lines = [json.dumps({"jsonrpc": "2.0", "id": n, **c}) for n, c in enumerate(calls, 1)]
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     start = time.monotonic()
@@ -171,6 +172,8 @@ def window_session(exe, env):
 
 
 def main():
+    # The table has ✅/❌; Windows consoles default to a code page without them.
+    sys.stdout.reconfigure(encoding="utf-8")
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     update = "--update" in sys.argv
     size_only = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--size-only=")), None)
