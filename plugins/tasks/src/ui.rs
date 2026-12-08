@@ -700,7 +700,12 @@ fn pill(
     }
 }
 
-/// The tag colours as dots, plus "Automatic". Returns the choice when one is clicked.
+/// The tag colours as dots, plus "Automatic". Returns the choice when one is clicked:
+/// `Some(None)` = Automatic, `Some(Some(rgb))` = a colour.
+#[expect(
+    clippy::option_option,
+    reason = "outer = clicked, inner = colour or Automatic"
+)]
 pub(crate) fn color_picker(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -966,9 +971,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
             Action::Tag(tag, add) => plugin.view.update(|v| {
                 if add {
-                    v.toggle_tag(&tag)
+                    v.toggle_tag(&tag);
                 } else {
-                    v.click_tag(&tag)
+                    v.click_tag(&tag);
                 }
             }),
             Action::ClearFilter => plugin.view.update(|v| v.filter.clear()),

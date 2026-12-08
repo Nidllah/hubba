@@ -52,7 +52,7 @@ impl Injector {
         })
     }
 
-    fn mouse(&self, flags: u32, data: i32, dx: i32, dy: i32) {
+    fn mouse(flags: u32, data: i32, dx: i32, dy: i32) {
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -69,7 +69,7 @@ impl Injector {
         send(&input);
     }
 
-    fn keyboard(&self, vk: u16, scan: u16, flags: u32) {
+    fn keyboard(vk: u16, scan: u16, flags: u32) {
         let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -96,7 +96,8 @@ fn normalized(v: i32, size: i32) -> i32 {
     if size <= 1 {
         return 0;
     }
-    ((v.clamp(0, size - 1) as i64 * 65535 + (size as i64 - 1) / 2) / (size as i64 - 1)) as i32
+    ((i64::from(v.clamp(0, size - 1)) * 65535 + (i64::from(size) - 1) / 2) / (i64::from(size) - 1))
+        as i32
 }
 
 impl super::Injector for Injector {
@@ -108,7 +109,7 @@ impl super::Injector for Injector {
                 self.h = h as i32;
             }
         }
-        self.mouse(
+        Self::mouse(
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             0,
             normalized(x, self.w),
@@ -131,15 +132,15 @@ impl super::Injector for Injector {
             (5, false) => (MOUSEEVENTF_XUP, 2),
             _ => return,
         };
-        self.mouse(flags, data, 0, 0);
+        Self::mouse(flags, data, 0, 0);
     }
 
     fn wheel(&mut self, dx: i32, dy: i32) {
         if dy != 0 {
-            self.mouse(MOUSEEVENTF_WHEEL, dy, 0, 0);
+            Self::mouse(MOUSEEVENTF_WHEEL, dy, 0, 0);
         }
         if dx != 0 {
-            self.mouse(MOUSEEVENTF_HWHEEL, dx, 0, 0);
+            Self::mouse(MOUSEEVENTF_HWHEEL, dx, 0, 0);
         }
     }
 
@@ -149,9 +150,9 @@ impl super::Injector for Injector {
         match keys::to_windows(code) {
             Some((scan, extended)) => {
                 let ext = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-                self.keyboard(0, scan, KEYEVENTF_SCANCODE | ext | up);
+                Self::keyboard(0, scan, KEYEVENTF_SCANCODE | ext | up);
             }
-            None if code == keys::KEY_PAUSE => self.keyboard(VK_PAUSE, 0, up),
+            None if code == keys::KEY_PAUSE => Self::keyboard(VK_PAUSE, 0, up),
             None => {}
         }
     }

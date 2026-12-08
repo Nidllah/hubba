@@ -64,7 +64,7 @@ pub fn host_of(url: &str) -> &str {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("");
     if host.starts_with('[') {
-        return host.split(']').next().map_or("", |h| &host[..h.len() + 1]);
+        return host.split(']').next().map_or("", |h| &host[..=h.len()]);
     }
     host.split(':').next().unwrap_or("")
 }
@@ -86,7 +86,10 @@ pub fn open(url: &str) -> Result<(), String> {
     let url = normalize(url)?;
     #[cfg(test)]
     {
-        OPENED.lock().unwrap_or_else(|e| e.into_inner()).push(url);
+        OPENED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(url);
         Ok(())
     }
     #[cfg(not(test))]

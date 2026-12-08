@@ -1,0 +1,7 @@
+# The exact Rust version CI, releases and the performance budget use, so a new Rust
+# release can't silently change lints, binary size or speed. To move to a newer Rust:
+# change it here, fix new clippy warnings, and check the performance budget
+# (ci/perf/budget.json) in the pull request.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]

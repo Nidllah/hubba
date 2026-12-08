@@ -270,7 +270,7 @@ impl Replayer {
                     }
                 }
                 InputEv::Wheel { dx, dy } => {
-                    inj.wheel(dx.clamp(-12_000, 12_000), dy.clamp(-12_000, 12_000))
+                    inj.wheel(dx.clamp(-12_000, 12_000), dy.clamp(-12_000, 12_000));
                 }
                 InputEv::Key { code, down } if keys::valid(code) => {
                     if down {
@@ -383,7 +383,7 @@ mod tests {
         f.0.clear();
         // Another device's link going down doesn't matter; ours does.
         r.gone(&mut f, "laptop");
-        assert!(f.0.is_empty());
+        assert_eq!(f.0, [] as [std::string::String; 0]);
         r.gone(&mut f, "pc");
         assert_eq!(f.0, ["key 29 false false", "button 1 false"]);
     }

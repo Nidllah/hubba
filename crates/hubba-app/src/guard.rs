@@ -6,7 +6,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|e| {
         e.downcast_ref::<&str>()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .or_else(|| e.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "unknown error".into())
     })

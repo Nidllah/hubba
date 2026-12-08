@@ -142,7 +142,7 @@ fn run(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
             .unwrap_or(false)
             .then(|| ("Picture removed".to_owned(), Undo::Picture(task, pic))),
         Removal::EmptyTrash => {
-            plugin.store.update(|b| b.empty_trash());
+            plugin.store.update(super::model::Board::empty_trash);
             plugin.ui.safety.toast = None;
             None
         }
@@ -514,7 +514,7 @@ pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hubba_core::PluginContext;
+    use hubba_core::{Plugin, PluginContext};
 
     #[test]
     fn ctrl_z_moves_cards_back_but_never_over_a_newer_change() {
@@ -528,7 +528,6 @@ mod tests {
             p.store.update(|b| b.get_mut(id).map(|t| t.status = to));
             p.ui.safety.record_move(id, from, to);
         };
-        use hubba_core::Plugin;
         for title in ["A", "B"] {
             p.call_tool("create_task", serde_json::json!({ "title": title }))
                 .unwrap();

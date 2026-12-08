@@ -98,8 +98,7 @@ impl UiState {
         }
         self.addresses
             .as_ref()
-            .map(|(_, a)| a.join(", "))
-            .unwrap_or_default()
+            .map_or_default(|(_, a)| a.join(", "))
     }
 }
 
@@ -362,17 +361,15 @@ fn list(
             if ui.small_button("Cancel").clicked() {
                 st_ui.show_address = false;
             }
-        } else {
-            if theme::text_button(
-                ui,
-                "Not showing up? Connect by address",
-                12.5,
-                theme::Tone::Link,
-            )
-            .clicked()
-            {
-                st_ui.show_address = true;
-            }
+        } else if theme::text_button(
+            ui,
+            "Not showing up? Connect by address",
+            12.5,
+            theme::Tone::Link,
+        )
+        .clicked()
+        {
+            st_ui.show_address = true;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             refresh_button(ui, p, st_ui, send);
@@ -1392,7 +1389,8 @@ fn screens_canvas(
     );
     let (scale, origin) = st_ui.arrange_view.unwrap_or_else(|| {
         let scale = (size.x / (x1 - x0)).min(size.y / (y1 - y0));
-        let origin = area.center() - egui::vec2((x0 + x1) / 2.0 * scale, (y0 + y1) / 2.0 * scale);
+        let origin = area.center()
+            - egui::vec2(f32::midpoint(x0, x1) * scale, f32::midpoint(y0, y1) * scale);
         (scale, origin)
     });
     let to_screen = |r: &R| {

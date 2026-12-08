@@ -229,7 +229,7 @@ fn show(s: &Shown) {
                             if action == "default" {
                                 show_in_folder(&path);
                             }
-                        })
+                        });
                     });
             }
         }

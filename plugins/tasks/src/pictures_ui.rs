@@ -81,7 +81,7 @@ impl Pictures {
                                 key.0,
                                 if key.1 { "" } else { "-thumb" }
                             );
-                            Tex::Ready(ctx.load_texture(name, img, Default::default()))
+                            Tex::Ready(ctx.load_texture(name, img, egui::TextureOptions::default()))
                         }
                         Err(_) => Tex::Missing,
                     };
@@ -123,7 +123,11 @@ impl Pictures {
         let (tx, store, ctx) = (self.tx.clone(), store.clone(), ctx.clone());
         std::thread::spawn(move || {
             let [w, h] = img.resolution();
-            let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+            let rgba: Vec<u8> = img
+                .pixels()
+                .iter()
+                .flat_map(hubba_core::egui::Color32::to_array)
+                .collect();
             let r = store.save_rgba(w as u32, h as u32, rgba);
             let _ = tx.send(Done::Saved(task, r));
             ctx.request_repaint();

@@ -94,7 +94,7 @@ fn x_button(b: u8) -> u8 {
 
 impl super::Injector for Injector {
     fn move_to(&mut self, x: i32, y: i32) {
-        let c = |v: i32| v.clamp(0, i16::MAX as i32) as i16;
+        let c = |v: i32| v.clamp(0, i32::from(i16::MAX)) as i16;
         self.fake(MOTION_NOTIFY_EVENT, 0, c(x), c(y));
     }
 

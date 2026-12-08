@@ -92,8 +92,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         let name = self
             .path
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string_lossy().into_owned());
         self.path
             .parent()
             .unwrap_or(Path::new("."))
@@ -110,7 +109,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         let now = crate::time::now_unix();
         let last = match self.last_history {
             Some(t) => t,
-            None => history_entries(&dir).last().map(|(t, _)| *t).unwrap_or(0),
+            None => history_entries(&dir).last().map_or(0, |(t, _)| *t),
         };
         if now - last < HISTORY_EVERY_SECS {
             self.last_history = Some(last);

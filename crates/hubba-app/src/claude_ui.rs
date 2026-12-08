@@ -24,7 +24,7 @@ impl ClaudePanel {
         let launch = Launch::current(data_dir, &crate::standard_data_dir());
         let mut s = Self {
             launch,
-            result: Default::default(),
+            result: Arc::default(),
             busy: false,
             report: None,
             desktop_has: false,

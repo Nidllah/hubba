@@ -255,7 +255,7 @@ pub fn register_windows() {
         let _ = std::thread::Builder::new()
             .name("hubba-register".into())
             .spawn(move || {
-                let size_kb = std::fs::metadata(&exe).map(|m| m.len() / 1024).unwrap_or(0);
+                let size_kb = std::fs::metadata(&exe).map_or(0, |m| m.len() / 1024);
                 let text = registry_file(&exe, &crate::updater::version_label(), size_kb);
                 // reg.exe wants UTF-16 with a byte order mark.
                 let mut bytes = vec![0xFF, 0xFE];

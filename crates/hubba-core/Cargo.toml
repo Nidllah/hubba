@@ -16,3 +16,6 @@ chrono.workspace = true
 # Only to check, in a test, that every symbol the UI uses has a glyph in hubba's fonts.
 ttf-parser = "0.25"
 epaint_default_fonts = "0.38"
+
+[lints]
+workspace = true

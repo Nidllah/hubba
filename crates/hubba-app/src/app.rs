@@ -12,6 +12,7 @@ use hubba_core::{JsonStore, NavStatus, Plugin, PluginContext};
 
 use crate::settings::{Settings, ACCENTS};
 use crate::tray::{Request, Requests, Tray};
+use crate::updater::State;
 
 /// The sections in the Settings page's menu, top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -168,7 +169,7 @@ impl HubApp {
             last_refresh: Instant::now(),
             hidden: false,
             applied_palette: None,
-            crashed: Default::default(),
+            crashed: std::collections::HashMap::new(),
             updater: crate::updater::Updater::new(egui_ctx),
             last_update_check: None,
             requests,
@@ -181,7 +182,7 @@ impl HubApp {
             unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
             uninstall_error: None,
-            history: Default::default(),
+            history: crate::history::History::default(),
             hide_frames: 0,
             autostart: None,
             autostart_error: None,
@@ -487,7 +488,6 @@ impl HubApp {
             if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
             }
-            use crate::updater::State;
             match self.updater.state() {
                 State::Available { build, .. } => {
                     let text = format!("Update to {}", crate::updater::version_for(Some(build)));
@@ -516,7 +516,6 @@ impl HubApp {
 
     /// "Update available" / "Restart" button in the sidebar, only when there is something to do.
     fn update_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        use crate::updater::State;
         let (text, action) = match self.updater.state() {
             State::Available { build, .. } => (
                 format!("⬆ Update to {}", crate::updater::version_for(Some(build))),
@@ -702,7 +701,7 @@ impl HubApp {
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
                 let unfold = self.unfold_plugin_settings.take();
-                for plugin in self.plugins.iter_mut() {
+                for plugin in &mut self.plugins {
                     if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
                         ui.add_space(16.0);
                         hubba_core::theme::section_label(ui, p, plugin.settings_title());
@@ -856,7 +855,7 @@ impl HubApp {
     /// Short "What's new" from the release notes on GitHub: the running version, plus
     /// what the available update brings.
     fn whats_new(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        use crate::updater::{version_for, version_label, State};
+        use crate::updater::{version_for, version_label};
         let releases = format!("{}/releases", crate::updater::repo_url());
         if let State::Available { build, notes, .. } = self.updater.state() {
             hubba_core::theme::section_label(
@@ -887,7 +886,6 @@ impl HubApp {
     }
 
     fn update_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        use crate::updater::State;
         let state = self.updater.state();
         if state == State::Unsupported {
             ui.label(
@@ -1091,7 +1089,7 @@ impl eframe::App for HubApp {
         // this frame (e.g. a task edit to sync) is never left waiting.
         let since = self.last_refresh.elapsed();
         if since < REFRESH_EVERY {
-            ctx.request_repaint_after(REFRESH_EVERY - since);
+            ctx.request_repaint_after(REFRESH_EVERY.saturating_sub(since));
         } else {
             for plugin in &mut self.plugins {
                 let id = plugin.id();
@@ -1113,7 +1111,7 @@ impl eframe::App for HubApp {
         });
         let due = self
             .last_update_check
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600));
+            .is_none_or(|t| t.elapsed() >= Duration::from_hours(6));
         if due && self.settings.get().check_updates {
             self.last_update_check = Some(Instant::now());
             self.updater.check();
@@ -1183,9 +1181,9 @@ impl eframe::App for HubApp {
             )
             .show(ui, |ui| {
                 if compact {
-                    self.sidebar_icons(ui, &p)
+                    self.sidebar_icons(ui, &p);
                 } else {
-                    self.sidebar(ui, &p)
+                    self.sidebar(ui, &p);
                 }
             });
 
@@ -1229,7 +1227,7 @@ fn nav_fg(p: &Palette, status: NavStatus, on: bool) -> Color32 {
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
@@ -1497,6 +1495,10 @@ impl Backend {
         self != Backend::WaylandOnly
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(clippy::unused_self, reason = "Linux only")
+    )]
     fn hook(self) -> Option<eframe::EventLoopBuilderHook> {
         #[cfg(target_os = "linux")]
         if self == Backend::X11OverWayland {

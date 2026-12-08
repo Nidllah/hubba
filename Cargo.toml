@@ -6,7 +6,6 @@ members = ["crates/hubba-core", "crates/hubba-app", "plugins/tasks", "plugins/de
 version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
-rust-version = "1.88"
 
 [workspace.dependencies]
 egui = "0.38"
@@ -30,3 +29,35 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# Lints for every crate (each Cargo.toml has `[lints] workspace = true`). CI runs
+# `cargo clippy --all-targets -- -D warnings`, so these are enforced on every PR.
+# Pedantic catches real bugs (lossy casts, time arithmetic that can panic, needless
+# copies); the few pedantic lints below are switched off because they only fit
+# libraries published for others, or fight normal egui/UI code.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# hubba is an app, not a published library: #[must_use] and "# Errors"/"# Panics"
+# doc sections on every pub fn would be noise.
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"
+# Colours are written as 0xRRGGBB on purpose (0x5b6cff reads better than 0x005b_6cff).
+unreadable_literal = "allow"
+# egui UI code: one function per screen is easier to follow than many tiny ones, and
+# pixel maths mixes f32/i32/u8 (values are clamped where it matters). Casts in the
+# network code are checked by hand instead (wire.rs, service.rs).
+too_many_lines = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+many_single_char_names = "allow"
+struct_excessive_bools = "allow"
+single_match_else = "allow"
+# `assert!(v.is_empty())` in tests reads fine.
+assert_is_empty = "allow"
+# Thread entry points (`move || listen(shared, listener)`) take what they own on purpose.
+needless_pass_by_value = "allow"
+cast_possible_wrap = "allow"

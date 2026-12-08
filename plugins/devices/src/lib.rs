@@ -470,7 +470,7 @@ impl Plugin for DevicesPlugin {
                         let commands: Vec<String> = match live.and_then(|s| s.commands_allowed) {
                             Some(true) => commands::Run::BUILT_IN
                                 .iter()
-                                .map(|a| a.to_wire())
+                                .map(commands::Run::to_wire)
                                 .chain(live.into_iter().flat_map(|s| s.scripts.iter().map(|x| x.name.clone())))
                                 .collect(),
                             _ => Vec::new(),
@@ -479,13 +479,13 @@ impl Plugin for DevicesPlugin {
                             "id": d.id,
                             "name": d.name,
                             "connected": snap.running && live.is_some_and(|s| s.connected),
-                            "address": live.map(|s| s.address.clone()).unwrap_or_else(|| d.last_addr.clone()),
+                            "address": live.map_or_else(|| d.last_addr.clone(), |s| s.address.clone()),
                             "commands": commands,
                             "opens_links": snap.running && live.is_some_and(|s| s.connected && s.links_allowed == Some(true)),
                             "can_be_controlled": snap.running && live.is_some_and(|s| s.connected && s.screen.is_some()),
                             "screen": live.and_then(|s| s.screen).map(|s| format!("{}x{}", s.w, s.h)),
-                            "hubba_version": live.map(|s| s.app_version.clone()).unwrap_or_default(),
-                            "version_compat": live.map(|s| s.version_compat.clone()).unwrap_or_default(),
+                            "hubba_version": live.map_or_default(|s| s.app_version.clone()),
+                            "version_compat": live.map_or_default(|s| s.version_compat.clone()),
                         })
                     })
                     .collect();
@@ -583,7 +583,7 @@ impl Plugin for DevicesPlugin {
                 let device_id = self.find_device(args::required_str(&a, "device")?)?;
                 let id = device_id.clone();
                 let r = self.set(Action::Unpair { device_id }, |s| {
-                    s.paired.retain(|d| d.id != id)
+                    s.paired.retain(|d| d.id != id);
                 });
                 Ok(r)
             }
@@ -613,7 +613,7 @@ impl Plugin for DevicesPlugin {
                     .and_then(Value::as_bool)
                     .ok_or("missing required boolean argument `on`")?;
                 Ok(self.set(Action::SetNotifyOnReceive { on }, |s| {
-                    s.notify_on_receive = on
+                    s.notify_on_receive = on;
                 }))
             }
             "set_task_sync" => {
@@ -744,7 +744,7 @@ impl Plugin for DevicesPlugin {
                     .and_then(Value::as_bool)
                     .ok_or("missing boolean `allow`")?;
                 Ok(self.set(Action::SetAllowLinks { on: allow }, |s| {
-                    s.allow_links = allow
+                    s.allow_links = allow;
                 }))
             }
             "place_screen" => {
@@ -778,7 +778,10 @@ impl Plugin for DevicesPlugin {
                         *monitors.iter().max_by_key(key).expect("not empty")
                     }
                 };
-                let offset = a.get("offset").and_then(Value::as_i64).unwrap_or(0) as i32;
+                // Clamped: an agent's huge number must neither wrap around nor overflow
+                // the screen arithmetic below (no screen layout is 100 000 px wide).
+                let offset = a.get("offset").and_then(Value::as_i64).unwrap_or(0);
+                let offset = offset.clamp(-100_000, 100_000) as i32;
                 let (x, y) = input::layout::beside(
                     monitor,
                     side,
@@ -809,7 +812,7 @@ impl Plugin for DevicesPlugin {
                     .and_then(Value::as_bool)
                     .ok_or("missing boolean `allow`")?;
                 Ok(self.set(Action::SetAllowInput { on: allow }, |s| {
-                    s.allow_input = allow
+                    s.allow_input = allow;
                 }))
             }
             "set_allow_commands" => {
@@ -818,7 +821,7 @@ impl Plugin for DevicesPlugin {
                     .and_then(Value::as_bool)
                     .ok_or("missing boolean `allow`")?;
                 Ok(self.set(Action::SetAllowCommands { on: allow }, |s| {
-                    s.allow_commands = allow
+                    s.allow_commands = allow;
                 }))
             }
             _ => Err(format!("unknown tool: {name}")),
@@ -875,7 +878,7 @@ mod agent_tools {
                 paired_at: 0,
                 last_seen: 0,
                 sync_tasks: true,
-            })
+            });
         });
         p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
             .unwrap();
@@ -945,7 +948,7 @@ mod agent_tools {
                 paired_at: 0,
                 last_seen: 0,
                 sync_tasks: true,
-            })
+            });
         });
         // Window closed: can't reach devices; settings are saved directly.
         assert!(p
@@ -1134,7 +1137,7 @@ mod end_to_end {
             .map(|d| d.pairing.clone());
         match (code_a, code_b) {
             (Some(Pairing::Outgoing { code: x }), Some(Pairing::Incoming { code: y })) => {
-                assert_eq!(x, y)
+                assert_eq!(x, y);
             }
             other => panic!("unexpected pairing state {other:?}"),
         }
@@ -1288,7 +1291,7 @@ mod end_to_end {
         outbox.update(|o| {
             o.actions.push(crate::model::Action::SetName {
                 name: "Gamma".into(),
-            })
+            });
         });
         wait_for(&a, &b, "agent renamed A", |sa, _| sa.my_name == "Gamma");
         let mut snap: hubba_core::JsonStore<crate::model::Snapshot> =
@@ -1330,7 +1333,7 @@ mod end_to_end {
                 .and_then(|v| v.split_whitespace().next()?.parse().ok())
                 .unwrap_or(0)
         };
-        let fds = std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count());
+        let fds = std::fs::read_dir("/proc/self/fd").map_or(0, std::iter::Iterator::count);
         (field("Threads:"), fds, field("VmRSS:") / 1024)
     }
 
@@ -1343,7 +1346,7 @@ mod end_to_end {
     /// (`HUBBA_SOAK_ROUNDS` sets the number of reconnects, default 300).
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore]
+    #[ignore = "slow soak test, run on purpose (see above)"]
     fn soak_reconnects_stay_flat() {
         let rounds: usize = std::env::var("HUBBA_SOAK_ROUNDS")
             .ok()

@@ -314,10 +314,9 @@ pub fn fade_fold(
     let t = ui.ctx().animate_bool_responsive(id.with("anim"), open);
     let limit = match full {
         Some(h) if h > folded + 1.0 => egui::lerp(folded..=h, t),
-        Some(_) => f32::INFINITY,
         // First frame: height unknown yet, show it folded.
         None if !open => folded,
-        None => f32::INFINITY,
+        Some(_) | None => f32::INFINITY,
     };
     let top = ui.cursor().min;
     let w = ui.available_width();

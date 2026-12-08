@@ -157,7 +157,7 @@ impl Server {
         match name {
             "hubba_search" => {
                 let mut on = self.enabled();
-                for p in on.iter_mut() {
+                for p in &mut on {
                     p.refresh();
                 }
                 return search(&on, &args);
@@ -246,8 +246,7 @@ impl Server {
         let accent = ACCENTS
             .iter()
             .find(|a| a.0 == s.accent)
-            .map(|a| a.1)
-            .unwrap_or("Custom");
+            .map_or("Custom", |a| a.1);
         json!({
             "theme": if s.dark { "dark" } else { "light" },
             "accent": accent,
