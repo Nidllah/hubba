@@ -119,6 +119,9 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     if plugin.ui.external_change {
         plugin.ui.pictures.retry_missing();
     }
+    if plugin.ui.selected.is_none() {
+        plugin.ui.pictures.forget();
+    }
 
     // Forget a selection whose task was deleted (maybe by an agent).
     if let Some(id) = plugin.ui.selected {

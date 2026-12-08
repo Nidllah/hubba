@@ -111,10 +111,17 @@ impl Images {
     }
 }
 
-/// Decode a PNG file into RGBA pixels: (width, height, pixels). Slow for big pictures,
-/// so the board does it on a background thread.
-pub fn decode(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
-    let img = image::open(path).map_err(|e| e.to_string())?.into_rgba8();
+/// Decode a PNG file into RGBA pixels: (width, height, pixels), made smaller to fit in
+/// `fit` (width, height) if given and needed. Slow for big pictures, so the board does it
+/// on a background thread.
+pub fn decode(path: &Path, fit: Option<(u32, u32)>) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut img = image::open(path).map_err(|e| e.to_string())?;
+    if let Some((w, h)) = fit {
+        if img.width() > w || img.height() > h {
+            img = img.resize(w, h, image::imageops::FilterType::Triangle);
+        }
+    }
+    let img = img.into_rgba8();
     Ok((img.width(), img.height(), img.into_raw()))
 }
 
@@ -153,8 +160,13 @@ mod tests {
         assert!(store.has(&img.id));
         // Same picture again: same id, one file.
         assert_eq!(store.save_rgba(30, 20, px).unwrap().id, img.id);
-        let (w, h, back) = decode(&store.path(&img.id).unwrap()).unwrap();
+        let path = store.path(&img.id).unwrap();
+        let (w, h, back) = decode(&path, None).unwrap();
         assert_eq!((w, h, back.len()), (30, 20, 30 * 20 * 4));
+        // As a thumbnail: smaller, same shape; never made bigger.
+        let (w, h, back) = decode(&path, Some((15, 15))).unwrap();
+        assert_eq!((w, h, back.len()), (15, 10, 15 * 10 * 4));
+        assert_eq!(decode(&path, Some((240, 160))).unwrap().0, 30);
 
         // Another device receives it.
         let other = Images::new(dir("b"));
