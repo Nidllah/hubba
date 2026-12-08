@@ -4,6 +4,7 @@ description = "hubba: a personal hub app where every feature is a plugin."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "hubba"

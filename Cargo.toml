@@ -6,6 +6,8 @@ members = ["crates/hubba-core", "crates/hubba-app", "plugins/tasks", "plugins/de
 version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
+# Not published to crates.io (also lets cargo-deny allow the path dependencies).
+publish = false
 
 [workspace.dependencies]
 egui = "0.38"
