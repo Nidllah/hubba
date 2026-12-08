@@ -109,7 +109,7 @@ fn launch(url: &str) -> Result<(), String> {
     let r = std::process::Command::new("open").arg(url).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
-    r.map(|_| ())
+    r.map(crate::commands::reap)
         .map_err(|e| format!("could not start the browser: {e}"))
 }
 

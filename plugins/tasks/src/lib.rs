@@ -91,14 +91,17 @@ impl TasksPlugin {
             .filter(|i| !self.images.has(&i.id))
             .map(|i| i.id.clone())
             .collect();
-        // Pictures that arrived.
-        for id in &missing {
-            for inc in s.hub.take_inbox(&format!("{IMAGE_DOC}{id}")) {
-                if let Err(e) = self.images.save_synced(id, &inc.data) {
-                    eprintln!("hubba: picture {id} from {} not saved: {e}", inc.from);
-                } else {
-                    self.ui.external_change = true;
-                }
+        // Pictures that arrived. Ones we already have (sent again on a new connection, or
+        // asked for by another device) are dropped, so they don't wait in memory.
+        for (doc, inc) in s.hub.take_inbox_prefix(IMAGE_DOC) {
+            let id = &doc[IMAGE_DOC.len()..];
+            if !missing.iter().any(|m| m == id) || self.images.has(id) {
+                continue;
+            }
+            if let Err(e) = self.images.save_synced(id, &inc.data) {
+                eprintln!("hubba: picture {id} from {} not saved: {e}", inc.from);
+            } else {
+                self.ui.external_change = true;
             }
         }
         let missing: Vec<&String> = missing.iter().filter(|i| !self.images.has(i)).collect();

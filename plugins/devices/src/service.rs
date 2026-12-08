@@ -750,6 +750,9 @@ fn discovery(shared: Arc<Shared>) {
             .get(&a.id)
             .is_none_or(|t| t.elapsed() > Duration::from_secs(10));
         if fresh {
+            if answered.len() > 64 {
+                answered.retain(|_, t| t.elapsed() <= Duration::from_secs(10));
+            }
             answered.insert(a.id.clone(), Instant::now());
             let _ = sender.send_to(&shared.announce().to_bytes(), from);
         }
@@ -780,6 +783,7 @@ fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
     };
     // Don't send whatever happens to be on the clipboard at startup.
     let mut last = cb.get_text().unwrap_or_default();
+    let mut last_seq = clipboard_seq();
     while !shared.stop.load(Ordering::Relaxed) {
         match set_rx.recv_timeout(Duration::from_millis(400)) {
             Ok(ClipReq::Set(text)) => {
@@ -804,12 +808,33 @@ fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
         if !shared.clipboard_active.load(Ordering::Relaxed) {
             continue;
         }
+        // Where the system numbers clipboard changes, only read it when it changed.
+        let seq = clipboard_seq();
+        if seq.is_some() && seq == last_seq {
+            continue;
+        }
+        last_seq = seq;
         if let Ok(text) = cb.get_text() {
             if text != last {
                 last = text.clone();
                 let _ = shared.events.send(Event::Clipboard(text));
             }
         }
+    }
+}
+
+/// Windows counts every change of the clipboard. Asking costs nothing, while reading the
+/// text opens the clipboard (other programs can't use it for that moment) and copies it
+/// all, which is why it's only read when the number moved (T-74). `None` elsewhere.
+fn clipboard_seq() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        // SAFETY: plain query without arguments.
+        Some(unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() })
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -1671,9 +1696,7 @@ impl Core {
                     self.notice(format!("{device} is not connected."));
                     return;
                 }
-                let cid = self.shared.next_id();
-                self.sent_commands
-                    .insert(cid, (id.clone(), device.clone(), what.clone()));
+                let cid = self.remember_sent(&id, &device, &what);
                 self.send_to(
                     &id,
                     Msg::RunCommand {
@@ -1791,6 +1814,22 @@ impl Core {
         }
     }
 
+    /// Note a command sent to a device, to show its answer. Answers that never come (the
+    /// device went away) are forgotten after a while: ids only grow, so the smallest is
+    /// the oldest.
+    fn remember_sent(&mut self, id: &str, device: &str, what: &str) -> u64 {
+        let cid = self.shared.next_id();
+        self.sent_commands
+            .insert(cid, (id.to_owned(), device.to_owned(), what.to_owned()));
+        while self.sent_commands.len() > 50 {
+            let Some(&oldest) = self.sent_commands.keys().min() else {
+                break;
+            };
+            self.sent_commands.remove(&oldest);
+        }
+        cid
+    }
+
     /// "Lock", "Shut down", or a script's name.
     fn remote_label(&self, peer: &str, action: &Run) -> String {
         match action {
@@ -1888,9 +1927,7 @@ impl Core {
             self.record_result(device, what, false, msg);
             return;
         }
-        let cid = self.shared.next_id();
-        self.sent_commands
-            .insert(cid, (id.clone(), device.clone(), what.clone()));
+        let cid = self.remember_sent(&id, &device, &what);
         self.send_to(&id, Msg::OpenLink { id: cid, url });
         self.notice(format!("Sent \"{what}\" to {device}…"));
     }

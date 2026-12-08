@@ -141,6 +141,9 @@ pub struct SharedDoc {
     pub data: Arc<str>,
 }
 
+/// Unread copies of one document kept per device (see [`SyncHub::deliver`]).
+pub const INBOX_KEEP: usize = 4;
+
 /// Data another device sent.
 #[derive(Clone, Debug)]
 pub struct Incoming {
@@ -262,20 +265,50 @@ impl SyncHub {
     }
 
     /// The network got `doc` from another device.
+    ///
+    /// Waits here until a plugin takes it. Nothing may pile up while hubba runs for days,
+    /// so: the same copy sent again (every new connection sends everything) is kept once,
+    /// and a document no plugin here takes (e.g. from a newer hubba version) keeps only
+    /// the newest [`INBOX_KEEP`] copies per device. Each copy is a whole document, so a
+    /// newer one from the same device has all the older one had.
     pub fn deliver(&self, doc: &str, from: &str, data: String) {
-        self.lock()
-            .inbox
-            .entry(doc.to_owned())
-            .or_default()
-            .push(Incoming {
-                from: from.to_owned(),
-                data,
-            });
+        let mut inner = self.lock();
+        let list = inner.inbox.entry(doc.to_owned()).or_default();
+        list.retain(|i| !(i.from == from && i.data == data));
+        list.push(Incoming {
+            from: from.to_owned(),
+            data,
+        });
+        let mut extra = list.iter().filter(|i| i.from == from).count();
+        list.retain(|i| {
+            let drop = extra > INBOX_KEEP && i.from == from;
+            extra -= usize::from(drop);
+            !drop
+        });
     }
 
     /// What other devices sent for `doc` since the last call.
     pub fn take_inbox(&self, doc: &str) -> Vec<Incoming> {
         self.lock().inbox.remove(doc).unwrap_or_default()
+    }
+
+    /// What other devices sent for every document starting with `prefix`, as
+    /// (document, copy). What the caller doesn't use is gone, so pictures this device
+    /// already has don't wait here forever.
+    pub fn take_inbox_prefix(&self, prefix: &str) -> Vec<(String, Incoming)> {
+        let mut inner = self.lock();
+        let docs: Vec<String> = inner
+            .inbox
+            .keys()
+            .filter(|d| d.starts_with(prefix))
+            .cloned()
+            .collect();
+        docs.into_iter()
+            .flat_map(|d| {
+                let list = inner.inbox.remove(&d).unwrap_or_default();
+                list.into_iter().map(move |i| (d.clone(), i))
+            })
+            .collect()
     }
 }
 
@@ -318,5 +351,39 @@ mod tests {
         assert!(hub.take_inbox("tasks").is_empty());
         assert_ne!(new_uid(), new_uid());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-74: a document nobody takes must not pile up while hubba runs for days.
+    #[test]
+    fn inbox_stays_small() {
+        let hub = SyncHub::new(std::env::temp_dir());
+        // Every new connection sends the same picture again.
+        for _ in 0..100 {
+            hub.deliver("tasks.image.ab", "Laptop", "png".into());
+            hub.deliver("tasks.image.ab", "Desk", "png".into());
+        }
+        assert_eq!(hub.take_inbox("tasks.image.ab").len(), 2);
+        // A document no plugin takes keeps only the newest few per device, in order.
+        for i in 0..100 {
+            hub.deliver("notes", "Laptop", format!("{i}"));
+        }
+        hub.deliver("notes", "Desk", "d".into());
+        let got: Vec<String> = hub
+            .take_inbox("notes")
+            .into_iter()
+            .map(|i| i.data)
+            .collect();
+        assert_eq!(got, ["96", "97", "98", "99", "d"]);
+        hub.deliver("tasks.image.cd", "Laptop", "png".into());
+        hub.deliver("tasks.image.ef", "Laptop", "png".into());
+        hub.deliver("tasks", "Laptop", "{}".into());
+        let pics: Vec<String> = hub
+            .take_inbox_prefix("tasks.image.")
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
+        assert_eq!(pics, ["tasks.image.cd", "tasks.image.ef"]);
+        assert!(hub.take_inbox("tasks.image.cd").is_empty());
+        assert_eq!(hub.take_inbox("tasks").len(), 1);
     }
 }

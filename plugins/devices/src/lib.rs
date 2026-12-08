@@ -1308,4 +1308,119 @@ mod end_to_end {
         let _ = std::fs::remove_dir_all(&da);
         let _ = std::fs::remove_dir_all(&db);
     }
+
+    /// Threads, open files and memory of this process (Linux).
+    #[cfg(target_os = "linux")]
+    fn usage() -> (u64, usize, u64) {
+        let st = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let field = |k: &str| -> u64 {
+            st.lines()
+                .find_map(|l| l.strip_prefix(k))
+                .and_then(|v| v.split_whitespace().next()?.parse().ok())
+                .unwrap_or(0)
+        };
+        let fds = std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count());
+        (field("Threads:"), fds, field("VmRSS:") / 1024)
+    }
+
+    /// T-74: hubba runs for days. Two paired devices drop and remake their connection
+    /// hundreds of times (wifi blips, sleep) while the board syncs and clipboards travel;
+    /// threads, open sockets and memory must stay flat.
+    ///
+    /// Slow, so not part of `cargo test`:
+    /// `cargo test --release -p hubba-devices soak -- --ignored --nocapture`
+    /// (`HUBBA_SOAK_ROUNDS` sets the number of reconnects, default 300).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn soak_reconnects_stay_flat() {
+        let rounds: usize = std::env::var("HUBBA_SOAK_ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(300);
+        let (da, db) = (temp("soak-a"), temp("soak-b"));
+        let (ctx_a, ctx_b) = (
+            PluginContext::new(da.join("data")),
+            PluginContext::new(db.join("data")),
+        );
+        let a = Service::start(&ctx_a).unwrap();
+        let b = Service::start(&ctx_b).unwrap();
+        wait_for(&a, &b, "start", |sa, sb| {
+            sa.port != 0 && sb.port != 0 && sa.running && sb.running
+        });
+        let addr_a = format!("127.0.0.1:{}", a.status().port);
+        b.send(Command::ConnectTo(addr_a.clone()));
+        wait_for(&a, &b, "connection", |sa, sb| {
+            sa.devices.iter().any(|d| d.connected) && sb.devices.iter().any(|d| d.connected)
+        });
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        a.send(Command::Pair(b_id.clone()));
+        wait_for(&a, &b, "pair request", |_, sb| {
+            sb.devices
+                .iter()
+                .any(|d| d.id == a_id && matches!(d.pairing, Pairing::Incoming { .. }))
+        });
+        b.send(Command::AcceptPair(a_id.clone()));
+        wait_for(&a, &b, "paired", |sa, sb| {
+            sa.devices.iter().any(|d| d.id == b_id && d.paired)
+                && sb.devices.iter().any(|d| d.id == a_id && d.paired)
+        });
+
+        // A picture B already has: B never takes it from its inbox, but A offers it on
+        // every new connection.
+        ctx_a
+            .sync_hub()
+            .publish("tasks.image.00000000000000aa", "p".repeat(256 * 1024));
+        let pad = "x".repeat(150 * 1024); // about the size of a real board
+        let mut base = None;
+        let mut last = (0, 0, 0);
+        for round in 0..rounds {
+            let board = format!("{{\"round\":{round},\"pad\":\"{pad}\"}}");
+            ctx_a.sync_hub().publish("tasks", board.clone());
+            a.send(Command::SendText(b_id.clone(), format!("clip {round}")));
+            // A new connection replaces the old one (on both sides).
+            b.send(Command::ConnectTo(addr_a.clone()));
+            let start = Instant::now();
+            'got: loop {
+                a.heartbeat();
+                b.heartbeat();
+                for inc in ctx_b.sync_hub().take_inbox("tasks") {
+                    if inc.data == board {
+                        break 'got;
+                    }
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "round {round}: board not synced"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // The listener ignores a second connection from one address within 300 ms.
+            std::thread::sleep(Duration::from_millis(320));
+            if round == 20 {
+                base = Some(usage());
+            }
+            if round % 50 == 0 || round + 1 == rounds {
+                last = usage();
+                eprintln!(
+                    "round {round}: {} threads, {} open files, {} MB",
+                    last.0, last.1, last.2
+                );
+            }
+        }
+        let (threads, fds, mb) = base.expect("at least 21 rounds");
+        assert!(
+            last.0 <= threads + 6,
+            "threads grew: {threads} -> {}",
+            last.0
+        );
+        assert!(last.1 <= fds + 10, "open files grew: {fds} -> {}", last.1);
+        // Before T-74 every new connection left a copy of the picture behind: +13 MB
+        // per 50 rounds.
+        assert!(last.2 <= mb + 12, "memory grew: {mb} MB -> {} MB", last.2);
+        drop(a);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&da);
+        let _ = std::fs::remove_dir_all(&db);
+    }
 }
