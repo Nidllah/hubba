@@ -89,7 +89,10 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    PRs merged since the previous version are combined into its notes, so it is what
    people read about the update. The PR template has the section ready.
 8. Before you finish: `cargo fmt`, `cargo clippy --all-targets` (no warnings),
-   `cargo test`.
+   `cargo test`. Clippy runs with the `pedantic` group (see `[workspace.lints]` in
+   `Cargo.toml`); allow a lint locally only with `#[expect(..., reason = "...")]`.
+9. Every pull request is checked against a **performance budget** (see below). If a
+   change is meant to cost more, update the budget in the same PR and say why.
 
 ## Adding a plugin, step by step
 
@@ -239,6 +242,28 @@ cargo run -- tools        # see its agent tools
   service can drop requests in a JSON file the service polls (`outbox.json` there).
 - **History.** `JsonStore` keeps old versions of each file in `.history/` (one copy per
   10 min at most). Use `.without_history()` for machine state and secrets.
+
+## What CI checks (free, on GitHub's servers)
+
+Every pull request and every push to `main` runs `.github/workflows/ci.yml`:
+
+- **Linux, Windows, macOS:** fmt, clippy (pedantic, no warnings), all tests, a release
+  build. Rust is pinned in `rust-toolchain.toml`, so a new Rust release can't change
+  lints or numbers by surprise.
+- **Dependencies:** `cargo deny` (known security holes, licences, sources; rules in
+  `deny.toml`) and `cargo machete` (dependencies nothing uses).
+- **Resource budget** (Linux job): `ci/perf/measure.py` seeds 200 tasks through
+  `hubba mcp`, opens the window under Xvfb and measures time to first frame, idle CPU,
+  memory and threads, plus the binary size on every OS.
+- **Benchmarks:** `plugins/tasks/examples/bench.rs` workloads under valgrind count
+  executed instructions (identical on every run, so a 3 % slowdown shows).
+- **Heap budget:** `plugins/tasks/tests/heap.rs` counts allocations with dhat (part of
+  `cargo test`, Linux).
+
+All limits live in `ci/perf/budget.json` (and in `tests/heap.rs`); the job summary shows
+a table with each number, its baseline and its limit. To accept a change on purpose:
+`python3 ci/perf/measure.py <binary> [--bench] --update`, commit `budget.json`, and say
+why in the PR.
 
 ## Versions
 

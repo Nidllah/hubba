@@ -23,6 +23,26 @@ jobs:
           tool: cargo-machete
       - run: cargo machete
 
+  # Instruction counts of the tasks workloads (plugins/tasks/examples/bench.rs) under
+  # valgrind: the same on every run, so even small slowdowns fail the budget in
+  # ci/perf/budget.json. ~3 min, next to the other jobs.
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: cargo build --release -p hubba-tasks --example bench
+      - run: python3 ci/perf/measure.py target/release/examples/bench --bench
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-benchmarks
+          path: perf-results.json
+          if-no-files-found: ignore
+
   build:
     name: ${{ matrix.os }}
     strategy:
@@ -37,7 +57,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+        # The last four are for the resource budget below (window under Xvfb).
+        run: >
+          sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+          libgl1-mesa-dev xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
       - run: cargo clippy --all-targets -- -D warnings
@@ -60,10 +83,30 @@ jobs:
           cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
           mkdir -p target/release
           cp target/x86_64-unknown-linux-gnu/release/hubba target/release/hubba
+      # Start-up time, memory, idle CPU, threads and size of the release build, compared
+      # with ci/perf/budget.json (fails when something got heavier than allowed). ~45 s.
+      - name: Resource budget
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/perf/measure.py target/release/hubba
+      - name: Size budget
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python ci/perf/measure.py target/release/hubba.exe --size-only=binary_windows_mb
+          else
+            python3 ci/perf/measure.py target/release/hubba --size-only=binary_macos_mb
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: hubba-${{ runner.os }}
           path: |
             target/release/hubba
             target/release/hubba.exe
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-${{ runner.os }}
+          path: perf-results.json
           if-no-files-found: ignore
