@@ -33,24 +33,16 @@ fn field_label(field: &str) -> &str {
 fn show_value(field: &str, v: &Value) -> String {
     match field {
         "status" => hubba_core::serde_json::from_value::<Status>(v.clone())
-            .map(|s| s.label().to_owned())
-            .unwrap_or_default(),
+            .map_or_default(|s| s.label().to_owned()),
         "priority" => hubba_core::serde_json::from_value::<Priority>(v.clone())
-            .map(|p| p.label().to_owned())
-            .unwrap_or_default(),
-        "tags" => v
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default(),
-        _ => v
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| v.to_string()),
+            .map_or_default(|p| p.label().to_owned()),
+        "tags" => v.as_array().map_or_default(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+        _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
     }
 }
 

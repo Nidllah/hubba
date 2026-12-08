@@ -87,7 +87,7 @@ impl Device {
         // SAFETY: we write exactly the bytes of a plain C struct.
         let bytes = unsafe {
             std::slice::from_raw_parts(
-                (&info as *const libc::uinput_user_dev).cast::<u8>(),
+                (&raw const info).cast::<u8>(),
                 std::mem::size_of::<libc::uinput_user_dev>(),
             )
         };
@@ -120,10 +120,7 @@ impl Device {
             ev.value = value;
             // SAFETY: plain C struct as bytes.
             buf.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(
-                    (&ev as *const libc::input_event).cast::<u8>(),
-                    EVENT_SIZE,
-                )
+                std::slice::from_raw_parts((&raw const ev).cast::<u8>(), EVENT_SIZE)
             });
         }
         let _ = (&self.file).write_all(&buf);

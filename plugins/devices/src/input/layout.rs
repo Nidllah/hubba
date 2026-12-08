@@ -213,7 +213,7 @@ pub fn snap(monitors: &[Rect], (w, h): (i32, i32), want: (i32, i32)) -> (i32, i3
             if overlaps(Rect { x, y, w, h }) {
                 continue;
             }
-            let d = ((x - want.0) as i64).pow(2) + ((y - want.1) as i64).pow(2);
+            let d = i64::from(x - want.0).pow(2) + i64::from(y - want.1).pow(2);
             if best.is_none_or(|(_, bd)| d < bd) {
                 best = Some(((x, y), d));
             }

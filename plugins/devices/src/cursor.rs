@@ -21,7 +21,7 @@ fn screen_px() -> Option<(i32, i32)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut pt = POINT { x: 0, y: 0 };
     // SAFETY: GetCursorPos only writes to the POINT we pass.
-    (unsafe { GetCursorPos(&mut pt) } != 0).then_some((pt.x, pt.y))
+    (unsafe { GetCursorPos(&raw mut pt) } != 0).then_some((pt.x, pt.y))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -30,12 +30,12 @@ fn screen_px() -> Option<(i32, i32)> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::ConnectionExt;
     use x11rb::rust_connection::RustConnection;
+    static X: OnceLock<Option<Mutex<(RustConnection, u32)>>> = OnceLock::new();
 
     // A native Wayland window: X can't see the pointer there.
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return None;
     }
-    static X: OnceLock<Option<Mutex<(RustConnection, u32)>>> = OnceLock::new();
     let x = X.get_or_init(|| {
         let (conn, screen) = x11rb::connect(None).ok()?;
         let root = conn.setup().roots.get(screen)?.root;

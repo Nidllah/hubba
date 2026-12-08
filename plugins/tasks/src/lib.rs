@@ -61,7 +61,7 @@ impl TasksPlugin {
                 replica: hub.replica_id(),
                 hub,
                 done: None,
-                wanted_by: Default::default(),
+                wanted_by: std::collections::HashMap::new(),
             }
         });
         Self {
@@ -87,7 +87,7 @@ impl TasksPlugin {
             .get()
             .tasks
             .iter()
-            .flat_map(|t| t.images())
+            .flat_map(model::Task::images)
             .filter(|i| !self.images.has(&i.id))
             .map(|i| i.id.clone())
             .collect();
@@ -184,7 +184,7 @@ impl TasksPlugin {
         if self.view.get().is_filtered_by(tag) {
             self.view.update(|v| {
                 v.filter
-                    .retain(|t| model::tag_key(t) != model::tag_key(tag))
+                    .retain(|t| model::tag_key(t) != model::tag_key(tag));
             });
         }
         n
@@ -231,7 +231,7 @@ impl TasksPlugin {
                     }
                     let first = !seen;
                     seen = true;
-                    *t = r.name.clone();
+                    t.clone_from(&r.name);
                     first
                 });
             });
@@ -386,10 +386,7 @@ impl Plugin for TasksPlugin {
     }
 
     fn location(&self) -> String {
-        self.ui
-            .selected
-            .map(|id| id.to_string())
-            .unwrap_or_default()
+        self.ui.selected.map_or_default(|id| id.to_string())
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -697,7 +694,7 @@ impl Plugin for TasksPlugin {
                     let id = b.create(&title).id;
                     apply_fields(b.get_mut(id).expect("just made"), &a)?;
                     // On the board asked for (a board tag), else on the open board.
-                    let tags = b.get(id).map(|t| t.tags.clone()).unwrap_or_default();
+                    let tags = b.get(id).map_or_default(|t| t.tags.clone());
                     if !tags.iter().any(|x| b.is_board(x)) {
                         let t = b.get_mut(id).expect("just made");
                         t.tags.extend(open);
@@ -960,12 +957,12 @@ impl Plugin for TasksPlugin {
             "restore_task" => {
                 let id = id_arg(&a)?;
                 self.store
-                    .update(|b| b.restore(id).map(|t| t.key()))
+                    .update(|b| b.restore(id).map(model::Task::key))
                     .map(|k| json!({ "restored": k }))
                     .ok_or_else(|| format!("T-{id} is not in the trash"))
             }
             "empty_trash" => {
-                let n = self.store.update(|b| b.empty_trash());
+                let n = self.store.update(model::Board::empty_trash);
                 Ok(json!({ "emptied": n }))
             }
             _ => Err(format!("unknown tool: {name}")),

@@ -39,7 +39,8 @@ jobs:
       HUBBA_BUILD: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # The Rust version pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Linux packages
         if: runner.os == 'Linux'

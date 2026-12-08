@@ -34,3 +34,6 @@ libc = "0.2"
 # 4.18+ needs Rust 1.89 and a second zbus; 4.17 shares zbus 5 with the window.
 [target.'cfg(not(windows))'.dependencies]
 notify-rust = { version = "~4.17", default-features = false, features = ["z"] }
+
+[lints]
+workspace = true

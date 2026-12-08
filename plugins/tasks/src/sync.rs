@@ -58,12 +58,12 @@ pub fn set(t: &mut Task, field: &str, v: &Value) {
     match field {
         "title" => {
             if let Some(s) = v.as_str() {
-                t.title = s.to_owned();
+                s.clone_into(&mut t.title);
             }
         }
         "description" => {
             if let Some(s) = v.as_str() {
-                t.description = s.to_owned();
+                s.clone_into(&mut t.description);
             }
         }
         "status" => {
@@ -142,7 +142,7 @@ pub fn stamp(b: &mut Board, me: &Me) -> bool {
                 continue;
             }
             counter += 1;
-            let mut vv = old.map(|c| c.vv.clone()).unwrap_or_default();
+            let mut vv = old.map_or_default(|c| c.vv.clone());
             vv.insert(me.id.clone(), counter);
             // `updated_at` is when the person made the change; fall back to now if it
             // wasn't moved (e.g. a task renumbered by sync).
@@ -381,12 +381,12 @@ fn merge_task(
                 lc.clone()
             };
             c.vv = join(&lc.vv, &rc.vv);
-            if lc.h != rc.h {
+            if lc.h == rc.h {
+                *ldel = rdel;
+            } else {
                 // Deleted on one side, brought back on the other: keep it.
                 c.h = value_hash(&json!(false));
                 *ldel = false;
-            } else {
-                *ldel = rdel;
             }
             lt.clocks.insert(DELETED.to_owned(), c);
             changed = true;

@@ -61,9 +61,10 @@ fn default_data_dir() -> PathBuf {
 
 /// The data folder when nothing else is asked for (no flag, no environment variable).
 pub fn standard_data_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "hubba")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("hubba-data"))
+    directories::ProjectDirs::from("", "", "hubba").map_or_else(
+        || PathBuf::from("hubba-data"),
+        |d| d.data_dir().to_path_buf(),
+    )
 }
 
 /// With `windows_subsystem = "windows"` there is no console, so `hubba tools` typed in a

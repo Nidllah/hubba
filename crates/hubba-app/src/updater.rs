@@ -85,6 +85,7 @@ pub enum State {
 pub struct Updater {
     state: Arc<Mutex<State>>,
     /// "What's new" of the running version: None = not asked yet, Some(None) = fetching.
+    #[expect(clippy::option_option, reason = "three states, documented above")]
     current_notes: Arc<Mutex<Option<Option<Vec<String>>>>>,
     ctx: egui::Context,
 }
@@ -106,7 +107,7 @@ impl Updater {
     }
 
     pub fn state(&self) -> State {
-        self.state.lock().map(|s| s.clone()).unwrap_or(State::Idle)
+        self.state.lock().map_or(State::Idle, |s| s.clone())
     }
 
     /// Show an error in place of the update button (e.g. the restart failed).
@@ -191,8 +192,7 @@ impl Updater {
             let notes = get_release(&format!("tags/build-{build}"))
                 .ok()
                 .flatten()
-                .map(|v| notes_lines(v["body"].as_str().unwrap_or_default()))
-                .unwrap_or_default();
+                .map_or_default(|v| notes_lines(v["body"].as_str().unwrap_or_default()));
             if let Ok(mut g) = me.current_notes.lock() {
                 *g = Some(Some(notes));
             }
@@ -568,7 +568,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("hubba-dl-test-{port}"));
         let mut last = (0, 0);
         let size = super::download_to(&format!("http://127.0.0.1:{port}/x"), &path, |d, t| {
-            last = (d, t)
+            last = (d, t);
         })
         .unwrap();
         assert_eq!(size, data.len() as u64);

@@ -202,7 +202,7 @@ pub fn connect_desktop_file(path: &Path, launch: &Launch) -> Result<DesktopResul
     let text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.hubba-tmp");
     std::fs::write(&tmp, text + "\n")
-        .and_then(|_| std::fs::rename(&tmp, path))
+        .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("can't write {}: {e}", path.display())
@@ -256,7 +256,7 @@ pub fn disconnect_desktop_file(path: &Path) -> Result<bool, String> {
     let new_text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.hubba-tmp");
     std::fs::write(&tmp, new_text + "\n")
-        .and_then(|_| std::fs::rename(&tmp, path))
+        .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("can't write {}: {e}", path.display())
@@ -274,9 +274,8 @@ fn claude_cli() -> Option<PathBuf> {
     } else {
         &["claude"]
     };
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
+    let mut dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map_or_default(|p| std::env::split_paths(&p).collect());
     if let Some(b) = directories::BaseDirs::new() {
         let home = b.home_dir();
         dirs.push(home.join(".local").join("bin"));

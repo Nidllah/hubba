@@ -2,6 +2,7 @@
 //! Both the board UI and the agent tools (MCP) go through these functions.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use hubba_core::serde_json::Value;
 use hubba_core::sync::Clock;
@@ -309,6 +310,10 @@ pub struct Board {
     pub trash_emptied: i64,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes &T"
+)]
 fn is_zero(n: &i64) -> bool {
     *n == 0
 }
@@ -324,8 +329,7 @@ pub const TRASH_DAYS: i64 = 30;
 pub fn deleted_at(t: &Task) -> i64 {
     t.clocks
         .get("deleted")
-        .map(|c| c.at)
-        .unwrap_or(t.updated_at)
+        .map_or(t.updated_at, |c| c.at)
         .max(t.updated_at)
 }
 
@@ -414,8 +418,7 @@ pub fn color_name(c: u32) -> String {
     TAG_COLORS
         .iter()
         .find(|(_, x)| *x == c)
-        .map(|(n, _)| (*n).to_owned())
-        .unwrap_or_else(|| format!("#{c:06x}"))
+        .map_or_else(|| format!("#{c:06x}"), |(n, _)| (*n).to_owned())
 }
 
 /// What [`Board::rename_tag`] did.
@@ -758,7 +761,7 @@ impl Board {
                 .iter()
                 .any(|x| (tag_key(x) == fk || tag_key(x) == nk) && *x != new);
             if !differs {
-                n += had_old as usize;
+                n += usize::from(had_old);
                 continue;
             }
             // Keep the tag where it was in the list; drop a second copy.
@@ -771,11 +774,11 @@ impl Board {
                     return false;
                 }
                 seen = true;
-                *x = new.clone();
+                x.clone_from(&new);
                 true
             });
             t.touch();
-            n += had_old as usize;
+            n += usize::from(had_old);
         }
         if fk != nk {
             let old_color = self.tag_colors.get(&fk).and_then(|c| c.color);
@@ -940,7 +943,7 @@ impl Board {
     }
 }
 
-/// Split "rust, ui  agent" into ["rust", "ui", "agent"].
+/// Split `"rust, ui  agent"` into `["rust", "ui", "agent"]`.
 pub fn parse_tags(s: &str) -> Vec<String> {
     let mut v: Vec<String> = s
         .split([',', ' '])
@@ -1004,30 +1007,32 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
             let mut s = format!("Lös hubba-tasken {}: {}\n", t.key(), t.title.trim());
             let d = t.description.trim();
             if !d.is_empty() {
-                s.push_str(&format!("\n{d}\n"));
+                let _ = write!(s, "\n{d}\n");
             }
             if let Some(b) = pictures_line(t) {
-                s.push_str(&format!("\n{b}\n"));
+                let _ = write!(s, "\n{b}\n");
             }
-            s.push_str(&format!(
+            let _ = write!(
+                s,
                 "\nFlytta den till In progress när du börjar och till Done när den är klar. {ASK}"
-            ));
+            );
             s
         }
         _ => {
             let mut s = String::from("Lös de här hubba-taskarna, en i taget:\n\n");
             for t in tasks {
-                s.push_str(&format!("- {}: {}\n", t.key(), t.title.trim()));
+                let _ = writeln!(s, "- {}: {}", t.key(), t.title.trim());
                 for line in t.description.trim().lines() {
-                    s.push_str(&format!("  {}\n", line.trim_end()));
+                    let _ = writeln!(s, "  {}", line.trim_end());
                 }
                 if let Some(b) = pictures_line(t) {
-                    s.push_str(&format!("  {b}\n"));
+                    let _ = writeln!(s, "  {b}");
                 }
             }
-            s.push_str(&format!(
+            let _ = write!(
+                s,
                 "\nFlytta varje task till In progress när du börjar och till Done när den är klar. {ASK}"
-            ));
+            );
             s
         }
     }
@@ -1262,7 +1267,11 @@ mod claude_prompt_tests {
         let mut b = Board::default();
         b.create_board("hubba").unwrap();
         b.create_board("home").unwrap();
-        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let v = |x: &[&str]| {
+            x.iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>()
+        };
         let old = v(&["hubba", "issue"]);
         // Adding another board's tag moves the task there.
         assert_eq!(

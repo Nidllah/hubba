@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -61,23 +61,20 @@ pub struct Shared {
     download_dir: RwLock<PathBuf>,
     name: RwLock<String>,
     counter: AtomicU64,
-    port: AtomicU64,
+    port: AtomicU16,
 }
 
 impl Shared {
     pub fn is_paired(&self, id: &str) -> bool {
-        self.paired.read().map(|p| p.contains(id)).unwrap_or(false)
+        self.paired.read().is_ok_and(|p| p.contains(id))
     }
 
     pub fn download_dir(&self) -> PathBuf {
-        self.download_dir
-            .read()
-            .map(|d| d.clone())
-            .unwrap_or_default()
+        self.download_dir.read().map_or_default(|d| d.clone())
     }
 
     pub fn my_name(&self) -> String {
-        self.name.read().map(|n| n.clone()).unwrap_or_default()
+        self.name.read().map_or_default(|n| n.clone())
     }
 
     pub fn next_id(&self) -> u64 {
@@ -89,7 +86,7 @@ impl Shared {
             hubba: 1,
             id: self.identity.fingerprint.clone(),
             name: self.my_name(),
-            port: self.port.load(Ordering::Relaxed) as u16,
+            port: self.port.load(Ordering::Relaxed),
         }
     }
 }
@@ -273,7 +270,7 @@ pub enum Compat {
 
 impl Compat {
     pub fn of(proto: u32, app: &str) -> Compat {
-        use std::cmp::Ordering::*;
+        use std::cmp::Ordering::{Equal, Greater, Less};
         match proto.cmp(&wire::PROTOCOL) {
             Less => return Compat::TooOld,
             Greater => return Compat::TooNew,
@@ -483,7 +480,7 @@ impl Service {
             download_dir: RwLock::new(settings.get().download_dir()),
             name: RwLock::new(settings.get().display_name()),
             counter: AtomicU64::new(initial_counter()),
-            port: AtomicU64::new(0),
+            port: AtomicU16::new(0),
         });
         let status = Arc::new(Mutex::new(Status::default()));
         let repaint = Arc::new(Mutex::new(None));
@@ -492,8 +489,8 @@ impl Service {
         let listener = bind_listener();
         match &listener {
             Ok(l) => {
-                let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
-                shared.port.store(port as u64, Ordering::Relaxed);
+                let port = l.local_addr().map_or(0, |a| a.port());
+                shared.port.store(port, Ordering::Relaxed);
             }
             Err(e) => {
                 let _ = shared.events.send(Event::Problem(e.clone()));
@@ -516,7 +513,7 @@ impl Service {
                 |p| {
                     let _ = s.events.send(Event::Problem(p));
                 },
-            )
+            );
         });
 
         let core = Core {
@@ -569,7 +566,7 @@ impl Service {
 
     /// A copy of the current state for drawing.
     pub fn status(&self) -> Status {
-        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+        self.status.lock().map_or_default(|s| s.clone())
     }
 
     pub fn heartbeat(&self) {
@@ -714,18 +711,20 @@ fn discovery(shared: Arc<Shared>) {
     let schedule = [0u64, 2, 5, 10, 20];
     let started = Instant::now();
     let mut step = 0;
-    let mut last_announce = Instant::now() - Duration::from_secs(3600);
+    // Not `Instant::now() - 1 h`: on Windows an Instant counts from boot, so that
+    // panicked (and stopped finding devices) during the first hour after a restart.
+    let mut last_announce: Option<Instant> = None;
     let mut answered: HashMap<String, Instant> = HashMap::new();
     let mut buf = [0u8; 2048];
     while !shared.stop.load(Ordering::Relaxed) {
         let due = if step < schedule.len() {
             started.elapsed() >= Duration::from_secs(schedule[step])
         } else {
-            last_announce.elapsed() >= Duration::from_secs(30)
+            last_announce.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
         };
         if due || shared.rescan.swap(false, Ordering::Relaxed) {
             step += 1;
-            last_announce = Instant::now();
+            last_announce = Some(Instant::now());
             let bytes = shared.announce().to_bytes();
             for t in broadcast_targets() {
                 let _ = sender.send_to(&bytes, t);
@@ -816,7 +815,7 @@ fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
         last_seq = seq;
         if let Ok(text) = cb.get_text() {
             if text != last {
-                last = text.clone();
+                last.clone_from(&text);
                 let _ = shared.events.send(Event::Clipboard(text));
             }
         }
@@ -826,6 +825,10 @@ fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
 /// Windows counts every change of the clipboard. Asking costs nothing, while reading the
 /// text opens the clipboard (other programs can't use it for that moment) and copies it
 /// all, which is why it's only read when the number moved (T-74). `None` elsewhere.
+#[cfg_attr(
+    windows,
+    expect(clippy::unnecessary_wraps, reason = "None on other OSes")
+)]
 fn clipboard_seq() -> Option<u32> {
     #[cfg(windows)]
     {
@@ -922,7 +925,7 @@ const DISCOVERED_TTL: Duration = Duration::from_secs(100);
 
 impl Core {
     fn run(mut self, rx: Receiver<Event>) {
-        self.screen = self.my_screen();
+        self.screen = input::screen();
         self.monitors = input::monitors();
         self.last_screen_check = Some(Instant::now());
         self.publish();
@@ -1042,7 +1045,7 @@ impl Core {
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
         {
             self.last_screen_check = Some(Instant::now());
-            let screen = self.my_screen();
+            let screen = input::screen();
             if screen != self.screen {
                 self.screen = screen;
                 self.broadcast_commands();
@@ -1132,8 +1135,9 @@ impl Core {
             let wait = self
                 .backoff
                 .get(id)
-                .map(|(_, w)| (*w * 2).min(Duration::from_secs(60)))
-                .unwrap_or(Duration::from_secs(3));
+                .map_or(Duration::from_secs(3), |(_, w)| {
+                    (*w * 2).min(Duration::from_secs(60))
+                });
             self.backoff
                 .insert(id.clone(), (Instant::now() + wait, wait));
         }
@@ -1238,7 +1242,7 @@ impl Core {
             }
             Event::ClipboardFollows(peer, text) => {
                 if !text.is_empty() && text.len() <= wire::MAX_CLIPBOARD {
-                    self.last_clip = text.clone();
+                    self.last_clip.clone_from(&text);
                     self.send_to(
                         &peer,
                         Msg::Clipboard {
@@ -1296,8 +1300,7 @@ impl Core {
                 addr.ip(),
                 self.discovered
                     .get(&peer)
-                    .map(|d| d.addr.port())
-                    .unwrap_or(wire::LINK_PORT),
+                    .map_or(wire::LINK_PORT, |d| d.addr.port()),
             )
             .to_string();
             let name2 = name.clone();
@@ -1396,7 +1399,7 @@ impl Core {
                 && text.len() <= wire::MAX_CLIPBOARD
                 && text != self.last_clip =>
             {
-                self.last_clip = text.clone();
+                self.last_clip.clone_from(&text);
                 let _ = self.clip_tx.send(ClipReq::Set(text));
                 let from = self.name_of(&peer);
                 // Only a clipboard someone sent on purpose; automatic sharing stays quiet.
@@ -1465,7 +1468,7 @@ impl Core {
         if text == self.last_clip || text.is_empty() || text.len() > wire::MAX_CLIPBOARD {
             return;
         }
-        self.last_clip = text.clone();
+        self.last_clip.clone_from(&text);
         if !self.settings.get().clipboard_sync {
             return;
         }
@@ -1576,8 +1579,7 @@ impl Core {
                     let tid = self.shared.next_id();
                     let name = path
                         .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                        .map_or_default(|n| n.to_string_lossy().into_owned());
                     self.queued
                         .entry(id.clone())
                         .or_default()
@@ -1590,7 +1592,7 @@ impl Core {
                         },
                         name,
                         peer_name: peer_name.clone(),
-                        size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                        size: std::fs::metadata(&path).map_or(0, |m| m.len()),
                         done: 0,
                         state: TransferState::Waiting,
                         finished_at: 0,
@@ -1799,11 +1801,6 @@ impl Core {
         }
     }
 
-    /// Our screen, if paired devices could control this computer.
-    fn my_screen(&self) -> Option<Screen> {
-        input::screen()
-    }
-
     fn broadcast_commands(&mut self) {
         self.shared
             .allow_input
@@ -1839,8 +1836,7 @@ impl Core {
                 .remote_commands
                 .get(peer)
                 .and_then(|(_, list)| list.iter().find(|s| &s.id == sid))
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| "script".into()),
+                .map_or_else(|| "script".into(), |s| s.name.clone()),
             a => a.label().into(),
         }
     }
@@ -1882,8 +1878,7 @@ impl Core {
             Run::Script(sid) => scripts
                 .iter()
                 .find(|s| &s.id == sid)
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| "script".into()),
+                .map_or_else(|| "script".into(), |s| s.name.clone()),
             a => a.label().into(),
         };
         self.notice(format!("{} ran \"{what}\" here.", self.name_of(&peer)));
@@ -1942,7 +1937,7 @@ impl Core {
             self.send_to(&peer, msg);
             return;
         }
-        let result = links::normalize(url).and_then(|u| links::open(&u).map(|_| u));
+        let result = links::normalize(url).and_then(|u| links::open(&u).map(|()| u));
         let msg = match result {
             Ok(u) => {
                 self.notice(format!(
@@ -1968,8 +1963,7 @@ impl Core {
         let addr = self
             .discovered
             .get(id)
-            .map(|d| d.addr.to_string())
-            .unwrap_or_default();
+            .map_or_default(|d| d.addr.to_string());
         let id2 = id.to_owned();
         self.settings.update(|s| {
             if s.paired(&id2).is_none() {
@@ -2073,7 +2067,7 @@ impl Core {
                 last_seen: if link.is_some() {
                     now_unix()
                 } else {
-                    p.map(|d| d.last_seen).unwrap_or(0)
+                    p.map_or(0, |d| d.last_seen)
                 },
                 pairing,
                 commands_allowed: self.remote_commands.get(&id).map(|r| r.0),
@@ -2082,10 +2076,9 @@ impl Core {
                 scripts: self
                     .remote_commands
                     .get(&id)
-                    .map(|r| r.1.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|r| r.1.clone()),
                 sync_tasks: p.is_some_and(|d| d.sync_tasks),
-                app: link.map(|l| l.app.clone()).unwrap_or_default(),
+                app: link.map_or_default(|l| l.app.clone()),
                 compat: link.map_or(Compat::Same, |l| Compat::of(l.proto, &l.app)),
                 id,
             });
@@ -2101,7 +2094,7 @@ impl Core {
             updated: 0,
             my_name: self.shared.my_name(),
             my_id: self.shared.identity.fingerprint.clone(),
-            port: self.shared.port.load(Ordering::Relaxed) as u16,
+            port: self.shared.port.load(Ordering::Relaxed),
             devices: devices.iter().map(snapshot_device).collect(),
             transfers: self.transfers.iter().map(snapshot_transfer).collect(),
             problems: self.problems.clone(),
@@ -2119,7 +2112,7 @@ impl Core {
             running: true,
             my_name: self.shared.my_name(),
             my_id: self.shared.identity.fingerprint.clone(),
-            port: self.shared.port.load(Ordering::Relaxed) as u16,
+            port: self.shared.port.load(Ordering::Relaxed),
             clipboard_sync: self.settings.get().clipboard_sync,
             notify_on_receive: self.settings.get().notify_on_receive,
             download_dir: self.shared.download_dir(),
@@ -2132,11 +2125,7 @@ impl Core {
             allow_links: self.settings.get().allow_links,
             allow_input: self.settings.get().allow_input,
             monitors: self.monitors.clone(),
-            screens: self
-                .routes
-                .read()
-                .map(|r| r.targets.clone())
-                .unwrap_or_default(),
+            screens: self.routes.read().map_or_default(|r| r.targets.clone()),
             scripts: self.settings.get().scripts.clone(),
         };
         if let Ok(mut s) = self.status.lock() {
@@ -2169,7 +2158,10 @@ pub fn parse_address(text: &str) -> Option<SocketAddr> {
     } else {
         format!("{t}:{}", wire::LINK_PORT)
     };
-    with_port.to_socket_addrs().ok()?.find(|a| a.is_ipv4())
+    with_port
+        .to_socket_addrs()
+        .ok()?
+        .find(std::net::SocketAddr::is_ipv4)
 }
 
 #[cfg(test)]

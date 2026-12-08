@@ -10,6 +10,7 @@
 //!
 //! The entry starts `hubba --tray`, which opens hubba hidden in the tray.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The argument that starts hubba hidden in the tray.
@@ -123,10 +124,10 @@ fn launch_agent(exe: &Path, args: &[String]) -> String {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
-    let program = std::iter::once(exe.to_string_lossy().into_owned())
-        .chain(args.iter().cloned())
-        .map(|a| format!("        <string>{}</string>\n", esc(&a)))
-        .collect::<String>();
+    let mut program = String::new();
+    for a in std::iter::once(exe.to_string_lossy().into_owned()).chain(args.iter().cloned()) {
+        let _ = writeln!(program, "        <string>{}</string>", esc(&a));
+    }
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -169,7 +170,7 @@ fn remove_file(path: Option<PathBuf>) -> Result<bool, String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
-    use super::*;
+    use super::{desktop_file, remove_file, write_file, Path, PathBuf};
 
     fn path() -> Option<PathBuf> {
         directories::BaseDirs::new().map(|d| d.config_dir().join("autostart/hubba.desktop"))
@@ -191,7 +192,7 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::*;
+    use super::{launch_agent, remove_file, write_file, Path, PathBuf};
 
     fn path() -> Option<PathBuf> {
         directories::BaseDirs::new()
@@ -216,7 +217,7 @@ mod imp {
 mod imp {
     //! Straight Win32 registry calls: cheap enough to ask every time Settings is opened,
     //! and no console window flashing by as with `reg.exe`.
-    use super::*;
+    use super::{windows_command, Path};
 
     type Hkey = isize;
     const HKEY_CURRENT_USER: Hkey = 0x8000_0001_u32 as i32 as isize;
@@ -266,7 +267,7 @@ mod imp {
                 RRF_RT_REG_SZ,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut len,
+                &raw mut len,
             )
         };
         status == ERROR_SUCCESS

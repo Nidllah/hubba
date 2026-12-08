@@ -51,7 +51,7 @@ pub fn run(ctx: PluginContext) -> eframe::Result {
                 deletable: uninstall::data_folder_to_delete(&data_dir, &crate::standard_data_dir()),
                 data_dir,
                 delete_data: false,
-                result: Default::default(),
+                result: Arc::default(),
                 phase: Phase::Asking,
             }))
         }),

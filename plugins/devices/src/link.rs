@@ -104,12 +104,9 @@ const READ_AHEAD: usize = 16;
 
 /// Connect to `addr` and run the link. Blocks until the link ends; call on a new thread.
 pub fn run_outgoing(shared: Arc<Shared>, addr: SocketAddr, expect: Option<String>) {
-    let stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(4)) {
-        Ok(s) => s,
-        Err(_) => {
-            let _ = shared.events.send(Event::ConnectFailed { addr, expect });
-            return;
-        }
+    let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(4)) else {
+        let _ = shared.events.send(Event::ConnectFailed { addr, expect });
+        return;
     };
     let server_name = ServerName::IpAddress(addr.ip().into());
     let conn = match rustls::ClientConnection::new(shared.tls.client.clone(), server_name) {
@@ -459,8 +456,7 @@ impl Link {
             let evs = self
                 .input
                 .lock()
-                .map(|mut q| std::mem::take(&mut *q))
-                .unwrap_or_default();
+                .map_or_default(|mut q| std::mem::take(&mut *q));
             if !evs.is_empty() {
                 self.send(tls, &Msg::Input { ev: coalesce(evs) })?;
             }
@@ -517,8 +513,7 @@ impl Link {
         }
         let name = path
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "file".into());
+            .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
         self.out.push_back(OutFile {
             tid,
             path,
@@ -549,8 +544,7 @@ impl Link {
                         .modified()
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
+                        .map_or(0, |d| d.as_millis() as i64);
                     let offer = Msg::FileOffer {
                         id: f.tid,
                         name: f.name.clone(),
@@ -614,11 +608,7 @@ impl Link {
                 tls.send(&wire::encode_chunk(f.tid, &buf[..n]))?;
             }
             if n == 0 || f.sent >= f.size {
-                let sha = f
-                    .hasher
-                    .take()
-                    .map(|h| hex(h.finish().as_ref()))
-                    .unwrap_or_default();
+                let sha = f.hasher.take().map_or_default(|h| hex(h.finish().as_ref()));
                 f.done_sent = true;
                 let done = Msg::FileDone {
                     id: f.tid,
@@ -917,12 +907,12 @@ impl Link {
             ..
         } = f;
         let ok = received == size && hex(hasher.finish().as_ref()) == sha;
-        let saved = file.sync_all().and_then(|_| {
+        let saved = file.sync_all().and_then(|()| {
             drop(file);
             if !ok {
                 return Err(io::Error::other("the file was damaged on the way"));
             }
-            let dir = part.parent().map(PathBuf::from).unwrap_or_default();
+            let dir = part.parent().map_or_default(PathBuf::from);
             let dest = unique_path(&dir, &name);
             fs::rename(&part, &dest)?;
             Ok(dest)
@@ -966,6 +956,6 @@ mod tests {
             coalesce(vec![m(1), m(2), m(3), click, m(4), m(5)]),
             vec![m(3), click, m(5)]
         );
-        assert!(coalesce(Vec::new()).is_empty());
+        assert_eq!(coalesce(Vec::new()), [] as [wire::InputEv; 0]);
     }
 }

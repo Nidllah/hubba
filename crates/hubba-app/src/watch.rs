@@ -46,7 +46,7 @@ fn walk(dir: &Path, depth: usize, h: &mut DefaultHasher) {
         return;
     };
     let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for e in entries {
         let name = e.file_name();
         let Ok(ty) = e.file_type() else { continue };

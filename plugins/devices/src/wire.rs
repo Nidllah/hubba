@@ -244,10 +244,17 @@ pub enum Frame {
     Chunk { id: u64, data: Vec<u8> },
 }
 
+/// The 4-byte length in front of a frame. A length that doesn't fit (never happens:
+/// frames are at most MAX_FRAME) becomes u32::MAX, which the receiver rejects, instead
+/// of silently wrapping into a wrong length.
+fn frame_len(n: usize) -> [u8; 4] {
+    u32::try_from(n).unwrap_or(u32::MAX).to_be_bytes()
+}
+
 pub fn encode_msg(msg: &Msg) -> Vec<u8> {
     let json = hubba_core::serde_json::to_vec(msg).unwrap_or_default();
     let mut out = Vec::with_capacity(json.len() + 5);
-    out.extend_from_slice(&((json.len() + 1) as u32).to_be_bytes());
+    out.extend_from_slice(&frame_len(json.len() + 1));
     out.push(KIND_MSG);
     out.extend_from_slice(&json);
     out
@@ -255,7 +262,7 @@ pub fn encode_msg(msg: &Msg) -> Vec<u8> {
 
 pub fn encode_chunk(id: u64, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 13);
-    out.extend_from_slice(&((data.len() + 9) as u32).to_be_bytes());
+    out.extend_from_slice(&frame_len(data.len() + 9));
     out.push(KIND_CHUNK);
     out.extend_from_slice(&id.to_be_bytes());
     out.extend_from_slice(data);
@@ -357,7 +364,7 @@ mod tests {
     #[test]
     fn unknown_messages_are_tolerated() {
         let json = br#"{"t":"sync_tasks","data":1}"#;
-        let mut buf = ((json.len() + 1) as u32).to_be_bytes().to_vec();
+        let mut buf = frame_len(json.len() + 1).to_vec();
         buf.push(0);
         buf.extend_from_slice(json);
         assert_eq!(

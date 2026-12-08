@@ -139,7 +139,8 @@ they remember each other's address and reconnect by themselves.
 
 ## Building
 
-You need Rust (stable, 1.88 or newer). Install it from <https://rustup.rs>.
+You need Rust: install rustup from <https://rustup.rs>. The exact Rust version hubba
+uses is pinned in `rust-toolchain.toml` and rustup fetches it by itself.
 
 ```
 git clone https://github.com/Nidllah/hubba

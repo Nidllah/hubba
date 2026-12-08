@@ -67,7 +67,7 @@ pub fn monitors() -> Vec<Rect> {
             null_mut(),
             std::ptr::null(),
             Some(each),
-            &mut out as *mut Vec<Rect> as LPARAM,
+            &raw mut out as LPARAM,
         );
         if !old.is_null() {
             SetThreadDpiAwarenessContext(old);
@@ -144,9 +144,9 @@ fn run(routes: Arc<RwLock<Routes>>, crossed: Crossed, started: mpsc::Sender<Opti
     // SAFETY: a standard message loop; it ends with WM_QUIT from `Capture::drop`.
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&raw const msg);
+            DispatchMessageW(&raw const msg);
         }
         UnhookWindowsHookEx(mouse);
         UnhookWindowsHookEx(keyboard);
@@ -266,7 +266,7 @@ impl State {
             let prev = self.last.replace(pt).unwrap_or(pt);
             // Not while dragging something (a window, a selection) on this computer.
             // SAFETY: plain query.
-            if unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
+            if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0 {
                 return false;
             }
             let Ok(r) = self.routes.read() else {
@@ -281,7 +281,7 @@ impl State {
                 y: prev.1,
             };
             // SAFETY: GetCursorPos only writes the POINT.
-            unsafe { GetCursorPos(&mut now) };
+            unsafe { GetCursorPos(&raw mut now) };
             let parked = r
                 .monitors
                 .iter()
@@ -321,10 +321,10 @@ impl State {
             },
             WM_MOUSEWHEEL => InputEv::Wheel {
                 dx: 0,
-                dy: ((info.mouseData >> 16) & 0xFFFF) as u16 as i16 as i32,
+                dy: i32::from(((info.mouseData >> 16) & 0xFFFF) as u16 as i16),
             },
             WM_MOUSEHWHEEL => InputEv::Wheel {
-                dx: ((info.mouseData >> 16) & 0xFFFF) as u16 as i16 as i32,
+                dx: i32::from(((info.mouseData >> 16) & 0xFFFF) as u16 as i16),
                 dy: 0,
             },
             _ => return true,

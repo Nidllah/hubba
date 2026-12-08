@@ -37,9 +37,8 @@ pub fn claim(data_dir: &Path) -> Claim {
             return Claim::Shown;
         }
     }
-    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
-        Ok(l) => l,
-        Err(_) => return Claim::Mine(None),
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else {
+        return Claim::Mine(None);
     };
     if let Ok(addr) = listener.local_addr() {
         let _ = std::fs::create_dir_all(data_dir);
