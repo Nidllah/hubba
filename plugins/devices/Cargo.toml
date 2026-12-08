@@ -4,6 +4,7 @@ description = "Pair your own computers over wifi: shared clipboard and file tran
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 hubba-core.workspace = true

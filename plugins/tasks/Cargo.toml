@@ -4,6 +4,7 @@ description = "Jira-style task board for coding work (Todo / In progress / Done,
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 hubba-core.workspace = true
