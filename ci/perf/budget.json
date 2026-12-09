@@ -11,7 +11,7 @@
     "mcp_seconds": {"label": "MCP: 200 tasks + notes + searches", "unit": "s", "baseline": 0.13, "margin_percent": 100, "slack": 1.5},
     "mcp_peak_rss_mb": {"label": "MCP server peak memory", "unit": "MB", "baseline": 14.9, "margin_percent": 10, "slack": 0},
     "bench_fill": {"label": "Bench: agent creates 300 tasks", "unit": "M instr", "baseline": 344.1, "margin_percent": 3, "slack": 0},
-    "bench_search": {"label": "Bench: typing \"sync login\" in search", "unit": "M instr", "baseline": 193.0, "margin_percent": 3, "slack": 0},
-    "bench_list": {"label": "Bench: agent lists tasks 3 ways", "unit": "M instr", "baseline": 47.7, "margin_percent": 3, "slack": 0}
+    "bench_search": {"label": "Bench: typing \"sync login\" in search", "unit": "M instr", "baseline": 28.8, "margin_percent": 3, "slack": 0},
+    "bench_list": {"label": "Bench: agent lists tasks 3 ways", "unit": "M instr", "baseline": 26.4, "margin_percent": 3, "slack": 0}
   }
 }

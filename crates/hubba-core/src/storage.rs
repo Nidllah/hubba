@@ -160,6 +160,9 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         self.reload_if_changed();
         let r = f(&mut self.data);
         if let Err(err) = self.save() {
+            // The value changed even though the file didn't: callers that skip work on
+            // an unchanged generation (search index, sync) must still see it.
+            self.generation += 1;
             eprintln!("hubba: could not save {}: {err}", self.path.display());
         }
         r

@@ -13,7 +13,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use hubba_core::plugin::args;
-use hubba_core::search::Matcher;
+use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
@@ -94,7 +94,14 @@ pub fn tool_list(plugins: &[Box<dyn Plugin>]) -> Vec<Value> {
     tools
 }
 
-fn search(plugins: &[&mut Box<dyn Plugin>], args: &Value) -> Result<Value, String> {
+/// `hubba_search`. Each plugin's items stay prepared in `indexes` between calls and are
+/// prepared again only when its data changed (T-85).
+fn search(
+    plugins: &mut [Box<dyn Plugin>],
+    indexes: &mut [SearchIndex],
+    settings: &Settings,
+    args: &Value,
+) -> Result<Value, String> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
@@ -102,11 +109,19 @@ fn search(plugins: &[&mut Box<dyn Plugin>], args: &Value) -> Result<Value, Strin
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
     let m = Matcher::new(query);
     let mut hits: Vec<(i32, Value)> = Vec::new();
-    for p in plugins {
-        for it in p.search_items() {
-            if let Some(score) = m.score_item(&it) {
-                hits.push((score, json!({"plugin": p.id(), "id": it.id, "title": it.title, "subtitle": it.subtitle})));
-            }
+    for (p, index) in plugins.iter_mut().zip(indexes) {
+        if !settings.is_enabled(p.id()) {
+            continue;
+        }
+        p.refresh();
+        // Without a revision the plugin may have changed since the last call.
+        index.mark_stale();
+        index.refresh(p.search_revision(), || p.search_items());
+        for (score, it) in index.search(&m) {
+            hits.push((
+                score,
+                json!({"plugin": p.id(), "id": it.id, "title": it.title, "subtitle": it.subtitle}),
+            ));
         }
     }
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
@@ -117,14 +132,18 @@ fn search(plugins: &[&mut Box<dyn Plugin>], args: &Value) -> Result<Value, Strin
 /// back on) and the app settings.
 pub struct Server {
     plugins: Vec<Box<dyn Plugin>>,
+    /// Prepared search items per plugin (same order as `plugins`).
+    indexes: Vec<SearchIndex>,
     settings: JsonStore<Settings>,
     data_dir: PathBuf,
 }
 
 impl Server {
     pub fn new(ctx: &PluginContext) -> Self {
+        let plugins = crate::plugins::all(ctx);
         Self {
-            plugins: crate::plugins::all(ctx),
+            indexes: plugins.iter().map(|_| SearchIndex::default()).collect(),
+            plugins,
             settings: crate::settings::open(ctx),
             data_dir: ctx.data_dir().to_path_buf(),
         }
@@ -156,11 +175,8 @@ impl Server {
         self.settings.reload_if_changed();
         match name {
             "hubba_search" => {
-                let mut on = self.enabled();
-                for p in &mut on {
-                    p.refresh();
-                }
-                return search(&on, &args);
+                let settings = self.settings.get().clone();
+                return search(&mut self.plugins, &mut self.indexes, &settings, &args);
             }
             "hubba_list_plugins" => return Ok(self.list_plugins()),
             "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),

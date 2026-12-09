@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Order,
     RichText, Sense, Stroke, TextEdit,
 };
-use hubba_core::search::Matcher;
+use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::theme::{hex, Palette};
 use hubba_core::{JsonStore, NavStatus, Plugin, PluginContext};
 
@@ -68,6 +68,9 @@ pub struct HubApp {
     query: String,
     hits: Vec<Hit>,
     hits_for: Option<String>,
+    /// One prepared search index per plugin (same order as `plugins`), kept between
+    /// keystrokes and updated only when a plugin's data changes (T-85).
+    indexes: Vec<SearchIndex>,
     highlighted: usize,
     last_refresh: Instant,
     /// [`hubba_core::sync::SyncHub::arrivals`] at the last refresh: when another device
@@ -161,6 +164,7 @@ impl HubApp {
             .iter()
             .position(|p| p.id() == settings.get().last_plugin)
             .unwrap_or(0);
+        let indexes = plugins.iter().map(|_| SearchIndex::default()).collect();
         Self {
             plugins,
             selected,
@@ -169,6 +173,7 @@ impl HubApp {
             query: String::new(),
             hits: Vec::new(),
             hits_for: None,
+            indexes,
             highlighted: 0,
             last_refresh: Instant::now(),
             sync_arrivals: 0,
@@ -217,51 +222,72 @@ impl HubApp {
         }
     }
 
+    /// Runs every frame the search bar is drawn. Costs nearly nothing unless the query
+    /// or a plugin's data changed: items are prepared once per change, not per keystroke
+    /// (T-85), and nothing is prepared until the user actually searches.
     fn update_hits(&mut self) {
-        if self.hits_for.as_deref() == Some(self.query.as_str()) {
+        if self.query.trim().is_empty() {
+            if self.hits_for.as_deref() != Some(self.query.as_str()) {
+                self.hits_for = Some(self.query.clone());
+                self.highlighted = 0;
+                self.hits.clear();
+            }
             return;
+        }
+        let mut data_changed = false;
+        for (p, index) in self.plugins.iter().zip(&mut self.indexes) {
+            if !self.settings.get().is_enabled(p.id()) || self.crashed.contains_key(p.id()) {
+                continue;
+            }
+            let revision = crate::guard::guard(|| p.search_revision()).unwrap_or(None);
+            data_changed |= index.refresh(revision, || {
+                crate::guard::guard(|| p.search_items()).unwrap_or_default()
+            });
+        }
+        if !data_changed && self.hits_for.as_deref() == Some(self.query.as_str()) {
+            return;
+        }
+        if self.hits_for.as_deref() != Some(self.query.as_str()) {
+            self.highlighted = 0;
         }
         self.hits_for = Some(self.query.clone());
-        self.highlighted = 0;
         self.hits.clear();
-        if self.query.trim().is_empty() {
-            return;
-        }
         let m = Matcher::new(&self.query);
-        let mut scored: Vec<(i32, Hit)> = Vec::new();
+        // (score, plugin, item); no item = the plugin itself ("tasks" opens the board).
+        let mut scored: Vec<(i32, usize, Option<&hubba_core::SearchItem>)> = Vec::new();
         for (pi, p) in self.plugins.iter().enumerate() {
             if !self.settings.get().is_enabled(p.id()) {
                 continue;
             }
-            // The plugin itself is findable by name ("tasks" opens the board).
             if let Some(s) = m.score_text(p.name()) {
-                scored.push((
-                    s + 50,
-                    Hit {
-                        plugin: pi,
-                        item_id: String::new(),
-                        title: p.name().into(),
-                        subtitle: "Open plugin".into(),
-                    },
-                ));
+                scored.push((s + 50, pi, None));
             }
-            let items = crate::guard::guard(|| p.search_items()).unwrap_or_default();
-            for it in items {
-                if let Some(s) = m.score_item(&it) {
-                    scored.push((
-                        s,
-                        Hit {
-                            plugin: pi,
-                            item_id: it.id,
-                            title: it.title,
-                            subtitle: it.subtitle,
-                        },
-                    ));
-                }
+            if !self.crashed.contains_key(p.id()) {
+                scored.extend(self.indexes[pi].search(&m).map(|(s, it)| (s, pi, Some(it))));
             }
         }
         scored.sort_by_key(|h| std::cmp::Reverse(h.0));
-        self.hits = scored.into_iter().take(12).map(|(_, h)| h).collect();
+        let plugins = &self.plugins;
+        self.hits = scored
+            .into_iter()
+            .take(12)
+            .map(|(_, pi, item)| match item {
+                Some(it) => Hit {
+                    plugin: pi,
+                    item_id: it.id.clone(),
+                    title: it.title.clone(),
+                    subtitle: it.subtitle.clone(),
+                },
+                None => Hit {
+                    plugin: pi,
+                    item_id: String::new(),
+                    title: plugins[pi].name().into(),
+                    subtitle: "Open plugin".into(),
+                },
+            })
+            .collect();
+        // The data can change under an unchanged query: keep the highlight on a result.
+        self.highlighted = self.highlighted.min(self.hits.len().saturating_sub(1));
     }
 
     fn open_hit(&mut self, i: usize) {
@@ -1106,8 +1132,14 @@ impl eframe::App for HubApp {
                     }
                 }
             }
-            self.settings.reload_if_changed();
-            self.hits_for = None;
+            // Plugins without a search revision may have new data now; the others tell
+            // the search themselves (`Plugin::search_revision`).
+            for index in &mut self.indexes {
+                index.mark_stale();
+            }
+            if self.settings.reload_if_changed() {
+                self.hits_for = None; // a plugin may have been switched on or off
+            }
             self.last_refresh = Instant::now();
             self.sync_arrivals = arrivals;
         }
