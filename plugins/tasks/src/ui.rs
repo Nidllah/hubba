@@ -205,7 +205,11 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         };
         match choice {
             Some(Choice::Keep(keep)) => {
-                if let Err(e) = plugin.store.update(|b| crate::sync::resolve(b, id, keep)) {
+                let by = plugin.device_name();
+                if let Err(e) = plugin
+                    .store
+                    .update(|b| crate::sync::resolve(b, id, keep, &by))
+                {
                     eprintln!("hubba: {e}");
                 }
                 plugin.ui.conflict = None;
@@ -1226,7 +1230,6 @@ fn help_box(ui: &egui::Ui, p: &Palette, button: &egui::Response) -> bool {
     close || outside || ui.input(|i| i.key_pressed(Key::Escape))
 }
 
-/// Put `text` on the clipboard and remember when, so the button can say "Copied".
 /// A small text button for column headers: plain until the mouse is over it, then a
 /// soft background, brighter text and a hand cursor, so it's clear it can be pressed.
 fn small_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
@@ -1241,7 +1244,8 @@ fn small_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn copy(ui: &egui::Ui, key: egui::Id, text: String) {
+/// Put `text` on the clipboard and remember when, so the button can say "Copied".
+pub(crate) fn copy(ui: &egui::Ui, key: egui::Id, text: String) {
     ui.ctx().copy_text(text);
     let now = ui.input(|i| i.time);
     ui.ctx().data_mut(|d| d.insert_temp(key, now));
@@ -1249,11 +1253,17 @@ fn copy(ui: &egui::Ui, key: egui::Id, text: String) {
 
 /// True for 1.5 s after [`copy`] with the same key.
 fn just_copied(ui: &egui::Ui, key: egui::Id) -> bool {
+    just_copied_for(ui, key, 1.5)
+}
+
+/// True for `secs` seconds after [`copy`] with the same key. Asks for one redraw when
+/// that time is up, so the "Copied" goes away by itself.
+pub(crate) fn just_copied_for(ui: &egui::Ui, key: egui::Id, secs: f64) -> bool {
     let now = ui.input(|i| i.time);
     match ui.ctx().data(|d| d.get_temp::<f64>(key)) {
-        Some(t) if now - t < 1.5 => {
+        Some(t) if now - t < secs => {
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(200));
+                .request_repaint_after(std::time::Duration::from_secs_f64(secs - (now - t)));
             true
         }
         _ => false,

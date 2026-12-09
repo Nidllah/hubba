@@ -31,6 +31,10 @@ pub use ui::ONE_COLUMN_BELOW;
 pub use view::View;
 
 pub const ID: &str = "tasks";
+/// How often an edit being typed is shared with other devices (see
+/// [`TasksPlugin::sync_soon`]).
+const SYNC_SOON: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Synced documents for pictures (see [`TasksPlugin::image_sync_tick`]).
 const WANTED_DOC: &str = "tasks.images.wanted";
 const IMAGE_DOC: &str = "tasks.image.";
@@ -49,6 +53,8 @@ struct SyncState {
     replica: String,
     /// Store generation we last stamped and published.
     done: Option<u64>,
+    /// When [`TasksPlugin::sync_tick`] last ran.
+    last: std::time::Instant,
     /// Pictures each other device asked for (by device name).
     wanted_by: std::collections::HashMap<String, Vec<String>>,
 }
@@ -61,6 +67,7 @@ impl TasksPlugin {
                 replica: hub.replica_id(),
                 hub,
                 done: None,
+                last: std::time::Instant::now(),
                 wanted_by: std::collections::HashMap::new(),
             }
         });
@@ -131,10 +138,27 @@ impl TasksPlugin {
         }
     }
 
+    /// After an edit in the window, share it now rather than on the next once-a-second
+    /// refresh (X7). While typing, at most every [`SYNC_SOON`]: each share copies and
+    /// stamps the whole board.
+    fn sync_soon(&mut self, ctx: &hubba_core::egui::Context) {
+        let Some(s) = &self.sync else { return };
+        if s.done == Some(self.store.generation()) {
+            return;
+        }
+        let since = s.last.elapsed();
+        if since >= SYNC_SOON {
+            self.sync_tick();
+        } else {
+            ctx.request_repaint_after(SYNC_SOON.saturating_sub(since));
+        }
+    }
+
     /// Record local changes, merge what other devices sent, and share the result.
     /// Cheap when nothing changed (called about once a second).
     fn sync_tick(&mut self) {
         let Some(s) = &mut self.sync else { return };
+        s.last = std::time::Instant::now();
         let remotes: Vec<Board> = s
             .hub
             .take_inbox(sync::DOC)
@@ -177,6 +201,13 @@ impl TasksPlugin {
 }
 
 impl TasksPlugin {
+    /// The name other devices know this one by ("Desktop"), for "settled on …".
+    pub(crate) fn device_name(&self) -> String {
+        self.sync
+            .as_ref()
+            .map_or_else(hubba_core::sync::host_name, |s| s.hub.device_name())
+    }
+
     /// Remove a tag from every task, its colour and this computer's filter.
     /// Returns how many tasks had it.
     fn delete_tag(&mut self, tag: &str) -> usize {
@@ -289,6 +320,24 @@ fn view_json(v: &View) -> Value {
         .map(|s| (s.as_str().to_owned(), json!(v.is_aside(*s))))
         .collect();
     json!({ "board": v.board, "filter": v.filter, "sort": sort, "collapsed": collapsed, "aside": aside })
+}
+
+/// How many settled conflicts `list_conflicts` shows.
+const RECENTLY_SETTLED: usize = 10;
+
+/// resolve_conflict's `id`: a task ("T-12", 12) or a conflict's own id from
+/// list_conflicts (`conflict_id`), either works.
+fn conflict_task_arg(b: &Board, a: &Value) -> Result<u64, String> {
+    if let Some(Value::String(s)) = a.get("id") {
+        let s = s.trim();
+        if let Some(c) = b.conflicts.iter().find(|c| c.id == s) {
+            return b
+                .by_uid(&c.task)
+                .map(|t| t.id)
+                .ok_or_else(|| format!("the task of conflict `{s}` was deleted"));
+        }
+    }
+    id_arg(a)
 }
 
 fn id_arg(a: &Value) -> Result<u64, String> {
@@ -436,12 +485,12 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_conflicts",
-                "Tasks that were changed on two devices before they could sync. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict.",
+                "Tasks that were changed on two devices before they could sync. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict. Also lists recently_settled ones (when, on which device, what was kept), so an empty list can be told apart from \"already settled\".",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
                 "resolve_conflict",
-                "Settle all open conflicts of a task. keep: \"current\" (the version in use; for a delete conflict, keep the task), \"other\" (switch to the other version; for a delete conflict, delete the task), or \"both\" (the other version becomes a new task). To merge the two by hand, call update_task with the merged text first, then resolve with \"current\".",
+                "Settle all open conflicts of a task. id: the task key (\"T-12\"), or a conflict_id from list_conflicts. If it was already settled (e.g. by the person) the result says so with already_settled: true. keep: \"current\" (the version in use; for a delete conflict, keep the task), \"other\" (switch to the other version; for a delete conflict, delete the task), or \"both\" (the other version becomes a new task). To merge the two by hand, call update_task with the merged text first, then resolve with \"current\".",
                 json!({"type": "object", "properties": {
                     "id": id,
                     "keep": {"type": "string", "enum": ["current", "other", "both"]}
@@ -738,21 +787,76 @@ impl Plugin for TasksPlugin {
                     .filter_map(|c| {
                         let t = b.by_uid(&c.task)?;
                         Some(json!({
-                            "key": t.key(), "id": t.id, "title": t.title, "field": c.field,
-                            "current": c.versions[0], "other": c.versions[1],
+                            "key": t.key(), "id": t.id, "conflict_id": c.id, "title": t.title,
+                            "field": c.field, "current": c.versions[0], "other": c.versions[1],
                         }))
                     })
                     .collect();
-                Ok(json!({ "conflicts": list }))
+                // Settled ones too (newest first), so "already settled" can be told apart
+                // from "the other device's change hasn't arrived yet".
+                let settled: Vec<Value> = b
+                    .conflicts
+                    .iter()
+                    .rev()
+                    .filter(|c| c.resolved)
+                    .take(RECENTLY_SETTLED)
+                    .map(|c| {
+                        let t = b.by_uid(&c.task);
+                        json!({
+                            "key": t.map(Task::key), "title": t.map(|t| &t.title),
+                            "conflict_id": c.id, "field": c.field,
+                            "settled_at": c.outcome.as_ref().map(|o| o.at),
+                            "settled_by": c.outcome.as_ref().map(|o| &o.name),
+                            "outcome": c.outcome.as_ref().map_or(
+                                if t.is_none() { "The task was deleted." } else { "Settled (no details: before 0.2.17)." },
+                                |o| o.how.as_str(),
+                            ),
+                        })
+                    })
+                    .collect();
+                let note = if list.is_empty() {
+                    "No open conflicts. If you expected one, the other device's change may not \
+                     have arrived yet (both devices must be on and connected), or it was already \
+                     settled: see recently_settled."
+                } else {
+                    "Settle each with resolve_conflict (id = the task key, e.g. \"T-12\")."
+                };
+                Ok(json!({ "conflicts": list, "recently_settled": settled, "note": note }))
             }
             "resolve_conflict" => {
-                let id = id_arg(&a)?;
+                let id = conflict_task_arg(self.board(), &a)?;
                 let keep = args::required_str(&a, "keep")?;
                 let keep = Keep::parse(keep).ok_or_else(|| {
                     format!("`keep` must be current, other or both, not `{keep}`")
                 })?;
+                let b = self.board();
+                if let Some(t) = b.get(id) {
+                    if !b.has_conflict(t) {
+                        // Already settled (e.g. by the person, while the agent worked):
+                        // say so instead of failing, so the agent doesn't retry.
+                        let last = b
+                            .conflicts
+                            .iter()
+                            .rev()
+                            .find(|c| c.task == t.uid && c.resolved);
+                        return match last {
+                            Some(c) => Ok(json!({
+                                "result": format!("{} has no open conflict: it was already settled{}.", t.key(),
+                                    c.outcome.as_ref().map_or_default(|o| format!(
+                                        " on {} at {} ({})", o.name,
+                                        hubba_core::time::local_datetime(o.at), o.how))),
+                                "already_settled": true,
+                            })),
+                            None => Err(format!(
+                                "{} has no conflict. If the other device's change hasn't arrived \
+                                 yet, wait until both devices are connected and call list_conflicts again.",
+                                t.key()
+                            )),
+                        };
+                    }
+                }
                 self.store
-                    .update(|b| sync::resolve(b, id, keep))
+                    .update(|b| sync::resolve(b, id, keep, "an agent"))
                     .map(|msg| json!({ "result": msg }))
             }
             "list_tags" => {
@@ -971,6 +1075,7 @@ impl Plugin for TasksPlugin {
 
     fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         ui::show(self, ui);
+        self.sync_soon(ui.ctx());
     }
 
     fn has_settings(&self) -> bool {
@@ -983,12 +1088,94 @@ impl Plugin for TasksPlugin {
 
     fn settings_ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         settings_ui::show(self, ui);
+        self.sync_soon(ui.ctx());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X7: an agent following the copied prompt finds the conflict, can name it by task
+    /// key or conflict id, and is told plainly when it was already settled.
+    #[test]
+    fn conflicts_through_agent_tools() {
+        let dir = std::env::temp_dir().join(format!("hubba-conflicts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        p.call_tool("create_task", json!({"title": "Here"}))
+            .unwrap();
+        p.store.update(|b| {
+            let t = b.get_mut(1).unwrap();
+            t.uid = "u1".into();
+            let v = |value: &str, name: &str| model::Version {
+                value: json!(value),
+                at: 1,
+                name: name.into(),
+            };
+            b.conflicts.push(model::Conflict {
+                id: "c1".into(),
+                task: "u1".into(),
+                field: "title".into(),
+                versions: [v("Here", "Desktop"), v("There", "Laptop")],
+                resolved: false,
+                outcome: None,
+            });
+        });
+        // The prompt only names tools that exist.
+        let prompt = conflict_ui::agent_prompt(p.board().get(1).unwrap());
+        let names: Vec<String> = p
+            .tools()
+            .into_iter()
+            .map(|t| format!("tasks_{}", t.name))
+            .collect();
+        for tool in [
+            "tasks_list_conflicts",
+            "tasks_update_task",
+            "tasks_resolve_conflict",
+        ] {
+            assert!(
+                prompt.contains(tool) && names.iter().any(|n| n == tool),
+                "{tool}"
+            );
+        }
+        assert!(prompt.contains("\"T-1\""), "{prompt}");
+
+        let l = p.call_tool("list_conflicts", json!({})).unwrap();
+        assert_eq!(l["conflicts"][0]["key"], "T-1");
+        assert_eq!(l["conflicts"][0]["conflict_id"], "c1");
+        assert_eq!(l["recently_settled"], json!([]));
+        // By the conflict's own id works as well as by "T-1".
+        let r = p
+            .call_tool("resolve_conflict", json!({"id": "c1", "keep": "other"}))
+            .unwrap();
+        assert!(
+            r["result"].as_str().unwrap().contains("other version"),
+            "{r}"
+        );
+        assert_eq!(p.board().get(1).unwrap().title, "There");
+        // Asking again (the person already chose in the window) is not an error.
+        let again = p
+            .call_tool("resolve_conflict", json!({"id": "T-1", "keep": "current"}))
+            .unwrap();
+        assert_eq!(again["already_settled"], true);
+        assert!(
+            again["result"].as_str().unwrap().contains("an agent"),
+            "{again}"
+        );
+        let l = p.call_tool("list_conflicts", json!({})).unwrap();
+        assert_eq!(l["conflicts"], json!([]));
+        assert_eq!(l["recently_settled"][0]["key"], "T-1");
+        assert_eq!(l["recently_settled"][0]["settled_by"], "an agent");
+        // A task that never had a conflict says what to do.
+        p.call_tool("create_task", json!({"title": "Calm"}))
+            .unwrap();
+        let e = p
+            .call_tool("resolve_conflict", json!({"id": "T-2", "keep": "current"}))
+            .unwrap_err();
+        assert!(e.contains("hasn't arrived"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn boards_through_agent_tools() {

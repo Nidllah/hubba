@@ -1173,6 +1173,30 @@ mod end_to_end {
         assert_eq!(got.data, "{\"from\":\"a\"}");
         assert_eq!(got.from, "Alpha");
 
+        // X7: a change is sent the moment it is published, not on the service's next
+        // once-a-second tick. Three edits in a row would take about 3 s that way.
+        let start = Instant::now();
+        for n in 0..3 {
+            let data = format!("{{\"edit\":{n}}}");
+            ctx_a.sync_hub().publish("tasks", data.clone());
+            loop {
+                let inbox = ctx_b.sync_hub().take_inbox("tasks");
+                if inbox.iter().any(|i| i.data == data) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "edit {n} never came"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_millis(1500),
+            "three edits took {:?}",
+            start.elapsed()
+        );
+
         // B offers a script of its own; A sees it as a button and runs it on B.
         let marker = db.join("ran.txt");
         let cmd = if cfg!(windows) {

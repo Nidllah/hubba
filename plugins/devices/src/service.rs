@@ -163,6 +163,14 @@ pub enum Event {
     ClipboardFollows(String, String),
     Problem(String),
     Cmd(Command),
+    /// A plugin published new data to sync ([`hubba_core::sync::SyncHub::on_publish`]).
+    SyncChanged,
+    /// This computer's network addresses changed (wifi back on, another network): links
+    /// may be dead without knowing it, and devices that were out of reach may be back.
+    NetworkChanged {
+        /// An address went away (not only new ones came).
+        lost: bool,
+    },
     /// A command another device asked for has finished here.
     RanCommand {
         peer: String,
@@ -466,6 +474,10 @@ impl Service {
         let (input, input_rx) = mpsc::channel();
         let hub = ctx.sync_hub();
         hub.set_device_name(&settings.get().display_name());
+        let wake = events.clone();
+        hub.on_publish(move || {
+            let _ = wake.send(Event::SyncChanged);
+        });
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             identity,
@@ -690,6 +702,25 @@ fn broadcast_targets() -> Vec<SocketAddr> {
     v
 }
 
+/// How often [`discovery`] looks for a change in this computer's addresses.
+const ADDRS_EVERY: Duration = Duration::from_secs(2);
+
+/// This computer's IPv4 addresses (not loopback), sorted. IPv6 is left out: its
+/// temporary addresses change by themselves now and then, and links use IPv4.
+fn local_addrs() -> Vec<Ipv4Addr> {
+    let mut v: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+        .map_or_default(|l| l)
+        .into_iter()
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(a) if !a.ip.is_loopback() => Some(a.ip),
+            _ => None,
+        })
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 fn discovery(shared: Arc<Shared>) {
     let listening = discovery_socket();
     if listening.is_none() {
@@ -709,14 +740,31 @@ fn discovery(shared: Arc<Shared>) {
     let Some(sender) = sender else { return };
     // Announce quickly after start (wifi may still be connecting), then every 30 s.
     let schedule = [0u64, 2, 5, 10, 20];
-    let started = Instant::now();
+    let mut started = Instant::now();
     let mut step = 0;
     // Not `Instant::now() - 1 h`: on Windows an Instant counts from boot, so that
     // panicked (and stopped finding devices) during the first hour after a restart.
     let mut last_announce: Option<Instant> = None;
     let mut answered: HashMap<String, Instant> = HashMap::new();
     let mut buf = [0u8; 2048];
+    let mut addrs = local_addrs();
+    let mut addrs_checked = Instant::now();
     while !shared.stop.load(Ordering::Relaxed) {
+        // Wifi off/on or another network: tell the service, and announce again soon, so
+        // paired devices reconnect in a moment instead of after their back-off (X7).
+        if addrs_checked.elapsed() >= ADDRS_EVERY {
+            addrs_checked = Instant::now();
+            let now = local_addrs();
+            if now != addrs {
+                let lost = addrs.iter().any(|a| !now.contains(a));
+                addrs = now;
+                let _ = shared.events.send(Event::NetworkChanged { lost });
+                if !addrs.is_empty() {
+                    step = 0;
+                    started = Instant::now();
+                }
+            }
+        }
         let due = if step < schedule.len() {
             started.elapsed() >= Duration::from_secs(schedule[step])
         } else {
@@ -920,6 +968,9 @@ struct Core {
 /// See the module docs. Well above the window's one-minute safety-net redraw.
 pub const HEARTBEAT_TIMEOUT_SECS: i64 = 180;
 
+/// Two links to the same device that come up this close together were made at the same
+/// moment by both sides (see [`Core::on_up`]).
+const SIMULTANEOUS: Duration = Duration::from_secs(10);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
 const DISCOVERED_TTL: Duration = Duration::from_secs(100);
 
@@ -936,12 +987,14 @@ impl Core {
             }
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(ev) => {
-                    self.handle(ev);
+                    let mut redraw = self.handle_one(ev);
                     // Handle a burst of events before redrawing.
                     while let Ok(ev) = rx.try_recv() {
-                        self.handle(ev);
+                        redraw |= self.handle_one(ev);
                     }
-                    self.publish();
+                    if redraw {
+                        self.publish();
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -1146,6 +1199,45 @@ impl Core {
         spawn("hubba-link", move || link::run_outgoing(s, addr, expect));
     }
 
+    /// A link is gone (closed, failed, or dropped by us): forget what it knew.
+    fn forget_link(&mut self, peer: &str) {
+        self.links.remove(peer);
+        self.remote_commands.remove(peer);
+        self.remote_links.remove(peer);
+        if self.remote_screens.remove(peer).is_some() {
+            self.update_routes();
+        }
+        self.sync_sent.remove(peer);
+        self.sync_recv.remove(peer);
+        for t in &mut self.transfers {
+            if t.key.peer == peer && !t.state.finished() {
+                t.state = TransferState::Waiting;
+            }
+        }
+        if self.pairing.remove(peer).is_some() {
+            self.notice(format!(
+                "Lost the connection to {} while pairing.",
+                self.name_of(peer)
+            ));
+        }
+    }
+
+    /// Returns false for events that change nothing on the Devices page, so they don't
+    /// redraw the window.
+    fn handle_one(&mut self, ev: Event) -> bool {
+        match ev {
+            // A plugin published new data (e.g. a task edit): send it now (X7).
+            Event::SyncChanged => {
+                self.push_sync();
+                false
+            }
+            ev => {
+                self.handle(ev);
+                true
+            }
+        }
+    }
+
     fn handle(&mut self, ev: Event) {
         match ev {
             Event::Up {
@@ -1158,27 +1250,27 @@ impl Core {
             } => self.on_up(conn, peer, hello, addr, outgoing, tx),
             Event::Down { conn, peer } => {
                 if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
-                    self.links.remove(&peer);
-                    self.remote_commands.remove(&peer);
-                    self.remote_links.remove(&peer);
-                    if self.remote_screens.remove(&peer).is_some() {
-                        self.update_routes();
-                    }
-                    self.sync_sent.remove(&peer);
-                    self.sync_recv.remove(&peer);
-                    for t in &mut self.transfers {
-                        if t.key.peer == peer && !t.state.finished() {
-                            t.state = TransferState::Waiting;
-                        }
-                    }
-                    if self.pairing.remove(&peer).is_some() {
-                        self.notice(format!(
-                            "Lost the connection to {} while pairing.",
-                            self.name_of(&peer)
-                        ));
-                    }
+                    self.forget_link(&peer);
                 }
                 self.update_clipboard_active();
+            }
+            Event::SyncChanged => self.push_sync(),
+            Event::NetworkChanged { lost } => {
+                // An address we had is gone: a link over it is dead even if it doesn't
+                // know yet (it would wait up to 45 s, then TCP's own retry timer). Close
+                // them all; devices still reachable reconnect within a moment.
+                if lost {
+                    let peers: Vec<String> = self.links.keys().cloned().collect();
+                    for peer in peers {
+                        if let Some(l) = self.links.get(&peer) {
+                            let _ = l.tx.send(LinkCmd::Close);
+                        }
+                        self.forget_link(&peer);
+                    }
+                    self.update_clipboard_active();
+                }
+                self.backoff.clear();
+                self.auto_connect();
             }
             Event::ConnectFailed { addr, expect } => {
                 self.connecting.remove(&addr);
@@ -1287,7 +1379,11 @@ impl Core {
         let me = &self.shared.identity.fingerprint;
         let preferred = |out: bool| (out && *me < peer) || (!out && peer < *me);
         if let Some(old) = self.links.get(&peer) {
-            if preferred(old.outgoing) && !preferred(outgoing) {
+            // Only a link that just came up counts as "the same moment". An older one may
+            // be dead without knowing it (the other device's wifi went off and on, X7):
+            // refusing the new link would leave both waiting for it to time out.
+            let racing = old.since.elapsed() < SIMULTANEOUS;
+            if racing && preferred(old.outgoing) && !preferred(outgoing) {
                 let _ = tx.send(LinkCmd::Close);
                 return;
             }

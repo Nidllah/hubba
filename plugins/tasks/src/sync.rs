@@ -234,6 +234,10 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
                     x.resolved = true;
                     changed = true;
                 }
+                if x.outcome.is_none() && c.outcome.is_some() {
+                    x.outcome = c.outcome;
+                    changed = true;
+                }
             }
             None => {
                 local.conflicts.push(c);
@@ -320,6 +324,7 @@ fn merge_task(
                             field: f.to_owned(),
                             versions: [version(wv, wc), version(ov, oc)],
                             resolved: false,
+                            outcome: None,
                         });
                     }
                     if remote_wins {
@@ -418,6 +423,7 @@ fn merge_task(
                 field: DELETED.to_owned(),
                 versions: [version(json!("changed"), &e), version(json!("deleted"), &d)],
                 resolved: false,
+                outcome: None,
             });
             changed = true;
         }
@@ -485,7 +491,8 @@ impl Keep {
 }
 
 /// Settle every open conflict of the task with this number. Returns a short summary.
-pub fn resolve(b: &mut Board, id: u64, keep: Keep) -> Result<String, String> {
+/// `by`: who settled it, shown later (a device name, or "an agent").
+pub fn resolve(b: &mut Board, id: u64, keep: Keep, by: &str) -> Result<String, String> {
     let t = b.get(id).ok_or_else(|| format!("no task T-{id}"))?.clone();
     let open: Vec<Conflict> = b.open_conflicts(Some(&t.uid)).cloned().collect();
     if open.is_empty() {
@@ -529,9 +536,15 @@ pub fn resolve(b: &mut Board, id: u64, keep: Keep) -> Result<String, String> {
             format!("Kept both: the other version is now {}", new.key())
         }
     };
+    let outcome = crate::model::Outcome {
+        at: now_unix(),
+        name: by.to_owned(),
+        how: summary.clone(),
+    };
     for c in &mut b.conflicts {
-        if c.task == t.uid {
+        if c.task == t.uid && !c.resolved {
             c.resolved = true;
+            c.outcome = Some(outcome.clone());
         }
     }
     Ok(summary)
@@ -632,7 +645,7 @@ mod tests {
             assert_eq!(c.versions[1].name, "A");
         }
         // A picks the other (older) version; B follows.
-        resolve(&mut a, 1, Keep::Other).unwrap();
+        resolve(&mut a, 1, Keep::Other, "A").unwrap();
         sync(&mut a, &ma, &mut b, &mb);
         assert_eq!(b.get(1).unwrap().description, "from A");
         assert!(b.conflicts.iter().all(|c| c.resolved));
@@ -646,12 +659,17 @@ mod tests {
         b.get_mut(1).unwrap().title = "B title".into();
         b.get_mut(1).unwrap().updated_at += 20;
         sync(&mut a, &ma, &mut b, &mb);
-        let msg = resolve(&mut b, 1, Keep::Both).unwrap();
+        let msg = resolve(&mut b, 1, Keep::Both, "B").unwrap();
         assert!(msg.contains("T-2"), "{msg}");
         sync(&mut a, &ma, &mut b, &mb);
         let titles: Vec<&str> = a.tasks.iter().map(|t| t.title.as_str()).collect();
         assert!(titles.contains(&"A title") && titles.contains(&"B title"));
         assert_eq!(a.open_conflicts(None).count(), 0);
+        // The other device learns how and where it was settled (an agent asking about
+        // it there can tell "already settled" from "not synced yet").
+        let o = a.conflicts[0].outcome.as_ref().expect("outcome synced");
+        assert_eq!(o.name, "B");
+        assert_eq!(o.how, msg);
     }
 
     #[test]
@@ -704,7 +722,7 @@ mod tests {
             assert_eq!(open[0].field, DELETED);
         }
         // B decides to delete after all.
-        resolve(&mut b, 1, Keep::Other).unwrap();
+        resolve(&mut b, 1, Keep::Other, "B").unwrap();
         sync(&mut a, &ma, &mut b, &mb);
         assert!(a.tasks.is_empty() && b.tasks.is_empty());
     }

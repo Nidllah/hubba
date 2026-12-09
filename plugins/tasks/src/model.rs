@@ -473,6 +473,20 @@ pub struct Conflict {
     pub versions: [Version; 2],
     #[serde(default)]
     pub resolved: bool,
+    /// When it was settled (unix seconds), on which device and how, e.g. "Kept both:
+    /// the other version is now T-92". Missing for conflicts settled before 0.2.17, and
+    /// for ones that ended because the task was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+}
+
+/// How a conflict was settled (see [`Conflict::outcome`]).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub at: i64,
+    /// Device name.
+    pub name: String,
+    pub how: String,
 }
 
 /// Parse "T-12", "t12", "#12" or "12".
