@@ -11,7 +11,13 @@ egui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unicode-normalization.workspace = true
-chrono.workspace = true
+
+# Local time zone for showing dates (time.rs): asks the OS, no time zone database.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Time"] }
 
 [dev-dependencies]
 # Only to check, in a test, that every symbol the UI uses has a glyph in hubba's fonts.

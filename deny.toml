@@ -15,9 +15,6 @@ all-features = false
 # direct dependencies only.
 unmaintained = "workspace"
 ignore = [
-    # chrono: only used for local date formatting in hubba-core/src/time.rs (no
-    # untrusted input). Replacing it is a separate task.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; only local time formatting" },
     # ttf-parser: comes in through winit's Linux window decorations, and the font test
     # in hubba-core. No fix upstream yet.
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; via winit + a test" },
