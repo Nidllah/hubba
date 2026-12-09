@@ -70,6 +70,10 @@ pub struct HubApp {
     hits_for: Option<String>,
     highlighted: usize,
     last_refresh: Instant,
+    /// [`hubba_core::sync::SyncHub::arrivals`] at the last refresh: when another device
+    /// sent something, refresh at once instead of waiting for the next second (X7).
+    sync_arrivals: u64,
+    sync_hub: std::sync::Arc<hubba_core::sync::SyncHub>,
     /// The window is hidden in the tray or minimized: keep `logic` ticking every second
     /// (cheap: no drawing happens while hidden).
     hidden: bool,
@@ -167,6 +171,8 @@ impl HubApp {
             hits_for: None,
             highlighted: 0,
             last_refresh: Instant::now(),
+            sync_arrivals: 0,
+            sync_hub: ctx.sync_hub(),
             hidden: false,
             applied_palette: None,
             crashed: std::collections::HashMap::new(),
@@ -1088,7 +1094,8 @@ impl eframe::App for HubApp {
         // once a second. If we skip it now, come back when it is due, so a change made in
         // this frame (e.g. a task edit to sync) is never left waiting.
         let since = self.last_refresh.elapsed();
-        if since < REFRESH_EVERY {
+        let arrivals = self.sync_hub.arrivals();
+        if since < REFRESH_EVERY && arrivals == self.sync_arrivals {
             ctx.request_repaint_after(REFRESH_EVERY.saturating_sub(since));
         } else {
             for plugin in &mut self.plugins {
@@ -1102,6 +1109,7 @@ impl eframe::App for HubApp {
             self.settings.reload_if_changed();
             self.hits_for = None;
             self.last_refresh = Instant::now();
+            self.sync_arrivals = arrivals;
         }
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         ctx.request_repaint_after(if self.hidden || minimized {

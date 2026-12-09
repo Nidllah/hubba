@@ -46,6 +46,28 @@ fn show_value(field: &str, v: &Value) -> String {
     }
 }
 
+/// How long "✓ Prompt copied" shows after "Ask an agent to merge".
+const COPIED_FOR: f64 = 4.0;
+
+fn copied_key(task: &Task) -> egui::Id {
+    egui::Id::unique(("hubba-conflict-prompt-copied", &task.uid))
+}
+
+/// What "Ask an agent to merge" copies. Uses the tool names and the `id` form that
+/// `tasks_resolve_conflict` takes, so an agent can follow it word for word.
+pub fn agent_prompt(task: &Task) -> String {
+    let key = task.key();
+    format!(
+        "In hubba, task {key} (\"{}\") was changed on two computers at the same time. \
+         1) Call tasks_list_conflicts and find {key} in `conflicts` to see both versions. \
+         2) Merge them into one with tasks_update_task (id \"{key}\"). \
+         3) Call tasks_resolve_conflict with id \"{key}\" and keep \"current\". \
+         If {key} is not in `conflicts` but in `recently_settled`, it was already settled: \
+         tell me what was kept and stop.",
+        task.title
+    )
+}
+
 pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Option<Choice> {
     let open: Vec<&Conflict> = board.open_conflicts(Some(&task.uid)).collect();
     if open.is_empty() {
@@ -142,18 +164,22 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                         choice = Some(Choice::Keep(Keep::Both));
                     }
                     if deleted.is_none() {
+                        let key = copied_key(task);
+                        let copied = crate::ui::just_copied_for(ui, key, COPIED_FOR);
+                        let label = if copied {
+                            RichText::new("✓ Prompt copied").color(p.accent)
+                        } else {
+                            RichText::new("Ask an agent to merge")
+                        };
                         let agent = ui
-                            .add(egui::Button::new("Ask an agent to merge").min_size(egui::vec2(0.0, 36.0)))
-                            .on_hover_text("Copies a request you can paste to your AI agent");
+                            .add(egui::Button::new(label).min_size(egui::vec2(0.0, 36.0)))
+                            .on_hover_text(
+                                "Copies a request to the clipboard. Paste it to an AI agent \
+                                 that has hubba connected (e.g. Claude): it merges the two \
+                                 versions into one.",
+                            );
                         if agent.clicked() {
-                            ui.ctx().copy_text(format!(
-                                "In hubba, {} was changed on two computers at the same time. Use the \
-                                 tasks_list_conflicts tool to see both versions, merge them into one \
-                                 with tasks_update_task, then call tasks_resolve_conflict with \
-                                 id \"{}\" and keep \"current\".",
-                                task.key(),
-                                task.key()
-                            ));
+                            crate::ui::copy(ui, key, agent_prompt(task));
                         }
                     }
                     if ui.button("Later").clicked() {
@@ -162,13 +188,19 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                 });
             });
             ui.add_space(4.0);
-            ui.label(
+            let hint = if crate::ui::just_copied_for(ui, copied_key(task), COPIED_FOR) {
+                RichText::new(
+                    "Copied to the clipboard. Paste it to your AI agent (it needs hubba connected: \
+                     Settings → AI). This box can stay open or close with Later.",
+                )
+                .color(p.accent)
+            } else {
                 RichText::new(
                     "The version you don't pick stays in the task history, so it can be brought back.",
                 )
-                .size(12.0)
-                .color(p.muted),
-            );
+                .color(p.muted)
+            };
+            ui.label(hint.size(12.0));
         },
     );
     if modal.should_close() && choice.is_none() {

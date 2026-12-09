@@ -159,11 +159,17 @@ struct Inner {
     inbox: BTreeMap<String, Vec<Incoming>>,
 }
 
+/// Called when a plugin publishes something new (see [`SyncHub::on_publish`]).
+type Waker = Box<dyn Fn() + Send + Sync>;
+
 /// Shared by all plugins in one process. Cheap to call often.
 pub struct SyncHub {
     data_dir: PathBuf,
     inner: Mutex<Inner>,
     version: AtomicU64,
+    /// Counts documents that arrived from other devices (see [`SyncHub::arrivals`]).
+    arrivals: AtomicU64,
+    waker: Mutex<Option<Waker>>,
 }
 
 impl fmt::Debug for SyncHub {
@@ -180,7 +186,37 @@ impl SyncHub {
             data_dir: data_dir.into(),
             inner: Mutex::new(Inner::default()),
             version: AtomicU64::new(0),
+            arrivals: AtomicU64::new(0),
+            waker: Mutex::new(None),
         }
+    }
+
+    /// Run `wake` every time a plugin publishes or withdraws a document, so the network
+    /// side can send it at once instead of when it next looks (the devices plugin sets
+    /// this). Keep it quick: it runs on the publishing thread.
+    pub fn on_publish(&self, wake: impl Fn() + Send + Sync + 'static) {
+        *self
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(wake));
+    }
+
+    fn changed(&self) {
+        self.version.fetch_add(1, Ordering::AcqRel);
+        if let Some(w) = self
+            .waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            w();
+        }
+    }
+
+    /// Changes every time a document arrives from another device. The window compares it
+    /// between frames to merge new data right away instead of on its next timed refresh.
+    pub fn arrivals(&self) -> u64 {
+        self.arrivals.load(Ordering::Acquire)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -240,13 +276,15 @@ impl SyncHub {
                 data: data.into(),
             },
         );
-        self.version.fetch_add(1, Ordering::AcqRel);
+        drop(inner);
+        self.changed();
     }
 
     /// Stop offering `doc` (e.g. a picture no other device needs any more).
     pub fn unpublish(&self, doc: &str) {
-        if self.lock().docs.remove(doc).is_some() {
-            self.version.fetch_add(1, Ordering::AcqRel);
+        let removed = self.lock().docs.remove(doc).is_some();
+        if removed {
+            self.changed();
         }
     }
 
@@ -286,6 +324,8 @@ impl SyncHub {
             extra -= usize::from(drop);
             !drop
         });
+        drop(inner);
+        self.arrivals.fetch_add(1, Ordering::AcqRel);
     }
 
     /// What other devices sent for `doc` since the last call.
@@ -352,6 +392,27 @@ mod tests {
         assert!(hub.take_inbox("tasks").is_empty());
         assert_ne!(new_uid(), new_uid());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// X7: the network side is woken by a publish, and the window can see an arrival,
+    /// so a change doesn't wait for anyone's timer.
+    #[test]
+    fn hub_wakes_on_publish_and_counts_arrivals() {
+        use std::sync::atomic::AtomicUsize;
+        let hub = SyncHub::new(std::env::temp_dir());
+        let woke = Arc::new(AtomicUsize::new(0));
+        let w = woke.clone();
+        hub.on_publish(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        });
+        hub.publish("tasks", "{}".into());
+        hub.publish("tasks", "{}".into());
+        assert_eq!(woke.load(Ordering::SeqCst), 1, "same data wakes nobody");
+        hub.unpublish("tasks");
+        assert_eq!(woke.load(Ordering::SeqCst), 2);
+        let a = hub.arrivals();
+        hub.deliver("tasks", "Desk", "{}".into());
+        assert_eq!(hub.arrivals(), a + 1);
     }
 
     /// T-74: a document nobody takes must not pile up while hubba runs for days.
