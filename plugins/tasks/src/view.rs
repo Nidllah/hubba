@@ -39,6 +39,10 @@ pub struct View {
     /// Columns set aside as a slim strip at their place (T-60). Default: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aside: Vec<Status>,
+    /// Notes being written but not added yet, by task id (T-92). Saved as you type so
+    /// nothing is lost; added to the task when you leave it (or at the next start).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub note_drafts: std::collections::BTreeMap<u64, String>,
 }
 
 impl View {
