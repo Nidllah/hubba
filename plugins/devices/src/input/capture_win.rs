@@ -8,6 +8,13 @@
 //! pointer waits in the middle of the monitor it left from (where Windows never holds
 //! it back at an edge), and each move is measured from there.
 //!
+//! Some things get past the hooks: Ctrl+Alt+Del, the sign-in and UAC screens (another
+//! desktop, where the hooks aren't called) and programs running as administrator (Task
+//! Manager, whose input the hooks of a normal program never see). While the mouse is
+//! away, a timer checks every [`WATCH_EVERY_MS`] that we're still on the normal desktop
+//! and the real pointer is still parked; if not, someone is using this computer, and the
+//! mouse comes home. That makes Ctrl+Alt+Del a sure way back.
+//!
 //! The hooks must answer quickly (Windows drops a hook that is slow), so they only do
 //! arithmetic and hand events to the link ([`LinkTx::send_input`]), which never blocks.
 //! The thread only runs while some device is placed next to this screen.
@@ -22,23 +29,60 @@ use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, PostThreadMessageW, SetCursorPos,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, LLKHF_UP, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, PostThreadMessageW,
+    SetCursorPos, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION,
+    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 use super::layout::{self, Rect, Step};
 use super::win::REPLAYED;
 use super::{keys, Crossed, Routes};
 use crate::wire::InputEv;
+
+/// How often, while the mouse is away, we check that nothing got past the hooks.
+const WATCH_EVERY_MS: u32 = 100;
+
+/// Whether the screen showing now is the normal desktop: not Ctrl+Alt+Del, the sign-in
+/// or UAC screen, or the screensaver. (Those are other desktops, which a normal program
+/// may not even open.)
+fn on_normal_desktop() -> bool {
+    // SAFETY: the handle is closed below; the name is written into `name` only, at most
+    // its size.
+    unsafe {
+        let desk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if desk.is_null() {
+            return false;
+        }
+        let mut name = [0u16; 64];
+        let mut len = 0u32;
+        let ok = GetUserObjectInformationW(
+            desk,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            u32::try_from(size_of_val(&name)).unwrap_or(0),
+            &raw mut len,
+        );
+        CloseDesktop(desk);
+        ok != 0 && is_normal_desktop(&name)
+    }
+}
+
+/// `name`: a desktop's name as Windows gives it (UTF-16, ends at the first 0).
+fn is_normal_desktop(name: &[u16]) -> bool {
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..end]).eq_ignore_ascii_case("Default")
+}
 
 /// This computer's monitors, in desktop pixels.
 pub fn monitors() -> Vec<Rect> {
@@ -116,6 +160,9 @@ thread_local! {
 }
 
 fn run(routes: Arc<RwLock<Routes>>, crossed: Crossed, started: mpsc::Sender<Option<u32>>) {
+    // Real pixels, so the pointer positions we compare match the hooks' and monitors'.
+    // SAFETY: switches only this thread, which is ours.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     STATE.with(|s| *s.borrow_mut() = Some(State::new(routes, crossed)));
     // SAFETY: standard hook setup; the procs below match HOOKPROC.
     let (mouse, keyboard) = unsafe {
@@ -145,6 +192,14 @@ fn run(routes: Arc<RwLock<Routes>>, crossed: Crossed, started: mpsc::Sender<Opti
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER && msg.hwnd.is_null() {
+                STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut() {
+                        st.watch();
+                    }
+                });
+                continue;
+            }
             TranslateMessage(&raw const msg);
             DispatchMessageW(&raw const msg);
         }
@@ -198,6 +253,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
 }
 
+/// Whether the real pointer left its parking spot (a pixel either way is rounding).
+fn moved_off(parked: (i32, i32), now: (i32, i32)) -> bool {
+    (now.0 - parked.0).abs() > 1 || (now.1 - parked.1).abs() > 1
+}
+
 /// The mouse is on another device.
 struct Away {
     id: String,
@@ -218,6 +278,11 @@ struct State {
     /// is let go while the mouse is away, that goes to this computer, or Windows would
     /// think it still held (a stuck Ctrl).
     held_home: HashSet<(u32, bool)>,
+    /// The [`State::watch`] timer, while it runs (only while the mouse is away).
+    timer: usize,
+    /// Whether to watch for other desktops (Ctrl+Alt+Del). Off if we can't even tell
+    /// the normal one, or the mouse could never leave.
+    watch_desktop: bool,
 }
 
 impl State {
@@ -228,6 +293,43 @@ impl State {
             away: None,
             last: None,
             held_home: HashSet::new(),
+            timer: 0,
+            watch_desktop: on_normal_desktop(),
+        }
+    }
+
+    /// Runs every [`WATCH_EVERY_MS`] while the mouse is away: if the screen switched to
+    /// Ctrl+Alt+Del (or sign-in, UAC) or the real pointer moved off its parking spot (input
+    /// that got past the hooks, as in Task Manager), the mouse comes home.
+    fn watch(&mut self) {
+        let Some(away) = &self.away else {
+            self.stop_watch();
+            return;
+        };
+        if self.watch_desktop && !on_normal_desktop() {
+            self.go_home(None);
+            return;
+        }
+        let mut now = POINT { x: 0, y: 0 };
+        // SAFETY: GetCursorPos only writes the POINT.
+        if unsafe { GetCursorPos(&raw mut now) } != 0 && moved_off(away.parked, (now.x, now.y)) {
+            // Leave the pointer where the person put it.
+            self.go_home(Some((now.x, now.y)));
+        }
+    }
+
+    fn start_watch(&mut self) {
+        if self.timer == 0 {
+            // SAFETY: a thread timer: WM_TIMER comes to this thread's message loop.
+            self.timer = unsafe { SetTimer(null_mut(), 0, WATCH_EVERY_MS, None) };
+        }
+    }
+
+    fn stop_watch(&mut self) {
+        if self.timer != 0 {
+            // SAFETY: our own thread timer.
+            unsafe { KillTimer(null_mut(), self.timer) };
+            self.timer = 0;
         }
     }
 
@@ -255,6 +357,7 @@ impl State {
             unsafe { SetCursorPos(x, y) };
             self.last = Some((x, y));
         }
+        self.stop_watch();
     }
 
     fn on_mouse(&mut self, msg: u32, info: &MSLLHOOKSTRUCT) -> bool {
@@ -299,6 +402,7 @@ impl State {
             drop(r);
             (self.crossed)(&away.id);
             self.away = Some(away);
+            self.start_watch();
             return true;
         };
         let id = away.id.clone();
@@ -413,5 +517,28 @@ impl State {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_default_desktop_is_normal() {
+        let w = |s: &str| s.encode_utf16().chain([0, 0, 7]).collect::<Vec<u16>>();
+        assert!(is_normal_desktop(&w("Default")));
+        assert!(is_normal_desktop(&w("default")));
+        assert!(!is_normal_desktop(&w("Winlogon")));
+        assert!(!is_normal_desktop(&w("Screen-saver")));
+        assert!(!is_normal_desktop(&[]));
+    }
+
+    #[test]
+    fn a_parked_pointer_that_moves_comes_home() {
+        assert!(!moved_off((960, 540), (960, 540)));
+        assert!(!moved_off((960, 540), (961, 539)));
+        assert!(moved_off((960, 540), (963, 540)));
+        assert!(moved_off((960, 540), (200, 900)));
     }
 }
