@@ -66,11 +66,13 @@ struct Draft {
 }
 
 impl Draft {
-    fn load(&mut self, t: &Task) {
+    /// Show task `t`. `saved_note` is its unfinished note from [`View::note_drafts`],
+    /// used when another task was shown before; the same task keeps what is typed.
+    fn load(&mut self, t: &Task, saved_note: Option<&String>) {
         let keep_note = if self.id == Some(t.id) {
             std::mem::take(&mut self.new_note)
         } else {
-            String::new()
+            saved_note.cloned().unwrap_or_default()
         };
         *self = Draft {
             id: Some(t.id),
@@ -79,6 +81,39 @@ impl Draft {
             new_tag: String::new(),
             new_note: keep_note,
         };
+    }
+}
+
+/// Unfinished notes of tasks that are no longer open become real notes (T-92): when the
+/// panel is closed, another task is opened, or at start after hubba was closed (or
+/// crashed) mid-note. Nothing typed is ever lost.
+fn flush_note_drafts(plugin: &mut TasksPlugin) {
+    let open = plugin.ui.selected;
+    let left: Vec<(u64, String)> = plugin
+        .view
+        .get()
+        .note_drafts
+        .iter()
+        .filter(|(id, _)| Some(**id) != open)
+        .map(|(id, text)| (*id, text.clone()))
+        .collect();
+    if left.is_empty() {
+        return;
+    }
+    let at = now_unix();
+    plugin.store.update(|b| {
+        for (id, text) in &left {
+            b.add_my_note(*id, text, at);
+        }
+    });
+    plugin.view.update(|v| {
+        for (id, _) in &left {
+            v.note_drafts.remove(id);
+        }
+    });
+    let draft = &mut plugin.ui.draft;
+    if left.iter().any(|(id, _)| draft.id == Some(*id)) {
+        draft.new_note.clear();
     }
 }
 
@@ -129,6 +164,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             plugin.ui.selected = None;
         }
     }
+    flush_note_drafts(plugin);
 
     // Narrow page: one column at a time, and the task panel slides in over the board
     // instead of taking room from it (T-57). Decided from the whole page width, so
@@ -1774,7 +1810,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
     let typing = ui.ctx().memory(|m| m.focused().is_some());
     if plugin.ui.draft.id != Some(id) || (plugin.ui.external_change && !typing) {
-        plugin.ui.draft.load(&task);
+        let saved_note = plugin.view.get().note_drafts.get(&id);
+        plugin.ui.draft.load(&task, saved_note);
         plugin.ui.external_change = false;
     }
     let conflict = plugin.board().has_conflict(&task);
@@ -1787,27 +1824,56 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let store = &mut plugin.store;
     let open_conflict = &mut plugin.ui.conflict;
 
-    ScrollArea::vertical()
+    // The task number, title, Copy for Claude and ✕ stay put; only the rest scrolls (T-93).
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(task.key()).monospace().color(p.muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("✕").on_hover_text("Close").clicked() {
+                plugin.ui.selected = None;
+            }
+            let key = egui::Id::unique(("tasks-copy", id));
+            let label = if just_copied(ui, key) {
+                "✓ Copied"
+            } else {
+                "⧉ Copy for Claude"
+            };
+            if ui.button(label).on_hover_text(COPY_HINT).clicked() {
+                copy(ui, key, claude_prompt(&[&task]));
+            }
+        });
+    });
+    let title = ui.add(
+        // Multiline so long titles wrap; Enter doesn't add a line break.
+        TextEdit::multiline(&mut draft.title)
+            .desired_rows(1)
+            .return_key(None)
+            .font(egui::FontId::proportional(19.0))
+            .frame(Frame::NONE)
+            .desired_width(f32::INFINITY),
+    );
+    if title.changed() && !draft.title.trim().is_empty() {
+        let v = draft.title.replace('\n', " ").trim().to_owned();
+        store.update(|b| {
+            b.get_mut(id).map(|t| {
+                t.title = v;
+                t.touch();
+            })
+        });
+    }
+    ui.add_space(4.0);
+    // A hairline under the header once the body has scrolled, so text doesn't look cut.
+    let body = egui::Id::unique("task-detail-scrolled");
+    let scrolled = ui.data(|d| d.get_temp::<bool>(body)).unwrap_or(false);
+    if scrolled {
+        let r = ui.available_rect_before_wrap();
+        ui.painter()
+            .hline(r.x_range(), r.top() - 2.0, Stroke::new(1.0, p.line));
+    }
+
+    let out = ScrollArea::vertical()
+        .id_salt("task-detail-body")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(task.key()).monospace().color(p.muted));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("✕").on_hover_text("Close").clicked() {
-                        plugin.ui.selected = None;
-                    }
-                    let key = egui::Id::unique(("tasks-copy", id));
-                    let label = if just_copied(ui, key) {
-                        "✓ Copied"
-                    } else {
-                        "⧉ Copy for Claude"
-                    };
-                    if ui.button(label).on_hover_text(COPY_HINT).clicked() {
-                        copy(ui, key, claude_prompt(&[&task]));
-                    }
-                });
-            });
-
             if conflict {
                 Frame::new()
                     .stroke(Stroke::new(1.0, p.warning))
@@ -1831,26 +1897,6 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 ui.add_space(8.0);
             }
 
-            let title = ui.add(
-                // Multiline so long titles wrap; Enter doesn't add a line break.
-                TextEdit::multiline(&mut draft.title)
-                    .desired_rows(1)
-                    .return_key(None)
-                    .font(egui::FontId::proportional(19.0))
-                    .frame(Frame::NONE)
-                    .desired_width(f32::INFINITY),
-            );
-            if title.changed() && !draft.title.trim().is_empty() {
-                let v = draft.title.replace('\n', " ").trim().to_owned();
-                store.update(|b| {
-                    b.get_mut(id).map(|t| {
-                        t.title = v;
-                        t.touch();
-                    })
-                });
-            }
-
-            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for s in Status::ALL {
                     let on = task.status == s;
@@ -1955,21 +2001,24 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
+            // Saved as you type (T-92): a note never needs "Add note" to be kept.
+            if note.changed() {
+                let text = draft.new_note.clone();
+                plugin.view.update(|v| {
+                    if text.trim().is_empty() {
+                        v.note_drafts.remove(&id);
+                    } else {
+                        v.note_drafts.insert(id, text);
+                    }
+                });
+            }
             let ctrl_enter =
                 note.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
             if (ui.button("Add note").clicked() || ctrl_enter) && !draft.new_note.trim().is_empty()
             {
-                let text = std::mem::take(&mut draft.new_note).trim().to_owned();
-                store.update(|b| {
-                    b.get_mut(id).map(|t| {
-                        t.notes.push(Note {
-                            at: now_unix(),
-                            author: "me".into(),
-                            text,
-                        });
-                        t.touch();
-                    })
-                });
+                let text = std::mem::take(&mut draft.new_note);
+                store.update(|b| b.add_my_note(id, &text, now_unix()));
+                plugin.view.update(|v| v.note_drafts.remove(&id));
             }
 
             ui.add_space(16.0);
@@ -2004,6 +2053,11 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
         });
+    let now = out.state.clamped_offset().y > 0.5;
+    if now != scrolled {
+        ui.data_mut(|d| d.insert_temp(body, now));
+        ui.ctx().request_repaint();
+    }
 }
 
 fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {

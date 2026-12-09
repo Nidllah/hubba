@@ -527,6 +527,31 @@ impl Board {
         self.tasks.iter_mut().find(|t| t.id == id)
     }
 
+    /// Add a note the person wrote to task `id` (T-92). A task deleted while the note
+    /// was being written gets it in the trash, so it is back if the task is restored.
+    /// Blank text adds nothing. Returns whether a note was added.
+    pub fn add_my_note(&mut self, id: u64, text: &str, at: i64) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            return false;
+        }
+        let Some(t) = self
+            .tasks
+            .iter_mut()
+            .chain(self.deleted.iter_mut())
+            .find(|t| t.id == id)
+        else {
+            return false;
+        };
+        t.notes.push(Note {
+            at,
+            author: "me".into(),
+            text: text.to_owned(),
+        });
+        t.touch();
+        true
+    }
+
     /// Highest number used by any task, deleted ones included (numbers aren't reused).
     pub fn max_id(&self) -> u64 {
         self.tasks
@@ -1066,6 +1091,22 @@ mod tests {
         assert_eq!(parse_id("T-3"), Some(3));
         assert_eq!(parse_id("#3"), Some(3));
         assert_eq!(parse_id("3"), Some(3));
+    }
+
+    #[test]
+    fn my_notes_reach_deleted_tasks_but_never_blank_ones() {
+        let mut b = Board::default();
+        b.create("a");
+        b.create("b");
+        assert!(!b.add_my_note(1, "  \n ", 5), "blank text is no note");
+        assert!(b.add_my_note(1, " half a thought\n", 5));
+        assert_eq!(b.get(1).unwrap().notes[0].text, "half a thought");
+        assert_eq!(b.get(1).unwrap().notes[0].author, "me");
+        // Deleted while the note was being written: it waits in the trash.
+        b.remove(2);
+        assert!(b.add_my_note(2, "still kept", 6));
+        assert_eq!(b.restore(2).unwrap().notes.len(), 1);
+        assert!(!b.add_my_note(9, "no such task", 7));
     }
 
     #[test]
