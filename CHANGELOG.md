@@ -7,6 +7,18 @@ Settings → What's new.
 Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
 KDE Connect kan (då blir det 1.0).
 
+## 0.2.17 (2026-12-09)
+
+Musen fastnar inte, anteckningar försvinner aldrig, snabbare synk och sök (T-91, T-90, T-92, T-93, T-85, T-86).
+
+- **Ctrl+Alt+Del ger alltid tillbaka musen:** förut kunde musen fastna när den var på en annan dator (klick fungerade bara i Aktivitetshanteraren, och musen frös på båda datorerna tills hubba stängdes). Samma sak om något annat tar över datorn medan musen är borta, t.ex. en UAC-ruta: musen kommer hem i stället för att fastna (T-91).
+- **Ändringar i tasks syns på den andra datorn nästan direkt** (förut upp till ~3 s). När wifi slås av och på hittar enheterna varandra på någon sekund i stället för 5-10 s (T-90).
+- **"Ask an agent to merge"** visar nu "✓ Prompt copied" och en rad om att klistra in den till din AI. AI-verktygen för konflikter säger tydligt om en konflikt redan är löst (när, var, vad som behölls) och tar både "T-88" och konfliktens id (T-90).
+- **En anteckning du börjat skriva försvinner aldrig:** den sparas medan du skriver och läggs till när du stänger tasken, byter task eller nästa gång hubba startar (även efter en krasch) (T-92).
+- **Taskens rubrik ligger kvar högst upp** när du scrollar i en lång task: nummer, titel, Copy for Claude och krysset (T-93).
+- **Snabbare sök (Ctrl+K):** hubba förbereder texten i dina tasks en gång och gör bara om de som ändrats. Ca 85 % mindre arbete per tangenttryck (ca 17,6 → 1,9 miljoner instruktioner). Gäller även AI:ns `hubba_search` (T-85).
+- **Ett ounderhållet paket (chrono) är borta:** hubba frågar operativsystemet direkt om lokal tid. Inget syns, och Linux-filen blev ca 70 KB mindre (T-86).
+
 ## 0.2.16 (2026-12-08)
 
 Starta med datorn, säkerhetsfixar och snabbare sök (T-78, T-82).
