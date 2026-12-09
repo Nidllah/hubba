@@ -43,8 +43,10 @@ fn check(name: &str, budget: &Budget, run: impl FnOnce()) {
 }
 
 // One test: dhat can only watch one thing at a time. Limits = measured + ~5 %
-// (2026-12-08: fill 27 338 / 70.1 MB / 0.46 MB, search 89 152 / 7.3 MB / 0.13 MB,
-// list 43 955 / 4.1 MB / 1.1 MB).
+// (2026-12-08: fill 27 338 / 70.1 MB / 0.46 MB, list 43 955 / 4.1 MB / 1.1 MB.
+// 2026-12-09, T-85 search index: search 89 152 / 7.3 MB / 0.13 MB -> 8 274 / 0.57 MB /
+// 0.21 MB: the prepared index (~80 KB for 300 tasks) now stays between keystrokes;
+// list -> 32 012 / 3.3 MB / 0.98 MB.)
 #[test]
 fn heap_budget() {
     let dir = common::temp_dir("heap");
@@ -61,9 +63,9 @@ fn heap_budget() {
     check(
         "search",
         &Budget {
-            blocks: 93_600,
-            bytes: 7_670_000,
-            peak: 139_000,
+            blocks: 8_700,
+            bytes: 600_000,
+            peak: 220_000,
         },
         || {
             std::hint::black_box(common::type_search(&p));
@@ -72,9 +74,9 @@ fn heap_budget() {
     check(
         "list",
         &Budget {
-            blocks: 46_200,
-            bytes: 4_280_000,
-            peak: 1_170_000,
+            blocks: 33_600,
+            bytes: 3_470_000,
+            peak: 1_040_000,
         },
         || common::list(&mut p),
     );

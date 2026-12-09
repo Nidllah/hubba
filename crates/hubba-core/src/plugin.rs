@@ -191,8 +191,21 @@ pub trait Plugin {
     fn switched_off(&mut self) {}
 
     /// Everything this plugin wants to be findable from the global search bar.
+    ///
+    /// The app keeps these in a prepared [`crate::search::SearchIndex`] and asks again
+    /// only when [`Self::search_revision`] changes, so this may be slow-ish.
     fn search_items(&self) -> Vec<SearchItem> {
         Vec::new()
+    }
+
+    /// A number that changes whenever [`Self::search_items`] would return something
+    /// different, e.g. [`JsonStore::generation`] of the store the items come from. The
+    /// search then does no work for this plugin per keystroke until the data changes.
+    ///
+    /// `None` (the default) = "don't know": the items are asked for again after every
+    /// [`Self::refresh`] (still not on every keystroke).
+    fn search_revision(&self) -> Option<u64> {
+        None
     }
 
     /// The user picked one of this plugin's search results. The app has already switched

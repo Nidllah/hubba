@@ -2,7 +2,7 @@
 //! benchmarks (examples/bench), so both measure exactly the same thing: what an agent and
 //! a person typically do with a big board.
 
-use hubba_core::search::Matcher;
+use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::serde_json::json;
 use hubba_core::{Plugin, PluginContext};
 use hubba_tasks::TasksPlugin;
@@ -58,13 +58,12 @@ pub fn fill(p: &mut TasksPlugin) {
 pub fn type_search(p: &TasksPlugin) -> usize {
     let query = "sync login";
     let mut hits = 0;
+    // Kept between keystrokes, like the window's search bar (T-85).
+    let mut index = SearchIndex::default();
     for n in 1..=query.len() {
+        index.refresh(p.search_revision(), || p.search_items());
         let m = Matcher::new(&query[..n]);
-        hits = p
-            .search_items()
-            .iter()
-            .filter(|it| m.score_item(it).is_some())
-            .count();
+        hits = index.search(&m).count();
     }
     hits
 }

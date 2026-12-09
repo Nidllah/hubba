@@ -158,6 +158,11 @@ impl Plugin for WeatherPlugin {
         vec![SearchItem { id: "city".into(), title: format!("Weather in {}", self.settings.get().city), ..Default::default() }]
     }
 
+    // The search items come only from this store: ask for them again only when it changes.
+    fn search_revision(&self) -> Option<u64> {
+        Some(self.settings.generation())
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         vec![ToolSpec::new(
             "set_city",
@@ -214,7 +219,8 @@ cargo run -- tools        # see its agent tools
 | `description` | Settings page | one sentence |
 | `nav_status` | every frame | sidebar look: `Idle` grey, `Active(n)` faint green + n dashes, `Attention` "!" (no counts) |
 | `refresh` | ~1×/s and before each tool call | call `store.reload_if_changed()` |
-| `search_items` | when the search query changes | keep it cheap; return everything findable |
+| `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
+| `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |
 | `open_item` | user picked one of your search results | select/show that item |
 | `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON or an error string |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |

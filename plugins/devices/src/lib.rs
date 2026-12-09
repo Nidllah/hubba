@@ -261,6 +261,10 @@ impl Plugin for DevicesPlugin {
         self.service = None;
     }
 
+    fn search_revision(&self) -> Option<u64> {
+        Some(self.settings.generation())
+    }
+
     fn search_items(&self) -> Vec<SearchItem> {
         self.settings
             .get()

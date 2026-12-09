@@ -13,6 +13,12 @@
 //! - A word starting with `@` names a scope, e.g. a task board: `@hubba login` finds
 //!   "login" only among items in hubba (see [`SearchItem::scopes`]). The start of the
 //!   name is enough (`@hub`), and `@hubba` alone lists everything in it.
+//!
+//! Speed (T-85): normalizing text is the expensive part, so a plugin's items are kept
+//! in a [`SearchIndex`], prepared once and re-prepared only for items whose text
+//! changed. A keystroke then only compares the query with ready-made words.
+
+use std::collections::HashMap;
 
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -22,10 +28,42 @@ const FILLER: &[&str] = &["och", "and", "&", "+", "med", "with", "the"];
 
 /// Lowercase and strip accents: "Kattlåda" -> "kattlada".
 pub fn normalize(s: &str) -> String {
-    s.nfd()
-        .filter(|c| !is_combining_mark(*c))
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    push_normalized(&mut out, s);
+    out
+}
+
+/// [`normalize`] `s` onto the end of `out`.
+///
+/// Plain ASCII (most text) is only lowercased: Unicode decomposition (NFD) is the slow
+/// part and changes nothing there. It runs on the other stretches, which is the same as
+/// running it on the whole text because an ASCII character never combines with what
+/// comes before or after it.
+fn push_normalized(out: &mut String, s: &str) {
+    let mut rest = s;
+    while !rest.is_empty() {
+        let ascii = rest
+            .bytes()
+            .position(|b| !b.is_ascii())
+            .unwrap_or(rest.len());
+        out.extend(
+            rest[..ascii]
+                .bytes()
+                .map(|b| char::from(b.to_ascii_lowercase())),
+        );
+        rest = &rest[ascii..];
+        let other = rest
+            .bytes()
+            .position(|b| b.is_ascii())
+            .unwrap_or(rest.len());
+        out.extend(
+            rest[..other]
+                .nfd()
+                .filter(|c| !is_combining_mark(*c))
+                .flat_map(char::to_lowercase),
+        );
+        rest = &rest[other..];
+    }
 }
 
 fn words(s: &str) -> Vec<String> {
@@ -37,57 +75,53 @@ fn words(s: &str) -> Vec<String> {
 }
 
 /// A prepared query. Build once per keystroke, then score many items.
+///
+/// ```
+/// use hubba_core::search::Matcher;
+/// assert!(Matcher::new("låda katt").score_text("Kattlåda").is_some());
+/// ```
 #[derive(Clone, Debug)]
 pub struct Matcher {
-    tokens: Vec<String>,
+    tokens: Vec<Token>,
     /// `@name` words: the item must have a scope starting with each.
     scopes: Vec<String>,
 }
 
-/// A text prepared for matching: normalized once, words kept as ranges into it (no
-/// String per word: search runs on every keystroke over every item).
+/// A text prepared for matching: normalized once, and only its words kept, glued
+/// together (`compact`), with where each word ends. Small on purpose: the search index
+/// keeps one or two per item for as long as the app runs.
 struct Field {
-    text: String,
-    words: Vec<std::ops::Range<usize>>,
     compact: String,
+    /// Byte offset in `compact` where each word ends (the next one starts there).
+    ends: Vec<u32>,
 }
 
 impl Field {
     fn new(parts: &[&str]) -> Self {
         let mut text = String::with_capacity(parts.iter().map(|p| p.len() + 1).sum());
         for part in parts {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.extend(
-                part.nfd()
-                    .filter(|c| !is_combining_mark(*c))
-                    .flat_map(char::to_lowercase),
-            );
+            text.push(' ');
+            push_normalized(&mut text, part);
         }
-        let mut words = Vec::new();
         let mut compact = String::with_capacity(text.len());
-        let mut start = None;
-        for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
-            match (c.is_alphanumeric(), start) {
-                (true, None) => start = Some(i),
-                (false, Some(s)) => {
-                    words.push(s..i);
-                    compact.push_str(&text[s..i]);
-                    start = None;
-                }
-                _ => {}
+        let mut ends = Vec::new();
+        for word in text.split(|c: char| !c.is_alphanumeric()) {
+            if !word.is_empty() {
+                compact.push_str(word);
+                // A field over 4 GB can't happen (it's text from one item).
+                ends.push(u32::try_from(compact.len()).unwrap_or(u32::MAX));
             }
         }
-        Self {
-            text,
-            words,
-            compact,
-        }
+        compact.shrink_to_fit();
+        ends.shrink_to_fit();
+        Self { compact, ends }
     }
 
     fn words(&self) -> impl Iterator<Item = &str> {
-        self.words.iter().map(|r| &self.text[r.clone()])
+        let starts = std::iter::once(0).chain(self.ends.iter().map(|&e| e as usize));
+        starts
+            .zip(self.ends.iter().map(|&e| e as usize))
+            .map(|(a, b)| &self.compact[a..b])
     }
 }
 
@@ -108,6 +142,7 @@ impl Matcher {
         }
         tokens.sort();
         tokens.dedup();
+        let tokens = tokens.into_iter().map(Token::new).collect();
         Self { tokens, scopes }
     }
 
@@ -124,68 +159,331 @@ impl Matcher {
     }
 
     /// Score a search item. `None` = no match. Higher = better.
+    ///
+    /// Prepares the item's text first: to score the same items again and again (every
+    /// keystroke), keep them in a [`SearchIndex`] instead.
     pub fn score_item(&self, item: &SearchItem) -> Option<i32> {
         if self.is_empty() {
             return None;
         }
-        let in_scope = |s: &String| {
-            item.scopes
-                .iter()
-                .any(|x| normalize(x).starts_with(s.as_str()))
-        };
+        self.score_prepared(&Prepared::new(item))
+    }
+
+    fn score_prepared(&self, item: &Prepared) -> Option<i32> {
+        if self.is_empty() {
+            return None;
+        }
+        let in_scope = |s: &String| item.scopes.iter().any(|x| x.starts_with(s.as_str()));
         if !self.scopes.iter().all(in_scope) {
             return None;
         }
-        let title = Field::new(&[&item.title]);
-        let rest = Field::new(&[&item.subtitle, &item.keywords]);
         let mut total = 0;
         for t in &self.tokens {
-            let in_title = token_score(t, &title, true);
-            let in_rest = token_score(t, &rest, false).map(|s| s / 2);
+            let in_title = token_score(t, &item.title, true);
+            let in_rest = token_score(t, &item.rest, false).map(|s| s / 2);
             total += in_title.max(in_rest)?;
         }
         // Prefer short, focused titles when scores tie.
-        total -= (title.compact.chars().count() / 8) as i32;
-        Some(total)
+        Some(total - item.title_penalty)
     }
 }
 
-fn token_score(token: &str, field: &Field, allow_loose: bool) -> Option<i32> {
-    if field.words().any(|w| w == token) {
+/// An item's text, normalized and split into words once.
+struct Prepared {
+    title: Field,
+    rest: Field,
+    /// Normalized scope names.
+    scopes: Vec<String>,
+    title_penalty: i32,
+    /// [`text_hash`] of the item's keywords, to see whether they changed.
+    keywords: u64,
+}
+
+fn text_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+impl Prepared {
+    fn new(item: &SearchItem) -> Self {
+        let title = Field::new(&[&item.title]);
+        let title_penalty = i32::try_from(title.compact.chars().count() / 8).unwrap_or(i32::MAX);
+        Self {
+            rest: Field::new(&[&item.subtitle, &item.keywords]),
+            scopes: item.scopes.iter().map(|x| normalize(x)).collect(),
+            title,
+            title_penalty,
+            keywords: 0, // filled in by `SearchIndex`, the only one that needs it
+        }
+    }
+}
+
+/// One plugin's search items, prepared for matching and kept between keystrokes (T-85).
+///
+/// Call [`Self::refresh`] before searching: it asks the plugin for its items only when
+/// its revision changed, and then re-prepares only the items whose text changed (found
+/// by id, so re-sorting a list costs nothing).
+///
+/// ```
+/// use hubba_core::search::{Matcher, SearchIndex};
+/// use hubba_core::SearchItem;
+///
+/// let mut index = SearchIndex::default();
+/// let item = SearchItem { id: "1".into(), title: "Kattlåda".into(), ..Default::default() };
+/// index.refresh(Some(1), || vec![item.clone()]);
+/// let hits: Vec<_> = index.search(&Matcher::new("låda")).collect();
+/// assert_eq!(hits.len(), 1);
+/// // Same revision: the closure isn't even called.
+/// index.refresh(Some(1), || unreachable!());
+/// ```
+#[derive(Default)]
+pub struct SearchIndex {
+    items: Vec<(SearchItem, Prepared)>,
+    filled: bool,
+    /// The plugin revision the items are from.
+    revision: Option<u64>,
+    /// [`Self::mark_stale`] was called (matters only for plugins without a revision).
+    stale: bool,
+    prepared: u64,
+}
+
+impl SearchIndex {
+    /// Make sure the index is up to date. `revision` is the plugin's
+    /// [`crate::Plugin::search_revision`]: `items` is called only when it differs from
+    /// last time. A plugin with no revision (`None`) is asked once, and again only after
+    /// [`Self::mark_stale`]. Returns `true` if the items were asked for again.
+    pub fn refresh(
+        &mut self,
+        revision: Option<u64>,
+        items: impl FnOnce() -> Vec<SearchItem>,
+    ) -> bool {
+        let fresh = self.filled && self.revision == revision && (revision.is_some() || !self.stale);
+        if !fresh {
+            self.set_items(items());
+            self.filled = true;
+            self.revision = revision;
+            self.stale = false;
+        }
+        !fresh
+    }
+
+    /// The data may have changed: the next refresh of a plugin without a revision asks
+    /// for its items again. (A plugin with a revision says itself when it changed.)
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
+    /// Replace the items. Items whose id and text are the same as before keep their
+    /// prepared form; only new or changed ones are normalized.
+    pub fn set_items(&mut self, items: Vec<SearchItem>) {
+        let mut old: Vec<Option<(SearchItem, Prepared)>> = std::mem::take(&mut self.items)
+            .into_iter()
+            .map(Some)
+            .collect();
+        // Built only if the order changed: id -> position in `old`.
+        let mut by_id: Option<HashMap<String, usize>> = None;
+        self.items.reserve(items.len());
+        for (i, item) in items.into_iter().enumerate() {
+            let same_place = old
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|(o, _)| o.id == item.id);
+            let at = if same_place {
+                Some(i)
+            } else {
+                by_id
+                    .get_or_insert_with(|| {
+                        old.iter()
+                            .enumerate()
+                            .filter_map(|(j, o)| o.as_ref().map(|(o, _)| (o.id.clone(), j)))
+                            .collect()
+                    })
+                    .get(&item.id)
+                    .copied()
+            };
+            let keywords = text_hash(&item.keywords);
+            let reuse = at
+                .and_then(|j| old[j].take())
+                .filter(|(o, p)| {
+                    p.keywords == keywords
+                        && o.title == item.title
+                        && o.subtitle == item.subtitle
+                        && o.scopes == item.scopes
+                })
+                .map(|(_, p)| p);
+            let prepared = reuse.unwrap_or_else(|| {
+                self.prepared += 1;
+                Prepared {
+                    keywords,
+                    ..Prepared::new(&item)
+                }
+            });
+            // Only the prepared form of the keywords is kept: they can be long (task
+            // descriptions and notes) and are never shown.
+            let mut item = item;
+            item.keywords = String::new();
+            self.items.push((item, prepared));
+        }
+    }
+
+    /// How many items have been prepared (normalized) so far, over the index's life.
+    /// For tests and benchmarks: it should only go up when data changes.
+    pub fn prepared_count(&self) -> u64 {
+        self.prepared
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The score of every item, matching or not (`None`), in the order the plugin gave
+    /// them: handy to filter the plugin's own list alongside.
+    pub fn scores<'a>(&'a self, matcher: &'a Matcher) -> impl Iterator<Item = Option<i32>> + 'a {
+        self.items.iter().map(|(_, p)| matcher.score_prepared(p))
+    }
+
+    /// Every item that matches, with its score (higher = better), in the plugin's order.
+    /// The items' `keywords` are empty here: only their prepared form is kept.
+    pub fn search<'a, 'm>(
+        &'a self,
+        matcher: &'m Matcher,
+    ) -> impl Iterator<Item = (i32, &'a SearchItem)> + use<'a, 'm> {
+        self.items
+            .iter()
+            .filter_map(|(item, p)| matcher.score_prepared(p).map(|s| (s, item)))
+    }
+}
+
+/// A query word, with what the typo search needs worked out once per keystroke instead
+/// of once per item.
+#[derive(Clone, Debug)]
+struct Token {
+    text: String,
+    chars: Vec<char>,
+    max_typos: usize,
+    /// For [`approx_contains`]: bit `j` is set where `chars[j]` is the letter.
+    ascii_masks: Box<[u64; 128]>,
+    other_masks: Vec<(char, u64)>,
+}
+
+impl Token {
+    fn new(text: String) -> Self {
+        let chars: Vec<char> = text.chars().collect();
+        let max_typos = match chars.len() {
+            0..=3 => 0,
+            4..=7 => 1,
+            _ => 2,
+        };
+        let mut ascii_masks = Box::new([0u64; 128]);
+        let mut other_masks: Vec<(char, u64)> = Vec::new();
+        for (j, &c) in chars.iter().take(64).enumerate() {
+            let bit = 1u64 << j;
+            if c.is_ascii() {
+                ascii_masks[c as usize] |= bit;
+            } else if let Some(m) = other_masks.iter_mut().find(|(x, _)| *x == c) {
+                m.1 |= bit;
+            } else {
+                other_masks.push((c, bit));
+            }
+        }
+        Self {
+            text,
+            chars,
+            max_typos,
+            ascii_masks,
+            other_masks,
+        }
+    }
+
+    /// Which positions of the word hold `c`, as bits.
+    fn mask(&self, c: char) -> u64 {
+        if c.is_ascii() {
+            self.ascii_masks[c as usize]
+        } else {
+            self.other_masks
+                .iter()
+                .find(|(x, _)| *x == c)
+                .map_or(0, |m| m.1)
+        }
+    }
+}
+
+fn token_score(token: &Token, field: &Field, allow_loose: bool) -> Option<i32> {
+    let t = token.text.as_str();
+    if field.words().any(|w| w == t) {
         return Some(100);
     }
-    if field.words().any(|w| w.starts_with(token)) {
+    if field.words().any(|w| w.starts_with(t)) {
         return Some(80);
     }
-    if field.compact.contains(token) {
+    if field.compact.contains(t) {
         return Some(60);
     }
-    let len = token.chars().count();
-    let max_typos = match len {
-        0..=3 => 0,
-        4..=7 => 1,
-        _ => 2,
-    };
-    if max_typos > 0 && approx_contains(&field.compact, token, max_typos) {
+    if token.max_typos > 0 && approx_contains(&field.compact, token) {
         return Some(30);
     }
-    if allow_loose && len >= 3 && is_tight_subsequence(&field.compact, token) {
+    if allow_loose && token.chars.len() >= 3 && is_tight_subsequence(&field.compact, &token.chars) {
         return Some(15);
     }
     None
 }
 
-/// Is there a substring of `hay` within `k` edits of `needle`?
+/// Is there a substring of `hay` within `token.max_typos` edits of the token?
 /// Edits are insert, delete, replace and swapping two neighbouring letters.
-fn approx_contains(hay: &str, needle: &str, k: usize) -> bool {
-    let n: Vec<char> = needle.chars().collect();
+///
+/// Myers' bit-parallel algorithm with Hyyrö's transposition step: one column of the
+/// edit-distance table is a few machine-word operations per letter of `hay`, instead of
+/// a loop over the token's letters. Same answers as the textbook table
+/// (`approx_contains_table`, kept for tokens over 64 letters and as the test reference).
+fn approx_contains(hay: &str, token: &Token) -> bool {
+    let (m, k) = (token.chars.len(), token.max_typos);
+    if m <= k {
+        return true;
+    }
+    if m > 64 {
+        return approx_contains_table(hay, &token.chars, k);
+    }
+    let high = 1u64 << (m - 1);
+    let (mut vp, mut vn, mut d0, mut prev_eq) = (u64::MAX, 0u64, 0u64, 0u64);
+    let mut score = m;
+    for c in hay.chars() {
+        let eq = token.mask(c);
+        // Transposition: "ab" in the token met as "ba" in the text.
+        let tr = ((!d0 & eq) << 1) & prev_eq;
+        d0 = (((eq & vp).wrapping_add(vp)) ^ vp) | eq | vn | tr;
+        let hp = vn | !(d0 | vp);
+        let hn = d0 & vp;
+        if hp & high != 0 {
+            score += 1;
+        } else if hn & high != 0 {
+            score -= 1;
+        }
+        // A match may start anywhere: the top row stays 0, so nothing is shifted in.
+        let x = hp << 1;
+        vn = x & d0;
+        vp = (hn << 1) | !(x | d0);
+        prev_eq = eq;
+        if score <= k {
+            return true;
+        }
+    }
+    false
+}
+
+/// [`approx_contains`] as the plain table (Sellers' algorithm: Levenshtein where a match
+/// may start anywhere in `hay`, plus transpositions).
+fn approx_contains_table(hay: &str, n: &[char], k: usize) -> bool {
     let m = n.len();
     if m <= k {
         return true;
     }
-    // Sellers' algorithm (Levenshtein where a match may start anywhere in `hay`),
-    // extended with transpositions ("pluign" -> "plugin" is one edit). Three rows are
-    // reused for the whole text instead of a new one per letter.
+    // Three rows are reused for the whole text instead of a new one per letter.
     let mut prev2: Vec<usize> = vec![0; m + 1];
     let mut prev: Vec<usize> = (0..=m).collect();
     let mut cur: Vec<usize> = vec![0; m + 1];
@@ -211,22 +509,17 @@ fn approx_contains(hay: &str, needle: &str, k: usize) -> bool {
 }
 
 /// All letters of `needle` appear in order in `hay`, without spreading out too far.
-fn is_tight_subsequence(hay: &str, needle: &str) -> bool {
-    let h: Vec<char> = hay.chars().collect();
-    let n: Vec<char> = needle.chars().collect();
-    let max_span = n.len() * 2;
-    for start in 0..h.len() {
-        if h[start] != n[0] {
+fn is_tight_subsequence(hay: &str, needle: &[char]) -> bool {
+    let max_span = needle.len() * 2;
+    for (start, c) in hay.char_indices() {
+        if c != needle[0] {
             continue;
         }
         let mut j = 0;
-        for (i, &c) in h[start..].iter().enumerate() {
-            if i >= max_span {
-                break;
-            }
-            if c == n[j] {
+        for c in hay[start..].chars().take(max_span) {
+            if c == needle[j] {
                 j += 1;
-                if j == n.len() {
+                if j == needle.len() {
                     return true;
                 }
             }
@@ -308,6 +601,163 @@ mod tests {
         assert!(Matcher::new("@hubba").score_text("hubba").is_none());
         // A lone "@" is just text.
         assert!(Matcher::new("@").is_empty());
+    }
+
+    #[test]
+    fn ascii_shortcut_normalizes_like_full_nfd() {
+        let full = |s: &str| -> String {
+            s.nfd()
+                .filter(|c| !is_combining_mark(*c))
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        for s in [
+            "Kattlåda",
+            "VÄDER-plugin ÅÄÖ",
+            "e\u{301}clair",     // decomposed é
+            "A\u{30a}\u{301}bc", // two marks after an ASCII letter
+            "İstanbul ǅ ß Ω",
+            "\u{301}leading mark",
+            "\u{65e5}\u{672c} and emoji 🐱!",
+            "",
+        ] {
+            assert_eq!(normalize(s), full(s), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn fast_typo_search_agrees_with_the_table() {
+        // Small alphabet (with non-ASCII letters) so near-matches and swaps are common.
+        let alphabet: Vec<char> = "abcdåö".chars().collect();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap()
+        };
+        for _ in 0..20_000 {
+            let word: String = (0..=next(10)).map(|_| alphabet[next(6)]).collect();
+            let hay: String = (0..next(24)).map(|_| alphabet[next(6)]).collect();
+            let token = Token::new(word.clone());
+            for k in 1..=2 {
+                let token = Token {
+                    max_typos: k,
+                    ..token.clone()
+                };
+                assert_eq!(
+                    approx_contains(&hay, &token),
+                    approx_contains_table(&hay, &token.chars, k),
+                    "{word:?} in {hay:?}, {k} typos"
+                );
+            }
+        }
+        // Long words fall back to the table.
+        let long = Token::new("a".repeat(70));
+        assert!(approx_contains(&"a".repeat(69), &long));
+    }
+
+    fn item(id: &str, title: &str) -> SearchItem {
+        SearchItem {
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn index_prepares_only_what_changed() {
+        let mut index = SearchIndex::default();
+        let items = vec![
+            item("1", "Kattlåda"),
+            item("2", "Login bug"),
+            item("3", "Sync"),
+        ];
+        assert!(index.refresh(Some(1), || items.clone()));
+        assert_eq!(index.prepared_count(), 3);
+        // Same revision: not even asked.
+        assert!(!index.refresh(Some(1), || unreachable!()));
+        // Re-sorted: found by id, nothing prepared again.
+        let mut sorted = items.clone();
+        sorted.reverse();
+        index.refresh(Some(2), || sorted.clone());
+        assert_eq!(index.prepared_count(), 3);
+        let ids: Vec<&str> = index
+            .search(&Matcher::new("@"))
+            .map(|(_, i)| i.id.as_str())
+            .collect();
+        assert!(ids.is_empty(), "a lone @ is an empty query");
+        // One title edited, one item gone, one new: two prepared.
+        sorted[0].title = "Sync login".into();
+        sorted.remove(1);
+        sorted.push(item("4", "Väder"));
+        index.refresh(Some(3), || sorted.clone());
+        assert_eq!(index.prepared_count(), 5);
+        assert_eq!(index.len(), 3);
+        let hits: Vec<&str> = index
+            .search(&Matcher::new("login"))
+            .map(|(_, i)| i.id.as_str())
+            .collect();
+        assert_eq!(
+            hits,
+            ["3"],
+            "the edited title is searched, the deleted item is gone"
+        );
+        assert_eq!(index.search(&Matcher::new("vader")).count(), 1);
+        // Keywords aren't kept, but a change to them is still noticed.
+        sorted[2].keywords = "regn sol".into();
+        index.refresh(Some(4), || sorted.clone());
+        assert_eq!(index.prepared_count(), 6);
+        assert_eq!(index.search(&Matcher::new("regn")).count(), 1);
+        index.refresh(Some(5), || sorted.clone());
+        assert_eq!(index.prepared_count(), 6);
+        let scores: Vec<bool> = index
+            .scores(&Matcher::new("katt"))
+            .map(|s| s.is_some())
+            .collect();
+        assert_eq!(scores, [false, true, false]);
+    }
+
+    #[test]
+    fn index_without_revision_asks_again_only_when_stale() {
+        let mut index = SearchIndex::default();
+        assert!(index.refresh(None, || vec![item("1", "a")]));
+        assert!(!index.refresh(None, || unreachable!()));
+        index.mark_stale();
+        assert!(index.refresh(None, || vec![item("1", "b")]));
+        // Stale doesn't matter to a plugin that has a revision.
+        assert!(index.refresh(Some(7), || vec![item("1", "b")]));
+        index.mark_stale();
+        assert!(!index.refresh(Some(7), || unreachable!()));
+    }
+
+    #[test]
+    fn index_scores_like_score_item() {
+        let items = vec![
+            SearchItem {
+                id: "1".into(),
+                title: "Fix the sensor".into(),
+                subtitle: "T-1 · To do".into(),
+                keywords: "kattlåda home assistant".into(),
+                scopes: vec!["Hemma".into()],
+            },
+            item("2", "Bygga väder-plugin"),
+        ];
+        let mut index = SearchIndex::default();
+        index.set_items(items.clone());
+        for q in [
+            "katt sensor",
+            "pluign",
+            "@hem",
+            "t-1",
+            "vader plugin",
+            "xyz",
+        ] {
+            let m = Matcher::new(q);
+            let direct: Vec<Option<i32>> = items.iter().map(|i| m.score_item(i)).collect();
+            let indexed: Vec<Option<i32>> = index.scores(&m).collect();
+            assert_eq!(direct, indexed, "{q}");
+        }
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub struct TasksPlugin {
     ui: ui::UiState,
     /// Only in the window: keeps the board the same on paired devices.
     sync: Option<SyncState>,
+    /// Prepared search text of every task, for `list_tasks` with a `query` (T-85).
+    search: hubba_core::search::SearchIndex,
 }
 
 struct SyncState {
@@ -77,6 +79,7 @@ impl TasksPlugin {
             images: images::Images::new(ctx.plugin_dir(ID).join("images")),
             ui: ui::UiState::default(),
             sync,
+            search: hubba_core::search::SearchIndex::default(),
         }
     }
 
@@ -400,6 +403,11 @@ impl Plugin for TasksPlugin {
         self.settle_boards();
     }
 
+    fn search_revision(&self) -> Option<u64> {
+        // Every save and every reload of tasks.json bumps it; the items come only from it.
+        Some(self.store.generation())
+    }
+
     fn search_items(&self) -> Vec<SearchItem> {
         self.board()
             .tasks
@@ -633,13 +641,25 @@ impl Plugin for TasksPlugin {
                 };
                 let tag = args::str(&a, "tag").map(hubba_core::search::normalize);
                 let all_tags = args::string_list(&a, "tags").unwrap_or_default();
-                let matcher = args::str(&a, "query").map(hubba_core::search::Matcher::new);
-                let items = self.search_items();
+                let matcher = args::str(&a, "query")
+                    .map(hubba_core::search::Matcher::new)
+                    .filter(|m| !m.is_empty());
+                if matcher.is_some() {
+                    let mut index = std::mem::take(&mut self.search);
+                    index.refresh(self.search_revision(), || self.search_items());
+                    self.search = index;
+                }
+                // One score per task, in board order (the index is built from it).
+                let scores: Box<dyn Iterator<Item = Option<i32>>> = match &matcher {
+                    Some(m) => Box::new(self.search.scores(m)),
+                    None => Box::new(std::iter::repeat(Some(0))),
+                };
                 let list: Vec<Value> = self
                     .board()
                     .tasks
                     .iter()
-                    .zip(items.iter())
+                    .zip(scores)
+                    .filter(|(_, score)| score.is_some())
                     .filter(|(t, _)| status.is_none_or(|s| t.status == s))
                     .filter(|(t, _)| {
                         tag.as_ref().is_none_or(|g| {
@@ -649,11 +669,6 @@ impl Plugin for TasksPlugin {
                         })
                     })
                     .filter(|(t, _)| t.has_tags(&all_tags))
-                    .filter(|(_, it)| {
-                        matcher
-                            .as_ref()
-                            .is_none_or(|m| m.is_empty() || m.score_item(it).is_some())
-                    })
                     .map(|(t, _)| {
                         json!({
                             "key": t.key(), "id": t.id, "title": t.title,
