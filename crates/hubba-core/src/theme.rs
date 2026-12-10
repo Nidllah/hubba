@@ -1,7 +1,7 @@
 //! Colours and a few small widgets so every plugin looks like part of the same app.
 //!
 //! In a plugin: `let p = theme::palette(ui.ctx());` and use `p.muted`, `p.accent`, …
-//! or the helpers below (`card`, `chip`, `section_label`).
+//! or the helpers below (`card`, `chip`, `section_label`, `group`).
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 
@@ -146,6 +146,40 @@ pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
             .strong()
             .color(p.muted),
     );
+}
+
+/// One group of settings in its own card: an accent icon, a bold title, an optional
+/// one-line explanation, then `add`. Groups are spaced apart, so a page made of them
+/// reads as separate blocks (Settings page, T-97). Plugins can use it in `settings_ui`.
+pub fn group<R>(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: &str,
+    title: &str,
+    about: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let r = Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(RichText::new(icon).size(15.0).color(p.accent));
+                ui.label(RichText::new(title).size(15.0).strong().color(p.text));
+            });
+            if !about.is_empty() {
+                ui.add(egui::Label::new(RichText::new(about).size(12.5).color(p.muted)).wrap());
+            }
+            ui.add_space(6.0);
+            add(ui)
+        })
+        .inner;
+    ui.add_space(14.0);
+    r
 }
 
 /// Red for "remove" crosses on hover and other destructive hovers.

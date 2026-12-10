@@ -14,6 +14,13 @@ everything KDE Connect can (that will be 1.0).
      that it works now. No task ids (T-12), PR numbers or internal names. The Release
      workflow copies the version's section, as written, into the GitHub release. -->
 
+## Not released yet
+
+### Improvements
+
+- **Clearer Settings:** every group of settings now sits in its own box with an icon and a title, so the sections no longer blend together.
+- **New Shortcuts tab:** Settings → Shortcuts has the mouse back/forward buttons (moved from General) and a list of hubba's keyboard shortcuts.
+
 ## 0.2.18 (2026-12-10)
 
 ### Features

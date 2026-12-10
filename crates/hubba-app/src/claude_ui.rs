@@ -65,7 +65,6 @@ impl ClaudePanel {
             self.report = Some(r);
             self.check();
         }
-        hubba_core::theme::section_label(ui, p, "Claude");
         ui.label(
             RichText::new(
                 "Let Claude use hubba: your tasks, devices, files and settings. Adds hubba to \
