@@ -7,8 +7,9 @@
 The Release workflow runs this before building, so a release without a CHANGELOG entry
 stops right away. The output is the GitHub release body, which installed copies of
 hubba show under Settings → What's new. Format (see the comment at the top of
-CHANGELOG.md): "### Features", "### Improvements", "### Bug fixes" with plain-language
-bullets, and no task ids or PR numbers.
+CHANGELOG.md): "### Features", "### Improvements", "### Bug fixes"; each bullet is
+"- **Title.** One short sentence." with optional details as indented sub-bullets (the
+app shows only the title and short sentence); no task ids or PR numbers.
 """
 
 import re
@@ -17,6 +18,10 @@ from pathlib import Path
 
 CHANGELOG = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
 GROUPS = ("Features", "Improvements", "Bug fixes")
+# The app shows "Title. Short sentence." per change, so keep both short.
+MAX_TITLE = 50
+MAX_SHORT = 100
+BULLET = re.compile(r"^- \*\*(?P<title>[^*]+)\*\*(?P<short>.*)$")
 
 
 def sections(text):
@@ -38,7 +43,28 @@ def problems(version, body):
             errs.append(f"has group '{g}' (use {', '.join(GROUPS)})")
     if re.search(r"\(T-\d+|\(#\d+|^Details:", body, flags=re.M):
         errs.append("mentions task ids or PR numbers, write for the person using hubba instead")
+    for line in body.splitlines():
+        if not line.strip() or line.startswith("### ") or line.startswith("  "):
+            continue  # blank, group heading, or indented details (GitHub only)
+        errs.extend(f"{e}: {line[:60]}" for e in bullet_problems(line))
     return [f"CHANGELOG.md: {version} {e}" for e in errs]
+
+
+def bullet_problems(line):
+    m = BULLET.match(line)
+    if not m:
+        return ["needs '- **Title.** One short sentence.' (details go in indented sub-bullets)"]
+    title, short = m["title"].strip(), m["short"].strip()
+    errs = []
+    if not title.endswith((".", "!", "?")):
+        errs.append("bold title should end with '.' inside the bold, like **Title.**")
+    if len(title) > MAX_TITLE:
+        errs.append(f"bold title is longer than {MAX_TITLE} characters")
+    if len(short) > MAX_SHORT:
+        errs.append(f"short sentence is longer than {MAX_SHORT} characters, move the rest to details")
+    if re.search(r"[.!?] +[A-Z]", short):
+        errs.append("keep it to one short sentence, move the rest to details")
+    return errs
 
 
 def main(argv):

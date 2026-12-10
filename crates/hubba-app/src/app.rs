@@ -12,7 +12,7 @@ use hubba_core::{JsonStore, NavStatus, Plugin, PluginContext};
 
 use crate::settings::{Settings, ACCENTS};
 use crate::tray::{Request, Requests, Tray};
-use crate::updater::State;
+use crate::updater::{Note, State};
 
 /// The sections in the Settings page's menu, top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -908,11 +908,11 @@ impl HubApp {
     fn whats_new(&mut self, ui: &mut egui::Ui, p: &Palette) {
         use crate::updater::{version_for, version_label};
         use hubba_core::theme::group;
-        let releases = format!("{}/releases", crate::updater::repo_url());
         if let State::Available { build, notes, .. } = self.updater.state() {
             let title = format!("Coming in {}", version_for(Some(build)));
             group(ui, p, "⬇", &title, "", |ui| {
                 notes_list(ui, p, "coming", &notes);
+                full_notes_link(ui, Some(build));
             });
         }
         let title = format!("What's new in {}", version_label());
@@ -932,8 +932,7 @@ impl HubApp {
                     );
                 }
             }
-            ui.add_space(2.0);
-            ui.hyperlink_to("All versions and changes", releases);
+            full_notes_link(ui, crate::updater::current_build());
         });
     }
 
@@ -1467,11 +1466,28 @@ fn keyboard_shortcuts(ui: &mut egui::Ui, p: &Palette) {
 }
 
 /// How many lines of release notes show before "Show all".
-const NOTES_PREVIEW: usize = 6;
+const NOTES_PREVIEW: usize = 10;
 
-/// Release notes: the first few lines, and a button to show (or hide) the rest.
+/// Link under a version's short notes to its full notes on GitHub (or to all versions,
+/// for a local build).
+fn full_notes_link(ui: &mut egui::Ui, build: Option<u64>) {
+    ui.add_space(2.0);
+    match build {
+        Some(b) => ui.hyperlink_to(
+            "Read the full notes on GitHub →",
+            crate::updater::release_url(b),
+        ),
+        None => ui.hyperlink_to(
+            "All versions on GitHub →",
+            format!("{}/releases", crate::updater::repo_url()),
+        ),
+    };
+}
+
+/// Release notes, short form: group headings, and per change its bold title and one
+/// short sentence. The first few lines show, with a button to show (or hide) the rest.
 /// `key` keeps each list's open/closed state apart.
-fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[String]) {
+fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[Note]) {
     let id = egui::Id::unique(("notes_open", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     ui.vertical(|ui| {
@@ -1481,14 +1497,33 @@ fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[String]) {
             lines.len().min(NOTES_PREVIEW)
         };
         for (i, l) in lines[..shown].iter().enumerate() {
-            if l.starts_with("• ") {
-                ui.add(egui::Label::new(l).wrap());
-            } else {
-                // A group heading ("Features", "Bug fixes", ...).
-                if i > 0 {
-                    ui.add_space(6.0);
+            match l {
+                Note::Group(name) => {
+                    if i > 0 {
+                        ui.add_space(6.0);
+                    }
+                    ui.add(egui::Label::new(RichText::new(name).strong().color(p.text)).wrap());
                 }
-                ui.add(egui::Label::new(RichText::new(l).strong().color(p.text)).wrap());
+                Note::Item { title, text } => {
+                    // Title in the strong text colour (like `.strong()`), the short
+                    // sentence muted, wrapped as one paragraph.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let fmt = |color| egui::TextFormat {
+                        font_id: font.clone(),
+                        color,
+                        ..Default::default()
+                    };
+                    let strong = ui.visuals().strong_text_color();
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = ui.available_width();
+                    job.append("• ", 0.0, fmt(p.muted));
+                    if !title.is_empty() {
+                        job.append(title, 0.0, fmt(strong));
+                        job.append(" ", 0.0, fmt(strong));
+                    }
+                    job.append(text, 0.0, fmt(p.muted));
+                    ui.add(egui::Label::new(job).wrap());
+                }
             }
         }
         let hidden = lines.len() - lines.len().min(NOTES_PREVIEW);
