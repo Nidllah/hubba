@@ -19,15 +19,17 @@ use crate::updater::State;
 enum SettingsSection {
     General,
     Appearance,
+    Shortcuts,
     Ai,
     Plugins,
     About,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
         Self::Appearance,
+        Self::Shortcuts,
         Self::Ai,
         Self::Plugins,
         Self::About,
@@ -37,6 +39,7 @@ impl SettingsSection {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Shortcuts => "Shortcuts",
             Self::Ai => "AI",
             Self::Plugins => "Plugins",
             Self::About => "About",
@@ -432,7 +435,7 @@ impl HubApp {
         }
     }
 
-    fn navigation_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    fn navigation_settings(&mut self, ui: &mut egui::Ui) {
         use crate::settings::MouseButton;
         let s = self.settings.get().clone();
         let pick = |ui: &mut egui::Ui, label: &str, now: MouseButton| -> Option<MouseButton> {
@@ -470,14 +473,6 @@ impl HubApp {
                 s.forward_button = b;
             });
         }
-        ui.label(
-            RichText::new(
-                "Mouse buttons that move between the pages you have been on, like in a web \
-                 browser. Alt+← and Alt+→ work too.",
-            )
-            .size(12.5)
-            .color(p.muted),
-        );
     }
 
     /// Show the Settings page. It always opens on General, wherever it was left (T-42).
@@ -712,103 +707,127 @@ impl HubApp {
     }
 
     fn settings_section_ui(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        use hubba_core::theme::group;
         match self.settings_section {
             SettingsSection::General => {
                 // First, so it is always within reach.
-                hubba_core::theme::section_label(ui, p, "Updates");
-                self.update_settings(ui, p);
-                ui.add_space(16.0);
-                hubba_core::theme::section_label(ui, p, "Window");
-                self.window_settings(ui, p);
-                ui.add_space(16.0);
-                hubba_core::theme::section_label(ui, p, "Back and forward");
-                self.navigation_settings(ui, p);
-                ui.add_space(16.0);
+                group(ui, p, "⟳", "Updates", "", |ui| {
+                    self.update_settings(ui, p);
+                });
+                group(
+                    ui,
+                    p,
+                    "□",
+                    "Window",
+                    "How hubba starts and closes.",
+                    |ui| self.window_settings(ui, p),
+                );
                 self.whats_new(ui, p);
             }
             SettingsSection::Appearance => {
-                hubba_core::theme::section_label(ui, p, "Theme");
-                self.theme_box(ui, p);
+                group(
+                    ui,
+                    p,
+                    "☀",
+                    "Theme",
+                    "Light or dark, and the accent colour.",
+                    |ui| self.theme_box(ui, p),
+                );
                 // Plugin sections (e.g. Tag colors) start folded every time the section is
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
                 let unfold = self.unfold_plugin_settings.take();
                 for plugin in &mut self.plugins {
                     if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
-                        ui.add_space(16.0);
-                        hubba_core::theme::section_label(ui, p, plugin.settings_title());
                         // Partly shown, bottom fading out; ▾ shows it all (T-73).
                         let set_open = if unfold.as_deref() == Some(plugin.id()) {
                             Some(true)
                         } else {
                             fold.then_some(false)
                         };
-                        hubba_core::theme::fade_fold(
-                            ui,
-                            egui::Id::unique(("plugin_settings", plugin.id())),
-                            96.0,
-                            set_open,
-                            |ui| plugin.settings_ui(ui),
-                        );
+                        let (icon, title) = (plugin.icon(), plugin.settings_title());
+                        group(ui, p, icon, title, "", |ui| {
+                            hubba_core::theme::fade_fold(
+                                ui,
+                                egui::Id::unique(("plugin_settings", plugin.id())),
+                                96.0,
+                                set_open,
+                                |ui| plugin.settings_ui(ui),
+                            );
+                        });
                     }
                 }
             }
+            SettingsSection::Shortcuts => {
+                group(
+                    ui,
+                    p,
+                    "↔",
+                    "Mouse buttons",
+                    "Move between the pages you have been on, like in a web browser.",
+                    |ui| self.navigation_settings(ui),
+                );
+                group(ui, p, "⌘", "Keyboard", "", |ui| keyboard_shortcuts(ui, p));
+            }
             SettingsSection::Ai => {
-                self.claude.ui(ui, p);
+                group(ui, p, "✚", "Claude", "", |ui| self.claude.ui(ui, p));
             }
             SettingsSection::Plugins => self.plugin_toggles(ui, p),
             SettingsSection::About => {
-                hubba_core::theme::section_label(ui, p, "About");
-                ui.label(
-                    RichText::new(format!(
-                        "hubba {} · plugin API v{}",
-                        crate::updater::version_label(),
-                        hubba_core::API_VERSION
-                    ))
-                    .color(p.muted),
-                );
-                ui.hyperlink_to("hubba on GitHub", crate::updater::repo_url());
-                ui.add_space(16.0);
-                hubba_core::theme::section_label(ui, p, "Uninstall");
-                self.uninstall_settings(ui, p);
+                group(ui, p, "◆", "About", "", |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "hubba {} · plugin API v{}",
+                            crate::updater::version_label(),
+                            hubba_core::API_VERSION
+                        ))
+                        .color(p.muted),
+                    );
+                    ui.hyperlink_to("hubba on GitHub", crate::updater::repo_url());
+                });
+                group(ui, p, "⚠", "Uninstall", "", |ui| {
+                    self.uninstall_settings(ui, p);
+                });
             }
         }
     }
 
     fn plugin_toggles(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        hubba_core::theme::section_label(ui, p, "Plugins");
-        ui.label(
-            RichText::new(
-                "Switched-off plugins are hidden from the sidebar and search, and agents \
-                 can't use their tools. Their data is kept.",
-            )
-            .color(p.muted),
-        );
-        ui.add_space(6.0);
         let mut toggled = None;
-        for (i, plugin) in self.plugins.iter().enumerate() {
-            let on = self.settings.get().is_enabled(plugin.id());
-            hubba_core::theme::card(p, false).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(plugin.icon()).size(18.0));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(plugin.name()).strong());
-                        let d = plugin.description();
-                        if !d.is_empty() {
-                            ui.label(RichText::new(d).size(12.5).color(p.muted));
-                        }
+        let plugins = &self.plugins;
+        let settings = &self.settings;
+        hubba_core::theme::group(
+            ui,
+            p,
+            "⚙",
+            "Plugins",
+            "Switched-off plugins are hidden from the sidebar and search, and agents can't \
+             use their tools. Their data is kept.",
+            |ui| {
+                for (i, plugin) in plugins.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    let on = settings.get().is_enabled(plugin.id());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(plugin.icon()).size(18.0));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(plugin.name()).strong());
+                            let d = plugin.description();
+                            if !d.is_empty() {
+                                ui.label(RichText::new(d).size(12.5).color(p.muted));
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut v = on;
+                            if ui.checkbox(&mut v, if on { "On" } else { "Off" }).changed() {
+                                toggled = Some((i, v));
+                            }
+                        });
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut v = on;
-                        if ui.checkbox(&mut v, if on { "On" } else { "Off" }).changed() {
-                            toggled = Some((i, v));
-                        }
-                    });
-                });
-            });
-            ui.add_space(2.0);
-        }
+                }
+            },
+        );
         if let Some((i, v)) = toggled {
             let id = self.plugins[i].id();
             self.settings.update(|s| s.set_enabled(id, v));
@@ -888,41 +907,41 @@ impl HubApp {
     /// what the available update brings.
     fn whats_new(&mut self, ui: &mut egui::Ui, p: &Palette) {
         use crate::updater::{version_for, version_label};
+        use hubba_core::theme::group;
         let releases = format!("{}/releases", crate::updater::repo_url());
         if let State::Available { build, notes, .. } = self.updater.state() {
-            hubba_core::theme::section_label(
-                ui,
-                p,
-                &format!("Coming in {}", version_for(Some(build))),
-            );
-            notes_card(ui, p, "coming", &notes);
-            ui.add_space(10.0);
+            let title = format!("Coming in {}", version_for(Some(build)));
+            group(ui, p, "⬇", &title, "", |ui| {
+                notes_list(ui, p, "coming", &notes);
+            });
         }
-        hubba_core::theme::section_label(ui, p, &format!("What's new in {}", version_label()));
-        match self.updater.current_notes() {
-            Some(n) if !n.is_empty() => notes_card(ui, p, "current", &n),
-            Some(_) => {
-                ui.label(RichText::new("No notes for this version.").color(p.muted));
+        let title = format!("What's new in {}", version_label());
+        group(ui, p, "★", &title, "", |ui| {
+            match self.updater.current_notes() {
+                Some(n) if !n.is_empty() => notes_list(ui, p, "current", &n),
+                Some(_) => {
+                    ui.label(RichText::new("No notes for this version.").color(p.muted));
+                }
+                None if crate::updater::current_build().is_some() => {
+                    ui.label(RichText::new("Loading…").color(p.muted));
+                }
+                None => {
+                    ui.label(
+                        RichText::new("This is a local build, so there are no release notes.")
+                            .color(p.muted),
+                    );
+                }
             }
-            None if crate::updater::current_build().is_some() => {
-                ui.label(RichText::new("Loading…").color(p.muted));
-            }
-            None => {
-                ui.label(
-                    RichText::new("This is a local build, so there are no release notes.")
-                        .color(p.muted),
-                );
-            }
-        }
-        ui.hyperlink_to("All versions and changes", releases);
+            ui.add_space(2.0);
+            ui.hyperlink_to("All versions and changes", releases);
+        });
     }
 
     fn update_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let state = self.updater.state();
         if state == State::Unsupported {
             ui.label(
-                RichText::new("Updates: this is a local build, so it doesn't update itself.")
-                    .color(p.muted),
+                RichText::new("This is a local build, so it doesn't update itself.").color(p.muted),
             );
             return;
         }
@@ -1415,17 +1434,47 @@ fn nav_icon(
         .clicked()
 }
 
-/// Release-note lines in a card.
+/// Settings > Shortcuts > Keyboard: the keys hubba knows, as a list to look things up in.
+fn keyboard_shortcuts(ui: &mut egui::Ui, p: &Palette) {
+    let ctrl = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
+    let rows = [
+        (format!("{ctrl}+K"), "Search everything"),
+        ("Alt+← / Alt+→".to_owned(), "Go back / forward"),
+        (
+            format!("{ctrl}+Z"),
+            "Tasks: undo the last card move or delete",
+        ),
+        (
+            format!("{ctrl}+Enter"),
+            "Tasks: add the note you are writing",
+        ),
+        ("Esc".to_owned(), "Close a panel, popup or the search"),
+    ];
+    egui::Grid::new("keyboard_shortcuts")
+        .num_columns(2)
+        .spacing([18.0, 8.0])
+        .show(ui, |ui| {
+            for (keys, what) in rows {
+                hubba_core::theme::chip(ui, p, &keys);
+                ui.label(what);
+                ui.end_row();
+            }
+        });
+}
+
 /// How many lines of release notes show before "Show all".
 const NOTES_PREVIEW: usize = 6;
 
-/// Release notes in a card: the first few lines, and a button to show (or hide) the rest.
-/// `key` keeps each card's open/closed state apart.
-fn notes_card(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[String]) {
+/// Release notes: the first few lines, and a button to show (or hide) the rest.
+/// `key` keeps each list's open/closed state apart.
+fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[String]) {
     let id = egui::Id::unique(("notes_open", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    hubba_core::theme::card(p, false).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    ui.vertical(|ui| {
         let shown = if open {
             lines.len()
         } else {
