@@ -5,7 +5,7 @@
 //! `my-plugins` folder (`hubba where` prints it) and restart hubba.
 
 use hubba_plugin::{
-    args, json, register, Info, JsonStore, Plugin, SearchItem, Tool, ToolResult, Value,
+    args, json, register, Info, JsonStore, Plugin, SearchItem, Text, Tool, ToolResult, Ui, Value,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,10 @@ struct Note {
 
 pub struct Jot {
     data: JsonStore<Data>,
+    /// What is typed in the "New note" field (not saved).
+    draft: String,
+    /// The note picked in the search bar, shown highlighted.
+    open: Option<u64>,
 }
 
 impl Plugin for Jot {
@@ -36,12 +40,15 @@ impl Plugin for Jot {
             description: "Quick notes your AI can write and read.",
             guide: "Jot keeps short notes. Use jot_add to save one, jot_list to read them, \
                     jot_delete to remove one by its id.",
+            ..Info::default()
         }
     }
 
     fn new() -> Self {
         Self {
             data: JsonStore::open("notes.json"),
+            draft: String::new(),
+            open: None,
         }
     }
 
@@ -128,6 +135,63 @@ impl Plugin for Jot {
 
     fn search_revision(&self) -> Option<u64> {
         Some(self.data.generation())
+    }
+
+    fn open_item(&mut self, item_id: &str) {
+        self.open = item_id.parse().ok();
+    }
+
+    fn go_home(&mut self) {
+        self.open = None;
+    }
+
+    fn location(&self) -> String {
+        self.open.map(|id| id.to_string()).unwrap_or_default()
+    }
+
+    /// The page: a field to add a note, then every note as a card, newest first.
+    fn ui(&mut self, ui: &mut Ui) {
+        ui.heading("Jot");
+        ui.muted("Quick notes. Your AI can add and read them too.");
+        ui.space(8.0);
+        ui.row(|ui| {
+            ui.text_input("New note…", &mut self.draft);
+            let enter = ui.enter_pressed();
+            let ok = !self.draft.trim().is_empty();
+            let mut add = false;
+            ui.enabled(ok, |ui| add = ui.primary_button("Add"));
+            if ok && (add || enter) {
+                let text = std::mem::take(&mut self.draft);
+                let _ = self.call_tool("add", json!({ "text": text }));
+            }
+        });
+        ui.space(12.0);
+        let notes = self.data.get().notes.clone();
+        if notes.is_empty() {
+            ui.muted("No notes yet.");
+        }
+        let mut delete = None;
+        for note in notes.iter().rev() {
+            let draw = |ui: &mut Ui| {
+                ui.row(|ui| {
+                    ui.label(&note.text);
+                    if ui.remove_button() {
+                        delete = Some(note.id);
+                    }
+                    ui.tooltip("Delete this note");
+                });
+            };
+            if self.open == Some(note.id) {
+                ui.card_selected(draw);
+            } else {
+                ui.card(draw);
+            }
+            ui.space(6.0);
+        }
+        if let Some(id) = delete {
+            self.data.update(|d| d.notes.retain(|n| n.id != id));
+        }
+        ui.text(&format!("{} notes", notes.len()), Text::SMALL | Text::MUTED);
     }
 }
 

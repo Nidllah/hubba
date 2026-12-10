@@ -6,8 +6,8 @@
 //! updates.
 //!
 //! The plugin runs in a sandbox: it can save JSON files in its own data folder, offer
-//! tools to AI agents (MCP) and items to the search bar. Nothing else, unless hubba
-//! offers it here.
+//! tools to AI agents (MCP) and items to the search bar, and draw its own page with
+//! hubba's widgets ([`Ui`]). Nothing else, unless hubba offers it here.
 //!
 //! ```ignore
 //! use hubba_plugin::{json, register, Info, JsonStore, Plugin, Tool, ToolResult, Value};
@@ -46,6 +46,7 @@
 
 mod store;
 mod sys;
+mod ui;
 
 #[doc(hidden)]
 pub mod __private;
@@ -53,6 +54,7 @@ pub mod __private;
 pub use serde;
 pub use serde_json::{self, json, Value};
 pub use store::JsonStore;
+pub use ui::{Text, Ui};
 
 /// The plugin API version this crate speaks (see `ABI.md`).
 pub const API_VERSION: i32 = 1;
@@ -76,6 +78,8 @@ pub struct Info {
     /// What an AI agent should know to use the tools well, in short plain sentences. The
     /// first paragraph is sent to every AI that connects; keep it to a few lines.
     pub guide: &'static str,
+    /// `true` if the plugin has a section on the Settings page ([`Plugin::settings_ui`]).
+    pub has_settings: bool,
 }
 
 /// A tool an AI agent can call (exposed over MCP as `<plugin id>_<name>`).
@@ -187,6 +191,14 @@ pub trait Plugin: Sized + 'static {
 
     /// The user switched the plugin off.
     fn switched_off(&mut self) {}
+
+    /// Draw the plugin's page, every frame while it is shown (see [`Ui`]). A plugin that
+    /// draws nothing gets a page listing its tools.
+    fn ui(&mut self, _ui: &mut Ui) {}
+
+    /// Draw the plugin's section on the Settings page. Needs `has_settings: true` in
+    /// [`Plugin::info`].
+    fn settings_ui(&mut self, _ui: &mut Ui) {}
 }
 
 /// Milliseconds since 1970-01-01 UTC. (`std::time::SystemTime::now()` doesn't work in a

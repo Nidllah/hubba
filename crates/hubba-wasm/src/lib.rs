@@ -14,6 +14,7 @@
 //! and the MCP server treat it exactly like a built-in plugin.
 
 mod runtime;
+mod ui;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -221,6 +222,14 @@ impl WasmPlugin {
     fn call(&self, request: &Value, fuel: u64) -> Result<Value, Fail> {
         let mut state = self.state.borrow_mut();
         if state.instance.is_none() {
+            // In the window a crashed plugin waits for "Start it again", so one that
+            // crashes on every call can't keep restarting. Elsewhere (`hubba mcp`) the
+            // next tool call starts it fresh.
+            if self.ctx.background_services() {
+                if let Some(e) = &state.crashed {
+                    return Err(Fail::Crash(e.clone()));
+                }
+            }
             let mut fresh = match Instance::start(&self.module, self.ctx.clone()) {
                 Ok(i) => i,
                 Err(e) => {
@@ -269,49 +278,83 @@ impl WasmPlugin {
             .map_or_else(T::default, |i| f(i.store.data()))
     }
 
-    fn info_page(&mut self, ui: &mut egui::Ui) {
+    /// Start it again after a crash (the "Start it again" button).
+    pub fn restart(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.instance = None;
+            state.crashed = None;
+        }
+        self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
+    }
+
+    /// Let the plugin draw its page (`"ui"`) or settings (`"settings_ui"`) into `ui`.
+    /// Returns how many widgets it drew, or `None` if it isn't running.
+    fn draw(&self, ui: &mut egui::Ui, method: &str) -> Option<u32> {
+        let mut state = self.state.borrow_mut();
+        let instance = state.instance.as_mut()?;
+        ui::begin(instance.store.data_mut(), ui);
+        let result = instance.request(&json!({"method": method}), FUEL_WINDOW);
+        let widgets = ui::end(instance.store.data_mut(), ui);
+        if let Err(Fail::Crash(e)) = result {
+            eprintln!("hubba plugin {}: stopped: {e}", self.id);
+            state.instance = None;
+            state.crashed = Some(e);
+            ui.ctx().request_repaint();
+            return None;
+        }
+        Some(widgets)
+    }
+
+    /// Shown when the plugin stopped working, instead of its page.
+    fn crash_card(&self, ui: &mut egui::Ui, err: &str) {
+        let p = theme::palette(ui.ctx());
+        theme::card(&p, false).show(ui, |ui| {
+            ui.label(
+                RichText::new(format!("{} stopped working", self.name))
+                    .size(18.0)
+                    .strong(),
+            );
+            ui.label(RichText::new(err).monospace().color(p.warning));
+            ui.label(RichText::new("The rest of hubba is fine. Its data is safe.").color(p.muted));
+            if ui
+                .button("Start it again")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.restart();
+            }
+        });
+    }
+
+    /// The page of a plugin that draws none: what it is and which tools it offers.
+    fn info_card(&self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         let tools = self.tools();
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(24, 20))
-            .show(ui, |ui| {
-                theme::card(&p, false).show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("{} {}", self.icon, self.name))
-                            .size(18.0)
-                            .strong(),
-                    );
-                    if !self.description.is_empty() {
-                        ui.label(self.description);
-                    }
-                    if let Some(err) = self.crash() {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("It stopped working:").color(p.warning));
-                        ui.label(RichText::new(err).monospace().color(p.warning));
-                        ui.label(
-                            RichText::new("The rest of hubba is fine. It starts again when used.")
-                                .color(p.muted),
-                        );
-                        if ui.button("Start it again").clicked() {
-                            self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
-                        }
-                    }
-                    if !tools.is_empty() {
-                        ui.add_space(8.0);
-                        theme::section_label(ui, &p, "Tools your AI can use");
-                        for t in &tools {
-                            ui.label(RichText::new(format!("{}_{}", self.id, t.name)).monospace());
-                            ui.label(RichText::new(&t.description).color(p.muted));
-                        }
-                    }
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!("Your plugin · {}", self.file.display()))
-                            .small()
-                            .color(p.muted),
-                    );
-                });
-            });
+        theme::card(&p, false).show(ui, |ui| {
+            ui.label(
+                RichText::new(format!("{} {}", self.icon, self.name))
+                    .size(18.0)
+                    .strong(),
+            );
+            if !self.description.is_empty() {
+                ui.label(self.description);
+            }
+            if !tools.is_empty() {
+                ui.add_space(8.0);
+                theme::section_label(ui, &p, "Tools your AI can use");
+                for t in &tools {
+                    ui.label(RichText::new(format!("{}_{}", self.id, t.name)).monospace());
+                    ui.label(RichText::new(&t.description).color(p.muted));
+                }
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!("Your plugin · {}", self.file.display()))
+                    .small()
+                    .color(p.muted),
+            );
+        });
     }
 }
 
@@ -422,7 +465,19 @@ impl Plugin for WasmPlugin {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        self.info_page(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(24, 20))
+                    .show(ui, |ui| {
+                        if let Some(err) = self.crash() {
+                            self.crash_card(ui, &err);
+                        } else if self.draw(ui, "ui") == Some(0) {
+                            self.info_card(ui);
+                        }
+                    });
+            });
     }
 
     fn has_settings(&self) -> bool {
@@ -431,6 +486,15 @@ impl Plugin for WasmPlugin {
 
     fn settings_title(&self) -> &'static str {
         self.settings_title
+    }
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(err) = self.crash() {
+            let p = theme::palette(ui.ctx());
+            ui.label(RichText::new(format!("It stopped working: {err}")).color(p.warning));
+        } else {
+            self.draw(ui, "settings_ui");
+        }
     }
 }
 

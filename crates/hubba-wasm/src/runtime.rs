@@ -51,6 +51,8 @@ pub struct Host {
     pub location: String,
     pub nav: NavStatus,
     pub search_revision: Option<u64>,
+    /// The page being drawn (see `ui.rs`).
+    pub frame: crate::ui::FrameState,
 }
 
 impl Host {
@@ -70,6 +72,7 @@ impl Host {
             location: String::new(),
             nav: NavStatus::Idle,
             search_revision: None,
+            frame: crate::ui::FrameState::default(),
         }
     }
 
@@ -253,7 +256,7 @@ fn read_bytes(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Result<Vec<u8>, 
     Ok(buf)
 }
 
-fn read_str(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Result<String, wasmi::Error> {
+pub fn read_str(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Result<String, wasmi::Error> {
     String::from_utf8(read_bytes(caller, ptr, len)?)
         .map_err(|_| wasmi::Error::new("text is not UTF-8"))
 }
@@ -275,7 +278,7 @@ fn copy_out(
 }
 
 /// Hand `bytes` to the plugin as the result of an import: returns the length to read.
-fn give(host: &mut Host, bytes: Vec<u8>) -> i32 {
+pub fn give(host: &mut Host, bytes: Vec<u8>) -> i32 {
     match i32::try_from(bytes.len()) {
         Ok(len) => {
             host.result = bytes;
@@ -298,13 +301,14 @@ fn random() -> i64 {
         .cast_signed()
 }
 
-type Res<T> = Result<T, wasmi::Error>;
+pub type Res<T> = Result<T, wasmi::Error>;
 
 fn linker() -> &'static Linker<Host> {
     static LINKER: OnceLock<Linker<Host>> = OnceLock::new();
     LINKER.get_or_init(|| {
         let mut l = Linker::new(engine());
         add_imports(&mut l).expect("hubba imports are valid");
+        crate::ui::add_imports(&mut l).expect("hubba ui imports are valid");
         l
     })
 }

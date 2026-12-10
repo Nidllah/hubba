@@ -25,7 +25,7 @@ There are two kinds of plugins:
 - **Your own plugins** are one `.wasm` file each, in the `my-plugins` folder of your
   data folder. hubba updates never touch them, so they keep working after every update.
   Write one in Rust with the small `hubba-plugin` crate: it can save data, offer tools
-  to your AI and items to the search bar. It runs in a sandbox, so a broken plugin can't
+  to your AI and items to the search bar, and draw its own page with hubba's widgets. It runs in a sandbox, so a broken plugin can't
   harm your computer or hubba. Start with
   [examples/plugins/README.md](examples/plugins/README.md), or tell your AI:
 

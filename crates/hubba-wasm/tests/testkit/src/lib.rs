@@ -1,10 +1,16 @@
 use hubba_plugin::{
-    args, json, register, Info, JsonStore, NavStatus, Plugin, SearchItem, Tool, ToolResult, Value,
+    args, json, register, Info, JsonStore, NavStatus, Plugin, SearchItem, Text, Tool, ToolResult,
+    Ui, Value,
 };
 
 pub struct Testkit {
     data: JsonStore<Value>,
     open: String,
+    frames: u64,
+    crash_in_frame: bool,
+    text: String,
+    on: bool,
+    level: f64,
 }
 
 impl Plugin for Testkit {
@@ -15,6 +21,7 @@ impl Plugin for Testkit {
             icon: "T",
             description: "Misbehaves on purpose.",
             guide: "Only for tests.",
+            has_settings: true,
         }
     }
 
@@ -22,6 +29,11 @@ impl Plugin for Testkit {
         Self {
             data: JsonStore::open("data.json"),
             open: String::new(),
+            frames: 0,
+            crash_in_frame: false,
+            text: "hello".into(),
+            on: true,
+            level: 0.5,
         }
     }
 
@@ -62,6 +74,11 @@ impl Plugin for Testkit {
             }
             "load" => Ok(self.data.get().clone()),
             "now" => Ok(json!(hubba_plugin::now_ms())),
+            "frames" => Ok(json!(self.frames)),
+            "crash_ui" => {
+                self.crash_in_frame = true;
+                Ok(json!("armed"))
+            }
             _ => Err(format!("unknown tool: {name} {:?}", args::str(&args, "x"))),
         }
     }
@@ -88,6 +105,61 @@ impl Plugin for Testkit {
 
     fn location(&self) -> String {
         self.open.clone()
+    }
+
+    /// Every widget once, nested containers, and a crash halfway through a card.
+    fn ui(&mut self, ui: &mut Ui) {
+        self.frames += 1;
+        ui.heading("Testkit");
+        ui.label("label");
+        ui.muted("muted");
+        ui.strong("strong");
+        ui.text("styled", Text::SMALL | Text::MONO | Text::WARNING);
+        ui.section("section");
+        ui.row(|ui| {
+            let _ = ui.button("button");
+            let _ = ui.primary_button("primary");
+            let _ = ui.quiet_button("quiet");
+            let _ = ui.link_button("link");
+            let _ = ui.danger_button("danger");
+            let _ = ui.remove_button();
+            ui.tooltip("remove");
+        });
+        ui.card(|ui| {
+            ui.toggle("toggle", &mut self.on);
+            ui.checkbox("checkbox", &mut self.on);
+            ui.text_input("hint", &mut self.text);
+            let _ = ui.enter_pressed();
+            ui.multiline_input("hint", &mut self.text);
+            ui.password_input("hint", &mut self.text);
+            ui.slider("slider", &mut self.level, 0.0, 1.0);
+            ui.slider_step("steps", &mut self.level, 0.0, 10.0, 1.0);
+            if self.crash_in_frame {
+                panic!("crash while drawing");
+            }
+        });
+        ui.row(|ui| {
+            for i in 0..3 {
+                ui.tile(120.0, |ui| ui.label(&format!("tile {i}")));
+            }
+            ui.column(|ui| {
+                ui.chip("chip");
+                ui.chip_colored("green", 0x22a06b);
+                let _ = ui.chip_button("click");
+            });
+        });
+        ui.card_selected(|ui| ui.progress(0.3, "30 %"));
+        ui.enabled(false, |ui| {
+            let _ = ui.button("disabled");
+        });
+        ui.hyperlink("hubba", "https://github.com/Nidllah/hubba");
+        ui.separator();
+        ui.space(4.0);
+        let _ = (ui.hovered(), ui.available_width());
+    }
+
+    fn settings_ui(&mut self, ui: &mut Ui) {
+        ui.toggle("setting", &mut self.on);
     }
 
     fn nav_status(&self) -> NavStatus {

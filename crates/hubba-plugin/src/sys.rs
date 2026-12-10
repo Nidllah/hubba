@@ -23,6 +23,24 @@ mod imports {
         pub fn set_location(ptr: *const u8, len: i32);
         pub fn set_nav_status(kind: i32, count: i32);
         pub fn set_search_revision(revision: i64);
+
+        pub fn ui_text(ptr: *const u8, len: i32, style: i32);
+        pub fn ui_section(ptr: *const u8, len: i32);
+        pub fn ui_button(ptr: *const u8, len: i32, style: i32) -> i32;
+        pub fn ui_toggle(ptr: *const u8, len: i32, on: i32) -> i32;
+        pub fn ui_checkbox(ptr: *const u8, len: i32, on: i32) -> i32;
+        pub fn ui_text_input(hp: *const u8, hl: i32, vp: *const u8, vl: i32, flags: i32) -> i32;
+        pub fn ui_slider(ptr: *const u8, len: i32, v: f64, min: f64, max: f64, step: f64) -> f64;
+        pub fn ui_progress(fraction: f32, ptr: *const u8, len: i32);
+        pub fn ui_chip(ptr: *const u8, len: i32, colour: i32, flags: i32) -> i32;
+        pub fn ui_hyperlink(tp: *const u8, tl: i32, up: *const u8, ul: i32);
+        pub fn ui_separator();
+        pub fn ui_space(px: f32);
+        pub fn ui_tooltip(ptr: *const u8, len: i32);
+        pub fn ui_last(what: i32) -> i32;
+        pub fn ui_available_width() -> f32;
+        pub fn ui_begin(kind: i32, width: f32);
+        pub fn ui_end();
     }
 }
 
@@ -102,6 +120,91 @@ mod imp {
     pub fn set_search_revision(revision: i64) {
         unsafe { h::set_search_revision(revision) };
     }
+
+    pub fn ui_text(text: &str, style: i32) {
+        unsafe { h::ui_text(text.as_ptr(), len(text.as_bytes()), style) };
+    }
+
+    pub fn ui_section(text: &str) {
+        unsafe { h::ui_section(text.as_ptr(), len(text.as_bytes())) };
+    }
+
+    pub fn ui_button(text: &str, style: i32) -> bool {
+        unsafe { h::ui_button(text.as_ptr(), len(text.as_bytes()), style) != 0 }
+    }
+
+    pub fn ui_toggle(text: &str, on: bool) -> bool {
+        unsafe { h::ui_toggle(text.as_ptr(), len(text.as_bytes()), i32::from(on)) != 0 }
+    }
+
+    pub fn ui_checkbox(text: &str, on: bool) -> bool {
+        unsafe { h::ui_checkbox(text.as_ptr(), len(text.as_bytes()), i32::from(on)) != 0 }
+    }
+
+    /// The new text if it was edited.
+    pub fn ui_text_input(hint: &str, value: &str, flags: i32) -> Option<String> {
+        let n = unsafe {
+            h::ui_text_input(
+                hint.as_ptr(),
+                len(hint.as_bytes()),
+                value.as_ptr(),
+                len(value.as_bytes()),
+                flags,
+            )
+        };
+        take_result(n).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    pub fn ui_slider(text: &str, v: f64, min: f64, max: f64, step: f64) -> f64 {
+        unsafe { h::ui_slider(text.as_ptr(), len(text.as_bytes()), v, min, max, step) }
+    }
+
+    pub fn ui_progress(fraction: f32, text: &str) {
+        unsafe { h::ui_progress(fraction, text.as_ptr(), len(text.as_bytes())) };
+    }
+
+    pub fn ui_chip(text: &str, colour: i32, flags: i32) -> bool {
+        unsafe { h::ui_chip(text.as_ptr(), len(text.as_bytes()), colour, flags) != 0 }
+    }
+
+    pub fn ui_hyperlink(text: &str, url: &str) {
+        unsafe {
+            h::ui_hyperlink(
+                text.as_ptr(),
+                len(text.as_bytes()),
+                url.as_ptr(),
+                len(url.as_bytes()),
+            );
+        }
+    }
+
+    pub fn ui_separator() {
+        unsafe { h::ui_separator() };
+    }
+
+    pub fn ui_space(px: f32) {
+        unsafe { h::ui_space(px) };
+    }
+
+    pub fn ui_tooltip(text: &str) {
+        unsafe { h::ui_tooltip(text.as_ptr(), len(text.as_bytes())) };
+    }
+
+    pub fn ui_last(what: i32) -> bool {
+        unsafe { h::ui_last(what) != 0 }
+    }
+
+    pub fn ui_available_width() -> f32 {
+        unsafe { h::ui_available_width() }
+    }
+
+    pub fn ui_begin(kind: i32, width: f32) {
+        unsafe { h::ui_begin(kind, width) };
+    }
+
+    pub fn ui_end() {
+        unsafe { h::ui_end() };
+    }
 }
 
 /// The fake hubba for native builds (tests).
@@ -164,6 +267,41 @@ mod imp {
     pub fn set_nav_status(_kind: i32, _count: i32) {}
 
     pub fn set_search_revision(_revision: i64) {}
+
+    // Outside hubba nothing is drawn and nothing is ever clicked.
+    pub fn ui_text(_text: &str, _style: i32) {}
+    pub fn ui_section(_text: &str) {}
+    pub fn ui_button(_text: &str, _style: i32) -> bool {
+        false
+    }
+    pub fn ui_toggle(_text: &str, on: bool) -> bool {
+        on
+    }
+    pub fn ui_checkbox(_text: &str, on: bool) -> bool {
+        on
+    }
+    pub fn ui_text_input(_hint: &str, _value: &str, _flags: i32) -> Option<String> {
+        None
+    }
+    pub fn ui_slider(_text: &str, v: f64, _min: f64, _max: f64, _step: f64) -> f64 {
+        v
+    }
+    pub fn ui_progress(_fraction: f32, _text: &str) {}
+    pub fn ui_chip(_text: &str, _colour: i32, _flags: i32) -> bool {
+        false
+    }
+    pub fn ui_hyperlink(_text: &str, _url: &str) {}
+    pub fn ui_separator() {}
+    pub fn ui_space(_px: f32) {}
+    pub fn ui_tooltip(_text: &str) {}
+    pub fn ui_last(_what: i32) -> bool {
+        false
+    }
+    pub fn ui_available_width() -> f32 {
+        600.0
+    }
+    pub fn ui_begin(_kind: i32, _width: f32) {}
+    pub fn ui_end() {}
 }
 
 pub use imp::*;
