@@ -21,7 +21,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/search.rs          Fuzzy, word-order-independent search (with tests)
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
-  src/theme.rs           Palette + small widgets (card, chip, section_label)
+  src/theme.rs           Palette + small widgets (card, chip, section_label, group)
   src/fonts.rs           Bundled symbol font (icons look the same on every OS)
 crates/hubba-app/      The binary `hubba`
   AGENT_GUIDE.md         The app's part of what an AI is told about hubba (see guide.rs)
@@ -239,7 +239,7 @@ cargo run -- tools        # see its agent tools
 | `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON (a plain JSON string is sent as plain text) or an error string |
 | `agent_guide` | when an AI connects, and by `hubba_guide` | plain-English how-to for AIs; first paragraph = the short version (see below) |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
-| `has_settings` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, folded away under the Appearance section with `settings_title` (default: the plugin's name); to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
+| `has_settings` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, shown in its own card (the plugin's icon + `settings_title`, default: the plugin's name) under Appearance, folded; to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
 
 ## Teach the AI your plugin
 
