@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/hubba-core", "crates/hubba-app", "plugins/tasks", "plugins/devices"]
+members = [
+    "crates/hubba-core",
+    "crates/hubba-app",
+    "crates/hubba-wasm",
+    "crates/hubba-plugin",
+    "plugins/tasks",
+    "plugins/devices",
+]
 
 [workspace.package]
 version = "0.2.0"
@@ -20,10 +27,14 @@ ureq = { version = "3", features = ["platform-verifier"] }
 self-replace = "1.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.23"
+# Runs your own plugins (WebAssembly). An interpreter: +2 MB, ~0.1 MB RAM per plugin,
+# no compiler at runtime. Validation stays on: plugin files are untrusted.
+wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 
 hubba-core = { path = "crates/hubba-core" }
 hubba-tasks = { path = "plugins/tasks" }
 hubba-devices = { path = "plugins/devices" }
+hubba-wasm = { path = "crates/hubba-wasm" }
 
 [profile.release]
 opt-level = 3

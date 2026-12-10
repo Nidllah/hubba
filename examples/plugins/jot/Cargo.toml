@@ -1,0 +1,25 @@
+[package]
+name = "jot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# A plugin is a library that becomes one .wasm file.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Outside this repository use:
+# hubba-plugin = { git = "https://github.com/Nidllah/hubba" }
+hubba-plugin = { path = "../../../crates/hubba-plugin" }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Its own workspace: built for WebAssembly, apart from hubba.
+[workspace]

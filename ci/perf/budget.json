@@ -1,8 +1,8 @@
 {
   "metrics": {
-    "binary_mb": {"label": "Binary size (Linux)", "unit": "MB", "baseline": 27.0, "margin_percent": 5, "slack": 0},
-    "binary_windows_mb": {"label": "Binary size (Windows)", "unit": "MB", "baseline": 21.36, "margin_percent": 5, "slack": 0},
-    "binary_macos_mb": {"label": "Binary size (macOS)", "unit": "MB", "baseline": 15.53, "margin_percent": 5, "slack": 0},
+    "binary_mb": {"label": "Binary size (Linux)", "unit": "MB", "baseline": 28.4, "margin_percent": 5, "slack": 0},
+    "binary_windows_mb": {"label": "Binary size (Windows)", "unit": "MB", "baseline": 23.0, "margin_percent": 5, "slack": 0},
+    "binary_macos_mb": {"label": "Binary size (macOS)", "unit": "MB", "baseline": 16.7, "margin_percent": 5, "slack": 0},
     "first_frame_ms": {"label": "Start to first frame", "unit": "ms", "baseline": 100, "margin_percent": 100, "slack": 500},
     "idle_cpu_percent": {"label": "CPU while idle", "unit": "%", "baseline": 0.1, "margin_percent": 100, "slack": 0.5},
     "idle_rss_mb": {"label": "Memory while idle (RSS)", "unit": "MB", "baseline": 143.7, "margin_percent": 10, "slack": 0},

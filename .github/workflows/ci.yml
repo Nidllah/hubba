@@ -44,6 +44,34 @@ jobs:
           path: perf-results.json
           if-no-files-found: ignore
 
+  # Your own plugins (.wasm files): builds the example in examples/plugins with the
+  # current hubba-plugin crate, runs its own tests, then runs it in hubba's sandbox.
+  # (The frozen old plugin files in crates/hubba-wasm/tests/fixtures run in every
+  # `cargo test` below, on all three systems.) ~2 min.
+  plugin-files:
+    name: Plugin files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install && rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            examples/plugins/jot
+      - name: Example plugin
+        working-directory: examples/plugins/jot
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --release --target wasm32-unknown-unknown
+          ls -l target/wasm32-unknown-unknown/release/jot.wasm
+      - name: Run it in hubba
+        run: cargo test -p hubba-wasm --test plugins
+        env:
+          HUBBA_JOT_WASM: ${{ github.workspace }}/examples/plugins/jot/target/wasm32-unknown-unknown/release/jot.wasm
+
   build:
     name: ${{ matrix.os }}
     strategy:

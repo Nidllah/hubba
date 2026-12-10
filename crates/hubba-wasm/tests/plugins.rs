@@ -1,0 +1,163 @@
+//! Runs real plugin files. `fixtures/testkit-api1.wasm` was built once for plugin API 1
+//! and is never rebuilt: if these tests pass, plugins people made for API 1 still work.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use hubba_core::serde_json::json;
+use hubba_core::{NavStatus, Plugin, PluginContext};
+use hubba_wasm::{load_all, WasmPlugin};
+
+const TESTKIT: &[u8] = include_bytes!("fixtures/testkit-api1.wasm");
+
+fn data_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("hubba-wasm-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(hubba_wasm::folder(&dir)).unwrap();
+    dir
+}
+
+fn install(dir: &Path, file: &str, bytes: &[u8]) {
+    std::fs::write(hubba_wasm::folder(dir).join(file), bytes).unwrap();
+}
+
+fn testkit(name: &str) -> (PathBuf, WasmPlugin) {
+    let dir = data_dir(name);
+    install(&dir, "testkit.wasm", TESTKIT);
+    let (mut plugins, errors) = load_all(&PluginContext::new(&dir), &["tasks", "devices"]);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(plugins.len(), 1);
+    (dir, plugins.remove(0))
+}
+
+#[test]
+fn describes_itself_and_offers_tools() {
+    let (_, p) = testkit("info");
+    assert_eq!((p.id(), p.name(), p.icon()), ("testkit", "Testkit", "T"));
+    assert_eq!(p.description(), "Misbehaves on purpose.");
+    assert_eq!(p.agent_guide(), "Only for tests.");
+    let tools: Vec<String> = p.tools().into_iter().map(|t| t.name).collect();
+    assert!(tools.contains(&"echo".to_owned()), "{tools:?}");
+}
+
+#[test]
+fn tool_calls_answer_and_errors_dont_break_it() {
+    let (_, mut p) = testkit("tools");
+    let args = json!({"text": "hej", "n": [1, 2]});
+    assert_eq!(p.call_tool("echo", args.clone()), Ok(args));
+    assert_eq!(p.call_tool("fail", json!({})), Err("refused".into()));
+    assert!(p.crash().is_none());
+    let now = p.call_tool("now", json!({})).unwrap().as_i64().unwrap();
+    assert!(now > 1_700_000_000_000, "{now}");
+}
+
+#[test]
+fn a_crash_is_reported_and_it_starts_again() {
+    let (_, mut p) = testkit("panic");
+    let err = p.call_tool("panic", json!({})).unwrap_err();
+    assert!(err.contains("on purpose"), "{err}");
+    assert!(p.crash().is_some_and(|c| c.contains("on purpose")));
+    assert_eq!(p.nav_status(), NavStatus::Attention);
+    assert_eq!(p.call_tool("echo", json!(1)), Ok(json!(1)));
+    assert!(p.crash().is_none());
+}
+
+#[test]
+fn an_endless_loop_is_stopped() {
+    let (_, mut p) = testkit("spin");
+    p.set_tool_fuel(20_000_000);
+    let t = Instant::now();
+    let err = p.call_tool("spin", json!({})).unwrap_err();
+    assert!(err.contains("took too long"), "{err}");
+    eprintln!("endless loop stopped after {:?}", t.elapsed());
+    assert_eq!(p.call_tool("echo", json!(2)), Ok(json!(2)));
+}
+
+#[test]
+fn too_much_memory_is_stopped() {
+    let (_, mut p) = testkit("grow");
+    let err = p.call_tool("grow", json!({})).unwrap_err();
+    assert!(err.contains("too much memory"), "{err}");
+    assert_eq!(p.call_tool("echo", json!(3)), Ok(json!(3)));
+}
+
+#[test]
+fn data_is_saved_in_its_folder_and_survives_a_restart() {
+    let (dir, mut p) = testkit("store");
+    let value = json!({"lights": ["kitchen", "hall"]});
+    p.call_tool("save", json!({"value": value})).unwrap();
+    assert!(dir.join("plugins/testkit/data.json").exists());
+    drop(p);
+    let (mut again, _) = load_all(&PluginContext::new(&dir), &[]);
+    assert_eq!(again[0].call_tool("load", json!({})), Ok(value));
+}
+
+#[test]
+fn sees_changes_made_by_another_process() {
+    let (dir, mut window) = testkit("two");
+    let (mut mcp, _) = load_all(&PluginContext::new(&dir), &[]);
+    window.call_tool("save", json!({"value": 1})).unwrap();
+    // The MCP server refreshes before each tool call.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    mcp[0].refresh();
+    assert_eq!(mcp[0].call_tool("load", json!({})), Ok(json!(1)));
+}
+
+#[test]
+fn search_location_and_sidebar() {
+    let (_, mut p) = testkit("search");
+    let items = p.search_items();
+    assert_eq!(items[0].title, "First item");
+    assert!(p.search_revision().is_some());
+    assert_eq!(p.location(), "");
+    p.open_item("one");
+    assert_eq!(p.location(), "one");
+    assert_eq!(p.nav_status(), NavStatus::Active(1));
+    p.go_home();
+    assert_eq!(p.location(), "");
+    assert_eq!(p.nav_status(), NavStatus::Idle);
+}
+
+#[test]
+fn bad_files_and_taken_ids_are_reported_not_loaded() {
+    let dir = data_dir("bad");
+    install(&dir, "a.wasm", TESTKIT);
+    install(&dir, "b.wasm", TESTKIT);
+    install(&dir, "broken.wasm", b"not wasm");
+    install(&dir, "notes.txt", b"ignored");
+    let (plugins, errors) = load_all(&PluginContext::new(&dir), &[]);
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.error.contains("already uses")));
+    assert!(errors.iter().any(|e| e.error.contains("not a valid")));
+
+    let (plugins, errors) = load_all(&PluginContext::new(&dir), &["testkit"]);
+    assert!(plugins.is_empty());
+    assert_eq!(errors.len(), 3);
+}
+
+#[test]
+fn no_folder_no_plugins() {
+    let dir = std::env::temp_dir().join(format!("hubba-wasm-none-{}", std::process::id()));
+    let (plugins, errors) = load_all(&PluginContext::new(&dir), &[]);
+    assert!(plugins.is_empty() && errors.is_empty());
+}
+
+/// CI builds `examples/plugins/jot` with the current `hubba-plugin` crate and points
+/// `HUBBA_JOT_WASM` at it, so the example in the guide is proven to work.
+#[test]
+fn fresh_example_plugin() {
+    let Ok(file) = std::env::var("HUBBA_JOT_WASM") else {
+        eprintln!("HUBBA_JOT_WASM not set: skipped");
+        return;
+    };
+    let dir = data_dir("jot");
+    install(&dir, "jot.wasm", &std::fs::read(file).unwrap());
+    let (mut plugins, errors) = load_all(&PluginContext::new(&dir), &[]);
+    assert!(errors.is_empty(), "{errors:?}");
+    let jot = &mut plugins[0];
+    jot.call_tool("add", json!({"text": "buy milk"})).unwrap();
+    let list = jot.call_tool("list", json!({})).unwrap();
+    assert_eq!(list[0]["text"], "buy milk");
+    assert_eq!(jot.search_items()[0].title, "buy milk");
+}

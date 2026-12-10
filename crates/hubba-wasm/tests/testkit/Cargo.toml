@@ -1,0 +1,24 @@
+# A plugin that misbehaves on purpose, for hubba-wasm's tests. Its built file is kept in
+# ../fixtures/testkit-api1.wasm and never rebuilt: it proves that a plugin made for API 1
+# keeps working in every new hubba. Rebuild only for a new API version, as a new file.
+[package]
+name = "testkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hubba-plugin = { path = "../../../hubba-plugin" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Its own workspace: built for WebAssembly, apart from hubba.
+[workspace]

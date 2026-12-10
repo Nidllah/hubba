@@ -23,6 +23,10 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme.rs           Palette + small widgets (card, chip, section_label, group)
   src/fonts.rs           Bundled symbol font (icons look the same on every OS)
+crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
+crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
+  tests/fixtures/        Plugin files built once for each plugin API: never rebuild them
+examples/plugins/      How to write your own plugin + `jot`, a complete example
 crates/hubba-app/      The binary `hubba`
   AGENT_GUIDE.md         The app's part of what an AI is told about hubba (see guide.rs)
   src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba guide`, `hubba where`
@@ -101,7 +105,27 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
 9. Every pull request is checked against a **performance budget** (see below). If a
    change is meant to cost more, update the budget in the same PR and say why.
 
-## Adding a plugin, step by step
+## Your own plugin, or a built-in one?
+
+- **Your own plugin** (for yourself, survives hubba updates, no pull request): a `.wasm`
+  file made with the `hubba-plugin` crate. Follow
+  [examples/plugins/README.md](examples/plugins/README.md), not the steps below.
+- **A built-in plugin** (part of hubba for everyone, via a pull request): follow the
+  steps below.
+
+Rules for the plugin file API (`crates/hubba-plugin`, `crates/hubba-wasm`):
+
+- **Never break a plugin file that already exists.** The ABI (`crates/hubba-plugin/ABI.md`)
+  only grows: new requests and new imports are fine, changing or removing one is not.
+  A breaking change needs a new API version that hubba runs *next to* the old one
+  (`SUPPORTED_API`), and a new frozen fixture in `crates/hubba-wasm/tests/fixtures/`.
+- Never rebuild `tests/fixtures/*-api<N>.wasm`: they prove old plugins still load.
+- Keep the ABI language-neutral (bytes, JSON, `i32`/`i64`), so other languages can
+  implement it.
+- Anything a plugin can reach outside its sandbox (network, notifications…) is a new
+  import that the user must be able to allow or refuse per plugin.
+
+## Adding a built-in plugin, step by step
 
 Example: a "weather" plugin.
 

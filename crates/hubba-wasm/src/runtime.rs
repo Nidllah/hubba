@@ -1,0 +1,458 @@
+//! One running plugin file: the wasmi store, the functions hubba gives it (`hubba.*`
+//! imports, see `crates/hubba-plugin/ABI.md`) and how hubba calls it.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hubba_core::serde_json::{self, Value};
+use hubba_core::{JsonStore, NavStatus, PluginContext};
+use wasmi::errors::LimiterError;
+use wasmi::{
+    Caller, Config, Engine, Extern, Linker, Memory, Module, ResourceLimiter, Store, StoreLimits,
+    StoreLimitsBuilder, TrapCode, TypedFunc,
+};
+
+/// The ABI versions this hubba can run. Never drop one: old plugin files must keep working.
+pub const SUPPORTED_API: std::ops::RangeInclusive<i32> = 1..=1;
+
+/// Most memory one plugin may use.
+const MEMORY_LIMIT: usize = 256 << 20;
+/// Largest request/answer/file passed in one go.
+const MAX_BYTES: usize = 64 << 20;
+
+/// Work allowed per call, in wasmi "fuel" (about one per instruction). Calls in the window
+/// must stay short so a stuck plugin can't freeze it; tool calls (in `hubba mcp`) may
+/// take longer.
+pub const FUEL_WINDOW: u64 = 300_000_000;
+pub const FUEL_TOOL: u64 = 5_000_000_000;
+
+pub fn engine() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        Engine::new(&config)
+    })
+}
+
+/// What hubba keeps for one plugin instance (the store's data).
+pub struct Host {
+    /// The plugin's id once known (`info`); stores can't be opened before.
+    pub id: String,
+    ctx: PluginContext,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    result: Vec<u8>,
+    stores: HashMap<String, JsonStore<Value>>,
+    limits: Limits,
+    panic: Option<String>,
+    pub location: String,
+    pub nav: NavStatus,
+    pub search_revision: Option<u64>,
+}
+
+impl Host {
+    pub fn new(ctx: PluginContext) -> Self {
+        Self {
+            id: String::new(),
+            ctx,
+            input: Vec::new(),
+            output: Vec::new(),
+            result: Vec::new(),
+            stores: HashMap::new(),
+            limits: Limits {
+                inner: StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).build(),
+                hit: false,
+            },
+            panic: None,
+            location: String::new(),
+            nav: NavStatus::Idle,
+            search_revision: None,
+        }
+    }
+
+    fn store(&mut self, name: &str) -> Result<&mut JsonStore<Value>, wasmi::Error> {
+        if !valid_store_name(name) {
+            return Err(wasmi::Error::new(format!("bad file name {name:?}")));
+        }
+        if self.id.is_empty() {
+            return Err(wasmi::Error::new("files can't be used before `info`"));
+        }
+        let (ctx, id) = (&self.ctx, &self.id);
+        Ok(self
+            .stores
+            .entry(name.to_owned())
+            .or_insert_with(|| ctx.store(id, name)))
+    }
+}
+
+/// The memory limit, remembering when it said no: Rust code that can't get memory
+/// aborts with a plain "unreachable", and the user should hear the real reason.
+struct Limits {
+    inner: StoreLimits,
+    hit: bool,
+}
+
+impl ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        let ok = self.inner.memory_growing(current, desired, maximum)?;
+        self.hit |= !ok;
+        Ok(ok)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        self.inner.table_growing(current, desired, maximum)
+    }
+
+    fn instances(&self) -> usize {
+        self.inner.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.inner.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.inner.memories()
+    }
+}
+
+/// `settings.json`, `notes-2.json`: no folders, no dots except the `.json`.
+pub fn valid_store_name(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|stem| {
+        (1..=64).contains(&stem.len())
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
+/// Why a call into the plugin failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fail {
+    /// The plugin answered with an error (e.g. a tool call it refused). It still works.
+    Answer(String),
+    /// The plugin crashed, ran too long or broke the rules. It must be started again.
+    Crash(String),
+}
+
+pub struct Instance {
+    pub store: Store<Host>,
+    call: TypedFunc<i32, i32>,
+}
+
+impl Instance {
+    pub fn start(module: &Module, ctx: PluginContext) -> Result<Self, String> {
+        let mut store = Store::new(engine(), Host::new(ctx));
+        store.limiter(|h| &mut h.limits);
+        store.set_fuel(FUEL_WINDOW).map_err(|e| e.to_string())?;
+        let instance = linker()
+            .instantiate_and_start(&mut store, module)
+            .map_err(|e| describe(&e, store.data_mut()))?;
+        let version = instance
+            .get_typed_func::<(), i32>(&store, "hubba_api_version")
+            .map_err(|_| "not a hubba plugin (no `hubba_api_version`)".to_owned())?
+            .call(&mut store, ())
+            .map_err(|e| describe(&e, store.data_mut()))?;
+        if !SUPPORTED_API.contains(&version) {
+            return Err(format!(
+                "made for plugin API {version}, this hubba runs {}-{}: update hubba",
+                SUPPORTED_API.start(),
+                SUPPORTED_API.end()
+            ));
+        }
+        let call = instance
+            .get_typed_func::<i32, i32>(&store, "hubba_call")
+            .map_err(|_| "not a hubba plugin (no `hubba_call`)".to_owned())?;
+        if !matches!(
+            instance.get_export(&store, "memory"),
+            Some(Extern::Memory(_))
+        ) {
+            return Err("not a hubba plugin (no exported `memory`)".into());
+        }
+        Ok(Self { store, call })
+    }
+
+    /// Send one request (see ABI.md) and return the plugin's JSON answer.
+    pub fn request(&mut self, request: &Value, fuel: u64) -> Result<Value, Fail> {
+        let input = serde_json::to_vec(request).map_err(|e| Fail::Crash(e.to_string()))?;
+        let len = i32::try_from(input.len()).map_err(|_| Fail::Crash("request too big".into()))?;
+        let host = self.store.data_mut();
+        host.input = input;
+        host.output.clear();
+        host.panic = None;
+        host.limits.hit = false;
+        self.store
+            .set_fuel(fuel)
+            .map_err(|e| Fail::Crash(e.to_string()))?;
+        let status = self
+            .call
+            .call(&mut self.store, len)
+            .map_err(|e| Fail::Crash(describe(&e, self.store.data_mut())))?;
+        let host = self.store.data_mut();
+        host.input = Vec::new();
+        let output = std::mem::take(&mut host.output);
+        match status {
+            0 if output.is_empty() => Ok(Value::Null),
+            0 => serde_json::from_slice(&output)
+                .map_err(|e| Fail::Crash(format!("answered with broken JSON: {e}"))),
+            _ => Err(Fail::Answer(String::from_utf8_lossy(&output).into_owned())),
+        }
+    }
+}
+
+/// A readable reason for a trap.
+fn describe(err: &wasmi::Error, host: &mut Host) -> String {
+    if std::mem::take(&mut host.limits.hit) {
+        return "used too much memory and was stopped".into();
+    }
+    if let Some(msg) = host.panic.take() {
+        return format!("crashed: {msg}");
+    }
+    match err.as_trap_code() {
+        Some(TrapCode::OutOfFuel) => "took too long and was stopped (an endless loop?)".into(),
+        _ => err.to_string(),
+    }
+}
+
+fn memory(caller: &Caller<'_, Host>) -> Result<Memory, wasmi::Error> {
+    match caller.get_export("memory") {
+        Some(Extern::Memory(m)) => Ok(m),
+        _ => Err(wasmi::Error::new("plugin has no exported memory")),
+    }
+}
+
+fn range(ptr: i32, len: i32) -> Result<(usize, usize), wasmi::Error> {
+    let (Ok(ptr), Ok(len)) = (usize::try_from(ptr), usize::try_from(len)) else {
+        return Err(wasmi::Error::new("negative pointer or length"));
+    };
+    if len > MAX_BYTES {
+        return Err(wasmi::Error::new("too much data in one go"));
+    }
+    Ok((ptr, len))
+}
+
+fn read_bytes(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Result<Vec<u8>, wasmi::Error> {
+    let (ptr, len) = range(ptr, len)?;
+    let mut buf = vec![0; len];
+    memory(caller)?
+        .read(caller, ptr, &mut buf)
+        .map_err(|_| wasmi::Error::new("pointer outside the plugin's memory"))?;
+    Ok(buf)
+}
+
+fn read_str(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Result<String, wasmi::Error> {
+    String::from_utf8(read_bytes(caller, ptr, len)?)
+        .map_err(|_| wasmi::Error::new("text is not UTF-8"))
+}
+
+/// Copy `which` (input or result) of the host into the plugin's memory at `ptr`.
+fn copy_out(
+    caller: &mut Caller<'_, Host>,
+    ptr: i32,
+    which: fn(&Host) -> &[u8],
+) -> Result<(), wasmi::Error> {
+    let mem = memory(caller)?;
+    let (data, host) = mem.data_and_store_mut(caller);
+    let bytes = which(host);
+    let start = usize::try_from(ptr).map_err(|_| wasmi::Error::new("negative pointer"))?;
+    data.get_mut(start..start + bytes.len())
+        .ok_or_else(|| wasmi::Error::new("pointer outside the plugin's memory"))?
+        .copy_from_slice(bytes);
+    Ok(())
+}
+
+/// Hand `bytes` to the plugin as the result of an import: returns the length to read.
+fn give(host: &mut Host, bytes: Vec<u8>) -> i32 {
+    match i32::try_from(bytes.len()) {
+        Ok(len) => {
+            host.result = bytes;
+            len
+        }
+        Err(_) => -1,
+    }
+}
+
+fn random() -> i64 {
+    static STATE: OnceLock<RandomState> = OnceLock::new();
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    STATE
+        .get_or_init(RandomState::new)
+        .hash_one((n, nanos))
+        .cast_signed()
+}
+
+type Res<T> = Result<T, wasmi::Error>;
+
+fn linker() -> &'static Linker<Host> {
+    static LINKER: OnceLock<Linker<Host>> = OnceLock::new();
+    LINKER.get_or_init(|| {
+        let mut l = Linker::new(engine());
+        add_imports(&mut l).expect("hubba imports are valid");
+        l
+    })
+}
+
+fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
+    const M: &str = "hubba";
+    l.func_wrap(
+        M,
+        "input_read",
+        |mut c: Caller<'_, Host>, ptr: i32| -> Res<()> { copy_out(&mut c, ptr, |h| &h.input) },
+    )?;
+    l.func_wrap(
+        M,
+        "result_read",
+        |mut c: Caller<'_, Host>, ptr: i32| -> Res<()> { copy_out(&mut c, ptr, |h| &h.result) },
+    )?;
+    l.func_wrap(
+        M,
+        "output_write",
+        |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
+            let bytes = read_bytes(&c, ptr, len)?;
+            c.data_mut().output = bytes;
+            Ok(())
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "log",
+        |c: Caller<'_, Host>, level: i32, ptr: i32, len: i32| -> Res<()> {
+            let text = read_str(&c, ptr, len)?;
+            let kind = match level {
+                0 => "error",
+                1 => "warning",
+                _ => "info",
+            };
+            eprintln!("hubba plugin {}: {kind}: {text}", c.data().id);
+            Ok(())
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "panic",
+        |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
+            let text = read_str(&c, ptr, len)?;
+            c.data_mut().panic = Some(text);
+            Ok(())
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "store_read",
+        |mut c: Caller<'_, Host>, p: i32, n: i32| -> Res<i32> {
+            let name = read_str(&c, p, n)?;
+            let host = c.data_mut();
+            let store = host.store(&name)?;
+            store.reload_if_changed();
+            if store.get().is_null() {
+                return Ok(-1);
+            }
+            let bytes =
+                serde_json::to_vec(store.get()).map_err(|e| wasmi::Error::new(e.to_string()))?;
+            Ok(give(host, bytes))
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "store_write",
+        |mut c: Caller<'_, Host>, p: i32, n: i32, ptr: i32, len: i32| -> Res<i32> {
+            let name = read_str(&c, p, n)?;
+            let bytes = read_bytes(&c, ptr, len)?;
+            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+                return Ok(-1);
+            };
+            if !valid_store_name(&name) {
+                return Ok(-1);
+            }
+            c.data_mut().store(&name)?.update(|v| *v = value);
+            Ok(0)
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "store_generation",
+        |mut c: Caller<'_, Host>, p: i32, n: i32| -> Res<i64> {
+            let name = read_str(&c, p, n)?;
+            let store = c.data_mut().store(&name)?;
+            store.reload_if_changed();
+            Ok(i64::try_from(store.generation()).unwrap_or(i64::MAX))
+        },
+    )?;
+    l.func_wrap(M, "now_ms", || -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    })?;
+    l.func_wrap(M, "random", random)?;
+    l.func_wrap(M, "request_repaint", |c: Caller<'_, Host>| {
+        c.data().ctx.request_repaint();
+    })?;
+    l.func_wrap(
+        M,
+        "set_location",
+        |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
+            let text = read_str(&c, ptr, len)?;
+            c.data_mut().location = text;
+            Ok(())
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "set_nav_status",
+        |mut c: Caller<'_, Host>, kind: i32, count: i32| {
+            c.data_mut().nav = match kind {
+                1 => NavStatus::Active(u32::try_from(count).unwrap_or(0)),
+                2 => NavStatus::Attention,
+                _ => NavStatus::Idle,
+            };
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "set_search_revision",
+        |mut c: Caller<'_, Host>, rev: i64| {
+            c.data_mut().search_revision = u64::try_from(rev).ok();
+        },
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_store_name;
+
+    #[test]
+    fn store_names_stay_inside_the_plugin_folder() {
+        assert!(valid_store_name("settings.json"));
+        assert!(valid_store_name("notes-2_b.json"));
+        for bad in [
+            "",
+            ".json",
+            "settings",
+            "../x.json",
+            "a/b.json",
+            "a\\b.json",
+            "a.b.json",
+            "C:x.json",
+        ] {
+            assert!(!valid_store_name(bad), "{bad}");
+        }
+    }
+}
