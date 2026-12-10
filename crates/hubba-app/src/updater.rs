@@ -202,12 +202,18 @@ impl Updater {
     }
 }
 
-/// Turn release notes (Markdown) into plain lines for the Settings page:
-/// bullets become "• …", headings, links to the PR and Markdown marks are dropped.
+/// Turn release notes (Markdown) into plain lines for the Settings page: bullets
+/// become "• …", group headings ("### Bug fixes") stay as plain lines (shown as small
+/// headings), other headings, links to the PR and Markdown marks are dropped.
 pub fn notes_lines(body: &str) -> Vec<String> {
     body.lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("Details:"))
+        .filter(|l| !l.is_empty() && !l.starts_with("Details:"))
+        .filter_map(|l| match l.strip_prefix("### ") {
+            Some(group) => Some(group.trim()),
+            None if l.starts_with('#') => None,
+            None => Some(l),
+        })
         .map(|l| {
             // Older releases only say "Automatic build of <commit>: <title>".
             let l = match l.strip_prefix("Automatic build of ") {
@@ -592,6 +598,11 @@ mod version_tests {
         assert_eq!(
             super::notes_lines(body),
             vec!["• Linux now starts on Mint", "• Second"]
+        );
+        let body = "### Features\n\n- **New:** thing\n\n### Bug fixes\n\n- Fixed\n";
+        assert_eq!(
+            super::notes_lines(body),
+            vec!["Features", "• New: thing", "Bug fixes", "• Fixed"]
         );
         assert_eq!(
             super::notes_lines("Automatic build of abc123: Fix Linux (#2)"),

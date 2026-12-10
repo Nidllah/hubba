@@ -8,7 +8,7 @@ on:
 jobs:
   # Fast checks that need no compiling (~1 min): known security holes and licences in
   # dependencies (cargo-deny, rules in deny.toml) and dependencies nothing uses
-  # (cargo-machete).
+  # (cargo-machete). Also that CHANGELOG.md is written as patch notes (ci/release_notes.py).
   dependencies:
     name: Dependencies
     runs-on: ubuntu-latest
@@ -22,6 +22,7 @@ jobs:
         with:
           tool: cargo-machete
       - run: cargo machete
+      - run: python3 ci/release_notes.py --check
 
   # Instruction counts of the tasks workloads (plugins/tasks/examples/bench.rs) under
   # valgrind: the same on every run, so even small slowdowns fail the budget in

@@ -1,157 +1,226 @@
 # Changelog
 
-Alla versioner av hubba, nyast först. Hela texten för varje version finns på
-[Releases-sidan](https://github.com/Nidllah/hubba/releases) och i appen under
+Every version of hubba, newest first. The same notes are on the
+[Releases page](https://github.com/Nidllah/hubba/releases) and in the app under
 Settings → What's new.
 
-Versioner skrivs `MAJOR.MINOR.<release>`. Vi är på 0.x tills hubba kan allt som
-KDE Connect kan (då blir det 1.0).
+Versions are written `MAJOR.MINOR.<release>`. hubba stays on 0.x until it can do
+everything KDE Connect can (that will be 1.0).
+
+<!-- How to write an entry (see AGENTS.md → Releasing): like a game's patch notes.
+     Group under "### Features", "### Improvements" and "### Bug fixes" (leave out empty
+     groups). One bullet per change, a **short bold name** and then plain sentences about
+     what changed for the person using hubba. Bug fixes say what went wrong before and
+     that it works now. No task ids (T-12), PR numbers or internal names. The Release
+     workflow copies the version's section, as written, into the GitHub release. -->
 
 ## 0.2.17 (2026-12-09)
 
-Musen fastnar inte, anteckningar försvinner aldrig, snabbare synk och sök (T-91, T-90, T-92, T-93, T-85, T-86).
+### Improvements
 
-- **Ctrl+Alt+Del ger alltid tillbaka musen:** förut kunde musen fastna när den var på en annan dator (klick fungerade bara i Aktivitetshanteraren, och musen frös på båda datorerna tills hubba stängdes). Samma sak om något annat tar över datorn medan musen är borta, t.ex. en UAC-ruta: musen kommer hem i stället för att fastna (T-91).
-- **Ändringar i tasks syns på den andra datorn nästan direkt** (förut upp till ~3 s). När wifi slås av och på hittar enheterna varandra på någon sekund i stället för 5-10 s (T-90).
-- **"Ask an agent to merge"** visar nu "✓ Prompt copied" och en rad om att klistra in den till din AI. AI-verktygen för konflikter säger tydligt om en konflikt redan är löst (när, var, vad som behölls) och tar både "T-88" och konfliktens id (T-90).
-- **En anteckning du börjat skriva försvinner aldrig:** den sparas medan du skriver och läggs till när du stänger tasken, byter task eller nästa gång hubba startar (även efter en krasch) (T-92).
-- **Taskens rubrik ligger kvar högst upp** när du scrollar i en lång task: nummer, titel, Copy for Claude och krysset (T-93).
-- **Snabbare sök (Ctrl+K):** hubba förbereder texten i dina tasks en gång och gör bara om de som ändrats. Ca 85 % mindre arbete per tangenttryck (ca 17,6 → 1,9 miljoner instruktioner). Gäller även AI:ns `hubba_search` (T-85).
-- **Ett ounderhållet paket (chrono) är borta:** hubba frågar operativsystemet direkt om lokal tid. Inget syns, och Linux-filen blev ca 70 KB mindre (T-86).
+- **Changes sync almost instantly:** when you edit a task, your other computer shows it almost right away (it used to take up to about 3 seconds). When wifi drops and comes back, your devices find each other again within a second instead of 5 to 10.
+- **Faster search:** Ctrl+K now prepares the text of your tasks once and only redoes the ones that changed. That's about 85 % less work per keystroke. AI agents searching through hubba get the same speed-up.
+- **Task header stays put:** in a long task, the number, title, Copy for Claude and the close button stay at the top while you scroll.
+- **Clearer conflict help:** "Ask an agent to merge" now shows "✓ Prompt copied" and tells you to paste it to your AI. The AI's conflict tools also say clearly when a conflict is already solved (when, where and what was kept).
+- **Smaller download:** hubba now asks the operating system for the local time instead of using an old, unmaintained library. You won't notice anything, except the Linux version is about 70 KB smaller.
+
+### Bug fixes
+
+- **The mouse no longer gets stuck after Ctrl+Alt+Del:** while sharing the mouse with another computer, pressing Ctrl+Alt+Del could leave it stuck: clicks only worked in Task Manager and the mouse froze on both computers until hubba was closed. Now Ctrl+Alt+Del always brings the mouse and keyboard home. The same goes for anything else that takes over the screen while the mouse is away, like a Windows permission (UAC) prompt.
+- **Half-written notes are never lost:** a note you started typing used to disappear if you closed the task before adding it. Now it's saved while you type and added when you close the task, switch tasks, or start hubba next time (even after a crash).
 
 ## 0.2.16 (2026-12-08)
 
-Starta med datorn, säkerhetsfixar och snabbare sök (T-78, T-82).
+### Features
 
-- **hubba kan starta när du loggar in:** Settings → General → Window → *Start hubba when I log in*. Den startar dold i tray-ikonen, så enheter och synk är igång direkt utan att fönstret hoppar upp. Gäller bara den dator du slår på den på, och är avstängd från början. På Steam Deck startar den bara i skrivbordsläget, aldrig i spelläget. En AI kan slå på/av den med `hubba_update_settings` (`start_at_login`). Avinstallation tar bort den (T-78).
-- **Ljus/mörk-ikonen i den smala sidomenyn** visar nu samma sak som på versionsraden: en måne när det är mörkt (förut en sol) (T-78).
-- **Windows: att hitta andra enheter automatiskt kunde sluta fungera** om hubba startade inom en timme efter att datorn startats om. Fixat, viktigt nu när hubba kan starta med datorn (T-82).
-- **Säkerhet:** biblioteket som läser JSON (data från dina andra enheter och från AI-agenter) hade tre kända säkerhetshål, bland annat att en elak fil från en annan enhet kunde krascha hubba. Uppdaterat (T-82).
-- **Snabbare sökfält:** en sökning över 300 tasks kräver 27 % mindre arbete och 79 % färre minnesallokeringar per tangenttryck (T-82).
-- **Fler automatiska kontroller:** strängare kodgranskning (735 anmärkningar åtgärdade), koll mot säkerhetshål och licenser, och en prestandabudget som stoppar ändringar som gör hubba långsammare, tyngre eller större. Varje natt körs dessutom långtester: 300 uppkopplingar mellan enheter, 10 minuters vila och Miri som letar minnesfel (T-82).
+- **Start hubba when you log in:** turn it on in Settings → General → Window. hubba starts hidden in the tray, so your devices and sync are ready without a window popping up. It's off by default and only applies to the computer you turn it on for. On Steam Deck it only starts in Desktop Mode, never in Game Mode. Uninstalling hubba removes it.
+
+### Improvements
+
+- **Snappier search box:** searching 300 tasks takes 27 % less work and 79 % fewer memory allocations per keystroke.
+- **Stronger safety checks:** every change to hubba is now checked for known security holes, licence problems, and whether it makes the app slower, heavier or bigger. Long stress tests also run every night.
+
+### Bug fixes
+
+- **Finding devices on Windows works after a restart:** if hubba started within an hour of the computer starting, automatic discovery of your other devices could stop working. Fixed, which matters now that hubba can start with your computer.
+- **Security fix:** the library that reads data from your other devices and from AI agents had three known security holes, one of which let a bad file from another device crash hubba. It's updated.
+- **Light/dark icon matches:** in the narrow sidebar, the light/dark icon now shows a moon in dark mode, like the version row does (it showed a sun).
 
 ## 0.2.15 (2026-12-08)
 
-Mindre minne och fixar för Steam Deck (T-74, T-75, T-76).
+### Improvements
 
-- **Windows: ungefär 220 MB mindre minne.** Fönstret ritas nu med OpenGL i stället för Vulkan (i vårt test ca 379 → 107 MB). Datorer utan OpenGL-drivrutin (t.ex. via Fjärrskrivbord) ritar som förut (T-74).
-- **hubba kan stå igång i flera dagar utan att minnet kryper uppåt:** varje gång datorerna tappade och återtog kontakten blev en kopia av en synkad bild kvar i minnet. En uppkoppling mot en annan enhet vaknar nu en gång i sekunden i stället för 25 när inget händer. På Windows läses urklippet bara när något faktiskt kopierats, och på Linux blir program som hubba startar inte kvar som "zombieprocesser" (T-74).
-- **Bilder i uppgifter tar mycket mindre minne:** miniatyrerna laddas i liten storlek, hela bilden bara när du klickar upp den, och allt släpps när du stänger uppgiften (förut ca 15 MB per skärmdump). Miniatyrerna blir också skarpare (T-74).
-- **En nyss parad enhet (t.ex. Steam Deck) syns direkt i Arrange screens**, utan omstart. Kommandon och länkar i ⋯-menyn fungerar också direkt efter parning. Är listan tom fast en enhet är ansluten står det vilken knapp som ska slås på där (T-75).
-- **Krysset fungerar på Steam Deck och andra Wayland-skrivbord** (KDE Plasma, GNOME): hubba läggs i tray-ikonen som på Linux Mint och Windows. "Quit hubba" avslutar alltid helt inom några sekunder (T-76).
+- **About 220 MB less memory on Windows:** the window is now drawn with OpenGL instead of Vulkan (in our test, from about 379 MB to 107 MB). Computers without OpenGL, like over Remote Desktop, draw it the old way.
+- **Pictures in tasks use far less memory:** thumbnails load small, the full picture only when you click it, and everything is let go when you close the task (it used to be about 15 MB per screenshot). Thumbnails are sharper too.
+- **Quieter in the background:** a connection to another device now wakes up once a second instead of 25 times when nothing is happening, and on Windows the clipboard is only read when something was actually copied.
+
+### Bug fixes
+
+- **Memory no longer creeps up over days:** every time your computers lost and regained contact, a copy of a synced picture stayed in memory. Fixed, so hubba can run for days. On Linux, programs started by hubba no longer stay behind as "zombie" processes.
+- **A newly paired device shows up right away in Arrange screens** (for example a Steam Deck), without restarting. Commands and links in the ⋯ menu work right after pairing too. If the list is empty while a device is connected, it now tells you which switch to turn on there.
+- **The close button works on Steam Deck and other Wayland desktops** (KDE Plasma, GNOME): hubba now hides in the tray like on Linux Mint and Windows. "Quit hubba" always closes it fully within a few seconds.
 
 ## 0.2.14 (2026-12-07)
 
-Första versionen av att dela mus och tangentbord över skärmkanten (T-12). Inte testat på riktiga datorer än, så säg till om något krånglar.
+### Features
 
-- **Dra musen över skärmkanten till en annan enhet** (Windows → t.ex. Steam Deck i skrivbordsläge eller Linux Mint): tangentbordet skriver där, och du drar tillbaka över samma kant för att komma hem. Att skicka mus från Linux kommer senare (T-12).
-- **Placera enheterna bredvid skärmarna:** Devices → This computer → **Arrange…** vid "Screen layout". Dra enheten dit du vill ha den så fäster den mot närmaste skärmkant, som i Windows skärminställningar. En AI kan göra samma sak med `devices_place_screen` (T-12).
-- **Urklippet följer med musen:** kopiera på PC:n, dra musen till Steam Decken och klistra in där, och tvärtom. Gäller även när automatisk urklippsdelning är avstängd, utan notis (T-12).
-- **Ny brytare:** "Let my devices control the mouse and keyboard here". Stäng av den om en dator inte ska kunna styras från en annan (T-12).
+- **Share your mouse and keyboard across the screen edge:** move the mouse past the edge of your screen and it continues on another device (for example from Windows to a Steam Deck in Desktop Mode, or to Linux Mint), and the keyboard types there. Move back over the same edge to come home. Sending the mouse from Linux comes later. This is the first version and hasn't been tested on real computers yet, so tell us if something acts up.
+- **Arrange your devices next to your screens:** Devices → This computer → **Arrange…** at "Screen layout". Drag a device where you want it and it snaps to the nearest screen edge, like in Windows display settings. An AI can do the same for you.
+- **The clipboard follows the mouse:** copy on your PC, move the mouse to the Steam Deck and paste there, and the other way around. This works even when automatic clipboard sharing is off.
+- **New switch:** "Let my devices control the mouse and keyboard here". Turn it off on a computer that shouldn't be controlled from another one.
 
 ## 0.2.13 (2026-12-06)
 
-- **Ctrl+Z flyttar tillbaka kort** på Tasks-sidan, senaste flytten först (upp till 30). Gäller både dra-och-släpp och status-knapparna. En liten notis visar vad som hände, t.ex. "T-12 moved back to In progress". Har kortet ändrats av någon annan sedan (AI via MCP, annan dator) rörs det inte. Ctrl+Z i ett textfält ångrar text som vanligt (T-68).
-- **Musens sidoknappar går bakåt och framåt** i hubba, som i en webbläsare: mellan sidor och inom en sida (öppnad task, en enhets sida). Alt+← / Alt+→ gör samma sak. Välj knappar i Settings → General → *Back and forward* (T-71).
-- **Snyggare Tag colours och Theme:** hovra över en taggs namn och klicka för att byta namn (pennan är borta). Färgen är en liten ruta som öppnar paletten. Listan visar ett par taggar och tonar ut; pilen visar alla. Theme är en ruta: "● Dark · Indigo ▾" (T-73).
-- **Diskret ljus/mörk-knapp:** knappen och accentprickarna nere till vänster är borta. En liten ikon längst till höger på versionsraden byter mellan ljust och mörkt; accentfärgerna finns i Settings → Appearance (T-65).
-- **Allt klickbart känns klickbart:** handpekare vid hover, mjuk bakgrund på textknappar, understruken länk, och ✕ blir röda (T-69).
-- **Korten får storlek efter prio:** Low- och Medium-kort är lite lägre, så High-korten sticker ut mer (T-64).
-- **Board-listan:** namnet står inte längre klistrat mot kanten, och "New board…" ser ut som ett fält med "+ Add" bredvid (T-67).
-- **My commands** (Devices → Settings på min dator) ligger under en hopfällbar **Advanced**-flik, med ett litet **?** för förklaringen (T-70).
-- **Ny README:** beskriver hubba som ett tomt skal som du fyller med egna plugins, med Tasks och Devices som de två första, och hur du (eller en AI) gör ett eget plugin (T-66).
+### Features
+
+- **Ctrl+Z moves cards back:** on the Tasks page, Ctrl+Z undoes your latest card moves (up to 30), whether you dragged them or used the status buttons. A small notice shows what happened, like "T-12 moved back to In progress". A card that someone else changed since (an AI or another computer) is left alone. In a text field Ctrl+Z undoes typing as usual.
+- **Mouse side buttons go back and forward** in hubba, like in a web browser: between pages and inside a page (an open task, a device's page). Alt+← and Alt+→ do the same. Pick the buttons in Settings → General → Back and forward.
+
+### Improvements
+
+- **Nicer Tag colours and Theme settings:** hover a tag's name and click it to rename (the pencil is gone). The colour is a small swatch that opens a palette. The list shows a few tags and fades out; the arrow shows them all. Theme is one box, like "● Dark · Indigo ▾".
+- **A discreet light/dark switch:** a small icon at the far right of the version row switches between light and dark. Accent colours are in Settings → Appearance.
+- **Everything clickable feels clickable:** a hand pointer on hover, a soft background on text buttons, underlined links, and ✕ buttons turn red.
+- **Cards are sized by priority:** Low and Medium cards are a bit shorter, so High cards stand out more.
+- **Tidier board list:** the board name no longer sits glued to the edge, and "New board…" looks like a text field with "+ Add" next to it.
+- **My commands** (Devices → Settings on your computer) now sits under a foldable **Advanced** section, with a small **?** that explains it.
+- **New README:** it describes hubba as an empty shell you fill with your own plugins, with Tasks and Devices as the first two, and how you (or an AI) build a plugin.
 
 ## 0.2.12 (2026-12-06)
 
-- **Ingen "All tasks" längre, en board i taget:** Tasks visar alltid en board, den du senast var inne på (på varje dator). "All tasks" är borta ur board-menyn. Alla tasks som inte låg på någon board (t.ex. T-50 som bara hade "issue") fick taggen "hubba", så inget försvann. Det sker automatiskt, även för tasks som kommer från en dator med äldre hubba. Board-taggen är låst: en task kan inte tappa sin board (✕ saknas på den), och lägger du till en annan boards tagg flyttas tasken dit. Tar du bort en board flyttas dess tasks till den board du har öppen, och den sista boarden går inte att ta bort. Board-taggar tas bort via board-menyn, inte i Settings. Nya tasks hamnar på den öppna boarden, även när en AI skapar dem (T-59).
-- **Sök i en board med @:** skriv `@hubba` i sökfältet för att bara söka bland tasks på hubba-boarden, t.ex. `@hubba login`. Början av namnet räcker (`@hub`), och bara `@hubba` listar boardens tasks. Fungerar också för AI:n i `hubba_search` (T-59).
-- **hubba drar nästan ingen ström när den bara står öppen:** fönstret ritades om varje sekund för att se om något ändrats (t.ex. av en AI via MCP eller en annan dator). Nu tittar en liten bakgrundstråd bara på datafilerna och ritar om först när något faktiskt ändrats. I vila gick CPU från ca 3 % till 0,1 % i vårt test. Ändringar från AI och andra enheter syns fortfarande inom en sekund, och synk i bakgrunden (tray) fungerar som förut. Stänger du av Devices stannar nätverket direkt (T-56).
-- **Lugnare sidomeny:** siffran vid Tasks är borta. Devices visar inte längre "● 2", utan blir svagt grön när någon enhet är ansluten, med ett litet grönt streck under ikonen per ansluten enhet (grå när ingen är ansluten). En parkopplingsfråga visas som ett litet orange "!". Samma sak i den ihopfällda menyn (T-53).
-- **Byt namn på taggar:** i Settings → Appearance → Tag colors finns nu en ✎ bredvid ✕. Skriv det nya namnet och tryck Enter (Esc avbryter), t.ex. "hubba" → "Hubba". Namnet byts på alla tasks, taggen behåller sin färg, och en board med samma namn byter namn med den. Ändringen synkas till dina andra datorer. Finns det nya namnet redan frågar hubba "Join them?" och slår ihop taggarna, så att ingen task får samma tagg två gånger. AI:n kan göra samma sak med MCP-verktyget `tasks_rename_tag` (T-61).
-- **Anslutningen mellan datorer bryts inte längre slumpmässigt på Windows:** länken väntade på data med en mycket kort läs-timeout på nätverkssocketen. På Windows hamnar en socket i ett odefinierat läge när en sådan timeout slår till, och då och då dog anslutningen med "Overlapped I/O operation is in progress" (os error 997). Nu läser en egen tråd socketen utan timeout. Ingen data gick förlorad när det hände (anslutningen kopplade bara upp igen), men det kunde avbryta en filöverföring som sedan fick fortsätta. Det här var också orsaken till att ett Devices-test ibland föll på Windows i CI (T-63).
-- **Snabbt till tagginställningarna:** bredvid "+ Add" i task-panelen finns nu en liten ⚙. Den tar dig direkt till Settings → Appearance med Tag colors utfällt, där du byter färg, namn (✎) eller tar bort (✕) taggar (T-46).
-- **Fäll ihop kolumner eller lägg dem åt sidan:** varje kolumn har två små pilar uppe till höger. ⌃ fäller ihop kolumnen (de första korten tonar ut, ⌄ fäller ut igen). › lägger undan kolumnen som en smal remsa med namn och antal, så att de andra blir bredare; klick på remsan tar tillbaka den, och du kan dra kort till den. Done är ihopfälld från början. Valen sparas per dator. AI:n kan göra samma sak via `tasks_set_board_view` (T-60).
-- **Riktig hubba-logga i sidomenyn:** loggan (samma som i titelraden) ersätter den lila platshållaren, och "hubba" skrivs i det rundade typsnittet Nunito. Klick på loggan eller namnet tar dig hem till Tasks och stänger Settings och öppen task (T-58).
-- **Ny Devices-sida:** This computer ligger överst och dina parade enheter under. Klicka på en enhet så öppnas dess inställningar i en panel från höger, med reglage i stället för bockar. Send files och Send clipboard sitter kvar på kortet; Lock, Sleep, Restart, Shut down, egna kommandon och Open link finns under ···. Släpp filer direkt på en enhets kort för att skicka dit. "Share clipboard automatically" är avstängt som standard på nya installationer (dina sparade val ändras inte). Sidan blir inte bredare än fönstret när det är smalt (T-43).
-- **Tavlan hoppar inte när du ändrar fönstrets storlek:** sidomenyn krymper till ikoner först, och tavlan går till en kolumn först när det verkligen blir trångt (T-62).
+### Features
+
+- **Search one board with @:** type `@hubba` in the search box to only search tasks on the hubba board, like `@hubba login`. The start of the name is enough (`@hub`), and `@hubba` on its own lists the board's tasks.
+- **Rename tags:** in Settings → Appearance → Tag colors, rename a tag and every task gets the new name. The tag keeps its colour, a board with the same name is renamed too, and the change syncs to your other computers. If the new name already exists, hubba asks whether to join them.
+- **Fold columns or put them aside:** each column has two small arrows in its top right corner. ⌃ folds the column so only the first cards show; › tucks it away as a narrow strip so the other columns get wider (you can still drag cards onto it). Done starts folded, and hubba remembers your choice on each computer.
+- **New Devices page:** This computer is at the top and your paired devices below. Click a device to open its settings in a panel from the right, with switches instead of checkboxes. Send files and Send clipboard stay on the card; Lock, Sleep, Restart, Shut down, your own commands and Open link are under ···. Drop files on a device's card to send them there.
+
+### Improvements
+
+- **One board at a time:** Tasks always shows one board, the one you last used on that computer, and "All tasks" is gone. Tasks without a board were moved to "hubba", so nothing was lost. A task can't lose its board by accident, deleting a board moves its tasks to the open one, and new tasks land on the open board, even when an AI creates them.
+- **hubba uses almost no power while it just sits open:** the window used to redraw every second to look for changes. Now it only redraws when something actually changed. In our test, idle CPU went from about 3 % to 0.1 %, and changes from an AI or another device still show up within a second.
+- **Calmer sidebar:** the number next to Tasks is gone. Devices turns softly green when a device is connected, with a small line under the icon for each one. A pairing request shows as a small orange "!".
+- **Quick way to tag settings:** a small ⚙ next to "+ Add" in the task panel takes you straight to your tag colours.
+- **Real hubba logo** in the sidebar, with "hubba" in the rounded Nunito font. Clicking it takes you home to Tasks.
+- "Share clipboard automatically" is now off by default on new installs (your saved choice doesn't change).
+
+### Bug fixes
+
+- **Connections between computers no longer drop at random on Windows:** now and then the link died with an "Overlapped I/O" error and reconnected, which could interrupt a file transfer. No data was ever lost, and now it doesn't happen.
+- **The board no longer jumps when you resize the window:** the sidebar shrinks to icons first, and the board only switches to one column when it's really narrow.
 
 ## 0.2.11 (2026-12-06)
 
-- **"ui"-taggen ser normal ut på Windows:** korta taggar (som "ui") var nästan runda, och då ritades tunna streck genom dem på Windows. Korta taggar är nu alltid lite bredare än höga, så de blir riktiga piller. Strecken flyttade sig när musen var över "+ Add", eftersom listan då hamnade en bråkdels pixel annorlunda; formen har nu inga kanter med noll längd kvar (T-49, #44, #46).
-- **Smala fönster (mobil-stil):** när fönstret blir smalt visas en kolumn i taget, med ◀ ▶ och flikar (To do / In progress / Done) överst för att byta. Sidomenyn krymper till bara ikoner (namnen syns när du håller musen över), och task-panelen glider in från höger över kolumnen. Kort visar högst två rader taggar, resten blir "+N" (håll musen över för att se dem). Fönstret kan nu göras mycket smalare än förut (T-57, #45).
-- **Settings öppnas alltid på General**, oavsett var du var sist (T-42, #46).
-- **"Tag colors" är ihopfälld** varje gång du öppnar Settings → Appearance, även om du lämnade den öppen (T-45, #46).
-- **Issues överst:** issues (taggen issue/bug) ligger nu alltid överst i kolumnerna när de sorteras på prioritet, oavsett prioritet (T-55, #47).
+### Features
+
+- **Narrow windows work like a phone:** when the window gets narrow, one column shows at a time, with ◀ ▶ and tabs (To do / In progress / Done) at the top. The sidebar shrinks to icons, and the task panel slides in from the right. Cards show at most two rows of tags, the rest become "+N". The window can now be made much narrower than before.
+
+### Improvements
+
+- **Issues on top:** tasks tagged issue or bug are always at the top of a column when sorting by priority.
+- **Settings always opens on General**, and "Tag colors" starts folded every time you open Appearance.
+
+### Bug fixes
+
+- **The "ui" tag looks normal on Windows:** short tags were almost round, and Windows drew thin lines through them. Short tags are now always proper pills.
 
 ## 0.2.10 (2026-12-06)
 
-- **Pilar och ikoner syns på Windows:** pilarna i menyerna (t.ex. "Tasks ⏷", "Priority ⏷"), ✕, ⧉ med flera blev fyrkanter på Windows. hubba har nu en egen liten symbolfont inbakad, så de ser likadana ut på alla datorer (T-48, #42).
-- **Taggar i smala fönster:** en tagg bryts inte längre en bokstav per rad när kolumnen är smal ("Future_plans" blev en lodrät stapel). Hela taggen flyttar ner till nästa rad i stället, och en tagg som är bredare än hela kortet kortas med … (hela namnet syns när du håller musen över) (T-54, #43).
-- **Tagg-listan under "+ Add"** ritas på samma nya sätt: taggarna radbryts snyggt inom rutan i stället för att listan växer åt sidan, vilket ska ta bort de konstiga strecken i taggarna (T-49, #43).
+### Bug fixes
+
+- **Arrows and icons show on Windows:** arrows in the menus (like "Tasks ⏷"), ✕, ⧉ and others showed up as empty boxes on Windows. hubba now has its own small symbol font built in, so they look the same everywhere.
+- **Tags in narrow columns:** a long tag like "Future_plans" no longer breaks one letter per line. It moves to the next row instead, and a tag wider than the whole card ends with … (hover to see the full name).
+- **The tag list under "+ Add"** now wraps neatly inside its box instead of growing sideways.
 
 ## 0.2.9 (2026-12-06)
 
-- **"Restart to finish update" startar om hubba på Linux** igen (#32).
-- **Bilder i tasks:** klistra in en skärmbild (Ctrl+V) i en uppgift, klicka för full storlek (#33).
-- **Ta bort taggar:** ett litet ✕ vid varje tagg i Settings tar bort taggen från alla uppgifter (#34).
-- **Tydligare knappar på tavlan:** "Copy all" och sorteringen lyser upp när musen är över dem (#35).
-- **Kopiera ett kort direkt:** håll musen över task-numret (t.ex. T-34) och klicka för att kopiera tasken till Claude (#36).
-- **Hjälp i task-panelen:** ett litet ? nere till höger förklarar fälten (Description, Notes, Taggar, Bilder …). Blått tills du öppnat det en gång, sen diskret grått (#37).
-- **Flera task-boards:** klicka på "Tasks: hubba ⏷" högst upp för att byta board, söka, skapa nya eller se alla tasks. Varje board är en tagg, och nya tasks hamnar i den board du står i. Antalet tasks syns bara i menyn (#38).
-- **AI-verktygen:** skriver en AI fel namn på ett verktyg får den nu veta det, och vilka verktyg som finns, i stället för att få höra att Tasks är avstängt (#39).
-- **Säker borttagning:** allt som tas bort frågar "Är du säker?" först (klara tasks kan hoppa över frågan), en "Undo"-notis visas i 8 sekunder (eller Ctrl+Z), och borttagna tasks hamnar i en papperskorg längst ned i board-menyn där de kan återställas i 30 dagar (#40).
+### Features
+
+- **Pictures in tasks:** paste a screenshot (Ctrl+V) into a task and click it to see it full size.
+- **Several task boards:** click "Tasks: hubba ⏷" at the top to switch board, search, or create a new one. Each board is a tag, and new tasks land on the board you're on.
+- **Safe deleting:** everything you delete asks "Are you sure?" first, an "Undo" notice shows for 8 seconds (or press Ctrl+Z), and deleted tasks go to a trash at the bottom of the board menu, where you can restore them for 30 days.
+- **Delete tags:** a small ✕ next to each tag in Settings removes it from every task.
+- **Copy a card straight away:** hover a task's number (like T-34) and click to copy the task for Claude.
+- **Help in the task panel:** a small ? in the bottom right explains the fields (Description, Notes, Tags, Pictures …).
+
+### Improvements
+
+- **Clearer buttons on the board:** "Copy all" and the sorting light up when you hover them.
+- **Smarter AI tools:** if an AI misspells a tool's name, it's told so and gets the list of tools, instead of hearing that Tasks is turned off.
+
+### Bug fixes
+
+- **"Restart to finish update" restarts hubba on Linux** again.
 
 ## 0.2.8 (2026-12-05)
 
-- **Settings har en sidomeny** med sektioner, och taggfärgerna går att fälla ihop (#30).
-- **"What's new" är kortad** till de första raderna, med "Show all" för att läsa allt (#23).
-- **Länk till GitHub** bredvid versionen och under Settings → About (#24).
-- **Enheter:** Lås är huvudknappen för andra datorer, resten ligger i en meny (#25),
-  och du kan öppna en länk på en annan dator (#26).
-- **Tasks:** "Copy for Claude" på varje uppgift och per kolumn (#27), och du väljer
-  taggar genom att klicka i uppgiftens detaljer (#29).
-- **Avinstallera hubba** från Installerade appar, Settings eller `hubba uninstall` (#28).
+### Features
+
+- **Open a link on another computer** from the Devices page.
+- **Uninstall hubba** from Installed apps, from Settings, or with `hubba uninstall`.
+- **"Copy for Claude"** on every task and for a whole column.
+
+### Improvements
+
+- **Settings has a sidebar** with sections, and the tag colours can be folded.
+- **"What's new" is shorter:** the first lines show, and "Show all" reveals the rest.
+- **Link to GitHub** next to the version number and under Settings → About.
+- **Devices:** Lock is the main button for other computers, and the rest is in a menu.
+- **Pick tags by clicking** in a task's details.
 
 ## 0.2.7 (2026-12-05)
 
-- **Tydligare uppgiftstavla:** färgade taggar som går att klicka för att filtrera,
-  sortering per kolumn, nedtonade Done-kort och hela kortet följer med när du drar (#19).
-- **Notiser** när en fil eller ett skickat urklipp kommer fram, med en ruta för att
-- **Fäll ihop kolumner på tavlan:** varje kolumn har två små pilar uppe till höger. ⌃ fäller ihop kolumnen så att bara de första korten syns och tonar ut nedåt, med en liten ⌄ under. Klicka på ⌄, det utonade partiet eller ⌄ i rubriken för att visa alla kort igen. › lägger undan kolumnen som en smal remsa med namn och antal, så att de andra kolumnerna blir bredare. Klicka på remsan för att få tillbaka den, och du kan fortfarande dra kort till den. Done är ihopfälld från början, och hubba kommer ihåg dina val på varje dator, även efter omstart. AI:n kan göra samma sak med `tasks_set_board_view` (`collapsed` och `aside`) (T-60).
-  stänga av dem (#20).
-- **Enheter visar vilken hubba-version** den andra datorn kör, och säger till om
-  någon av dem behöver uppdateras (#16).
-- **Uppdateringen fungerar på långsamt nät:** ingen tidsgräns, fortsätter där den
-  slutade om den bryts, och visar procent (#17). Den försöker också igen själv när
-  nätet hackar (#15).
-- **Settings-sidan går att scrolla**, så hela "What's new" syns, och Updates ligger överst (#18).
-- Versionen du kör syns längst ned i vänstra hörnet (#21).
+### Features
+
+- **Notifications** when a file or a sent clipboard arrives, with a switch to turn them off.
+- **See which hubba version** your other computers run, and whether one of them needs an update.
+
+### Improvements
+
+- **Clearer task board:** coloured tags you can click to filter, sorting per column, faded Done cards, and the whole card follows when you drag it.
+- **Updates work on slow internet:** no time limit, resumes where it stopped if the connection breaks, shows a percentage, and retries by itself when the network hiccups.
+- **The Settings page scrolls**, so all of "What's new" fits, and Updates is at the top.
+- The version you're running shows in the bottom left corner.
 
 ## 0.2.6 (2026-12-05)
 
-- Versioner släpps när Filip säger "släpp", med samlade anteckningar (#8, #13).
-- Tasks synkas mellan valda datorer, Refresh-knapp och nätverksadress på Enheter (#7).
-- **Connect to Claude** i Settings, och Claude kan göra allt du kan göra i hubba via MCP (#9, #12).
-- hubba fortsätter köra i systemfältet när fönstret stängs, och har fått sin ikon (#10).
-- Kör kommandon på en annan dator: lås, vila, starta om, stäng av och egna skript (#11).
+### Features
+
+- **Connect to Claude** in Settings: Claude can do everything you can do in hubba.
+- **Sync tasks** between the computers you choose, with a Refresh button and the network address on the Devices page.
+- **Run commands on another computer:** lock, sleep, restart, shut down and your own scripts.
+- **hubba keeps running in the tray** when you close the window, and has its own icon.
+
+### Improvements
+
+- New versions come out in batches, with all the changes collected in one set of notes.
 
 ## 0.1.5 (2026-12-05)
 
-- Tasks synkas automatiskt mellan parkopplade datorer, och inget går förlorat vid
-  konflikter (#6).
+### Features
+
+- **Tasks sync automatically** between paired computers, and nothing is lost when two edits clash.
 
 ## 0.1.4 (2026-12-05)
 
-- Versionsnummer som 0.1.4 i stället för "build 4", och "What's new" i Settings (#4).
+### Features
+
+- **"What's new" in Settings**, and version numbers like 0.1.4 instead of "build 4".
 
 ## Build 3 (2026-12-05)
 
-- Enheter: parkoppla datorer över wifi, delat urklipp och skicka filer (#3).
+### Features
+
+- **Devices:** pair computers over wifi, share the clipboard and send files.
 
 ## Build 2 (2026-12-05)
 
-- Linux-versionen startar även på äldre distributioner, t.ex. Linux Mint 22 (#2).
+### Bug fixes
+
+- **The Linux version starts on older distributions** too, like Linux Mint 22.
 
 ## Build 1 (2026-12-05)
 
-- Första versionen: plugins, sökning, uppgiftstavla, MCP-server och självuppdatering (#1).
+### Features
+
+- **The first version:** plugins, search, a task board, an AI connection (MCP) and automatic updates.
