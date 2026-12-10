@@ -1,0 +1,50 @@
+name: Release notes
+
+# Rewrites the notes of every published release from CHANGELOG.md, so a fixed or
+# reworded entry also shows on GitHub and in installed apps (Settings → What's new).
+# Run by hand on main: GitHub -> Actions -> Release notes -> "Run workflow", or
+#   gh workflow run release-notes.yml --ref main
+# Only the text changes: tags, titles and downloads stay the same.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 ci/release_notes.py --check
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "ci")
+          import release_notes
+
+          notes = release_notes.sections(Path("CHANGELOG.md").read_text(encoding="utf-8"))
+          repo = os.environ["REPO"]
+          rels = json.loads(subprocess.run(
+              ["gh", "api", f"repos/{repo}/releases?per_page=100"],
+              check=True, capture_output=True, text=True).stdout)
+          for r in rels:
+              # "hubba 0.2.17" -> "0.2.17"; the first builds are called "hubba build 3".
+              version = r["name"].removeprefix("hubba ").replace("build ", "Build ")
+              body = notes.get(version)
+              if body is None:
+                  print(f"::warning::{r['tag_name']}: no CHANGELOG entry for '{version}', left as is")
+                  continue
+              if body == (r.get("body") or "").strip():
+                  continue
+              subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/releases/{r['id']}",
+                              "-f", f"body={body}", "--silent"], check=True)
+              print(f"{r['tag_name']} ({version}) updated")
+          PY
