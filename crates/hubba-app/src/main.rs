@@ -5,6 +5,7 @@
 //! hubba --tray          start hidden in the tray (used when starting at login)
 //! hubba mcp             run the MCP server on stdin/stdout (for AI agents)
 //! hubba tools           print every agent tool as JSON
+//! hubba guide           print what an AI is told about using hubba
 //! hubba connect-claude  add hubba to Claude Desktop and Claude Code
 //! hubba uninstall       remove hubba (asks first; data is kept unless chosen)
 //! hubba --data-dir DIR  use another data folder (also: HUBBA_DATA_DIR)
@@ -19,6 +20,7 @@ mod claude;
 mod claude_ui;
 mod gpu;
 mod guard;
+mod guide;
 mod history;
 mod instance;
 mod logo;
@@ -43,6 +45,7 @@ USAGE:
     hubba --tray                    start hidden in the tray (as at login)
     hubba mcp [--data-dir DIR]      run the MCP server (stdio) for AI agents
     hubba tools [--data-dir DIR]    list all agent tools as JSON
+    hubba guide [--data-dir DIR]    print the guide an AI reads when it uses hubba
     hubba connect-claude            add hubba to Claude Desktop and Claude Code
     hubba where                     print where your data is stored
     hubba uninstall                 remove hubba from this computer (asks first)
@@ -146,6 +149,7 @@ fn main() {
                 serde_json::to_string_pretty(&tools).unwrap_or_default()
             );
         }
+        Some("guide") => print!("{}", mcp::Server::new(&ctx).guide()),
         Some("connect-claude") => {
             let launch = match claude::Launch::current(&data_dir, &standard_data_dir()) {
                 Ok(l) => l,

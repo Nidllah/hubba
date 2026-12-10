@@ -239,8 +239,21 @@ pub trait Plugin {
     }
 
     /// Run one of the tools from [`Self::tools`]. `args` is a JSON object.
+    /// Return JSON; a plain JSON string is shown to the agent as plain text.
     fn call_tool(&mut self, name: &str, _args: Value) -> ToolResult {
         Err(format!("unknown tool: {name}"))
+    }
+
+    /// What an AI agent should know to use this plugin well, in plain English: what it
+    /// is for, which tool to use when, and what to be careful with. Write short sentences:
+    /// small models read this too.
+    ///
+    /// The first paragraph (everything before the first blank line) is sent to every AI
+    /// when it connects (MCP `instructions`), so keep it to a few lines. The whole text is
+    /// shown when the AI calls `hubba_guide`. Empty (the default) means the tool
+    /// descriptions say it all.
+    fn agent_guide(&self) -> &'static str {
+        ""
     }
 
     /// Draw the plugin's page. Called every frame while the plugin is selected.

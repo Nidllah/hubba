@@ -33,7 +33,8 @@ Cursor, …) and say:
 plugin to copy. In short:
 
 1. Create `plugins/<name>/` with a `Cargo.toml` and a `src/lib.rs` that implements
-   `hubba_core::Plugin` (name, icon, page, search items, agent tools).
+   `hubba_core::Plugin` (name, icon, page, search items, agent tools, and a short guide
+   that tells an AI how to use them).
 2. Add it to the root `Cargo.toml`, to `crates/hubba-app/Cargo.toml`, and one line to
    `crates/hubba-app/src/plugins.rs`.
 3. `cargo run`. Your plugin is in the sidebar.
@@ -42,24 +43,46 @@ A plugin that crashes can't take the app down: hubba shows "<plugin> stopped wor
 with a *Try again* button and keeps running. See [Building](#building) for what you need
 installed.
 
-## Made for AI agents
+## Work together with your AI
 
-hubba is "agents first": anything you can do in the app, an AI can do too. It includes
-an [MCP](https://modelcontextprotocol.io) server, so an assistant like Claude can, for
-example, list your tasks, create new ones, move them to *In progress*, write notes about
-what it did, or send a file to your other computer.
+hubba is made for a person and an AI working side by side. You keep the overview on your
+task boards; your AI does the work and keeps the board up to date while it works. We
+recommend one board per project (you decide).
 
-Connect it in one click: **Settings → Claude → Connect to Claude** (or run
-`hubba connect-claude`). hubba adds itself to Claude Desktop and Claude Code. Restart
-Claude Desktop afterwards.
+When an AI connects, hubba explains itself and this way of working, so you don't have to.
+A connected AI will:
 
-Other MCP clients: run `hubba mcp` (stdio). By hand with Claude Code:
+- put the work on the board as a task, so you can see it,
+- move it to *In progress* when it starts,
+- write a short note at each real step: what it did, what it found, what's left (not for
+  every small change),
+- write "Waiting for you: …" in the notes and ask you when it needs you,
+- move it to *Done* when it's finished.
 
-```
-claude mcp add --scope user hubba -- /full/path/to/hubba mcp
-```
+Write in a task's notes and the AI reads it before it starts. And hubba is "agents
+first": anything you can do in the app, an AI can do too, from tags and boards to sending
+a file to your other computer. Every tool is described in plain words, so even small
+models manage.
 
-`hubba tools` lists every tool. Plugins you write get their tools exposed the same way.
+### Connect your AI
+
+- **Claude:** **Settings → AI → Connect to Claude** (or run `hubba connect-claude`).
+  hubba adds itself to Claude Desktop and Claude Code. Restart Claude Desktop afterwards.
+- **Other AI apps** (anything that supports [MCP](https://modelcontextprotocol.io), such
+  as Cursor, VS Code or Codex): add an MCP server named `hubba` that runs `hubba mcp`,
+  with the full path to hubba. **Settings → AI → Show how to do it by hand** shows the
+  exact command for your computer. With Claude Code by hand:
+
+  ```
+  claude mcp add --scope user hubba -- /full/path/to/hubba mcp
+  ```
+
+Then talk to your AI as usual. To check that it works, ask it: *"What's on my hubba
+board?"*
+
+Curious what your AI is told? `hubba guide` prints it (the AI gets the same text from
+the `hubba_guide` tool). `hubba tools` lists every tool. Plugins you write explain
+themselves the same way.
 
 ## Install
 
@@ -188,6 +211,7 @@ cargo build --release
 hubba                   open the app
 hubba mcp               run the MCP server for agents
 hubba tools             list all agent tools
+hubba guide             print the guide an AI reads when it uses hubba
 hubba connect-claude    add hubba to Claude Desktop and Claude Code
 hubba where             show where data is stored
 hubba uninstall         remove hubba (asks first; --yes [--delete-data] skips the window)

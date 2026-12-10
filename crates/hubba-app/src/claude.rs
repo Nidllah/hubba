@@ -45,20 +45,20 @@ impl Launch {
         json!({"command": self.exe.to_string_lossy(), "args": self.args})
     }
 
-    /// `claude mcp add` command line for copying by hand.
-    pub fn claude_code_command(&self) -> String {
-        let mut parts = vec![
-            "claude".to_owned(),
-            "mcp".into(),
-            "add".into(),
-            "--scope".into(),
-            "user".into(),
-            SERVER_NAME.into(),
-            "--".into(),
-            quote(&self.exe.to_string_lossy()),
-        ];
+    /// The command that starts hubba's MCP server, for any AI app that speaks MCP over
+    /// stdio (Cursor, VS Code, Codex, …): `"C:\…\hubba.exe" mcp`.
+    pub fn command_line(&self) -> String {
+        let mut parts = vec![quote(&self.exe.to_string_lossy())];
         parts.extend(self.args.iter().map(|a| quote(a)));
         parts.join(" ")
+    }
+
+    /// `claude mcp add` command line for copying by hand.
+    pub fn claude_code_command(&self) -> String {
+        format!(
+            "claude mcp add --scope user {SERVER_NAME} -- {}",
+            self.command_line()
+        )
     }
 
     /// The `mcpServers` block for pasting into Claude Desktop's config by hand.
@@ -536,6 +536,7 @@ mod tests {
             l.claude_code_command(),
             r#"claude mcp add --scope user hubba -- "C:\Users\Filip Test\hubba.exe" mcp"#
         );
+        assert_eq!(l.command_line(), r#""C:\Users\Filip Test\hubba.exe" mcp"#);
         let v: Value = serde_json::from_str(&l.desktop_snippet()).unwrap();
         assert_eq!(
             v["mcpServers"]["hubba"]["command"],
