@@ -1,0 +1,16 @@
+[package]
+name = "hubba-wasm"
+description = "Runs your own hubba plugins: WebAssembly files in the data folder, so they survive updates."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hubba-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasmi.workspace = true
+
+[lints]
+workspace = true

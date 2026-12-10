@@ -1,0 +1,144 @@
+# Your own hubba plugin
+
+Your own plugin is **one `.wasm` file**. You drop it into hubba's `my-plugins` folder and
+it shows up in the sidebar, in the search bar and as tools for your AI (MCP). hubba
+updates never touch that folder, so your plugin survives updates.
+
+You write it in Rust with the small `hubba-plugin` crate. `jot/` here is a complete
+example: quick notes your AI can add, list and delete.
+
+> The built-in plugins (`plugins/tasks`, `plugins/devices`) are made differently: they
+> are compiled into hubba. Use this folder's way for anything you build for yourself.
+
+## 1. Once: get Rust and the WebAssembly target
+
+```
+rustup target add wasm32-unknown-unknown
+```
+
+(No Rust yet? Install it from https://rustup.rs first.)
+
+## 2. Start from the example
+
+Copy `jot/` to a new folder, e.g. `weather/`, and change in `Cargo.toml`:
+
+```toml
+[package]
+name = "weather"
+
+[dependencies]
+hubba-plugin = { git = "https://github.com/Nidllah/hubba" }
+```
+
+## 3. Write the plugin
+
+Everything happens in `src/lib.rs`. A plugin is a type that implements `Plugin`, plus
+one `register!` line:
+
+```rust
+use hubba_plugin::{args, json, register, Info, JsonStore, Plugin, Tool, ToolResult, Value};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Settings {
+    city: String,
+}
+
+pub struct Weather {
+    settings: JsonStore<Settings>,
+}
+
+impl Plugin for Weather {
+    // Who the plugin is. `id` never changes: it names the data folder and the tools.
+    fn info() -> Info {
+        Info {
+            id: "weather",
+            name: "Weather",
+            icon: "☀",
+            description: "The weather where you are.",
+            guide: "Use weather_set_city to choose the city.",
+        }
+    }
+
+    // Open your files here.
+    fn new() -> Self {
+        Self { settings: JsonStore::open("settings.json") }
+    }
+
+    // hubba's window and its MCP server both run the plugin: pick up each other's changes.
+    fn refresh(&mut self) {
+        self.settings.reload_if_changed();
+    }
+
+    // Tools for AI agents. They are called `weather_<name>` over MCP.
+    fn tools(&self) -> Vec<Tool> {
+        vec![Tool::new(
+            "set_city",
+            "Set the city to show the weather for.",
+            json!({
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"]
+            }),
+        )]
+    }
+
+    fn call_tool(&mut self, name: &str, args: Value) -> ToolResult {
+        match name {
+            "set_city" => {
+                let city = args::required_str(&args, "city")?.to_owned();
+                self.settings.update(|s| s.city = city);
+                Ok(json!("saved"))
+            }
+            _ => Err(format!("unknown tool: {name}")),
+        }
+    }
+}
+
+register!(Weather);
+```
+
+More you can add (all optional, see the docs on `Plugin`): `search_items` and
+`search_revision` (the search bar), `open_item`, `go_home`, `location` (back/forward
+buttons), `nav_status` (the sidebar dot).
+
+Rules:
+
+- Save data only with `JsonStore` (JSON files in the plugin's own folder).
+- No `std::time::SystemTime::now()`, files or threads: the plugin runs in a sandbox. Use
+  `hubba_plugin::now_ms()` for the time and `hubba_plugin::random_u64()` for ids.
+- A tool returns `Ok(json)` or `Err("what went wrong, for the AI")`.
+- Test your logic with plain `cargo test`: outside hubba, `JsonStore` keeps files in
+  memory (see the test at the end of `jot/src/lib.rs`).
+
+## 4. Build and install
+
+```
+cargo build --release --target wasm32-unknown-unknown
+```
+
+Copy `target/wasm32-unknown-unknown/release/weather.wasm` into the `my-plugins` folder
+inside hubba's data folder, then restart hubba. `hubba where` prints the data folder:
+
+| OS | Usually |
+|---|---|
+| Windows | `%APPDATA%\hubba\data\my-plugins` |
+| Linux | `~/.local/share/hubba/my-plugins` |
+| macOS | `~/Library/Application Support/hubba/my-plugins` |
+
+If the plugin doesn't appear, start hubba from a terminal: it says why a file wasn't
+started.
+
+## What hubba protects you from
+
+A plugin can't take hubba down. If it crashes, runs forever (an endless loop) or uses
+more than 256 MB of memory, hubba stops it, shows why on its page, and starts it again
+the next time it's used. Its saved data is kept, and hubba keeps old versions of every
+file in a `.history` folder.
+
+## Other languages
+
+Any language that compiles to WebAssembly can make a hubba plugin by following
+[`crates/hubba-plugin/ABI.md`](../../crates/hubba-plugin/ABI.md). Rust with
+`hubba-plugin` is the easy, supported way.

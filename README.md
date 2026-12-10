@@ -20,28 +20,31 @@ a notes page, a Home Assistant panel, …)? Make a plugin for it.
 
 ## Make your own plugin
 
-hubba is built so that adding a feature is easy, even for a small AI model. A plugin is
-one Rust folder in `plugins/` that implements one trait. The app gives it storage,
-search, a page in the sidebar, a spot in Settings and AI tools.
+There are two kinds of plugins:
 
-The easiest way: clone the repo, open it with your AI coding agent (Claude Code, Codex,
-Cursor, …) and say:
+- **Your own plugins** are one `.wasm` file each, in the `my-plugins` folder of your
+  data folder. hubba updates never touch them, so they keep working after every update.
+  Write one in Rust with the small `hubba-plugin` crate: it can save data, offer tools
+  to your AI and items to the search bar. It runs in a sandbox, so a broken plugin can't
+  harm your computer or hubba. Start with
+  [examples/plugins/README.md](examples/plugins/README.md), or tell your AI:
 
-> Read AGENTS.md and add a weather plugin that shows the weather for my city.
+  > Read examples/plugins/README.md in the hubba repo and make me a plugin that keeps my
+  > reading list.
 
-[AGENTS.md](AGENTS.md) walks through it step by step, with a complete small example
-plugin to copy. In short:
+- **Built-in plugins** (Tasks, Devices) are compiled into hubba itself. Use this way to
+  add something to hubba for everyone, as a pull request. [AGENTS.md](AGENTS.md) walks
+  through it step by step:
 
-1. Create `plugins/<name>/` with a `Cargo.toml` and a `src/lib.rs` that implements
-   `hubba_core::Plugin` (name, icon, page, search items, agent tools, and a short guide
-   that tells an AI how to use them).
-2. Add it to the root `Cargo.toml`, to `crates/hubba-app/Cargo.toml`, and one line to
-   `crates/hubba-app/src/plugins.rs`.
-3. `cargo run`. Your plugin is in the sidebar.
+  1. Create `plugins/<name>/` with a `Cargo.toml` and a `src/lib.rs` that implements
+     `hubba_core::Plugin` (name, icon, page, search items, agent tools, and a short guide
+     that tells an AI how to use them).
+  2. Add it to the root `Cargo.toml`, to `crates/hubba-app/Cargo.toml`, and one line to
+     `crates/hubba-app/src/plugins.rs`.
+  3. `cargo run`. Your plugin is in the sidebar.
 
 A plugin that crashes can't take the app down: hubba shows "<plugin> stopped working"
-with a *Try again* button and keeps running. See [Building](#building) for what you need
-installed.
+and keeps running. See [Building](#building) for what you need installed.
 
 ## Work together with your AI
 
@@ -223,8 +226,13 @@ hubba --data-dir DIR    use another data folder (or set HUBBA_DATA_DIR)
 - **GUI: [egui](https://github.com/emilk/egui)/eframe.** Pure Rust, one small binary,
   same look everywhere, and the UI is plain Rust code (no HTML/CSS), which makes it easy
   for agents to write.
-- **Plugins are Rust crates compiled into the app**, behind the `Plugin` trait in
-  `crates/hubba-core`. Plugins depend only on `hubba-core`, never on each other.
+- **Built-in plugins are Rust crates compiled into the app**, behind the `Plugin` trait
+  in `crates/hubba-core`. Plugins depend only on `hubba-core`, never on each other.
+- **Your own plugins are WebAssembly files** run by [wasmi](https://github.com/wasmi-labs/wasmi),
+  a small interpreter (+2 MB to the app, ~0.1 MB of memory per plugin). Each runs in a
+  sandbox with a work and memory limit. The contract is
+  [crates/hubba-plugin/ABI.md](crates/hubba-plugin/ABI.md); every version of it keeps
+  working, so plugin files survive updates.
 - **Storage:** JSON files written atomically. The window notices changes made by other
   processes (like the MCP server) within a second.
 - **Sync:** plugins hand a JSON copy of their data to the `SyncHub`

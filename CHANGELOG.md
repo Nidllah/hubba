@@ -22,6 +22,12 @@ everything KDE Connect can (that will be 1.0).
 
 ## Not released yet
 
+### Features
+
+- **Your own plugins survive updates.** Put a plugin file in the my-plugins folder and it keeps working after every hubba update.
+  - Write one in Rust with the small hubba-plugin crate: it can save data, add tools for your AI and show up in the search bar. The guide and a complete example are in examples/plugins in the hubba repository.
+  - Each plugin runs in a sandbox. If one crashes, loops forever or uses too much memory, hubba stops it, says why on its page and starts it again the next time it's used.
+
 ### Improvements
 
 - **Clearer Settings.** Every group of settings sits in its own box with an icon and a title.
