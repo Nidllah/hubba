@@ -14,6 +14,20 @@ everything KDE Connect can (that will be 1.0).
      that it works now. No task ids (T-12), PR numbers or internal names. The Release
      workflow copies the version's section, as written, into the GitHub release. -->
 
+## 0.2.18 (2026-12-10)
+
+### Features
+
+- **Your AI knows how to work with you:** when an AI connects to hubba, it now learns how you two work together. It puts its work on the board as a task, moves it to In progress when it starts, writes a short note at each important step (what it did, found and what's left), writes "Waiting for you:" when it needs you, and moves the task to Done when it's finished. If it starts on a project that has no board yet, it makes one and tells you.
+- **Full guide for any AI:** a new AI tool, hubba_guide, gives the AI the whole guide, and the command `hubba guide` shows you exactly what the AI gets to read.
+- **Connect other AI apps:** Settings → AI says what Claude gets told, and "Show how to do it by hand" now has the command for other AI apps too, like Cursor, VS Code or Codex.
+
+### Improvements
+
+- **Easier for small AI models:** every AI tool and every field it takes now has a clear description, so even small models know what to do.
+- **Patch notes like this one:** release notes are now grouped into Features, Improvements and Bug fixes, written for people using hubba. Settings → What's new shows the groups as small headings, and all older versions got the same treatment.
+- **New README:** the README and the guide for plugin authors are rewritten: how to work together with your AI, how to connect it, and how to teach your AI about your own plugin.
+
 ## 0.2.17 (2026-12-09)
 
 ### Improvements
