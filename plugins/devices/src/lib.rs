@@ -292,6 +292,10 @@ impl Plugin for DevicesPlugin {
         self.ui.go_to_location(location);
     }
 
+    fn agent_guide(&self) -> &'static str {
+        include_str!("../AGENT_GUIDE.md")
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let device = json!({"type": "object", "properties": {
             "device": {"type": "string", "description": "Device name (or part of it) or id"}
@@ -315,7 +319,7 @@ impl Plugin for DevicesPlugin {
                 "Put text on a paired device's clipboard. To open a web link there, use open_link.",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
-                    "text": {"type": "string"}
+                    "text": {"type": "string", "description": "The text to put on its clipboard"}
                 }, "required": ["device", "text"]}),
             ),
             ToolSpec::new(
@@ -336,7 +340,7 @@ impl Plugin for DevicesPlugin {
             ToolSpec::new(
                 "connect_to_address",
                 "Connect to a computer by its address when it isn't found automatically, e.g. \"192.168.1.20\" or \"192.168.1.20:41820\".",
-                json!({"type": "object", "properties": {"address": {"type": "string"}}, "required": ["address"]}),
+                json!({"type": "object", "properties": {"address": {"type": "string", "description": "IP address, optionally with :port"}}, "required": ["address"]}),
             ),
             ToolSpec::new(
                 "pair_device",
@@ -356,7 +360,7 @@ impl Plugin for DevicesPlugin {
             ToolSpec::new(
                 "set_computer_name",
                 "Change the name other devices see for this computer. Empty: use the computer's own name.",
-                json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+                json!({"type": "object", "properties": {"name": {"type": "string", "description": "The new name; empty uses the computer's own name"}}, "required": ["name"]}),
             ),
             ToolSpec::new(
                 "set_download_folder",
@@ -366,28 +370,28 @@ impl Plugin for DevicesPlugin {
             ToolSpec::new(
                 "set_clipboard_sharing",
                 "Turn automatic clipboard sharing with connected paired devices on or off.",
-                json!({"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}),
+                json!({"type": "object", "properties": {"on": {"type": "boolean", "description": "true turns it on, false off"}}, "required": ["on"]}),
             ),
             ToolSpec::new(
                 "set_receive_notifications",
                 "Turn on or off the system notification shown on this computer when a file arrives or another device sends its clipboard here (automatic clipboard sharing never notifies). get_status shows it as this_computer.notify_on_receive.",
-                json!({"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}),
+                json!({"type": "object", "properties": {"on": {"type": "boolean", "description": "true turns it on, false off"}}, "required": ["on"]}),
             ),
             ToolSpec::new(
                 "set_task_sync",
                 "Choose whether tasks are kept the same with one paired device (on by default). get_status shows the current choice under task_sync.",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
-                    "on": {"type": "boolean"}
+                    "on": {"type": "boolean", "description": "true keeps tasks the same with that device, false stops it"}
                 }, "required": ["device", "on"]}),
             ),
             ToolSpec::new(
                 "cancel_transfer",
                 "Stop a file transfer. Take device_id, tid and incoming from get_status.",
                 json!({"type": "object", "properties": {
-                    "device_id": {"type": "string"},
-                    "tid": {"type": "integer"},
-                    "incoming": {"type": "boolean"}
+                    "device_id": {"type": "string", "description": "From get_status"},
+                    "tid": {"type": "integer", "description": "Transfer id from get_status"},
+                    "incoming": {"type": "boolean", "description": "true for a file coming here, false for one going out"}
                 }, "required": ["device_id", "tid", "incoming"]}),
             ),
             ToolSpec::new(
@@ -397,7 +401,7 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "run_command",
-                "Run a command on a paired device right away, without asking: lock, sleep, restart, shutdown, or the name of one of that device's own scripts (see list_devices). The result shows up in list_devices under recent_commands.",
+                "Run a command on a paired device right away, without asking anyone there: lock, sleep, restart, shutdown, or the name of one of that device's own scripts (see list_devices). Only do this when the person asked for it. The result shows up in list_devices under recent_commands.",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
                     "command": {"type": "string", "description": "lock | sleep | restart | shutdown | <script name>"}
@@ -408,14 +412,14 @@ impl Plugin for DevicesPlugin {
                 "Add a command of your own to THIS computer. Paired devices get a button for it (they only see the name). Runs with cmd /C on Windows and sh -c on Linux/macOS.",
                 json!({"type": "object", "properties": {
                     "name": {"type": "string", "description": "Button text, e.g. \"Mute sound\""},
-                    "command": {"type": "string"}
+                    "command": {"type": "string", "description": "The command line to run on this computer"}
                 }, "required": ["name", "command"]}),
             ),
             ToolSpec::new(
                 "remove_script",
                 "Remove one of this computer's own commands, by name.",
                 json!({"type": "object", "properties": {
-                    "name": {"type": "string"}
+                    "name": {"type": "string", "description": "The command's name, as in list_devices' this_computer.scripts"}
                 }, "required": ["name"]}),
             ),
             ToolSpec::new(
@@ -430,14 +434,14 @@ impl Plugin for DevicesPlugin {
                 "set_allow_links",
                 "Allow or forbid paired devices to open web links in THIS computer's browser (on by default).",
                 json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean"}
+                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
                 }, "required": ["allow"]}),
             ),
             ToolSpec::new(
                 "set_allow_input",
                 "Allow or forbid paired devices to move THIS computer's mouse and type on it when their mouse crosses the screen edge onto this one (on by default). list_devices shows which devices allow it (can_be_controlled).",
                 json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean"}
+                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
                 }, "required": ["allow"]}),
             ),
             ToolSpec::new(
@@ -454,7 +458,7 @@ impl Plugin for DevicesPlugin {
                 "set_allow_commands",
                 "Allow or forbid paired devices to run commands (lock, sleep, restart, shut down, scripts) on THIS computer.",
                 json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean"}
+                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
                 }, "required": ["allow"]}),
             ),
         ]

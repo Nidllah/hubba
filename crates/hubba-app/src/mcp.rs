@@ -26,10 +26,15 @@ fn hub_tools() -> Vec<Value> {
     let accents: Vec<&str> = ACCENTS.iter().map(|a| a.1).collect();
     vec![
         json!({
+            "name": "hubba_guide",
+            "description": "Read this first: how to use hubba and how to work with the person (keep their task board up to date while you work). Call it once, before you first use hubba's other tools in a conversation. Returns plain text.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
             "name": "hubba_search",
             "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine. Start a word with @ to search only one task board: \"@hubba login\" finds login only among hubba's tasks; \"@hubba\" alone lists them.",
             "inputSchema": {"type": "object", "properties": {
-                "query": {"type": "string"},
+                "query": {"type": "string", "description": "What to look for, e.g. \"login bug\" or \"@myproject login\""},
                 "limit": {"type": "integer", "description": "Max results, default 20"}
             }, "required": ["query"]}
         }),
@@ -43,7 +48,7 @@ fn hub_tools() -> Vec<Value> {
             "description": "Switch a plugin on or off (same as the switch in Settings). Its data is kept either way. The tool list changes right after.",
             "inputSchema": {"type": "object", "properties": {
                 "plugin": {"type": "string", "description": "Plugin id from hubba_list_plugins, e.g. \"devices\""},
-                "enabled": {"type": "boolean"}
+                "enabled": {"type": "boolean", "description": "true switches it on, false off"}
             }, "required": ["plugin", "enabled"]}
         }),
         json!({
@@ -178,6 +183,7 @@ impl Server {
                 let settings = self.settings.get().clone();
                 return search(&mut self.plugins, &mut self.indexes, &settings, &args);
             }
+            "hubba_guide" => return Ok(Value::String(self.guide())),
             "hubba_list_plugins" => return Ok(self.list_plugins()),
             "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),
             "hubba_get_settings" => return Ok(self.get_settings()),
@@ -218,6 +224,31 @@ impl Server {
             )),
             None => Err(format!("unknown tool `{name}`")),
         }
+    }
+
+    /// The whole guide for AI agents (`hubba_guide`), for the plugins as they are now.
+    pub fn guide(&mut self) -> String {
+        self.settings.reload_if_changed();
+        let s = self.settings.get();
+        let (on, off): (Vec<&dyn Plugin>, Vec<&dyn Plugin>) = self
+            .plugins
+            .iter()
+            .map(AsRef::as_ref)
+            .partition(|p| s.is_enabled(p.id()));
+        crate::guide::full(&on, &off)
+    }
+
+    /// What every AI is told when it connects (see `guide.rs`).
+    fn instructions(&mut self) -> String {
+        self.settings.reload_if_changed();
+        let s = self.settings.get();
+        let on: Vec<&dyn Plugin> = self
+            .plugins
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|p| s.is_enabled(p.id()))
+            .collect();
+        crate::guide::instructions(&on)
     }
 
     fn list_plugins(&self) -> Value {
@@ -353,7 +384,7 @@ impl Server {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": true}},
                     "serverInfo": {"name": "hubba", "version": crate::updater::version_label(), "pluginApi": hubba_core::API_VERSION},
-                    "instructions": INSTRUCTIONS
+                    "instructions": self.instructions()
                 }))
             }
             "ping" => Ok(json!({})),
@@ -381,13 +412,6 @@ impl Server {
         })
     }
 }
-
-const INSTRUCTIONS: &str = "hubba is the user's personal hub app; every feature is a plugin. \
-Use hubba_search to find things across all plugins, hubba_list_plugins to see which features exist \
-and hubba_set_plugin_enabled to switch one on or off. Task tools (tasks_*) manage a Jira-style board \
-of coding tasks: To do / In progress / Done. When you work on a task, set it in_progress, add notes \
-about what you did, and mark it done when finished. Device tools (devices_*) reach the user's other \
-computers over wifi: send files, text, links and the clipboard; they need the hubba window to be open.";
 
 /// Serve until stdin closes. Settings are re-read before every message, so switching a
 /// plugin off (here or in the window) applies right away; the client is told the tool
@@ -430,8 +454,12 @@ pub fn serve(ctx: &PluginContext) {
 
 /// A tool's JSON answer as MCP content. Pictures a tool returns under `mcp_images`
 /// (`[{"data": <base64>, "mime_type": "image/png"}]`) become image content, so the agent
-/// sees the picture itself; the rest is the usual JSON text.
+/// sees the picture itself; the rest is the usual JSON text. A plain string (e.g. the
+/// guide) is sent as it is, so line breaks stay line breaks.
 fn tool_content(mut v: Value) -> Value {
+    if let Value::String(text) = v {
+        return json!({ "content": [{"type": "text", "text": text}], "isError": false });
+    }
     let images = v
         .as_object_mut()
         .and_then(|o| o.remove("mcp_images"))
@@ -586,6 +614,83 @@ mod tests {
             json!({"plugin": "nope", "enabled": true}),
         );
         assert_eq!(r["isError"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ai_is_told_how_to_use_hubba() {
+        let dir = temp("guide");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let init = call(&mut server, "initialize", json!({}));
+        let text = init["result"]["instructions"].as_str().unwrap().to_owned();
+        assert!(
+            crate::guide::units(&text) <= crate::guide::MAX_INSTRUCTIONS,
+            "{text}"
+        );
+        assert!(text.contains("Tasks (tasks_* tools): "), "{text}");
+        assert!(text.contains("\"in_progress\""), "{text}");
+        assert!(text.contains("tasks_add_note"), "{text}");
+        assert!(text.contains("Devices (devices_* tools): "), "{text}");
+        assert!(
+            !text.contains("Also here"),
+            "every built-in plugin fits: {text}"
+        );
+        assert!(text.contains("call hubba_guide"), "{text}");
+
+        // The whole guide comes back as plain text, not JSON.
+        let r = tool(&mut server, "hubba_guide", json!({}));
+        assert_eq!(r["isError"], false);
+        assert!(r.get("structuredContent").is_none());
+        let guide = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            guide.starts_with("# hubba: guide for AI assistants\n"),
+            "{guide}"
+        );
+        assert!(guide.contains("## Tasks (tasks_* tools)\n"), "{guide}");
+        assert!(guide.contains("### Good notes"), "{guide}");
+        assert!(!guide.contains("## Switched off"), "{guide}");
+
+        // A switched-off plugin is only named, and new connections aren't told about it.
+        tool(
+            &mut server,
+            "hubba_set_plugin_enabled",
+            json!({"plugin": "devices", "enabled": false}),
+        );
+        let r = tool(&mut server, "hubba_guide", json!({}));
+        let guide = r["content"][0]["text"].as_str().unwrap();
+        assert!(guide.contains("## Switched off\n\nDevices:"), "{guide}");
+        assert!(!guide.contains("devices_run_command"), "{guide}");
+        let init = call(&mut server, "initialize", json!({}));
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(!text.contains("Devices ("), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Small models lean on tool descriptions: every tool says what it does in a length
+    /// every app keeps (Claude Code cuts descriptions after 2048 characters), and every
+    /// argument says what to give (a description or a fixed list of values).
+    #[test]
+    fn every_tool_and_argument_is_explained() {
+        let dir = temp("explained");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let list = call(&mut server, "tools/list", json!({}));
+        for t in list["result"]["tools"].as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            let d = t["description"].as_str().unwrap();
+            assert!(d.len() > 20, "{name}: describe what the tool does");
+            assert!(
+                crate::guide::units(d) <= 2048,
+                "{name}: description too long"
+            );
+            assert_eq!(t["inputSchema"]["type"], "object", "{name}");
+            let props = t["inputSchema"]["properties"].as_object();
+            for (arg, schema) in props.into_iter().flatten() {
+                assert!(
+                    schema.get("description").is_some() || schema.get("enum").is_some(),
+                    "{name}: argument `{arg}` needs a \"description\""
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -343,6 +343,11 @@ fn conflict_task_arg(b: &Board, a: &Value) -> Result<u64, String> {
     id_arg(a)
 }
 
+/// A task id that isn't there: say where to look, so the agent can fix its call.
+fn no_task(id: u64) -> String {
+    format!("no task T-{id} (list_tasks shows the tasks, list_trash the deleted ones)")
+}
+
 fn id_arg(a: &Value) -> Result<u64, String> {
     match a.get("id") {
         Some(Value::Number(n)) => n
@@ -446,49 +451,63 @@ impl Plugin for TasksPlugin {
         self.ui.selected.map_or_default(|id| id.to_string())
     }
 
+    fn agent_guide(&self) -> &'static str {
+        include_str!("../AGENT_GUIDE.md")
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
-        let status = json!({"type": "string", "enum": ["todo", "in_progress", "done"]});
-        let priority = json!({"type": "string", "enum": ["low", "medium", "high"]});
+        let status = json!({"type": "string", "enum": ["todo", "in_progress", "done"],
+            "description": "The column: todo (To do), in_progress (In progress) or done (Done)"});
+        let priority = json!({"type": "string", "enum": ["low", "medium", "high"],
+            "description": "high comes first in its column; default medium"});
         let id =
             json!({"type": ["string", "integer"], "description": "Task id, e.g. \"T-12\" or 12"});
-        let tags = json!({"type": "array", "items": {"type": "string"}});
+        let tags = json!({"type": "array", "items": {"type": "string"},
+            "description": "All the task's tags: its board's name (see list_boards) plus any others, e.g. [\"myproject\", \"bug\"]"});
+        let title =
+            json!({"type": "string", "description": "Short, e.g. \"Fix crash when saving\""});
+        let description =
+            json!({"type": "string", "description": "What needs to be done, and why"});
+        let tag = json!({"type": "string", "description": "Tag name, e.g. \"bug\""});
+        let board = json!({"type": "string", "description": "Board name, e.g. \"myproject\" (see list_boards)"});
+        let image = json!({"type": "string", "description": "Picture id from get_task's `images`"});
         vec![
             ToolSpec::new(
                 "list_tasks",
-                "List tasks on the board (without notes). Optionally filter by status, tag(s), or a fuzzy text query.",
+                "List tasks (without notes) from all boards. Pass `tag` with a board's name to see one board. Optionally filter by status, more tags, or a fuzzy text query.",
                 json!({"type": "object", "properties": {
-                    "status": status, "tag": {"type": "string"},
+                    "status": status, "tag": {"type": "string", "description": "Only tasks with this tag, e.g. a board's name"},
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "Only tasks that have all of these tags"},
                     "query": {"type": "string", "description": "Fuzzy search, word order doesn't matter"}
                 }}),
             ),
             ToolSpec::new(
                 "get_task",
-                "Get one task with its full description and note log.",
+                "Get one task with its full description and note log. Read it before you start on a task: the notes may hold the person's comments.",
                 json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "create_task",
-                "Create a task. Starts in `todo` unless a status is given. It goes on the board open on this computer unless `tags` names another board.",
+                "Create a task, so the person sees the work on their board. Put the board's name in `tags` (see list_boards); without one, it goes on the board that is open in the window. Starts in `todo` unless a status is given.",
                 json!({"type": "object", "properties": {
-                    "title": {"type": "string"}, "description": {"type": "string"},
+                    "title": title, "description": description,
                     "status": status, "priority": priority, "tags": tags
                 }, "required": ["title"]}),
             ),
             ToolSpec::new(
                 "update_task",
-                "Change fields of a task. Only the fields you pass are changed. Use this to move a task between columns (status). Board tags are locked: a new board tag moves the task to that board, and its last board tag stays even if left out of `tags`.",
+                "Change fields of a task. Only the fields you pass are changed. Move it between columns with `status`: \"in_progress\" when you start, \"done\" when it is finished. `tags` replaces all its tags, so send the full list. Board tags are locked: a new board tag moves the task to that board, and its last board tag stays even if left out of `tags`.",
                 json!({"type": "object", "properties": {
-                    "id": id, "title": {"type": "string"}, "description": {"type": "string"},
+                    "id": id, "title": title, "description": description,
                     "status": status, "priority": priority, "tags": tags
                 }, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "add_note",
-                "Append a note to a task's log, e.g. what you did, found, or what's left. Notes are shown with author and time.",
+                "Add a note to a task's log, so the person can follow your work: what you did, what you found, what is left. Write one at each meaningful step, not for every small change. If you need the person, start it with \"Waiting for you:\". Notes are shown with author and time and can't be edited later.",
                 json!({"type": "object", "properties": {
-                    "id": id, "text": {"type": "string"},
-                    "author": {"type": "string", "description": "Who is writing, e.g. your agent name. Default: \"agent\""}
+                    "id": id, "text": {"type": "string", "description": "One or two short sentences, e.g. \"Done: login works. Left: tests.\""},
+                    "author": {"type": "string", "description": "Your name as the person should see it, e.g. \"Claude\". Default: \"agent\""}
                 }, "required": ["id", "text"]}),
             ),
             ToolSpec::new(
@@ -513,19 +532,19 @@ impl Plugin for TasksPlugin {
                 "set_tag_color",
                 "Change the colour of a tag on the board (synced to paired devices). color: a name from list_tags' `colors`, \"#rrggbb\", or \"auto\" to go back to the automatic colour.",
                 json!({"type": "object", "properties": {
-                    "tag": {"type": "string"}, "color": {"type": "string"}
+                    "tag": tag, "color": {"type": "string", "description": "A colour name from list_tags, \"#rrggbb\" or \"auto\""}
                 }, "required": ["tag", "color"]}),
             ),
             ToolSpec::new(
                 "delete_tag",
                 "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it. A board's tag can't be deleted (use remove_board).",
-                json!({"type": "object", "properties": {"tag": {"type": "string"}}, "required": ["tag"]}),
+                json!({"type": "object", "properties": {"tag": tag}, "required": ["tag"]}),
             ),
             ToolSpec::new(
                 "rename_tag",
                 "Rename a tag on every task, e.g. to fix spelling or capitals (\"hubba\" → \"Hubba\"). It keeps its colour, and a board with that name is renamed with it (synced to paired devices). If new_name is already a tag, the two are joined into one. Returns how many tasks had it and whether it was joined (merged).",
                 json!({"type": "object", "properties": {
-                    "tag": {"type": "string"}, "new_name": {"type": "string"}
+                    "tag": tag, "new_name": {"type": "string", "description": "The tag's new name"}
                 }, "required": ["tag", "new_name"]}),
             ),
             ToolSpec::new(
@@ -537,15 +556,15 @@ impl Plugin for TasksPlugin {
                 "set_board_view",
                 "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: per column, true folds it (shows the first few cards, fading out), false opens it; done is folded by default. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. Only what you pass changes.",
                 json!({"type": "object", "properties": {
-                    "board": {"type": "string"},
-                    "filter": tags,
-                    "sort": {"type": "object", "properties": {
+                    "board": {"type": "string", "description": "The board to open (a name from list_boards)"},
+                    "filter": {"type": "array", "items": {"type": "string"}, "description": "Tags a card must all have to be shown; [] shows everything"},
+                    "sort": {"type": "object", "description": "Per column: priority, recent, oldest or finished", "properties": {
                         "todo": {"type": "string"}, "in_progress": {"type": "string"}, "done": {"type": "string"}
                     }},
-                    "collapsed": {"type": "object", "properties": {
+                    "collapsed": {"type": "object", "description": "Per column: true folds it, false opens it", "properties": {
                         "todo": {"type": "boolean"}, "in_progress": {"type": "boolean"}, "done": {"type": "boolean"}
                     }},
-                    "aside": {"type": "object", "properties": {
+                    "aside": {"type": "object", "description": "Per column: true shrinks it to a slim strip, false brings it back", "properties": {
                         "todo": {"type": "boolean"}, "in_progress": {"type": "boolean"}, "done": {"type": "boolean"}
                     }}
                 }}),
@@ -562,21 +581,22 @@ impl Plugin for TasksPlugin {
                 "get_image",
                 "See the pictures on a task (e.g. screenshots of a bug the person pasted in). Returns the pictures themselves. Pass `image` (an id from get_task's `images`) for one picture; without it you get all of the task's pictures.",
                 json!({"type": "object", "properties": {
-                    "id": id, "image": {"type": "string"}
+                    "id": id, "image": image
                 }, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "add_image",
                 "Attach a picture (PNG or JPEG) to a task, like pasting a screenshot into it. Give either `path` (a file on this computer) or `data_base64`. Very big pictures are made smaller.",
                 json!({"type": "object", "properties": {
-                    "id": id, "path": {"type": "string"}, "data_base64": {"type": "string"}
+                    "id": id, "path": {"type": "string", "description": "Full path of a PNG or JPEG file on this computer"},
+                    "data_base64": {"type": "string", "description": "The picture itself, base64 (instead of path)"}
                 }, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "remove_image",
                 "Remove a picture from a task (`image` is an id from get_task's `images`).",
                 json!({"type": "object", "properties": {
-                    "id": id, "image": {"type": "string"}
+                    "id": id, "image": image
                 }, "required": ["id", "image"]}),
             ),
             ToolSpec::new(
@@ -586,20 +606,20 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "create_board",
-                "Make a new task board. Its name is also the tag its tasks get.",
-                json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+                "Make a new task board, e.g. for a new project (one board per project is recommended). Its name is also the tag its tasks get. Tell the person you made it.",
+                json!({"type": "object", "properties": {"name": {"type": "string", "description": "Short, e.g. the project's name"}}, "required": ["name"]}),
             ),
             ToolSpec::new(
                 "rename_board",
                 "Rename a task board; the tag on all its tasks is renamed with it.",
                 json!({"type": "object", "properties": {
-                    "name": {"type": "string"}, "new_name": {"type": "string"}
+                    "name": board, "new_name": {"type": "string", "description": "The board's new name"}
                 }, "required": ["name", "new_name"]}),
             ),
             ToolSpec::new(
                 "remove_board",
-                "Remove a task board. Nothing is lost: its tasks move to the board that is open (they keep the old tag too). The last board can't be removed.",
-                json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}),
+                "Remove a task board. Nothing is lost: its tasks move to the board that is open (they keep the old tag too). The last board can't be removed. Only do this when the person asks.",
+                json!({"type": "object", "properties": {"name": board}, "required": ["name"]}),
             ),
             ToolSpec::new(
                 "help",
@@ -684,14 +704,11 @@ impl Plugin for TasksPlugin {
                 self.board()
                     .get(id)
                     .map(task_json)
-                    .ok_or_else(|| format!("no task T-{id}"))
+                    .ok_or_else(|| no_task(id))
             }
             "get_image" => {
                 let id = id_arg(&a)?;
-                let t = self
-                    .board()
-                    .get(id)
-                    .ok_or_else(|| format!("no task T-{id}"))?;
+                let t = self.board().get(id).ok_or_else(|| no_task(id))?;
                 let one = args::str(&a, "image");
                 let pics: Vec<&model::Image> = t
                     .images()
@@ -716,7 +733,7 @@ impl Plugin for TasksPlugin {
             "add_image" => {
                 let id = id_arg(&a)?;
                 if self.board().get(id).is_none() {
-                    return Err(format!("no task T-{id}"));
+                    return Err(no_task(id));
                 }
                 let bytes = match (args::str(&a, "path"), args::str(&a, "data_base64")) {
                     (Some(p), _) => std::fs::read(p).map_err(|e| format!("can't read {p}: {e}"))?,
@@ -730,7 +747,7 @@ impl Plugin for TasksPlugin {
                 };
                 let img = self.images.save_encoded(&bytes)?;
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
                     t.add_image(img);
                     Ok(task_json(t))
                 })
@@ -739,7 +756,7 @@ impl Plugin for TasksPlugin {
                 let id = id_arg(&a)?;
                 let image = args::required_str(&a, "image")?.to_owned();
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
                     if !t.remove_image(&image) {
                         return Err(format!("{} has no picture `{image}`", t.key()));
                     }
@@ -769,7 +786,7 @@ impl Plugin for TasksPlugin {
             "update_task" => {
                 let id = id_arg(&a)?;
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
                     let old = t.tags.clone();
                     apply_fields(t, &a)?;
                     // The board tag is locked to the board (T-59): see board_locked_tags.
@@ -785,7 +802,7 @@ impl Plugin for TasksPlugin {
                 let text = args::required_str(&a, "text")?.trim().to_owned();
                 let author = args::str(&a, "author").unwrap_or("agent").to_owned();
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| format!("no task T-{id}"))?;
+                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
                     t.notes.push(Note {
                         at: hubba_core::time::now_unix(),
                         author,
@@ -1033,7 +1050,7 @@ impl Plugin for TasksPlugin {
                     ids.iter()
                         .map(|v| {
                             let id = id_arg(&json!({ "id": v }))?;
-                            board.get(id).ok_or_else(|| format!("no task T-{id}"))
+                            board.get(id).ok_or_else(|| no_task(id))
                         })
                         .collect::<Result<_, String>>()?
                 } else if let Some(s) = args::str(&a, "status") {
@@ -1053,7 +1070,7 @@ impl Plugin for TasksPlugin {
                 self.store
                     .update(|b| b.remove(id))
                     .map(|t| json!({ "deleted": t.key(), "restore_with": "restore_task" }))
-                    .ok_or_else(|| format!("no task T-{id}"))
+                    .ok_or_else(|| no_task(id))
             }
             "list_trash" => {
                 let now = hubba_core::time::now_unix();

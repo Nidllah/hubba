@@ -74,6 +74,14 @@ impl ClaudePanel {
             )
             .color(p.muted),
         );
+        ui.label(
+            RichText::new(
+                "When Claude connects, hubba tells it how to work with you: it keeps your \
+                 task board up to date while it works (In progress, short notes on what it \
+                 did, Done). One board per project works best.",
+            )
+            .color(p.muted),
+        );
         ui.add_space(6.0);
         let launch = match &self.launch {
             Ok(l) => l.clone(),
@@ -125,6 +133,12 @@ impl ClaudePanel {
                 p,
                 "Claude Desktop (merge into claude_desktop_config.json):",
                 &launch.desktop_snippet(),
+            );
+            copy_box(
+                ui,
+                p,
+                "Other AI apps (any app that supports MCP): add a server named hubba that runs",
+                &launch.command_line(),
             );
         }
     }

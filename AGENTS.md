@@ -9,7 +9,9 @@ working with them. It explains how the app is put together and how to add a plug
 hubba is a blank-slate desktop app. **Every feature is a plugin.** The core only
 provides a window with a sidebar, a global fuzzy search bar, local storage, and an MCP
 server so agents can use the app. Plugins are ordinary Rust crates compiled into the app.
-They implement one trait, `hubba_core::Plugin`.
+They implement one trait, `hubba_core::Plugin`. hubba is made for a person and an AI
+working together: the person keeps the overview in hubba, the AI does the work and keeps
+hubba up to date. So every feature is usable by an AI too, and explains itself to it.
 
 ## Layout
 
@@ -22,9 +24,11 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/theme.rs           Palette + small widgets (card, chip, section_label)
   src/fonts.rs           Bundled symbol font (icons look the same on every OS)
 crates/hubba-app/      The binary `hubba`
-  src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba where`
+  AGENT_GUIDE.md         The app's part of what an AI is told about hubba (see guide.rs)
+  src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba guide`, `hubba where`
   src/app.rs             Window: sidebar, search bar, central plugin area
   src/mcp.rs             MCP server (JSON-RPC over stdio)
+  src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/plugins.rs         THE LIST OF PLUGINS (add yours here)
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
@@ -33,6 +37,7 @@ crates/hubba-app/      The binary `hubba`
   src/uninstall_ui.rs    The small "Uninstall hubba" window (asks first)
   assets/                App icon (PNG) for the window and the tray
 plugins/tasks/         The first plugin: Jira-style task board
+  AGENT_GUIDE.md         How an AI should use the boards and keep the person in the loop
   src/model.rs           Data and rules, no UI (easy to test)
   src/images.rs          Picture files (pasted screenshots), synced only to devices that ask
   src/pictures_ui.rs     Thumbnails in the task panel, paste (Ctrl+V), full-size view
@@ -43,6 +48,7 @@ plugins/tasks/         The first plugin: Jira-style task board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
   src/lib.rs             Plugin impl + agent tools
 plugins/devices/       Pair computers over wifi: clipboard + file transfer
+  AGENT_GUIDE.md         How an AI should use the devices tools
   src/wire.rs            The network protocol (frames, messages, discovery packet)
   src/crypto.rs          Keys, TLS settings, device ids, pairing code
   src/link.rs            One encrypted connection (one thread), file streaming
@@ -78,16 +84,18 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    agent tool in the same pull request. A PR that adds a feature without its tool isn't
    done. Tool names are `snake_case`; they are exposed over MCP as `<plugin id>_<name>`.
    App-level features (not in a plugin, e.g. Settings) get a `hubba_*` tool in
-   `crates/hubba-app/src/mcp.rs`. Check with `cargo run -- tools`.
-   Deliberate exceptions, decided by the owner: accepting a device pairing and
+   `crates/hubba-app/src/mcp.rs`. Check with `cargo run -- tools`. Write tools that small
+   models can use: see [Tools any AI can use](#tools-any-ai-can-use).
+   Deliberate exceptions, decided by the maintainer: accepting a device pairing and
    uninstalling hubba stay human-only (no agent tool).
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
-7. **Every pull request starts with a `## Nytt för dig` section** (Swedish; `## Release
-   notes` also works) in its description: short, plain-language bullets about what's new or fixed for the person using hubba (not
-   file names or internals). When the next version is released, the sections of all
-   PRs merged since the previous version are combined into its notes, so it is what
-   people read about the update. The PR template has the section ready.
+7. **Every pull request starts with a release-notes section** in its description:
+   `## Release notes` (or `## Nytt för dig`, the same in Swedish; the PR template has it
+   ready). Short, plain-language bullets about what's new or fixed for the person using
+   hubba (not file names or internals). When the next version is released, the sections
+   of all PRs merged since the previous version are combined into its notes, so it is
+   what people read about the update.
 8. Before you finish: `cargo fmt`, `cargo clippy --all-targets` (no warnings),
    `cargo test`. Clippy runs with the `pedantic` group (see `[workspace.lints]` in
    `Cargo.toml`); allow a lint locally only with `#[expect(..., reason = "...")]`.
@@ -163,11 +171,18 @@ impl Plugin for WeatherPlugin {
         Some(self.settings.generation())
     }
 
+    // What an AI is told about this plugin (see "Teach the AI your plugin" below).
+    fn agent_guide(&self) -> &'static str {
+        "Shows the weather for one city. weather_set_city changes the city; only do that when the person asks."
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         vec![ToolSpec::new(
             "set_city",
             "Set which city the weather is shown for.",
-            json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}),
+            json!({"type": "object", "properties": {
+                "city": {"type": "string", "description": "City name, e.g. \"Stockholm\""}
+            }, "required": ["city"]}),
         )]
     }
 
@@ -222,9 +237,51 @@ cargo run -- tools        # see its agent tools
 | `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
 | `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |
 | `open_item` | user picked one of your search results | select/show that item |
-| `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON or an error string |
+| `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON (a plain JSON string is sent as plain text) or an error string |
+| `agent_guide` | when an AI connects, and by `hubba_guide` | plain-English how-to for AIs; first paragraph = the short version (see below) |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
 | `has_settings` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, folded away under the Appearance section with `settings_title` (default: the plugin's name); to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
+
+## Teach the AI your plugin
+
+hubba explains itself to every AI that connects, so the person doesn't have to. Your
+plugin adds its own part with `agent_guide()`. For more than a line or two, keep the text
+in `plugins/<id>/AGENT_GUIDE.md` and return `include_str!("../AGENT_GUIDE.md")`, like the
+tasks and devices plugins do.
+
+- **First paragraph** (everything before the first blank line): sent to every AI the
+  moment it connects (MCP `instructions`). Two to four sentences: what the plugin is for
+  and which tool to start with. All plugins share about 2000 characters here (Claude Code
+  cuts the rest), so a plugin that doesn't fit is only named.
+- **The rest**: shown when the AI calls `hubba_guide` (the AI is asked to do that once per
+  conversation; `hubba guide` prints the same). Explain the words the person uses, which
+  tool to use when, and what to be careful with (anything that deletes, sends or can't be
+  undone: "only when the person asks").
+- Write for a small model: short sentences, one idea each, real tool names, concrete
+  examples. No hidden assumptions.
+
+hubba's way of working with a person (keep the board up to date: *In progress* when
+starting, a short note at each meaningful step, *Done* when finished) is in
+`plugins/tasks/AGENT_GUIDE.md`. If your plugin does work the person should follow, say
+how it fits that.
+
+## Tools any AI can use
+
+Small models read only the tool's name, its description and its arguments. Make those
+enough:
+
+- **The description says what the tool does and when to use it**, in one to three
+  sentences. Mention the tool to call first, if there is one ("Take the id from
+  list_devices"). Keep it under 2048 characters: Claude Code cuts longer ones.
+- **Every argument has a `description`** with an example, or an `enum` with the allowed
+  values. A test (`every_tool_and_argument_is_explained` in `mcp.rs`) fails otherwise.
+- **Accept what people and models tend to write**: "T-12" and 12, "in progress" and
+  "in_progress", a device's name or part of it. Match names without caring about case.
+- **Errors say what to do next**: not "invalid id" but "no task T-99 (see list_tasks)",
+  not "unknown tool" but the list of the plugin's real tools.
+- **Answer with what changed**, so the AI can check its work without another call.
+- Anything risky (deleting, running commands, sending) says in its description to do it
+  only when the person asked.
 
 ## Stability rules the app enforces
 
@@ -279,9 +336,9 @@ Versions look like `0.1.7`: `MAJOR.MINOR` come from `version` in the root `Cargo
 and `PATCH` is the release number.
 
 **Releasing.** Merging to `main` does not publish anything. Small PRs are merged one at
-a time, each tested by CI against the current `main`. A version is published only when
-the owner asks for it ("släpp"): run the *Release* workflow on `main` (GitHub → Actions
-→ Release → Run workflow, or `gh workflow run release.yml --ref main`). It builds all
+a time, each tested by CI against the current `main`. A version is published only with
+the maintainer's explicit consent: run the *Release* workflow on `main` (GitHub →
+Actions → Release → Run workflow, or `gh workflow run release.yml --ref main`). It builds all
 platforms and writes combined notes from every PR merged since the last version.
 Before releasing, add a short entry for the coming version to `CHANGELOG.md` (the
 version's last number is the Release workflow's next run number).
@@ -296,19 +353,27 @@ version's last number is the Release workflow's next run number).
 ## MCP (how agents use the running app's data)
 
 `hubba mcp` starts an MCP server on stdin/stdout. It shares the data folder with the
-window. Users connect it with **Settings → Claude → Connect to Claude** (or
+window. Users connect it with **Settings → AI → Connect to Claude** (or
 `hubba connect-claude`), which edits Claude Desktop's config (merge only, backup first)
-and runs `claude mcp add`. By hand, for example Claude Code:
+and runs `claude mcp add`. Any other AI app that speaks MCP over stdio just runs
+`/path/to/hubba mcp`. By hand, for example Claude Code:
 
 ```
 claude mcp add --scope user hubba -- /path/to/hubba mcp
 ```
 
+**What the AI is told.** On `initialize` the server sends `instructions`: what hubba is,
+the first paragraph of each switched-on plugin's `agent_guide`, and "call hubba_guide".
+`hubba_guide` returns the whole guide as plain text (`crates/hubba-app/AGENT_GUIDE.md`,
+then every plugin's guide). Some apps ignore `instructions` (Claude Desktop did at the
+end of 2026), which is why `hubba_guide`'s own description asks to be called first.
+`hubba guide` prints the guide in a terminal.
+
 A tool can hand pictures to the agent: return them under `mcp_images`
 (`[{"data": <base64>, "mime_type": "image/png"}]`) and the MCP server sends them as
 image content (see `tasks_get_image`).
 
-Tools: the app's own `hubba_search` (all plugins), `hubba_list_plugins`,
+Tools: the app's own `hubba_guide`, `hubba_search` (all plugins), `hubba_list_plugins`,
 `hubba_set_plugin_enabled`, `hubba_get_settings`, `hubba_update_settings`, `hubba_window` (show/hide/quit), plus each
 switched-on plugin's tools, e.g. `tasks_list_tasks`, `tasks_resolve_conflict`,
 `devices_get_status`, `devices_send_file`, `devices_open_link`. When a plugin is switched on or off the server
