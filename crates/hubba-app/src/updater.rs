@@ -18,6 +18,11 @@ pub fn repo_url() -> String {
     format!("https://github.com/{REPO}")
 }
 
+/// The GitHub release page of one build, with its full notes.
+pub fn release_url(build: u64) -> String {
+    format!("{}/releases/tag/build-{build}", repo_url())
+}
+
 /// This binary's build number, if it was built by CI.
 pub fn current_build() -> Option<u64> {
     option_env!("HUBBA_BUILD").and_then(|s| s.parse().ok())
@@ -65,7 +70,7 @@ pub enum State {
         build: u64,
         url: String,
         /// "What's new" of that version, as plain lines.
-        notes: Vec<String>,
+        notes: Vec<Note>,
     },
     Downloading {
         build: u64,
@@ -86,7 +91,7 @@ pub struct Updater {
     state: Arc<Mutex<State>>,
     /// "What's new" of the running version: None = not asked yet, Some(None) = fetching.
     #[expect(clippy::option_option, reason = "three states, documented above")]
-    current_notes: Arc<Mutex<Option<Option<Vec<String>>>>>,
+    current_notes: Arc<Mutex<Option<Option<Vec<Note>>>>>,
     ctx: egui::Context,
 }
 
@@ -179,7 +184,7 @@ impl Updater {
 impl Updater {
     /// "What's new" for the version that is running. Starts a background fetch the first
     /// time it is called and returns `None` until it has arrived.
-    pub fn current_notes(&self) -> Option<Vec<String>> {
+    pub fn current_notes(&self) -> Option<Vec<Note>> {
         let build = current_build()?;
         let mut guard = self.current_notes.lock().ok()?;
         if let Some(n) = guard.as_ref() {
@@ -202,29 +207,49 @@ impl Updater {
     }
 }
 
-/// Turn release notes (Markdown) into plain lines for the Settings page: bullets
-/// become "• …", group headings ("### Bug fixes") stay as plain lines (shown as small
-/// headings), other headings, links to the PR and Markdown marks are dropped.
-pub fn notes_lines(body: &str) -> Vec<String> {
+/// One line of "What's new" in Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// A group heading: "Features", "Improvements", "Bug fixes".
+    Group(String),
+    /// One change: its bold title (may be empty) and the short sentence after it.
+    Item { title: String, text: String },
+}
+
+/// Turn release notes (Markdown) into the short form for the Settings page: group
+/// headings ("### Bug fixes") and each top-level bullet's bold title + short sentence.
+/// Indented lines (the details sub-bullets) are only for GitHub and are left out, and so
+/// are other headings, links to the PR and Markdown marks.
+pub fn notes_lines(body: &str) -> Vec<Note> {
     body.lines()
+        .filter(|l| !l.starts_with([' ', '\t']))
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with("Details:"))
-        .filter_map(|l| match l.strip_prefix("### ") {
-            Some(group) => Some(group.trim()),
-            None if l.starts_with('#') => None,
-            None => Some(l),
-        })
-        .map(|l| {
+        .filter_map(|l| {
+            if let Some(group) = l.strip_prefix("### ") {
+                return Some(Note::Group(group.trim().to_owned()));
+            }
+            if l.starts_with('#') {
+                return None;
+            }
             // Older releases only say "Automatic build of <commit>: <title>".
             let l = match l.strip_prefix("Automatic build of ") {
                 Some(rest) => rest.split_once(": ").map_or(rest, |(_, t)| t),
                 None => l,
             };
-            let l = l.replace("**", "").replace('`', "");
-            match l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
-                Some(rest) => format!("• {rest}"),
-                None => l,
-            }
+            let l = l.replace('`', "");
+            let l = l
+                .strip_prefix("- ")
+                .or_else(|| l.strip_prefix("* "))
+                .unwrap_or(&l);
+            let (title, text) = l
+                .strip_prefix("**")
+                .and_then(|rest| rest.split_once("**"))
+                .unwrap_or(("", l));
+            Some(Note::Item {
+                title: title.trim().to_owned(),
+                text: text.replace("**", "").trim().to_owned(),
+            })
         })
         .collect()
 }
@@ -316,7 +341,7 @@ fn friendly(what: &str, e: &ureq::Error) -> String {
 }
 
 /// (build number, download url, notes) of the newest release with a binary for this OS.
-fn latest_release() -> Result<Option<(u64, String, Vec<String>)>, String> {
+fn latest_release() -> Result<Option<(u64, String, Vec<Note>)>, String> {
     let Some(v) = get_release("latest")? else {
         return Ok(None);
     };
@@ -594,19 +619,29 @@ mod tests {
 mod version_tests {
     #[test]
     fn release_notes_become_plain_lines() {
+        use super::Note::{Group, Item};
+        let item = |title: &str, text: &str| Item {
+            title: title.to_owned(),
+            text: text.to_owned(),
+        };
         let body = "## What's new\n\n- **Linux** now starts on `Mint`\n- Second\n\nDetails: #2\n";
         assert_eq!(
             super::notes_lines(body),
-            vec!["• Linux now starts on Mint", "• Second"]
+            vec![item("Linux", "now starts on Mint"), item("", "Second")]
         );
-        let body = "### Features\n\n- **New:** thing\n\n### Bug fixes\n\n- Fixed\n";
+        let body = "### Features\n\n- **New thing.** Short line.\n  - Long details.\n  more\n\n### Bug fixes\n\n- **Fixed:** it **works**\n";
         assert_eq!(
             super::notes_lines(body),
-            vec!["Features", "• New: thing", "Bug fixes", "• Fixed"]
+            vec![
+                Group("Features".to_owned()),
+                item("New thing.", "Short line."),
+                Group("Bug fixes".to_owned()),
+                item("Fixed:", "it works"),
+            ]
         );
         assert_eq!(
             super::notes_lines("Automatic build of abc123: Fix Linux (#2)"),
-            vec!["Fix Linux (#2)"]
+            vec![item("", "Fix Linux (#2)")]
         );
     }
 

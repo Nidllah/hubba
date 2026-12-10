@@ -342,9 +342,11 @@ platforms and uses the version's `CHANGELOG.md` entry as the release notes (GitH
 release and Settings → What's new); without an entry it stops before building.
 Before releasing, add that entry (the version's last number is the Release workflow's
 next run number). Write it like a game's patch notes, in English: groups `### Features`,
-`### Improvements`, `### Bug fixes`, one bullet per change with a short bold name and
-plain sentences about what changed for the user (a bug fix says what went wrong and that
-it works now). No task ids, PR numbers or internals. `python3 ci/release_notes.py --check`
+`### Improvements`, `### Bug fixes`, one bullet per change written as
+`- **Short title.** One short sentence.`, with optional details in indented sub-bullets
+(plain sentences about what changed for the user; a bug fix says what went wrong and that
+it works now). The app's What's new shows only the title and the short sentence, with a
+link to the full notes on GitHub. No task ids, PR numbers or internals. `python3 ci/release_notes.py --check`
 (also run in CI) checks the format.
 
 - Stay on `0.x` until **1.0**, which means full KDE Connect-level features (syncing and
