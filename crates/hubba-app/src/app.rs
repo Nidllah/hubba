@@ -1417,7 +1417,7 @@ fn nav_icon(
 
 /// Release-note lines in a card.
 /// How many lines of release notes show before "Show all".
-const NOTES_PREVIEW: usize = 5;
+const NOTES_PREVIEW: usize = 6;
 
 /// Release notes in a card: the first few lines, and a button to show (or hide) the rest.
 /// `key` keeps each card's open/closed state apart.
@@ -1431,8 +1431,16 @@ fn notes_card(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[String]) {
         } else {
             lines.len().min(NOTES_PREVIEW)
         };
-        for l in &lines[..shown] {
-            ui.add(egui::Label::new(l).wrap());
+        for (i, l) in lines[..shown].iter().enumerate() {
+            if l.starts_with("• ") {
+                ui.add(egui::Label::new(l).wrap());
+            } else {
+                // A group heading ("Features", "Bug fixes", ...).
+                if i > 0 {
+                    ui.add_space(6.0);
+                }
+                ui.add(egui::Label::new(RichText::new(l).strong().color(p.text)).wrap());
+            }
         }
         let hidden = lines.len() - lines.len().min(NOTES_PREVIEW);
         if hidden > 0 {

@@ -7,7 +7,8 @@ name: Release
 # tested against main by CI), and a version is published only when someone starts this
 # workflow: GitHub -> Actions -> Release -> "Run workflow" (on main), or
 #   gh workflow run release.yml --ref main
-# The notes combine the "Release notes" of every PR merged since the previous version.
+# The notes are that version's entry in CHANGELOG.md (game-style patch notes, see
+# AGENTS.md); without an entry the workflow stops before building anything.
 
 on:
   workflow_dispatch:
@@ -16,8 +17,24 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  notes:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release notes from CHANGELOG.md
+        run: |
+          # Version shown to people: MAJOR.MINOR from Cargo.toml + build number as PATCH.
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2 | cut -d. -f1-2).${{ github.run_number }}"
+          python3 ci/release_notes.py "$version" > notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: notes.md
+
+  build:
+    needs: notes
     strategy:
       fail-fast: true
       matrix:
@@ -76,53 +93,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: hubba-*
           merge-multiple: true
-      - name: Write release notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          # Notes = the "## Nytt för dig" (or "## Release notes") section of every PR merged into main since the
-          # previous release (see AGENTS.md). A PR without that section adds its title.
-          python3 - <<'PY'
-          import json, os, re, subprocess
-
-          def gh(path):
-              r = subprocess.run(["gh", "api", path], capture_output=True, text=True)
-              return json.loads(r.stdout) if r.returncode == 0 else None
-
-          repo = os.environ["REPO"]
-          last = gh(f"repos/{repo}/releases/latest")
-          since = (last or {}).get("published_at") or ""
-          prs = []
-          for page in range(1, 6):
-              batch = gh(f"repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}") or []
-              prs += [p for p in batch if p.get("merged_at") and p["merged_at"] > since]
-              if len(batch) < 100:
-                  break
-          prs.sort(key=lambda p: p["merged_at"])
-
-          def section(body, name):
-              m = re.search(rf"^##\s*{name}\s*\n(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
-              if not m:
-                  return ""
-              text = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S)
-              return "\n".join(l for l in text.strip().splitlines() if l.strip() not in ("-", "*")).strip()
-
-          # One small heading per pull request, then its bullets. Swedish ("Nytt för dig")
-          # wins over English ("Release notes") when a PR has both.
-          parts = []
-          for p in prs:
-              body = (p.get("body") or "").replace("\r\n", "\n")
-              notes = section(body, "Nytt för dig") or section(body, "Release notes") or f"- {p['title']}"
-              title = re.sub(r"\s*\(#\d+\)$", "", p["title"])
-              parts.append(f"### {title}\n\n{notes}\n")
-          out = "## What's new\n\n" + ("\n".join(parts) if parts else "- Small fixes and improvements.\n")
-          if prs:
-              out += "\nDetails: " + ", ".join(f"#{p['number']}" for p in prs) + "\n"
-          open("notes.md", "w").write(out)
-          PY
-          cat notes.md
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}

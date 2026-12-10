@@ -93,9 +93,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
 7. **Every pull request starts with a release-notes section** in its description:
    `## Release notes` (or `## Nytt för dig`, the same in Swedish; the PR template has it
    ready). Short, plain-language bullets about what's new or fixed for the person using
-   hubba (not file names or internals). When the next version is released, the sections
-   of all PRs merged since the previous version are combined into its notes, so it is
-   what people read about the update.
+   hubba (not file names or internals). It is for the maintainer reviewing the PR; the
+   notes people read about an update come from `CHANGELOG.md` (see Releasing).
 8. Before you finish: `cargo fmt`, `cargo clippy --all-targets` (no warnings),
    `cargo test`. Clippy runs with the `pedantic` group (see `[workspace.lints]` in
    `Cargo.toml`); allow a lint locally only with `#[expect(..., reason = "...")]`.
@@ -339,9 +338,14 @@ and `PATCH` is the release number.
 a time, each tested by CI against the current `main`. A version is published only with
 the maintainer's explicit consent: run the *Release* workflow on `main` (GitHub →
 Actions → Release → Run workflow, or `gh workflow run release.yml --ref main`). It builds all
-platforms and writes combined notes from every PR merged since the last version.
-Before releasing, add a short entry for the coming version to `CHANGELOG.md` (the
-version's last number is the Release workflow's next run number).
+platforms and uses the version's `CHANGELOG.md` entry as the release notes (GitHub
+release and Settings → What's new); without an entry it stops before building.
+Before releasing, add that entry (the version's last number is the Release workflow's
+next run number). Write it like a game's patch notes, in English: groups `### Features`,
+`### Improvements`, `### Bug fixes`, one bullet per change with a short bold name and
+plain sentences about what changed for the user (a bug fix says what went wrong and that
+it works now). No task ids, PR numbers or internals. `python3 ci/release_notes.py --check`
+(also run in CI) checks the format.
 
 - Stay on `0.x` until **1.0**, which means full KDE Connect-level features (syncing and
   talking between your own computers).
