@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# mlugg/setup-zig has no Node 24 release yet; run it on Node 24 anyway.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   # Fast checks that need no compiling (~1 min): known security holes and licences in
   # dependencies (cargo-deny, rules in deny.toml) and dependencies nothing uses
@@ -13,7 +17,7 @@ jobs:
     name: Dependencies
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
@@ -31,13 +35,13 @@ jobs:
     name: Benchmarks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y valgrind
       - run: cargo build --release -p hubba-tasks --example bench
       - run: python3 ci/perf/measure.py target/release/examples/bench --bench
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: perf-benchmarks
@@ -82,7 +86,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The Rust version (and clippy, rustfmt) pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -128,14 +132,14 @@ jobs:
           else
             python3 ci/perf/measure.py target/release/hubba --size-only=binary_macos_mb
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hubba-${{ runner.os }}
           path: |
             target/release/hubba
             target/release/hubba.exe
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: perf-${{ runner.os }}
