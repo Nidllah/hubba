@@ -281,6 +281,9 @@ pub enum Command {
     /// List a folder on this computer for the Files page (a path as in `Browse`, or as
     /// typed: "/home/me", "C:\Users", "~").
     BrowseHere(String),
+    /// Copy files from this computer (paths as in `Browse`, on this computer) into a
+    /// folder on a paired device ("": its download folder).
+    SendHereTo(String, Vec<String>, String),
     /// An agent asked for something that can't be done (e.g. an unknown command).
     Nothing,
 }
@@ -1115,7 +1118,10 @@ struct Browsing {
 /// A folder on another device as the Files page shows it.
 #[derive(Clone, Debug, Default)]
 pub struct Listing {
+    /// Where the folder is ("Home/Videos").
     pub path: String,
+    /// What was asked for: `path`, or the path as typed ("/home/me/Videos").
+    pub asked: String,
     pub entries: Vec<browse::Entry>,
     /// Why it can't be shown (empty: it can).
     pub error: String,
@@ -1533,7 +1539,7 @@ impl Core {
             Event::Clipboard(text) => self.on_local_clipboard(text),
             Event::HereListed { asked, listing } => {
                 // Unless the page has moved on to another folder meanwhile.
-                if self.here.path == asked {
+                if self.here.asked == asked {
                     self.here = listing;
                 }
             }
@@ -2126,6 +2132,21 @@ impl Core {
             Command::Fetch(id, path) => self.fetch(id, path, None),
             Command::FetchInto(id, path, folder) => self.fetch(id, path, Some(folder)),
             Command::BrowseHere(path) => self.browse_here(path),
+            Command::SendHereTo(id, files, folder) => {
+                let access = self.shared.access();
+                let paths: Vec<PathBuf> =
+                    files.iter().filter_map(|f| access.file(f).ok()).collect();
+                if paths.len() < files.len() {
+                    self.notice("Some of those files are not there anymore.".into());
+                }
+                if !paths.is_empty() {
+                    self.command(if folder.is_empty() {
+                        Command::SendFiles(id, paths)
+                    } else {
+                        Command::SendFilesTo(id, paths, folder)
+                    });
+                }
+            }
             Command::Nothing => {}
         }
     }
@@ -2262,6 +2283,7 @@ impl Core {
                 .retain(|_, b| b.request.is_some() || b.peer != id);
             let l = self.listings.entry(id.clone()).or_default();
             l.path.clone_from(&path);
+            l.asked.clone_from(&path);
             l.loading = true;
         }
         let bid = self.shared.next_id();
@@ -2299,6 +2321,7 @@ impl Core {
                     result.device_id.clone(),
                     Listing {
                         path: result.path,
+                        asked: asked.to_owned(),
                         entries: result.entries,
                         error: result.error,
                         truncated: result.truncated,
@@ -2313,6 +2336,7 @@ impl Core {
     /// List a folder on this computer for the Files page, off this thread.
     fn browse_here(&mut self, path: String) {
         self.here.path.clone_from(&path);
+        self.here.asked.clone_from(&path);
         self.here.loading = true;
         let shared = self.shared.clone();
         spawn("hubba-files", move || {
@@ -2325,6 +2349,7 @@ impl Core {
                     };
                     Listing {
                         location: access.shown(&rel),
+                        asked: path.clone(),
                         path: rel,
                         entries,
                         error,
@@ -2334,6 +2359,7 @@ impl Core {
                 }
                 Err(error) => Listing {
                     path: path.clone(),
+                    asked: path.clone(),
                     error,
                     ..Listing::default()
                 },

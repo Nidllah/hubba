@@ -66,13 +66,8 @@ pub struct UiState {
     /// The canvas' scale and origin, kept still while dragging (it would otherwise
     /// re-fit around the moving screen and run away from the pointer).
     arrange_view: Option<(f32, egui::Pos2)>,
-    /// The folder shown on the Files page ("" = what the device shares).
-    pub(crate) files_path: String,
-    /// Names picked in that folder (Ctrl/Shift-click), and the row clicked last.
-    pub(crate) files_selected: std::collections::BTreeSet<String>,
-    pub(crate) files_anchor: Option<usize>,
-    /// The folder last asked for (device, path, when), so it's asked once.
-    pub(crate) files_asked: Option<(String, String, Instant)>,
+    /// The Files page: the folders shown on each side, and how the user got there.
+    pub(crate) files: crate::files_ui::FilesState,
 }
 
 impl UiState {
@@ -87,17 +82,14 @@ impl UiState {
             View::List => String::new(),
             View::ThisComputer => "@this".into(),
             View::Device(id) => id.clone(),
-            View::Files(id) => format!("@files:{id}:{}", self.files_path),
+            View::Files(id) => format!("@files:{id}:{}", self.files.location()),
         }
     }
 
     /// Show a folder on a device's Files page.
     pub(crate) fn open_folder(&mut self, id: &str, path: String) {
         self.view = View::Files(id.to_owned());
-        self.files_path = path;
-        self.files_selected.clear();
-        self.files_anchor = None;
-        self.files_asked = None;
+        self.files.open(id, path);
     }
 
     pub fn go_to_location(&mut self, location: &str) {
@@ -105,7 +97,8 @@ impl UiState {
             .strip_prefix("@files:")
             .and_then(|rest| rest.split_once(':'))
         {
-            self.open_folder(id, path.to_owned());
+            self.files.go_to_location(id, path);
+            self.view = View::Files(id.to_owned());
             return;
         }
         self.view = match location {
@@ -1404,12 +1397,13 @@ fn handle_drops(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
         View::Files(id) => {
             // Into the folder that is shown, when that device allows it.
             let into = st.devices.iter().any(|d| d.id == *id && d.files_addable)
-                && !st_ui.files_path.is_empty();
+                && !st_ui.files.there_folder().is_empty()
+                && crate::browse::is_relative(st_ui.files.there_folder());
             if into && connected(id) {
                 send(Command::SendFilesTo(
                     id.clone(),
                     files,
-                    st_ui.files_path.clone(),
+                    st_ui.files.there_folder().to_owned(),
                 ));
                 return;
             }
