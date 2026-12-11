@@ -64,6 +64,9 @@ struct Hit {
 
 pub struct HubApp {
     plugins: Vec<Box<dyn Plugin>>,
+    /// The user's own plugins (after the built-in ones) and files that didn't start.
+    own: crate::plugins::Own,
+    ctx: PluginContext,
     selected: usize,
     /// The settings page is open instead of a plugin.
     show_settings: bool,
@@ -158,7 +161,7 @@ impl HubApp {
     fn new(ctx: PluginContext, egui_ctx: egui::Context) -> Self {
         ctx.set_window(egui_ctx.clone());
         crate::watch::start(ctx.data_dir().to_path_buf(), egui_ctx.clone());
-        let plugins = crate::plugins::all(&ctx);
+        let (plugins, own) = crate::plugins::all(&ctx);
         let settings = crate::settings::open(&ctx);
         let requests = Requests::new(egui_ctx.clone());
         // Created here, on the main thread, after the event loop started (macOS needs both).
@@ -170,6 +173,8 @@ impl HubApp {
         let indexes = plugins.iter().map(|_| SearchIndex::default()).collect();
         Self {
             plugins,
+            own,
+            ctx: ctx.clone(),
             selected,
             show_settings: false,
             settings,
@@ -210,6 +215,24 @@ impl HubApp {
         } else {
             Palette::light(hex(s.accent))
         }
+    }
+
+    /// A plugin file in `my-plugins` was added, replaced or removed: load the own plugins
+    /// again, keeping the page the user is on (by id) when that plugin is still there.
+    fn reload_own_plugins(&mut self) {
+        let current = self.plugins.get(self.selected).map(|p| p.id());
+        if !crate::plugins::reload_if_changed(&self.ctx, &mut self.plugins, &mut self.own) {
+            return;
+        }
+        self.indexes.truncate(self.own.built_in);
+        self.indexes
+            .resize_with(self.plugins.len(), SearchIndex::default);
+        let ids: Vec<&str> = self.plugins.iter().map(|p| p.id()).collect();
+        self.crashed.retain(|id, _| ids.contains(id));
+        self.selected = current
+            .and_then(|c| ids.iter().position(|id| *id == c))
+            .unwrap_or(0);
+        self.hits_for = None;
     }
 
     fn enabled(&self, i: usize) -> bool {
@@ -1142,6 +1165,7 @@ impl eframe::App for HubApp {
         if since < REFRESH_EVERY && arrivals == self.sync_arrivals {
             ctx.request_repaint_after(REFRESH_EVERY.saturating_sub(since));
         } else {
+            self.reload_own_plugins();
             for plugin in &mut self.plugins {
                 let id = plugin.id();
                 if self.settings.get().is_enabled(id) && !self.crashed.contains_key(id) {

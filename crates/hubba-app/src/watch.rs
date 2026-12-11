@@ -4,8 +4,9 @@
 //! process) and other tools change hubba's JSON files behind its back, so a small thread
 //! looks at the files' sizes and change times once a second and asks for a redraw when
 //! they differ. Redrawing runs every plugin's `refresh`, which reloads what changed.
-//! Only `*.json` files are looked at, and `.history` folders are skipped, so this stays
-//! a handful of `stat` calls.
+//! Only `*.json` files (and plugin files, `my-plugins/*.wasm`, so a new or rebuilt plugin
+//! shows up at once) are looked at, and `.history` folders are skipped, so this stays a
+//! handful of `stat` calls.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -54,7 +55,10 @@ fn walk(dir: &Path, depth: usize, h: &mut DefaultHasher) {
             if depth < MAX_DEPTH && !name.to_string_lossy().starts_with('.') {
                 walk(&e.path(), depth + 1, h);
             }
-        } else if name.to_string_lossy().ends_with(".json") {
+        } else if [".json", ".wasm"]
+            .iter()
+            .any(|ext| name.to_string_lossy().ends_with(ext))
+        {
             if let Ok(meta) = e.metadata() {
                 name.hash(h);
                 meta.len().hash(h);

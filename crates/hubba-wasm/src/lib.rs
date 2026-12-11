@@ -39,6 +39,31 @@ pub fn folder(data_dir: &Path) -> PathBuf {
     data_dir.join(FOLDER)
 }
 
+/// A fingerprint of the plugin files (names, sizes, change times): changes whenever a
+/// file is added, replaced or removed. A handful of `stat` calls.
+pub fn stamp(data_dir: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut entries: Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)> =
+        std::fs::read_dir(folder(data_dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                Path::new(&e.file_name())
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("wasm"))
+            })
+            .filter_map(|e| {
+                let m = e.metadata().ok()?;
+                Some((e.file_name(), m.len(), m.modified().ok()))
+            })
+            .collect();
+    entries.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    entries.hash(&mut h);
+    h.finish()
+}
+
 /// A plugin file that could not be started, and why.
 #[derive(Clone, Debug)]
 pub struct LoadError {

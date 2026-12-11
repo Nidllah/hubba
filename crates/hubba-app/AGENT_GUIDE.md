@@ -16,3 +16,14 @@ hubba is made for a person and an AI working side by side. The person keeps the 
 - hubba_window: show, hide or quit the hubba window.
 - hubba_guide: this guide.
 - When a tool fails, its error says why, and often what to do next. Read it before you try again.
+
+## Building a new feature (the person's own plugin)
+
+When the person wants something hubba can't do yet, you can build it for them as their own plugin: Rust compiled to one .wasm file, which hubba updates never touch.
+
+1. In a terminal: `hubba new-plugin "<name>"` makes a folder with a working plugin. Read its README.md.
+2. Change src/lib.rs, run `cargo test`, then `cargo build --release --target wasm32-unknown-unknown`.
+3. `hubba install-plugin target/wasm32-unknown-unknown/release/<id>.wasm`. hubba loads it within a second, no restart. Its tools appear as <id>_<tool>.
+4. If it doesn't appear, hubba_list_plugins lists it under `not_started` with the reason.
+
+The full guide: examples/plugins/README.md in https://github.com/Nidllah/hubba.
