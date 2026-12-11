@@ -43,7 +43,7 @@ const EXTENDED: &[(u16, u16)] = &[
 ];
 
 /// A Windows scan code (and its extended flag) as an evdev code.
-#[allow(dead_code)] // used by the sending side on Windows
+#[cfg_attr(not(windows), allow(dead_code))] // used by the sending side on Windows
 pub fn from_windows(scan: u16, extended: bool) -> Option<u16> {
     if extended {
         return EXTENDED.iter().find(|(s, _)| *s == scan).map(|(_, k)| *k);
@@ -59,7 +59,7 @@ pub fn from_windows(scan: u16, extended: bool) -> Option<u16> {
 
 /// An evdev code as a Windows scan code and extended flag. `None` for keys Windows
 /// can't take as a scan code (see [`KEY_PAUSE`]).
-#[allow(dead_code)] // used by the receiving side on Windows
+#[cfg_attr(not(windows), allow(dead_code))] // used by the receiving side on Windows
 pub fn to_windows(code: u16) -> Option<(u16, bool)> {
     match code {
         69 => Some((0x45, true)),

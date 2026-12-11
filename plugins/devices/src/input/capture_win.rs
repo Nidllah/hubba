@@ -45,9 +45,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
-use super::layout::{self, Rect, Step};
+use super::layout::{self, Rect};
 use super::win::REPLAYED;
-use super::{keys, Crossed, Routes};
+use super::{keys, move_away, park_spot, send_to, Away, Crossed, Moved, Routes};
 use crate::wire::InputEv;
 
 /// How often, while the mouse is away, we check that nothing got past the hooks.
@@ -258,16 +258,6 @@ fn moved_off(parked: (i32, i32), now: (i32, i32)) -> bool {
     (now.0 - parked.0).abs() > 1 || (now.1 - parked.1).abs() > 1
 }
 
-/// The mouse is on another device.
-struct Away {
-    id: String,
-    /// Where the pointer is, in this computer's desktop pixels (inside the device's
-    /// placed screen).
-    at: (i32, i32),
-    /// Where the real pointer waits meanwhile.
-    parked: (i32, i32),
-}
-
 struct State {
     routes: Arc<RwLock<Routes>>,
     crossed: Crossed,
@@ -335,16 +325,7 @@ impl State {
 
     /// Send to the device the mouse is on. `false` if it's gone (link down, removed).
     fn send(&self, id: &str, evs: impl IntoIterator<Item = InputEv>) -> bool {
-        let Ok(r) = self.routes.read() else {
-            return false;
-        };
-        match r.targets.iter().position(|t| t.id == id) {
-            Some(i) => {
-                r.links[i].send_input(evs);
-                true
-            }
-            None => false,
-        }
+        send_to(&self.routes, id, evs)
     }
 
     /// Back to this computer: let the device go, put the pointer at `at` (or where it
@@ -385,12 +366,7 @@ impl State {
             };
             // SAFETY: GetCursorPos only writes the POINT.
             unsafe { GetCursorPos(&raw mut now) };
-            let parked = r
-                .monitors
-                .iter()
-                .find(|m| m.contains((now.x, now.y)))
-                .or(r.monitors.first())
-                .map_or((now.x, now.y), |m| (m.x + m.w / 2, m.y + m.h / 2));
+            let parked = park_spot(&r.monitors, (now.x, now.y));
             // SAFETY: plain call.
             unsafe { SetCursorPos(parked.0, parked.1) };
             r.links[i].send_input([InputEv::Move { x: on.0, y: on.1 }]);
@@ -442,51 +418,24 @@ impl State {
     }
 
     fn on_move_away(&mut self, pt: (i32, i32)) -> bool {
-        let Some(away) = &self.away else {
+        let Some(away) = self.away.as_mut() else {
             return false;
         };
         let to = (
             away.at.0 + pt.0 - away.parked.0,
             away.at.1 + pt.1 - away.parked.1,
         );
-        let step = {
-            let Ok(r) = self.routes.read() else {
-                return false;
-            };
-            let Some(i) = r.targets.iter().position(|t| t.id == away.id) else {
-                drop(r);
+        match move_away(&self.routes, away, to, &self.crossed) {
+            Moved::Away => true,
+            Moved::Home(at) => {
+                self.go_home(Some(at));
+                true
+            }
+            Moved::Gone => {
                 self.away = None;
-                return false;
-            };
-            let s = layout::step(&r.monitors, &r.targets, i, to);
-            match s {
-                Step::Stay(on) => {
-                    r.links[i].send_input([InputEv::Move { x: on.0, y: on.1 }]);
-                    let rect = r.targets[i].rect;
-                    Some((rect.x + on.0, rect.y + on.1, None))
-                }
-                Step::Switch(j, on) => {
-                    r.links[i].send_input([InputEv::Leave]);
-                    r.links[j].send_input([InputEv::Move { x: on.0, y: on.1 }]);
-                    let rect = r.targets[j].rect;
-                    Some((rect.x + on.0, rect.y + on.1, Some(r.targets[j].id.clone())))
-                }
-                Step::Home(_) => None,
+                false
             }
-        };
-        match step {
-            Some((x, y, switched)) => {
-                if let Some(a) = self.away.as_mut() {
-                    a.at = (x, y);
-                    if let Some(id) = switched {
-                        (self.crossed)(&id);
-                        a.id = id;
-                    }
-                }
-            }
-            None => self.go_home(Some(to)),
         }
-        true
     }
 
     fn on_key(&mut self, info: &KBDLLHOOKSTRUCT) -> bool {

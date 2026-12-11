@@ -147,6 +147,9 @@ mod tests {
         if std::env::var_os("DISPLAY").is_none() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
             return;
         }
+        let _x = crate::input::X_DISPLAY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut inj = Injector::new().unwrap();
         inj.move_to(123, 45);
         inj.flush();

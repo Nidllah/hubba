@@ -20,6 +20,8 @@
 
 #[cfg(windows)]
 mod capture_win;
+#[cfg(target_os = "linux")]
+mod capture_x11;
 pub mod keys;
 pub mod layout;
 #[cfg(target_os = "linux")]
@@ -79,7 +81,7 @@ impl Wheel {
 /// What the sending side needs to know, kept up to date by the service: this
 /// computer's monitors, the devices the mouse can go to, and their links.
 #[derive(Default)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub struct Routes {
     pub monitors: Vec<Rect>,
     pub targets: Vec<Target>,
@@ -90,27 +92,126 @@ pub struct Routes {
 /// Called with a device's id when the mouse goes over to it.
 pub type Crossed = Box<dyn Fn(&str) + Send>;
 
+/// The mouse is on another device (the sending side's state).
+#[cfg(any(windows, target_os = "linux"))]
+struct Away {
+    id: String,
+    /// Where the pointer is, in this computer's desktop pixels (inside the device's
+    /// placed screen).
+    at: (i32, i32),
+    /// Where the real pointer waits meanwhile.
+    parked: (i32, i32),
+}
+
+/// What became of the mouse after a move on another device ([`move_away`]).
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Debug, PartialEq, Eq)]
+enum Moved {
+    /// Still on a device (maybe another one now).
+    Away,
+    /// Back on this computer, here.
+    Home((i32, i32)),
+    /// The device went away (link down, removed): the mouse is ours again.
+    Gone,
+}
+
+/// The mouse, on device `away.id`, moved to `to` (desktop pixels): tell the device
+/// where it is now, or let it go and tell the next one (and `crossed`).
+#[cfg(any(windows, target_os = "linux"))]
+fn move_away(
+    routes: &std::sync::RwLock<Routes>,
+    away: &mut Away,
+    to: (i32, i32),
+    crossed: &Crossed,
+) -> Moved {
+    let Ok(r) = routes.read() else {
+        return Moved::Gone;
+    };
+    let Some(i) = r.targets.iter().position(|t| t.id == away.id) else {
+        return Moved::Gone;
+    };
+    match layout::step(&r.monitors, &r.targets, i, to) {
+        layout::Step::Stay(on) => {
+            r.links[i].send_input([InputEv::Move { x: on.0, y: on.1 }]);
+            let rect = r.targets[i].rect;
+            away.at = (rect.x + on.0, rect.y + on.1);
+        }
+        layout::Step::Switch(j, on) => {
+            r.links[i].send_input([InputEv::Leave]);
+            r.links[j].send_input([InputEv::Move { x: on.0, y: on.1 }]);
+            let rect = r.targets[j].rect;
+            away.at = (rect.x + on.0, rect.y + on.1);
+            away.id.clone_from(&r.targets[j].id);
+            drop(r);
+            crossed(&away.id);
+        }
+        layout::Step::Home(at) => return Moved::Home(at),
+    }
+    Moved::Away
+}
+
+/// Send to device `id`. `false` if it's gone (link down, removed).
+#[cfg(any(windows, target_os = "linux"))]
+fn send_to(
+    routes: &std::sync::RwLock<Routes>,
+    id: &str,
+    evs: impl IntoIterator<Item = InputEv>,
+) -> bool {
+    let Ok(r) = routes.read() else {
+        return false;
+    };
+    match r.targets.iter().position(|t| t.id == id) {
+        Some(i) => {
+            r.links[i].send_input(evs);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Where the real pointer waits while the mouse is on another device: the middle of
+/// the monitor it left from, where the system never holds it back at an edge.
+#[cfg(any(windows, target_os = "linux"))]
+fn park_spot(monitors: &[Rect], pt: (i32, i32)) -> (i32, i32) {
+    monitors
+        .iter()
+        .find(|m| m.contains(pt))
+        .or(monitors.first())
+        .map_or(pt, |m| (m.x + m.w / 2, m.y + m.h / 2))
+}
+
 /// Watches this computer's mouse and keyboard while devices are placed next to its
 /// screen, and sends them over when the mouse crosses the edge. Stops when dropped.
 pub struct Capture {
     #[cfg(windows)]
     _inner: capture_win::Capture,
+    #[cfg(target_os = "linux")]
+    _inner: capture_x11::Capture,
 }
 
 impl Capture {
-    /// `None` where we can't (yet) capture input. `crossed` is told the device the
-    /// mouse just went over to (its clipboard goes along).
+    /// `None` where we can't capture input (see [`send_blocked`]). `crossed` is told
+    /// the device the mouse just went over to (its clipboard goes along).
     pub fn start(
         routes: std::sync::Arc<std::sync::RwLock<Routes>>,
         crossed: Crossed,
     ) -> Option<Self> {
+        if send_blocked().is_some() {
+            return None;
+        }
         #[cfg(windows)]
         {
             Some(Self {
                 _inner: capture_win::Capture::start(routes, crossed)?,
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            Some(Self {
+                _inner: capture_x11::Capture::start(routes, crossed)?,
+            })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (routes, crossed);
             None
@@ -138,8 +239,60 @@ pub fn monitors() -> Vec<Rect> {
     }
 }
 
-/// Whether moving the mouse over to other devices works from this computer yet.
-pub const CAN_SEND: bool = cfg!(windows);
+/// Why the mouse can't go over to other devices from this computer, in words for the
+/// person; `None` if it can.
+pub fn send_blocked() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_send_blocked(
+            |k| std::env::var(k).ok().filter(|v| !v.is_empty()),
+            steam_deck(),
+        )
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Some("Moving the mouse over to your devices works from Windows and Linux so far.")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_send_blocked(env: impl Fn(&str) -> Option<String>, deck: bool) -> Option<&'static str> {
+    if deck {
+        // Filip's call: the Deck is a screen you reach from a real desk, never the
+        // other way round.
+        Some("A Steam Deck only receives: move the mouse over to it from another computer.")
+    } else if env("WAYLAND_DISPLAY").is_some()
+        || env("XDG_SESSION_TYPE").is_some_and(|t| t.eq_ignore_ascii_case("wayland"))
+    {
+        Some(
+            "Moving the mouse over to your devices needs an X11 session here: Wayland \
+             doesn't let programs follow the mouse. Other devices can still control this one.",
+        )
+    } else if env("DISPLAY").is_none() {
+        Some("Moving the mouse over to your devices needs a desktop session (X11).")
+    } else {
+        None
+    }
+}
+
+/// Whether this is a Steam Deck (or another Valve handheld running SteamOS).
+#[cfg(target_os = "linux")]
+fn steam_deck() -> bool {
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    read("/sys/class/dmi/id/sys_vendor").trim() == "Valve"
+        || read("/etc/os-release")
+            .lines()
+            .any(|l| l.trim() == "ID=steamos" || l.trim() == "ID=\"steamos\"")
+}
+
+/// Tests that use the X display (under `xvfb-run`) take turns: they all move its one
+/// pointer.
+#[cfg(all(test, unix, not(target_os = "macos")))]
+pub static X_DISPLAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the link threads hand to the input thread.
 pub enum InputIn {
@@ -386,6 +539,28 @@ mod tests {
         assert_eq!(f.0, [] as [std::string::String; 0]);
         r.gone(&mut f, "pc");
         assert_eq!(f.0, ["key 29 false false", "button 1 false"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_sends_from_x11_only_and_never_from_a_deck() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                vars.iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        assert_eq!(linux_send_blocked(env(&[("DISPLAY", ":0")]), false), None);
+        assert!(linux_send_blocked(env(&[("DISPLAY", ":0")]), true)
+            .is_some_and(|w| w.contains("Steam Deck")));
+        for wayland in [
+            &[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0")][..],
+            &[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "wayland")][..],
+        ] {
+            assert!(linux_send_blocked(env(wayland), false).is_some_and(|w| w.contains("Wayland")));
+        }
+        assert!(linux_send_blocked(env(&[]), false).is_some());
     }
 
     #[test]

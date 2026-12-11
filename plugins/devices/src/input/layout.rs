@@ -7,8 +7,8 @@
 //! so a Steam Deck (1280×800) placed right of that monitor covers only part of its
 //! right edge, as a small monitor would in Windows.
 
-// Until the sending side runs on Linux too, some of this is used on Windows only.
-#![cfg_attr(not(windows), allow(dead_code))]
+// Only the sending side (Windows, Linux) uses some of this.
+#![cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
 

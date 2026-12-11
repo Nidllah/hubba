@@ -49,7 +49,7 @@ pub struct LinkTx {
     wake: SyncSender<Inbound>,
     /// Mouse and keyboard events not sent yet. A busy link sends what piled up as
     /// one message.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     input: Arc<Mutex<Vec<InputEv>>>,
 }
 
@@ -60,7 +60,7 @@ impl LinkTx {
         Ok(())
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn send_input(&self, evs: impl IntoIterator<Item = InputEv>) {
         if let Ok(mut q) = self.input.lock() {
             q.extend(evs);
@@ -75,6 +75,20 @@ impl LinkTx {
     fn wake(&self) {
         // Full means the link has plenty to wake up for already.
         let _ = self.wake.try_send(Inbound::Wake);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl LinkTx {
+    /// A link to nowhere: the input it would send piles up in the returned list.
+    pub fn for_test() -> (Self, Arc<Mutex<Vec<InputEv>>>) {
+        let input = Arc::new(Mutex::new(Vec::new()));
+        let tx = Self {
+            tx: std::sync::mpsc::channel().0,
+            wake: std::sync::mpsc::sync_channel(1).0,
+            input: input.clone(),
+        };
+        (tx, input)
     }
 }
 
