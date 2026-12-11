@@ -20,7 +20,7 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
-## Unreleased
+## 0.2.21 (2026-12-11)
 
 ### Features
 
@@ -39,6 +39,11 @@ everything KDE Connect can (that will be 1.0).
 ### Improvements
 
 - **Copy for Claude speaks English.** The copied prompt is now in English and asks Claude to keep the task's notes updated as it works.
+
+### Bug fixes
+
+- **Linux lets go of the mouse again.** Clicks and keys work on the laptop after the mouse has been over to another device.
+  - Before, after sending the mouse and keyboard from Linux to another computer and bringing them back, clicks and keys stopped working on the laptop. Now they are let go properly every time.
 
 ## 0.2.20 (2026-12-11)
 
