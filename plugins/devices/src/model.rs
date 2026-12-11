@@ -85,6 +85,10 @@ pub struct PairedDevice {
     /// overwritten or removed). Only counts while `browse_files` is on.
     #[serde(default)]
     pub add_files: bool,
+    /// How much of the Files page this computer's side takes when showing this device
+    /// (0.2 to 0.8; None: half), as the user dragged it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_split: Option<f32>,
 }
 
 impl PairedDevice {
@@ -468,6 +472,7 @@ mod tests {
         assert!(!old.browse_files && !old.add_files && old.sync_tasks);
         let only_add = PairedDevice {
             add_files: true,
+            files_split: None,
             ..old
         };
         assert!(!only_add.may_add_files(), "adding needs browsing on too");

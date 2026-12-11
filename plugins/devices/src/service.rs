@@ -264,6 +264,9 @@ pub enum Command {
     SetBrowseFiles(String, bool),
     /// Let a paired device add files to this computer's folders (or not).
     SetAddFiles(String, bool),
+    /// Remember how much of the Files page this computer's side takes for a device
+    /// (None: half and half).
+    SetFilesSplit(String, Option<f32>),
     /// Send files into a folder on a paired device (a path as in `Browse`).
     SendFilesTo(String, Vec<PathBuf>, String),
     /// List a folder on a paired device. `request`: an agent's request number, to
@@ -331,6 +334,8 @@ pub struct DeviceView {
     /// We let it browse our files / add files here.
     pub browses_mine: bool,
     pub adds_mine: bool,
+    /// This computer's share of the Files page with this device (0.5 = half).
+    pub files_split: f32,
     /// Tasks are kept the same with this device (paired devices only).
     pub sync_tasks: bool,
     /// Its hubba version, e.g. "0.2.6" (empty while not connected).
@@ -1147,6 +1152,8 @@ const BROWSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// At most this many listings or file requests from other devices at once (each reads
 /// the disk on its own thread, so a slow disk never holds up the rest).
 const MAX_SERVING: usize = 4;
+/// The smallest share of the Files page either side can have.
+pub const MIN_SPLIT: f32 = 0.2;
 /// How long a file asked for into a folder ([`Shared::expect_file`]) may take to start.
 const EXPECT_FOR: Duration = Duration::from_secs(600);
 
@@ -2124,6 +2131,16 @@ impl Core {
                 d.add_files &= on;
             }),
             Command::SetAddFiles(id, on) => self.set_file_access(&id, |d| d.add_files = on),
+            Command::SetFilesSplit(id, split) => {
+                let split = split
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.clamp(MIN_SPLIT, 1.0 - MIN_SPLIT));
+                self.settings.update(|s| {
+                    if let Some(d) = s.paired_mut(&id) {
+                        d.files_split = split;
+                    }
+                });
+            }
             Command::Browse {
                 device,
                 path,
@@ -2722,6 +2739,7 @@ impl Core {
                     sync_tasks: true,
                     browse_files: false,
                     add_files: false,
+                    files_split: None,
                 });
             }
         });
@@ -2830,6 +2848,7 @@ impl Core {
                 files_addable: self.remote_files.get(&id).is_some_and(|f| f.1),
                 browses_mine: p.is_some_and(|d| d.browse_files),
                 adds_mine: p.is_some_and(|d| d.add_files),
+                files_split: p.and_then(|d| d.files_split).unwrap_or(0.5),
                 scripts: self
                     .remote_commands
                     .get(&id)
