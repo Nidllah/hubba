@@ -247,6 +247,9 @@ pub struct SnapshotDevice {
     /// Its screen, if it lets us control its mouse and keyboard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<crate::wire::Screen>,
+    /// Its battery (None: it has none, isn't connected, or runs an older hubba).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<crate::battery::Battery>,
     /// "outgoing" (we asked) or "incoming" (they asked), with the code shown on both
     /// screens. Empty when no pairing is going on.
     #[serde(default)]

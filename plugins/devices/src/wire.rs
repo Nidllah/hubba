@@ -192,6 +192,11 @@ pub enum Msg {
         id: u64,
         url: String,
     },
+    /// This device's battery, or `None` when it has none (a desktop). Sent to paired
+    /// devices when a link comes up and whenever the level or charging changes.
+    Battery {
+        battery: Option<crate::battery::Battery>,
+    },
     /// "Please send me your synced documents again" (sent when sync with a device is
     /// switched back on, since what it sent while sync was off was ignored).
     SyncRequest,
@@ -370,6 +375,34 @@ mod tests {
         assert_eq!(
             next_frame(&mut buf).unwrap(),
             Some(Frame::Msg(Msg::Unknown))
+        );
+    }
+
+    #[test]
+    fn battery_message_roundtrip() {
+        use crate::battery::Battery;
+        for battery in [
+            Some(Battery {
+                percent: 42,
+                charging: true,
+            }),
+            None,
+        ] {
+            let mut buf = encode_msg(&Msg::Battery { battery });
+            assert_eq!(
+                next_frame(&mut buf).unwrap(),
+                Some(Frame::Msg(Msg::Battery { battery }))
+            );
+        }
+        let json = br#"{"t":"battery","battery":{"percent":7,"charging":false}}"#;
+        assert_eq!(
+            hubba_core::serde_json::from_slice::<Msg>(json).unwrap(),
+            Msg::Battery {
+                battery: Some(Battery {
+                    percent: 7,
+                    charging: false
+                })
+            }
         );
     }
 

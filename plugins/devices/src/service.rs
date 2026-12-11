@@ -27,6 +27,7 @@ use hubba_core::sync::{hash64, SyncHub};
 use hubba_core::time::now_unix;
 use hubba_core::{egui, JsonStore, PluginContext};
 
+use crate::battery::{self, Battery};
 use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
 use crate::input::layout::{Placement, Rect};
@@ -252,6 +253,8 @@ pub struct DeviceView {
     pub links_allowed: Option<bool>,
     /// Its screen, if it lets us control its mouse and keyboard.
     pub screen: Option<Screen>,
+    /// Its battery (None: it has none, isn't connected, or is an older version).
+    pub battery: Option<Battery>,
     /// Tasks are kept the same with this device (paired devices only).
     pub sync_tasks: bool,
     /// Its hubba version, e.g. "0.2.6" (empty while not connected).
@@ -412,6 +415,7 @@ fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
         scripts: d.scripts.clone(),
         links_allowed: d.links_allowed,
         screen: d.screen,
+        battery: d.battery,
         app_version: d.app.clone(),
         version_compat: if d.connected {
             d.compat.as_str().into()
@@ -558,6 +562,9 @@ impl Service {
             remote_screens: HashMap::new(),
             screen: None,
             last_screen_check: None,
+            battery: None,
+            last_battery_check: None,
+            remote_batteries: HashMap::new(),
             monitors: Vec::new(),
             routes: Arc::default(),
             capture: None,
@@ -954,6 +961,11 @@ struct Core {
     /// Our own screen as we last told paired devices (`None`: not controllable).
     screen: Option<Screen>,
     last_screen_check: Option<Instant>,
+    /// This computer's battery as we last told paired devices.
+    battery: Option<Battery>,
+    last_battery_check: Option<Instant>,
+    /// Connected paired devices that told us their battery.
+    remote_batteries: HashMap<String, Battery>,
     /// This computer's monitors (for the mouse going over to other devices).
     monitors: Vec<Rect>,
     /// What the mouse watcher needs; see [`input::Routes`].
@@ -973,12 +985,17 @@ pub const HEARTBEAT_TIMEOUT_SECS: i64 = 180;
 const SIMULTANEOUS: Duration = Duration::from_secs(10);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
 const DISCOVERED_TTL: Duration = Duration::from_secs(100);
+/// How often this computer's battery is read. A percent moves about once a minute on a
+/// busy laptop, and plugging in shows up within this time.
+pub const BATTERY_CHECK: Duration = Duration::from_secs(30);
 
 impl Core {
     fn run(mut self, rx: Receiver<Event>) {
         self.screen = input::screen();
         self.monitors = input::monitors();
         self.last_screen_check = Some(Instant::now());
+        self.battery = battery::read();
+        self.last_battery_check = Some(Instant::now());
         self.publish();
         let mut last_tick = Instant::now();
         loop {
@@ -1109,6 +1126,18 @@ impl Core {
                 self.update_routes();
             }
         }
+        if self
+            .last_battery_check
+            .is_none_or(|t| t.elapsed() >= BATTERY_CHECK)
+        {
+            self.last_battery_check = Some(Instant::now());
+            let now = battery::read();
+            if now != self.battery {
+                self.battery = now;
+                self.broadcast(&Msg::Battery { battery: now });
+                changed = true;
+            }
+        }
         if changed {
             self.publish();
         }
@@ -1204,6 +1233,7 @@ impl Core {
         self.links.remove(peer);
         self.remote_commands.remove(peer);
         self.remote_links.remove(peer);
+        self.remote_batteries.remove(peer);
         if self.remote_screens.remove(peer).is_some() {
             self.update_routes();
         }
@@ -1409,6 +1439,11 @@ impl Core {
                 }
             });
             let _ = tx.send(LinkCmd::Send(self.commands_msg()));
+            if self.battery.is_some() {
+                let _ = tx.send(LinkCmd::Send(Msg::Battery {
+                    battery: self.battery,
+                }));
+            }
             // Send the files that were waiting for this device.
             for (tid, path) in self.queued.get(&peer).cloned().unwrap_or_default() {
                 let _ = tx.send(LinkCmd::SendFile { tid, path });
@@ -1458,6 +1493,7 @@ impl Core {
                     self.send_to(&peer, Msg::PairAccept);
                     // They ignored what we allow here while unpaired: say it again.
                     self.send_to(&peer, self.commands_msg());
+                    self.send_battery(&peer);
                 } else if matches!(self.pairing.get(&peer), Some((false, _))) {
                     // We both clicked "Pair": that's agreement.
                     self.send_to(&peer, Msg::PairAccept);
@@ -1541,6 +1577,12 @@ impl Core {
                     })
                     .collect();
                 self.remote_commands.insert(peer, (allowed, scripts));
+            }
+            Msg::Battery { battery } if paired => {
+                match battery.and_then(Battery::checked) {
+                    Some(b) => self.remote_batteries.insert(peer, b),
+                    None => self.remote_batteries.remove(&peer),
+                };
             }
             Msg::SyncRequest if self.syncs_with(&peer) => {
                 self.sync_sent.remove(&peer);
@@ -1901,11 +1943,28 @@ impl Core {
         self.shared
             .allow_input
             .store(self.settings.get().allow_input, Ordering::Relaxed);
-        let msg = self.commands_msg();
+        self.broadcast(&self.commands_msg());
+    }
+
+    /// Send a message to every connected paired device.
+    fn broadcast(&self, msg: &Msg) {
         for (id, l) in &self.links {
             if self.shared.is_paired(id) {
                 let _ = l.tx.send(LinkCmd::Send(msg.clone()));
             }
+        }
+    }
+
+    /// Tell a device our battery, if we have one (without one there's nothing to say:
+    /// it starts out not knowing any).
+    fn send_battery(&self, id: &str) {
+        if self.battery.is_some() {
+            self.send_to(
+                id,
+                Msg::Battery {
+                    battery: self.battery,
+                },
+            );
         }
     }
 
@@ -2081,6 +2140,7 @@ impl Core {
         // devices: the link came up before the pairing, so send it now. Otherwise the
         // other side only learns it at the next reconnect.
         self.send_to(id, self.commands_msg());
+        self.send_battery(id);
         self.update_clipboard_active();
         self.push_sync();
     }
@@ -2169,6 +2229,7 @@ impl Core {
                 commands_allowed: self.remote_commands.get(&id).map(|r| r.0),
                 links_allowed: self.remote_links.get(&id).copied(),
                 screen: self.remote_screens.get(&id).copied(),
+                battery: self.remote_batteries.get(&id).copied(),
                 scripts: self
                     .remote_commands
                     .get(&id)

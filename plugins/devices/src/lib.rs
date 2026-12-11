@@ -11,6 +11,7 @@
 //! The network service only runs inside the window (`hubba`), never inside `hubba mcp`.
 //! Agent tools talk to it through `outbox.json` and read `status.json`.
 
+mod battery;
 mod commands;
 mod crypto;
 mod cursor;
@@ -186,6 +187,7 @@ impl DevicesPlugin {
                 "download_folder": st.download_dir(),
                 "addresses": ui::local_addresses(),
                 "port": snap.port,
+                "battery": battery::read(),
             },
             "devices": snap.devices,
             "task_sync": st.paired.iter().map(|d| json!({"device_id": d.id, "device": d.name, "on": d.sync_tasks})).collect::<Vec<_>>(),
@@ -303,7 +305,7 @@ impl Plugin for DevicesPlugin {
         vec![
             ToolSpec::new(
                 "list_devices",
-                "List paired devices (the user's other computers) and whether each is connected right now.",
+                "List paired devices (the user's other computers): whether each is connected right now, its battery (percent and whether it's charging; null for a computer without one, or one that isn't connected), what it allows and its hubba version. this_computer has this computer's own battery and settings.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -492,6 +494,7 @@ impl Plugin for DevicesPlugin {
                             "opens_links": snap.running && live.is_some_and(|s| s.connected && s.links_allowed == Some(true)),
                             "can_be_controlled": snap.running && live.is_some_and(|s| s.connected && s.screen.is_some()),
                             "screen": live.and_then(|s| s.screen).map(|s| format!("{}x{}", s.w, s.h)),
+                            "battery": live.filter(|s| snap.running && s.connected).and_then(|s| s.battery),
                             "hubba_version": live.map_or_default(|s| s.app_version.clone()),
                             "version_compat": live.map_or_default(|s| s.version_compat.clone()),
                         })
@@ -503,6 +506,7 @@ impl Plugin for DevicesPlugin {
                     "devices": devices,
                     "recent_commands": snap.command_results,
                     "this_computer": {
+                        "battery": battery::read(),
                         "allow_commands": s.allow_commands,
                         "allow_links": s.allow_links,
                         "allow_input": s.allow_input,
@@ -918,6 +922,7 @@ mod agent_tools {
                 commands_allowed: None,
                 links_allowed: None,
                 screen: None,
+                battery: None,
                 scripts: Vec::new(),
             });
         });
@@ -990,6 +995,10 @@ mod agent_tools {
                 commands_allowed: Some(true),
                 links_allowed: Some(true),
                 screen: Some(wire::Screen { w: 1280, h: 800 }),
+                battery: Some(battery::Battery {
+                    percent: 15,
+                    charging: false,
+                }),
                 scripts: vec![wire::ScriptInfo {
                     id: "s9".into(),
                     name: "Start music".into(),
@@ -1028,6 +1037,8 @@ mod agent_tools {
         assert_eq!(listed["devices"][0]["opens_links"], true);
         assert_eq!(listed["devices"][0]["can_be_controlled"], true);
         assert_eq!(listed["devices"][0]["screen"], "1280x800");
+        assert_eq!(listed["devices"][0]["battery"]["percent"], 15);
+        assert_eq!(listed["devices"][0]["battery"]["charging"], false);
         p.call_tool("set_allow_links", json!({"allow": false}))
             .unwrap();
         p.call_tool("set_allow_input", json!({"allow": false}))
@@ -1096,6 +1107,12 @@ mod end_to_end {
             PluginContext::new(da.join("data")),
             PluginContext::new(db.join("data")),
         );
+        // Both pretend to be laptops (CI runners have no battery).
+        let battery = crate::battery::Battery {
+            percent: 64,
+            charging: true,
+        };
+        *crate::battery::FAKE.lock().unwrap() = Some(battery);
         // Something to sync, published before the devices even meet.
         ctx_a.sync_hub().publish("tasks", "{\"from\":\"a\"}".into());
         let a = Service::start(&ctx_a).unwrap();
@@ -1166,6 +1183,17 @@ mod end_to_end {
                     .devices
                     .iter()
                     .any(|d| d.id == a_id && d.commands_allowed == Some(true))
+        });
+
+        // ... and each other's battery.
+        wait_for(&a, &b, "battery after pairing", |sa, sb| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.battery == Some(battery))
+                && sb
+                    .devices
+                    .iter()
+                    .any(|d| d.id == a_id && d.battery == Some(battery))
         });
 
         // Synced data reaches the other device once paired, with the sender's name.
