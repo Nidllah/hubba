@@ -28,6 +28,9 @@ everything KDE Connect can (that will be 1.0).
   - Place a device next to your screens (Devices → This computer → Arrange…) and move the mouse over that edge, just like from Windows. Moving back over the edge, or pressing Ctrl+Alt+Del, brings the mouse and keyboard home.
   - It works in an X11 session, like Linux Mint's Cinnamon. Wayland doesn't let programs follow the mouse, so there your devices can still control the computer, but not the other way round. A Steam Deck only receives.
 - **Your AI knows every battery.** Paired devices now share their battery level and charging, so your AI can tell you.
+- **Your AI can fetch files from your other computers.** Ask it to look in a folder on another paired computer and copy a file over.
+  - Nothing is shared until you choose: you pick which folders to share and which devices may look, one by one. Other devices can only look and copy, never change or delete anything.
+  - Hidden files and hubba's own data are never shared. A file browser in the Devices page comes next.
   - Ask your AI "how charged is my Steam Deck?" and it can answer. A computer without a battery simply shows none.
   - The battery on the Devices page comes in a later update. Both devices need this version.
 

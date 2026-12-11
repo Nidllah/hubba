@@ -197,6 +197,37 @@ pub enum Msg {
     Battery {
         battery: Option<crate::battery::Battery>,
     },
+    /// Whether the sender lets the receiver browse its shared folders (see `browse`).
+    /// Sent to each paired device on its own, since it is allowed per device: when a
+    /// link comes up, at pairing, and whenever it changes.
+    Files {
+        browse: bool,
+    },
+    /// "What's in this folder?" `path` is relative, `/`-separated: "" for the shared
+    /// folders themselves, "Documents/Work" inside one. Answered with
+    /// [`Msg::Listing`] (same `id`). Only answered for paired devices that are allowed.
+    Browse {
+        id: u64,
+        path: String,
+    },
+    /// The answer to [`Msg::Browse`]: what's in `path`, or why it can't be shown.
+    Listing {
+        id: u64,
+        path: String,
+        #[serde(default)]
+        entries: Vec<crate::browse::Entry>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
+        /// There was more than fits in one listing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// "Send me the file at `path`" (as in [`Msg::Browse`]). Answered with
+    /// [`Msg::CommandResult`] (same `id`); the file then comes as an ordinary transfer.
+    Fetch {
+        id: u64,
+        path: String,
+    },
     /// "Please send me your synced documents again" (sent when sync with a device is
     /// switched back on, since what it sent while sync was off was ignored).
     SyncRequest,
@@ -425,5 +456,61 @@ mod tests {
         assert_eq!(back.name, "Laptop");
         assert!(Announce::parse(b"{\"hubba\":1,\"id\":\"x\",\"name\":\"a\",\"port\":1}").is_none());
         assert!(Announce::parse(b"garbage").is_none());
+    }
+
+    #[test]
+    fn browse_messages_roundtrip() {
+        use crate::browse::Entry;
+        for msg in [
+            Msg::Files { browse: true },
+            Msg::Browse {
+                id: 3,
+                path: "Docs/Work".into(),
+            },
+            Msg::Listing {
+                id: 3,
+                path: "Docs".into(),
+                entries: vec![
+                    Entry {
+                        name: "Work".into(),
+                        dir: true,
+                        size: 0,
+                        modified: 9,
+                    },
+                    Entry {
+                        name: "a.txt".into(),
+                        dir: false,
+                        size: 5,
+                        modified: 10,
+                    },
+                ],
+                error: String::new(),
+                truncated: false,
+            },
+            Msg::Fetch {
+                id: 4,
+                path: "Docs/a.txt".into(),
+            },
+        ] {
+            let mut buf = encode_msg(&msg);
+            assert_eq!(next_frame(&mut buf).unwrap(), Some(Frame::Msg(msg)));
+        }
+        // A listing that is as big as allowed still fits in one frame.
+        let entries = (0..crate::browse::MAX_ENTRIES)
+            .map(|i| Entry {
+                name: format!("{i:0>255}"),
+                dir: false,
+                size: u64::MAX,
+                modified: i64::MAX,
+            })
+            .collect();
+        let big = encode_msg(&Msg::Listing {
+            id: u64::MAX,
+            path: "x".repeat(crate::browse::MAX_PATH),
+            entries,
+            error: String::new(),
+            truncated: true,
+        });
+        assert!(big.len() <= MAX_FRAME, "{} bytes", big.len());
     }
 }

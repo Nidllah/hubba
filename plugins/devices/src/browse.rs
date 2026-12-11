@@ -1,0 +1,490 @@
+//! Browsing this computer's shared folders from a paired device. Read-only: another
+//! device can list folders and ask for a file (which then comes over as an ordinary
+//! file transfer), nothing else.
+//!
+//! Only folders the person chose are reachable, and only by devices they allowed one by
+//! one (both off by default). Paths on the wire are relative and `/`-separated:
+//! `""` lists the shared folders themselves, `"Documents/Work/plan.pdf"` is a file in the
+//! shared folder named "Documents". This module turns such a path into a real path, and
+//! refuses anything that would get out of a shared folder: `..`, absolute paths, drive
+//! letters, links that point elsewhere, hidden files and folders, and hubba's own data
+//! folder (it holds this computer's private key).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Most entries one listing holds. Keeps a listing well inside one network frame
+/// (names are at most 255 bytes).
+pub const MAX_ENTRIES: usize = 5000;
+/// Longest path we accept from another device.
+pub const MAX_PATH: usize = 4096;
+
+/// One file or folder in a listing.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// A folder (it can be listed), not a file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dir: bool,
+    /// Bytes (0 for folders).
+    #[serde(default)]
+    pub size: u64,
+    /// Last changed, unix seconds (0: unknown).
+    #[serde(default)]
+    pub modified: i64,
+}
+
+/// A shared folder: the name other devices see, and where it is here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Share {
+    pub name: String,
+    pub root: PathBuf,
+}
+
+/// The shared folders, each with a name other devices can use: the folder's own name
+/// ("Documents"), or e.g. "Documents (2)" when two have the same name. A drive root
+/// ("C:\", "/") has no name of its own and is called by what it is.
+pub fn shares(folders: &[String]) -> Vec<Share> {
+    let mut out: Vec<Share> = Vec::new();
+    for f in folders {
+        let f = f.trim();
+        if f.is_empty() {
+            continue;
+        }
+        let root = PathBuf::from(f);
+        if out.iter().any(|s| s.root == root) {
+            continue;
+        }
+        let base = root.file_name().map_or_else(
+            || {
+                let s = f.trim_end_matches(['/', '\\']);
+                if s.is_empty() {
+                    "Computer".to_owned()
+                } else {
+                    format!("Drive {}", s.trim_end_matches(':'))
+                }
+            },
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let base = clean_entry_name(&base).unwrap_or_else(|| "Folder".into());
+        let mut name = base.clone();
+        let mut n = 2;
+        while out.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        out.push(Share { name, root });
+    }
+    out
+}
+
+/// What another device may reach on this computer.
+pub struct Access {
+    shares: Vec<Share>,
+    /// Never shown or sent, wherever they are (hubba's data folder). Real paths.
+    blocked: Vec<PathBuf>,
+}
+
+/// A path from another device, split into its parts. Each part is one plain name.
+fn parts(rel: &str) -> Result<Vec<&str>, String> {
+    if rel.len() > MAX_PATH {
+        return Err("that path is too long".into());
+    }
+    let rel = rel.trim_matches('/');
+    if rel.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.len() > 64 {
+        return Err("that path is too deep".into());
+    }
+    for p in &parts {
+        if !valid_part(p) {
+            return Err(format!("\"{p}\" is not a name in a shared folder"));
+        }
+    }
+    Ok(parts)
+}
+
+/// One name in a path: not empty, not `.`/`..`, not hidden, nothing that could mean
+/// another folder or drive on this system.
+fn valid_part(p: &str) -> bool {
+    let bad_char =
+        |c: char| c.is_control() || c == '/' || (cfg!(windows) && "\\:<>\"|?*".contains(c));
+    !p.is_empty() && !p.starts_with('.') && p.len() <= 255 && !p.chars().any(bad_char)
+}
+
+/// A name from another device's listing, made safe to show and to send back: `None`
+/// if it can't be a plain name.
+pub fn clean_entry_name(name: &str) -> Option<String> {
+    let name = name.trim_matches(|c: char| c.is_control());
+    (!name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.chars().any(char::is_control))
+    .then(|| name.to_owned())
+}
+
+/// Hidden here: a dot name everywhere, and on Windows the hidden or system flag
+/// (AppData, for one, is hidden).
+fn hidden(name: &str, meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN: u32 = 0x2;
+        const SYSTEM: u32 = 0x4;
+        if meta.file_attributes() & (HIDDEN | SYSTEM) != 0 {
+            return true;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = meta;
+    name.starts_with('.')
+}
+
+fn unix_secs(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+impl Access {
+    /// `folders`: the shared folders (settings). `blocked`: folders never to give out,
+    /// even inside a shared one.
+    pub fn new(folders: &[String], blocked: &[PathBuf]) -> Self {
+        Self {
+            shares: shares(folders),
+            blocked: blocked
+                .iter()
+                .map(|b| fs::canonicalize(b).unwrap_or_else(|_| b.clone()))
+                .collect(),
+        }
+    }
+
+    fn is_blocked(&self, actual: &Path) -> bool {
+        self.blocked.iter().any(|b| actual.starts_with(b))
+    }
+
+    /// The actual path of `rel` (a file or folder inside a shared folder), or why not.
+    /// `rel` must not be empty (that is the list of shared folders, not a path).
+    pub fn resolve(&self, rel: &str) -> Result<PathBuf, String> {
+        let parts = parts(rel)?;
+        let Some((first, rest)) = parts.split_first() else {
+            return Err("choose a shared folder first".into());
+        };
+        let share = self
+            .shares
+            .iter()
+            .find(|s| s.name == *first)
+            .ok_or_else(|| format!("there is no shared folder named \"{first}\""))?;
+        let root = fs::canonicalize(&share.root)
+            .map_err(|_| format!("the shared folder \"{first}\" is not there anymore"))?;
+        if self.is_blocked(&root) {
+            return Err("that folder is not shared".into());
+        }
+        let mut path = root.clone();
+        for p in rest {
+            path.push(p);
+            // Every step must exist and be visible (a hidden folder hides what's in it).
+            let meta = fs::symlink_metadata(&path).map_err(|_| "not found".to_owned())?;
+            if hidden(p, &meta) {
+                return Err("not found".into());
+            }
+        }
+        let actual = fs::canonicalize(&path).map_err(|_| "not found".to_owned())?;
+        // A link inside the shared folder may point anywhere: only its target counts.
+        if !actual.starts_with(&root) || self.is_blocked(&actual) {
+            return Err("that is outside the shared folder".into());
+        }
+        Ok(actual)
+    }
+
+    /// What's in a folder: the shared folders for `""`, else the folder at `rel`.
+    /// Folders first, then by name. The second value is true when there was more than
+    /// [`MAX_ENTRIES`].
+    pub fn list(&self, rel: &str) -> Result<(Vec<Entry>, bool), String> {
+        if parts(rel)?.is_empty() {
+            let entries = self
+                .shares
+                .iter()
+                .filter_map(|s| {
+                    let actual = fs::canonicalize(&s.root).ok()?;
+                    let meta = fs::metadata(&actual).ok()?;
+                    (meta.is_dir() && !self.is_blocked(&actual)).then(|| Entry {
+                        name: s.name.clone(),
+                        dir: true,
+                        size: 0,
+                        modified: unix_secs(&meta),
+                    })
+                })
+                .collect();
+            return Ok((entries, false));
+        }
+        let dir = self.resolve(rel)?;
+        let root = {
+            let first = parts(rel)?[0];
+            let share = self.shares.iter().find(|s| s.name == first);
+            share
+                .and_then(|s| fs::canonicalize(&s.root).ok())
+                .ok_or("not found")?
+        };
+        if !dir.is_dir() {
+            return Err("that is a file, not a folder".into());
+        }
+        let read = fs::read_dir(&dir).map_err(|e| format!("can't open that folder: {e}"))?;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        for item in read.flatten() {
+            let Some(name) = item.file_name().to_str().map(str::to_owned) else {
+                continue; // not valid text: can't be named over the network
+            };
+            if !valid_part(&name) {
+                continue;
+            }
+            let Ok(ft) = item.file_type() else { continue };
+            let Ok(own) = fs::symlink_metadata(item.path()) else {
+                continue;
+            };
+            if hidden(&name, &own) {
+                continue;
+            }
+            let path = item.path();
+            let actual = if ft.is_symlink() {
+                match fs::canonicalize(&path) {
+                    Ok(r) if r.starts_with(&root) => r,
+                    _ => continue,
+                }
+            } else {
+                path
+            };
+            if self.is_blocked(&actual) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&actual) else {
+                continue;
+            };
+            if entries.len() == MAX_ENTRIES {
+                truncated = true;
+                break;
+            }
+            entries.push(Entry {
+                name,
+                dir: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+                modified: unix_secs(&meta),
+            });
+        }
+        sort(&mut entries);
+        Ok((entries, truncated))
+    }
+
+    /// The actual path of the file at `rel`, to send it.
+    pub fn file(&self, rel: &str) -> Result<PathBuf, String> {
+        let path = self.resolve(rel)?;
+        if fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            Ok(path)
+        } else {
+            Err("that is a folder; choose the files in it".into())
+        }
+    }
+}
+
+/// Folders first, then names A to Z ignoring case.
+pub fn sort(entries: &mut [Entry]) {
+    entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
+}
+
+/// `"Documents/Work"` + `"plan.pdf"` = `"Documents/Work/plan.pdf"`.
+pub fn join(dir: &str, name: &str) -> String {
+    let dir = dir.trim_matches('/');
+    if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// A listing that came from another device, made safe: plain names only, no
+/// duplicates, at most [`MAX_ENTRIES`], sorted.
+pub fn clean_listing(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<Entry> = entries
+        .into_iter()
+        .filter_map(|e| {
+            let name = clean_entry_name(&e.name)?;
+            seen.insert(name.clone()).then_some(Entry {
+                name,
+                size: if e.dir { 0 } else { e.size },
+                ..e
+            })
+        })
+        .take(MAX_ENTRIES)
+        .collect();
+    sort(&mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hubba-browse-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// home/{Docs/{a.txt, Sub/b.txt, .secret}, hubba-data/identity.json, outside.txt}
+    fn tree(name: &str) -> (PathBuf, Access) {
+        let home = temp(name);
+        let docs = home.join("Docs");
+        fs::create_dir_all(docs.join("Sub")).unwrap();
+        fs::create_dir_all(docs.join(".hidden-dir")).unwrap();
+        fs::write(docs.join("a.txt"), "hello").unwrap();
+        fs::write(docs.join("Sub").join("b.txt"), "b").unwrap();
+        fs::write(docs.join(".secret"), "s").unwrap();
+        fs::write(docs.join(".hidden-dir").join("c.txt"), "c").unwrap();
+        fs::create_dir_all(docs.join("hubba-data")).unwrap();
+        fs::write(docs.join("hubba-data").join("identity.json"), "key").unwrap();
+        fs::write(home.join("outside.txt"), "nope").unwrap();
+        let access = Access::new(
+            &[docs.to_string_lossy().into_owned()],
+            &[docs.join("hubba-data")],
+        );
+        (home, access)
+    }
+
+    fn names(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn lists_shared_folders_and_their_contents() {
+        let (home, access) = tree("list");
+        let (root, more) = access.list("").unwrap();
+        assert_eq!(names(&root), ["Docs"]);
+        assert!(root[0].dir && !more);
+        let (docs, _) = access.list("Docs").unwrap();
+        // Folders first; hidden things and hubba's data folder never show.
+        assert_eq!(names(&docs), ["Sub", "a.txt"]);
+        assert_eq!(docs[1].size, 5);
+        assert!(docs[1].modified > 0);
+        assert_eq!(names(&access.list("/Docs/Sub/").unwrap().0), ["b.txt"]);
+        assert_eq!(
+            access.file("Docs/Sub/b.txt").unwrap(),
+            fs::canonicalize(home.join("Docs/Sub/b.txt")).unwrap()
+        );
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn nothing_outside_the_shared_folders() {
+        let (home, access) = tree("escape");
+        for bad in [
+            "Docs/../outside.txt",
+            "../outside.txt",
+            "Docs/./a.txt",
+            "Docs//a.txt",
+            "Docs/.secret",
+            "Docs/.hidden-dir/c.txt",
+            "Docs/hubba-data/identity.json",
+            "Docs/hubba-data",
+            "Other/a.txt",
+            "outside.txt",
+            "Docs/missing.txt",
+            "Docs/a.txt\0",
+        ] {
+            assert!(access.resolve(bad).is_err(), "{bad} must be refused");
+        }
+        let abs = home.join("outside.txt").to_string_lossy().into_owned();
+        assert!(access.resolve(&abs).is_err());
+        assert!(access.resolve(&"a/".repeat(3000)).is_err());
+        assert!(access.list("Docs/hubba-data").is_err());
+        assert!(access.list("Docs/a.txt").is_err(), "a file is not a folder");
+        assert!(access.file("Docs/Sub").is_err(), "a folder is not a file");
+        assert!(access.resolve("").is_err());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_refused() {
+        let (home, access) = tree("win");
+        for bad in [
+            "Docs\\..\\..\\outside.txt",
+            "C:\\Windows",
+            "Docs/a.txt:stream",
+            "Docs/C:",
+        ] {
+            assert!(access.resolve(bad).is_err(), "{bad} must be refused");
+        }
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_must_stay_inside() {
+        let (home, access) = tree("links");
+        let docs = home.join("Docs");
+        std::os::unix::fs::symlink(home.join("outside.txt"), docs.join("out-link")).unwrap();
+        std::os::unix::fs::symlink(&home, docs.join("home-link")).unwrap();
+        std::os::unix::fs::symlink(docs.join("Sub"), docs.join("in-link")).unwrap();
+        std::os::unix::fs::symlink(docs.join("hubba-data"), docs.join("data-link")).unwrap();
+        let (list, _) = access.list("Docs").unwrap();
+        assert_eq!(names(&list), ["in-link", "Sub", "a.txt"]);
+        assert!(access.resolve("Docs/out-link").is_err());
+        assert!(access.resolve("Docs/home-link/outside.txt").is_err());
+        assert!(access.resolve("Docs/data-link/identity.json").is_err());
+        assert_eq!(names(&access.list("Docs/in-link").unwrap().0), ["b.txt"]);
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn share_names_are_unique() {
+        let s = shares(&[
+            "/a/Docs".into(),
+            "/b/Docs".into(),
+            "/a/Docs".into(),
+            " ".into(),
+            "/".into(),
+        ]);
+        let n: Vec<&str> = s.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(n, ["Docs", "Docs (2)", "Computer"]);
+    }
+
+    #[test]
+    fn nothing_is_shared_by_default() {
+        let access = Access::new(&[], &[]);
+        assert_eq!(access.list("").unwrap(), (Vec::new(), false));
+        assert!(access.resolve("anything").is_err());
+    }
+
+    #[test]
+    fn listings_from_the_network_are_cleaned() {
+        let e = |name: &str, dir: bool| Entry {
+            name: name.into(),
+            dir,
+            size: 7,
+            modified: 1,
+        };
+        let got = clean_listing(vec![
+            e("b.txt", false),
+            e("../x", false),
+            e("..", true),
+            e("", false),
+            e("A", true),
+            e("b.txt", false),
+            e("ok\u{7}", false),
+        ]);
+        assert_eq!(names(&got), ["A", "b.txt", "ok"]);
+        assert_eq!(got[0].size, 0);
+        assert_eq!(join("", "a"), "a");
+        assert_eq!(join("Docs/Sub/", "a"), "Docs/Sub/a");
+    }
+}

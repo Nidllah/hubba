@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use hubba_core::time::now_unix;
 use hubba_core::{egui, JsonStore, PluginContext};
 
 use crate::battery::{self, Battery};
+use crate::browse;
 use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
 use crate::input::layout::{Placement, Rect};
@@ -35,8 +36,8 @@ use crate::input::{self, InputIn};
 use crate::link::{self, LinkCmd, LinkTx};
 use crate::links;
 use crate::model::{
-    now_ms, Action, CommandResult, Outbox, PairedDevice, Script, Settings, Snapshot,
-    SnapshotDevice, SnapshotTransfer,
+    now_ms, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice, Script,
+    Settings, Snapshot, SnapshotDevice, SnapshotTransfer,
 };
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
 
@@ -216,6 +217,19 @@ pub enum Command {
     SetAllowInput(bool),
     /// Put a device's screen at (x, y) next to this computer's monitors.
     PlaceScreen(String, i32, i32),
+    /// Let a paired device browse this computer's shared folders (or not).
+    SetBrowseFiles(String, bool),
+    /// Replace the folders shared with devices that may browse.
+    SetSharedFolders(Vec<String>),
+    /// List a folder on a paired device. `request`: an agent's request number, to
+    /// write the answer to `browse.json`.
+    Browse {
+        device: String,
+        path: String,
+        request: Option<u64>,
+    },
+    /// Ask a paired device to send one of its shared files here.
+    Fetch(String, String),
     /// An agent asked for something that can't be done (e.g. an unknown command).
     Nothing,
 }
@@ -255,6 +269,9 @@ pub struct DeviceView {
     pub screen: Option<Screen>,
     /// Its battery (None: it has none, isn't connected, or is an older version).
     pub battery: Option<Battery>,
+    /// It lets us browse its shared folders (None: it hasn't said, e.g. an older
+    /// version).
+    pub files_browsable: Option<bool>,
     /// Tasks are kept the same with this device (paired devices only).
     pub sync_tasks: bool,
     /// Its hubba version, e.g. "0.2.6" (empty while not connected).
@@ -394,6 +411,18 @@ fn action_command(a: Action) -> Command {
         Action::SetAllowInput { on } => Command::SetAllowInput(on),
         Action::PlaceScreen { device_id, x, y } => Command::PlaceScreen(device_id, x, y),
         Action::SetScripts { scripts } => Command::SetScripts(scripts),
+        Action::SetBrowseFiles { device_id, on } => Command::SetBrowseFiles(device_id, on),
+        Action::SetSharedFolders { folders } => Command::SetSharedFolders(folders),
+        Action::Browse {
+            device_id,
+            path,
+            request,
+        } => Command::Browse {
+            device: device_id,
+            path,
+            request: Some(request),
+        },
+        Action::Fetch { device_id, path } => Command::Fetch(device_id, path),
     }
 }
 
@@ -416,6 +445,7 @@ fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
         links_allowed: d.links_allowed,
         screen: d.screen,
         battery: d.battery,
+        files_browsable: d.files_browsable,
         app_version: d.app.clone(),
         version_compat: if d.connected {
             d.compat.as_str().into()
@@ -540,6 +570,7 @@ impl Service {
             settings,
             outbox: ctx.store(crate::ID, "outbox.json").without_history(),
             snapshot: ctx.store(crate::ID, "status.json").without_history(),
+            browse_results: ctx.store(crate::ID, "browse.json").without_history(),
             links: HashMap::new(),
             discovered: HashMap::new(),
             pairing: HashMap::new(),
@@ -570,6 +601,9 @@ impl Service {
             capture: None,
             sent_commands: HashMap::new(),
             command_results: Vec::new(),
+            remote_files: HashMap::new(),
+            browsing: HashMap::new(),
+            serving: Arc::new(AtomicUsize::new(0)),
         };
         spawn("hubba-devices", move || core.run(rx));
         Ok(Self {
@@ -975,7 +1009,30 @@ struct Core {
     /// Commands we sent and wait to hear back about: id -> (device id, name, what).
     sent_commands: HashMap<u64, (String, String, String)>,
     command_results: Vec<CommandResult>,
+    /// Answers to agents' folder listings (`browse.json`).
+    browse_results: JsonStore<BrowseResults>,
+    /// Connected paired devices that said whether we may browse their files.
+    remote_files: HashMap<String, bool>,
+    /// Folder listings we asked for and wait for.
+    browsing: HashMap<u64, Browsing>,
+    /// Listings and file requests from other devices being worked on right now.
+    serving: Arc<AtomicUsize>,
 }
+
+/// A folder listing we asked another device for.
+struct Browsing {
+    peer: String,
+    path: String,
+    /// An agent's request number (its answer goes to `browse.json`).
+    request: Option<u64>,
+    sent: Instant,
+}
+
+/// How long we wait for a folder listing.
+const BROWSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// At most this many listings or file requests from other devices at once (each reads
+/// the disk on its own thread, so a slow disk never holds up the rest).
+const MAX_SERVING: usize = 4;
 
 /// See the module docs. Well above the window's one-minute safety-net redraw.
 pub const HEARTBEAT_TIMEOUT_SECS: i64 = 180;
@@ -1047,6 +1104,7 @@ impl Core {
         // Settings changed by an agent (scripts, allow commands): tell paired devices.
         if self.settings.reload_if_changed() {
             self.broadcast_commands();
+            self.broadcast_files();
             self.update_routes();
             changed = true;
         }
@@ -1070,6 +1128,18 @@ impl Core {
                 self.command(action_command(a));
             }
             changed = true;
+        }
+        // Folder listings that never came.
+        let late: Vec<u64> = self
+            .browsing
+            .iter()
+            .filter(|(_, b)| b.sent.elapsed() > BROWSE_TIMEOUT)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            if let Some(b) = self.browsing.remove(&id) {
+                self.browse_failed(b, "the device did not answer".into());
+            }
         }
         // Pairing requests that nobody answered.
         let expired: Vec<String> = self
@@ -1234,6 +1304,18 @@ impl Core {
         self.remote_commands.remove(peer);
         self.remote_links.remove(peer);
         self.remote_batteries.remove(peer);
+        self.remote_files.remove(peer);
+        let lost: Vec<u64> = self
+            .browsing
+            .iter()
+            .filter(|(_, b)| b.peer == peer)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in lost {
+            if let Some(b) = self.browsing.remove(&id) {
+                self.browse_failed(b, "lost the connection to the device".into());
+            }
+        }
         if self.remote_screens.remove(peer).is_some() {
             self.update_routes();
         }
@@ -1439,6 +1521,7 @@ impl Core {
                 }
             });
             let _ = tx.send(LinkCmd::Send(self.commands_msg()));
+            let _ = tx.send(LinkCmd::Send(self.files_msg(&peer)));
             if self.battery.is_some() {
                 let _ = tx.send(LinkCmd::Send(Msg::Battery {
                     battery: self.battery,
@@ -1493,6 +1576,7 @@ impl Core {
                     self.send_to(&peer, Msg::PairAccept);
                     // They ignored what we allow here while unpaired: say it again.
                     self.send_to(&peer, self.commands_msg());
+                    self.send_to(&peer, self.files_msg(&peer));
                     self.send_battery(&peer);
                 } else if matches!(self.pairing.get(&peer), Some((false, _))) {
                     // We both clicked "Pair": that's agreement.
@@ -1583,6 +1667,33 @@ impl Core {
                     Some(b) => self.remote_batteries.insert(peer, b),
                     None => self.remote_batteries.remove(&peer),
                 };
+            }
+            Msg::Files { browse } if paired => {
+                self.remote_files.insert(peer, browse);
+            }
+            Msg::Browse { id, path } if paired => self.serve_files(peer, id, path, false),
+            Msg::Fetch { id, path } if paired => self.serve_files(peer, id, path, true),
+            Msg::Listing {
+                id,
+                entries,
+                error,
+                truncated,
+                ..
+            } => {
+                if self.browsing.get(&id).is_some_and(|b| b.peer == peer) {
+                    if let Some(b) = self.browsing.remove(&id) {
+                        let result = BrowseResult {
+                            request: 0,
+                            device_id: peer,
+                            // Ours, not the one that came back: it is what was asked.
+                            path: b.path.clone(),
+                            entries: browse::clean_listing(entries),
+                            error: error.chars().take(300).collect(),
+                            truncated,
+                        };
+                        self.browse_answer(b.request, result);
+                    }
+                }
             }
             Msg::SyncRequest if self.syncs_with(&peer) => {
                 self.sync_sent.remove(&peer);
@@ -1876,8 +1987,209 @@ impl Core {
                 });
                 self.update_routes();
             }
+            Command::SetBrowseFiles(id, on) => {
+                if self.settings.get().paired(&id).is_none() {
+                    return;
+                }
+                self.settings.update(|s| {
+                    if let Some(d) = s.paired_mut(&id) {
+                        d.browse_files = on;
+                    }
+                });
+                self.send_to(&id, self.files_msg(&id));
+            }
+            Command::SetSharedFolders(folders) => {
+                let mut clean: Vec<String> = Vec::new();
+                for f in folders {
+                    let f = f.trim().to_owned();
+                    if !f.is_empty() && !clean.contains(&f) {
+                        clean.push(f);
+                    }
+                }
+                self.settings.update(|s| s.shared_folders = clean);
+            }
+            Command::Browse {
+                device,
+                path,
+                request,
+            } => self.browse(device, path, request),
+            Command::Fetch(id, path) => self.fetch(id, path),
             Command::Nothing => {}
         }
+    }
+
+    /// Whether a paired device may browse our shared folders.
+    fn browse_allowed(&self, id: &str) -> bool {
+        self.settings
+            .get()
+            .paired(id)
+            .is_some_and(|d| d.browse_files)
+    }
+
+    /// What we tell one paired device about browsing our files.
+    fn files_msg(&self, id: &str) -> Msg {
+        Msg::Files {
+            browse: self.browse_allowed(id),
+        }
+    }
+
+    /// Tell every connected paired device whether it may browse our files (settings
+    /// changed outside the window).
+    fn broadcast_files(&self) {
+        for (id, l) in &self.links {
+            if self.shared.is_paired(id) {
+                let _ = l.tx.send(LinkCmd::Send(self.files_msg(id)));
+            }
+        }
+    }
+
+    /// Why we can't ask `id` for its files right now, if we can't.
+    fn files_unreachable(&self, id: &str) -> Option<String> {
+        if !self.shared.is_paired(id) {
+            Some("not paired".into())
+        } else if !self.links.contains_key(id) {
+            Some("not connected".into())
+        } else {
+            match self.remote_files.get(id) {
+                Some(true) => None,
+                Some(false) => Some(format!(
+                    "{} doesn't let this computer browse its files (turn it on there)",
+                    self.name_of(id)
+                )),
+                None => Some("update hubba on that computer to browse its files".into()),
+            }
+        }
+    }
+
+    /// Ask a paired device what's in one of its folders.
+    fn browse(&mut self, id: String, path: String, request: Option<u64>) {
+        let b = Browsing {
+            peer: id.clone(),
+            path: path.clone(),
+            request,
+            sent: Instant::now(),
+        };
+        if let Some(why) = self.files_unreachable(&id) {
+            self.browse_failed(b, why);
+            return;
+        }
+        if path.len() > browse::MAX_PATH {
+            self.browse_failed(b, "that path is too long".into());
+            return;
+        }
+        let bid = self.shared.next_id();
+        self.browsing.insert(bid, b);
+        self.send_to(&id, Msg::Browse { id: bid, path });
+    }
+
+    fn browse_failed(&mut self, b: Browsing, error: String) {
+        let result = BrowseResult {
+            request: 0,
+            device_id: b.peer,
+            path: b.path,
+            entries: Vec::new(),
+            error,
+            truncated: false,
+        };
+        self.browse_answer(b.request, result);
+    }
+
+    /// A listing (or why there is none) arrived. Agents' answers go to `browse.json`.
+    fn browse_answer(&mut self, request: Option<u64>, result: BrowseResult) {
+        if let Some(request) = request {
+            self.browse_results.update(|r| {
+                r.results.push(BrowseResult { request, ..result });
+                let extra = r.results.len().saturating_sub(10);
+                r.results.drain(..extra);
+            });
+        }
+    }
+
+    /// Ask a paired device to send us one of its shared files.
+    fn fetch(&mut self, id: String, path: String) {
+        let device = self.name_of(&id);
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        let what = format!("Get {}", if name.is_empty() { "file" } else { name });
+        if let Some(why) = self.files_unreachable(&id) {
+            if self.shared.is_paired(&id) {
+                self.record_result(device, what, false, why);
+            }
+            return;
+        }
+        let cid = self.remember_sent(&id, &device, &what);
+        self.send_to(&id, Msg::Fetch { id: cid, path });
+    }
+
+    /// A paired device wants a folder listing (`fetch` false) or a file (`fetch` true)
+    /// from our shared folders. The disk is read on its own thread; the answer goes
+    /// straight to the link, and a file is sent like any other.
+    fn serve_files(&mut self, peer: String, id: u64, path: String, fetch: bool) {
+        let Some(tx) = self.links.get(&peer).map(|l| l.tx.clone()) else {
+            return;
+        };
+        let answer = move |path: String, r: Result<(Vec<browse::Entry>, bool), String>| {
+            let (entries, truncated, error) = match r {
+                Ok((e, t)) => (e, t, String::new()),
+                Err(e) => (Vec::new(), false, e),
+            };
+            Msg::Listing {
+                id,
+                path,
+                entries,
+                error,
+                truncated,
+            }
+        };
+        let refuse = |why: String| {
+            if fetch {
+                Msg::CommandResult {
+                    id,
+                    ok: false,
+                    message: why,
+                }
+            } else {
+                answer(path.clone(), Err(why))
+            }
+        };
+        if !self.browse_allowed(&peer) {
+            let why = format!(
+                "browsing files on {} is turned off for this device",
+                self.shared.my_name()
+            );
+            let _ = tx.send(LinkCmd::Send(refuse(why)));
+            return;
+        }
+        if self.serving.load(Ordering::Relaxed) >= MAX_SERVING {
+            let _ = tx.send(LinkCmd::Send(refuse("busy, try again in a moment".into())));
+            return;
+        }
+        self.serving.fetch_add(1, Ordering::Relaxed);
+        let serving = self.serving.clone();
+        let folders = self.settings.get().shared_folders.clone();
+        // Never give out hubba's own data (it holds this computer's private key).
+        let blocked = vec![self.window.data_dir().to_path_buf()];
+        let events = self.shared.events.clone();
+        spawn("hubba-files", move || {
+            let access = browse::Access::new(&folders, &blocked);
+            let reply = if fetch {
+                let (ok, message) = match access.file(&path) {
+                    Ok(real) => {
+                        let name = real
+                            .file_name()
+                            .map_or_default(|n| n.to_string_lossy().into_owned());
+                        let _ = events.send(Event::Cmd(Command::SendFiles(peer, vec![real])));
+                        (true, format!("sending {name}"))
+                    }
+                    Err(e) => (false, e),
+                };
+                Msg::CommandResult { id, ok, message }
+            } else {
+                let listed = access.list(&path);
+                answer(path, listed)
+            };
+            let _ = tx.send(LinkCmd::Send(reply));
+            serving.fetch_sub(1, Ordering::Relaxed);
+        });
     }
 
     /// What we tell paired devices they may run here.
@@ -2129,6 +2441,7 @@ impl Core {
                     paired_at: now_unix(),
                     last_seen: now_unix(),
                     sync_tasks: true,
+                    browse_files: false,
                 });
             }
         });
@@ -2140,6 +2453,7 @@ impl Core {
         // devices: the link came up before the pairing, so send it now. Otherwise the
         // other side only learns it at the next reconnect.
         self.send_to(id, self.commands_msg());
+        self.send_to(id, self.files_msg(id));
         self.send_battery(id);
         self.update_clipboard_active();
         self.push_sync();
@@ -2230,6 +2544,7 @@ impl Core {
                 links_allowed: self.remote_links.get(&id).copied(),
                 screen: self.remote_screens.get(&id).copied(),
                 battery: self.remote_batteries.get(&id).copied(),
+                files_browsable: self.remote_files.get(&id).copied(),
                 scripts: self
                     .remote_commands
                     .get(&id)

@@ -6,5 +6,7 @@ The person's other computers, paired over wifi: send files, text, web links and 
 - The open hubba window does the network work. If a tool says the window isn't open, ask the person to open hubba.
 - Sending: devices_send_file (a file on this computer, by its full path), devices_send_text (text onto the other computer's clipboard), devices_send_clipboard (this computer's clipboard), devices_open_link (opens a web page there).
 - devices_run_command locks, sleeps, restarts or shuts down the other computer, or runs one of its scripts. It happens right away, without asking anyone there, so only do it when the person asked for it.
+- Files on another computer (read-only): devices_browse_files lists the folders it shares (no path), then a folder (pass an entry's path). devices_get_file copies one file here, into this computer's download folder; it shows up in devices_get_status as a transfer. This only works with devices that allow it (devices_list_devices: files_browsable); the person allows it on the computer being browsed.
+- Sharing this computer's files: devices_set_shared_folders and devices_set_file_browsing (per device). Change them only when the person asks: they decide what other devices can see.
 - Results of commands and links show up in devices_list_devices under recent_commands. File transfers show up in devices_get_status.
 - Pairing is for people: devices_pair_device starts it, but the person must compare the code and accept it on the other computer. You can't accept a pairing.

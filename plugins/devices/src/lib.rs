@@ -12,6 +12,7 @@
 //! Agent tools talk to it through `outbox.json` and read `status.json`.
 
 mod battery;
+mod browse;
 mod commands;
 mod crypto;
 mod cursor;
@@ -24,7 +25,10 @@ mod service;
 mod ui;
 mod wire;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long `browse_files` waits for the window and the device to answer.
+const BROWSE_WAIT: Duration = Duration::from_secs(15);
 
 use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
@@ -44,6 +48,8 @@ pub struct DevicesPlugin {
     settings: JsonStore<Settings>,
     snapshot: JsonStore<Snapshot>,
     outbox: JsonStore<Outbox>,
+    /// Answers to `browse_files` (written by the window).
+    browse_results: JsonStore<model::BrowseResults>,
     ui: ui::UiState,
 }
 
@@ -56,6 +62,7 @@ impl DevicesPlugin {
             settings: ctx.store(ID, "devices.json"),
             snapshot: ctx.store(ID, "status.json").without_history(),
             outbox: ctx.store(ID, "outbox.json").without_history(),
+            browse_results: ctx.store(ID, "browse.json").without_history(),
             ui: ui::UiState::default(),
         }
     }
@@ -172,6 +179,65 @@ impl DevicesPlugin {
         } else {
             Err("the hubba window isn't open, so devices can't be reached right now".into())
         }
+    }
+
+    /// Ask the window to list a folder on a device, and wait for the answer.
+    fn browse_files(&mut self, id: &str, path: &str) -> ToolResult {
+        let request = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64)
+            ^ u64::from(std::process::id());
+        self.act(Action::Browse {
+            device_id: id.to_owned(),
+            path: path.to_owned(),
+            request,
+        });
+        let started = Instant::now();
+        // The window looks at requests once a second; the device answers within moments.
+        while started.elapsed() < BROWSE_WAIT {
+            self.browse_results.reload_if_changed();
+            let found = self
+                .browse_results
+                .get()
+                .results
+                .iter()
+                .find(|r| r.request == request)
+                .cloned();
+            if let Some(r) = found {
+                if !r.error.is_empty() {
+                    return Err(r.error);
+                }
+                let entries: Vec<Value> = r
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        json!({
+                            "name": e.name,
+                            "path": browse::join(&r.path, &e.name),
+                            "folder": e.dir,
+                            "size": if e.dir { Value::Null } else { json!(e.size) },
+                            "modified": e.modified,
+                        })
+                    })
+                    .collect();
+                let note = if r.path.trim_matches('/').is_empty() && entries.is_empty() {
+                    "That computer shares no folders yet. The person chooses them in hubba there."
+                } else if r.truncated {
+                    "Only the first entries are shown: the folder has more."
+                } else {
+                    ""
+                };
+                return Ok(json!({
+                    "device_id": r.device_id,
+                    "path": r.path,
+                    "entries": entries,
+                    "truncated": r.truncated,
+                    "note": note,
+                }));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("no answer from the hubba window in time; try again".into())
     }
 
     fn status_json(&self) -> Value {
@@ -303,6 +369,37 @@ impl Plugin for DevicesPlugin {
             "device": {"type": "string", "description": "Device name (or part of it) or id"}
         }, "required": ["device"]});
         vec![
+            ToolSpec::new(
+                "browse_files",
+                "List a folder on a paired device (read-only). Start with no path: that lists the folders the device shares. Then pass an entry's `path` to look inside a folder. Get a file with get_file. Works only with devices that let this computer browse (list_devices: files_browsable).",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "path": {"type": "string", "description": "A folder's path as browse_files returned it, e.g. \"Documents/Work\". Empty or left out: the shared folders."}
+                }, "required": ["device"]}),
+            ),
+            ToolSpec::new(
+                "get_file",
+                "Copy a file from a paired device's shared folders to THIS computer's download folder (list_devices: this_computer.download_folder). The path comes from browse_files. The copy arrives as a normal file transfer: get_status shows its progress and where it was saved.",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "path": {"type": "string", "description": "The file's path as browse_files returned it, e.g. \"Documents/plan.pdf\""}
+                }, "required": ["device", "path"]}),
+            ),
+            ToolSpec::new(
+                "set_file_browsing",
+                "Allow or forbid ONE paired device to browse THIS computer's shared folders and copy files from them (read-only; off by default). Only do this when the person asked for it. Which folders are shared: set_shared_folders.",
+                json!({"type": "object", "properties": {
+                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
+                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
+                }, "required": ["device", "allow"]}),
+            ),
+            ToolSpec::new(
+                "set_shared_folders",
+                "Choose which folders on THIS computer devices allowed by set_file_browsing can browse (replaces the list; empty shares nothing). Hidden files and hubba's own data are never shared. Only do this when the person asked for it.",
+                json!({"type": "object", "properties": {
+                    "folders": {"type": "array", "items": {"type": "string"}, "description": "Full paths of folders on this computer"}
+                }, "required": ["folders"]}),
+            ),
             ToolSpec::new(
                 "list_devices",
                 "List paired devices (the user's other computers): whether each is connected right now, its battery (percent and whether it's charging; null for a computer without one, or one that isn't connected), what it allows and its hubba version. this_computer has this computer's own battery and settings.",
@@ -495,6 +592,8 @@ impl Plugin for DevicesPlugin {
                             "can_be_controlled": snap.running && live.is_some_and(|s| s.connected && s.screen.is_some()),
                             "screen": live.and_then(|s| s.screen).map(|s| format!("{}x{}", s.w, s.h)),
                             "battery": live.filter(|s| snap.running && s.connected).and_then(|s| s.battery),
+                            "files_browsable": snap.running && live.is_some_and(|s| s.connected && s.files_browsable == Some(true)),
+                            "may_browse_my_files": d.browse_files,
                             "hubba_version": live.map_or_default(|s| s.app_version.clone()),
                             "version_compat": live.map_or_default(|s| s.version_compat.clone()),
                         })
@@ -515,6 +614,8 @@ impl Plugin for DevicesPlugin {
                         "monitors": input::monitors().iter().enumerate().map(|(i, m)| json!({"number": i + 1, "x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
                         "screen_layout": s.screen_layout.iter().map(|p| json!({"device_id": p.device_id, "x": p.x, "y": p.y})).collect::<Vec<_>>(),
                         "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
+                        "shared_folders": s.shared_folders,
+                        "download_folder": s.download_dir(),
                     },
                     "note": if snap.running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
                 }))
@@ -838,6 +939,75 @@ impl Plugin for DevicesPlugin {
                     s.allow_commands = allow;
                 }))
             }
+            "browse_files" => {
+                let id = self.find_device(args::required_str(&a, "device")?)?;
+                let path = args::str(&a, "path").unwrap_or("").trim().to_owned();
+                self.needs_window()?;
+                self.browse_files(&id, &path)
+            }
+            "get_file" => {
+                let id = self.find_device(args::required_str(&a, "device")?)?;
+                let path = args::required_str(&a, "path")?.trim().to_owned();
+                if path.trim_matches('/').is_empty() {
+                    return Err("`path` is empty; use a file's path from browse_files".into());
+                }
+                self.needs_window()?;
+                self.act(Action::Fetch {
+                    device_id: id.clone(),
+                    path: path.clone(),
+                });
+                Ok(json!({
+                    "queued": true,
+                    "device_id": id,
+                    "path": path,
+                    "saved_to": self.settings.get().download_dir(),
+                    "note": "the device sends it as a file transfer: get_status shows progress and the saved path; list_devices' recent_commands shows if it was refused"
+                }))
+            }
+            "set_file_browsing" => {
+                let id = self.find_device(args::required_str(&a, "device")?)?;
+                let allow = a
+                    .get("allow")
+                    .and_then(Value::as_bool)
+                    .ok_or("missing boolean `allow`")?;
+                let device_id = id.clone();
+                let mut r = self.set(
+                    Action::SetBrowseFiles {
+                        device_id,
+                        on: allow,
+                    },
+                    |s| {
+                        if let Some(d) = s.paired_mut(&id) {
+                            d.browse_files = allow;
+                        }
+                    },
+                );
+                if allow && self.settings.get().shared_folders.is_empty() {
+                    r["note"] =
+                        json!("No folders are shared yet: set_shared_folders chooses them.");
+                }
+                Ok(r)
+            }
+            "set_shared_folders" => {
+                let list = args::string_list(&a, "folders").ok_or("missing list `folders`")?;
+                let mut folders = Vec::new();
+                for f in list {
+                    let p = std::path::Path::new(f.trim());
+                    if !p.is_absolute() || !p.is_dir() {
+                        return Err(format!(
+                            "`{f}` is not a folder's full path on this computer"
+                        ));
+                    }
+                    folders.push(p.to_string_lossy().into_owned());
+                }
+                let f2 = folders.clone();
+                let shown = json!(folders);
+                let mut r = self.set(Action::SetSharedFolders { folders }, |s| {
+                    s.shared_folders = f2;
+                });
+                r["shared_folders"] = shown;
+                Ok(r)
+            }
             _ => Err(format!("unknown tool: {name}")),
         }
     }
@@ -892,6 +1062,7 @@ mod agent_tools {
                 paired_at: 0,
                 last_seen: 0,
                 sync_tasks: true,
+                browse_files: false,
             });
         });
         p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
@@ -923,6 +1094,7 @@ mod agent_tools {
                 links_allowed: None,
                 screen: None,
                 battery: None,
+                files_browsable: None,
                 scripts: Vec::new(),
             });
         });
@@ -952,6 +1124,107 @@ mod agent_tools {
     }
 
     #[test]
+    fn file_tools() {
+        let (mut p, d) = plugin("files");
+        let id = "cd".repeat(32);
+        p.settings.update(|s| {
+            s.paired.push(model::PairedDevice {
+                id: id.clone(),
+                name: "Desktop".into(),
+                last_addr: String::new(),
+                paired_at: 0,
+                last_seen: 0,
+                sync_tasks: true,
+                browse_files: false,
+            });
+        });
+        // Window closed: settings are saved directly; browsing needs the window.
+        p.call_tool(
+            "set_file_browsing",
+            json!({"device": "desk", "allow": true}),
+        )
+        .unwrap();
+        assert!(p.settings.get().paired[0].browse_files);
+        let folder = d.join("Shared");
+        std::fs::create_dir_all(&folder).unwrap();
+        p.call_tool("set_shared_folders", json!({"folders": [folder]}))
+            .unwrap();
+        assert_eq!(
+            p.settings.get().shared_folders,
+            [folder.to_string_lossy().into_owned()]
+        );
+        assert!(p
+            .call_tool("set_shared_folders", json!({"folders": ["relative/path"]}))
+            .is_err());
+        assert!(p
+            .call_tool(
+                "set_shared_folders",
+                json!({"folders": [d.join("missing")]})
+            )
+            .is_err());
+        assert!(p
+            .call_tool("browse_files", json!({"device": "desk"}))
+            .is_err());
+
+        // Window open: requests go to it, and browse_files waits for its answer.
+        p.snapshot.update(|s| s.running = true);
+        let ctx = p.ctx.clone();
+        let window = std::thread::spawn(move || {
+            let mut outbox: JsonStore<Outbox> = ctx.store(ID, "outbox.json").without_history();
+            let start = Instant::now();
+            loop {
+                outbox.reload_if_changed();
+                let asked = outbox.get().actions.iter().find_map(|a| match a {
+                    Action::Browse { request, path, .. } => Some((*request, path.clone())),
+                    _ => None,
+                });
+                if let Some((request, path)) = asked {
+                    let mut out: JsonStore<model::BrowseResults> =
+                        ctx.store(ID, "browse.json").without_history();
+                    out.update(|r| {
+                        r.results.push(model::BrowseResult {
+                            request,
+                            device_id: "cd".repeat(32),
+                            path,
+                            entries: vec![browse::Entry {
+                                name: "plan.pdf".into(),
+                                dir: false,
+                                size: 12,
+                                modified: 1,
+                            }],
+                            error: String::new(),
+                            truncated: false,
+                        });
+                    });
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let got = p
+            .call_tool("browse_files", json!({"device": "desk", "path": "Docs"}))
+            .unwrap();
+        window.join().unwrap();
+        assert_eq!(got["entries"][0]["path"], "Docs/plan.pdf");
+        assert_eq!(got["entries"][0]["folder"], false);
+        assert_eq!(got["entries"][0]["size"], 12);
+        p.call_tool(
+            "get_file",
+            json!({"device": "desk", "path": "Docs/plan.pdf"}),
+        )
+        .unwrap();
+        assert!(p
+            .call_tool("get_file", json!({"device": "desk", "path": "/"}))
+            .is_err());
+        assert!(p.outbox.get().actions.contains(&Action::Fetch {
+            device_id: id.clone(),
+            path: "Docs/plan.pdf".into()
+        }));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn command_tools() {
         let (mut p, d) = plugin("cmd");
         let id = "ab".repeat(32);
@@ -963,6 +1236,7 @@ mod agent_tools {
                 paired_at: 0,
                 last_seen: 0,
                 sync_tasks: true,
+                browse_files: false,
             });
         });
         // Window closed: can't reach devices; settings are saved directly.
@@ -999,6 +1273,7 @@ mod agent_tools {
                     percent: 15,
                     charging: false,
                 }),
+                files_browsable: Some(true),
                 scripts: vec![wire::ScriptInfo {
                     id: "s9".into(),
                     name: "Start music".into(),
@@ -1346,6 +1621,83 @@ mod end_to_end {
         let got = std::fs::read(db.join("in").join("resume.bin")).unwrap();
         assert!(got == data, "resumed file content differs");
         assert!(!part.exists(), "partial file should be gone");
+
+        // A browses B's shared folders and takes a file. Off until B allows A.
+        let share = db.join("Shared stuff");
+        std::fs::create_dir_all(share.join("Sub")).unwrap();
+        std::fs::write(share.join("hello.txt"), "hej från B").unwrap();
+        std::fs::write(share.join(".secret"), "no").unwrap();
+        b.send(Command::SetSharedFolders(vec![share
+            .to_string_lossy()
+            .into_owned()]));
+        a.send(Command::SetDownloadDir(
+            da.join("in").to_string_lossy().into_owned(),
+        ));
+        wait_for(&a, &b, "browsing off by default", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.files_browsable == Some(false))
+        });
+        let mut results: hubba_core::JsonStore<crate::model::BrowseResults> =
+            ctx_a.store(crate::ID, "browse.json").without_history();
+        let mut browse = |path: &str, request: u64| {
+            a.send(Command::Browse {
+                device: b_id.clone(),
+                path: path.into(),
+                request: Some(request),
+            });
+            let start = Instant::now();
+            loop {
+                a.heartbeat();
+                b.heartbeat();
+                results.reload_if_changed();
+                if let Some(r) = results.get().results.iter().find(|r| r.request == request) {
+                    break r.clone();
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "no listing");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert!(browse("", 1).error.contains("doesn't let"));
+        b.send(Command::SetBrowseFiles(a_id.clone(), true));
+        wait_for(&a, &b, "browsing allowed", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.files_browsable == Some(true))
+        });
+        let root = browse("", 2);
+        assert_eq!(root.error, "");
+        let names = |r: &crate::model::BrowseResult| {
+            r.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&root), ["Shared stuff"]);
+        let inside = browse("Shared stuff", 3);
+        assert_eq!(names(&inside), ["Sub", "hello.txt"]);
+        assert!(inside.entries[0].dir && inside.entries[1].size > 0);
+        assert!(!browse("Shared stuff/../data", 4).error.is_empty());
+        a.send(Command::Fetch(
+            b_id.clone(),
+            "Shared stuff/hello.txt".into(),
+        ));
+        let fetched = da.join("in").join("hello.txt");
+        wait_for(&a, &b, "fetched file", |_, _| fetched.exists());
+        assert_eq!(std::fs::read_to_string(&fetched).unwrap(), "hej från B");
+        a.send(Command::Fetch(b_id.clone(), "Shared stuff/.secret".into()));
+        wait_for(&a, &b, "hidden file refused", |sa, _| {
+            sa.notices
+                .iter()
+                .any(|(_, n)| n.contains("Get .secret failed"))
+        });
+        assert!(!da.join("in").join("secret").exists());
+        // Turned off again on B: A is told so, and B answers nothing.
+        b.send(Command::SetBrowseFiles(a_id.clone(), false));
+        wait_for(&a, &b, "browsing off", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.files_browsable == Some(false))
+        });
+        assert!(!browse("Shared stuff", 5).error.is_empty());
+        drop(browse);
 
         // Agents talk to the service through outbox.json and read status.json.
         let mut outbox: hubba_core::JsonStore<crate::model::Outbox> =
