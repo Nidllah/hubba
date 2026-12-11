@@ -62,6 +62,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/notify.rs          System notifications when a file or sent clipboard arrives
   src/links.rs           "Open link there": check web links, open them in the browser
   src/battery.rs         This computer's battery (Linux /sys, Windows, macOS IOKit)
+  src/browse.rs          Other devices browsing this computer's shared folders (read-only):
+                           turns their paths into real ones, refuses anything outside
   src/input/             Mouse/keyboard sharing across the screen edge: layout.rs
                            (where devices' screens sit, edge arithmetic), capture_win.rs
                            (send: Windows low-level hooks), win/x11/uinput.rs (replay)
@@ -92,8 +94,9 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    App-level features (not in a plugin, e.g. Settings) get a `hubba_*` tool in
    `crates/hubba-app/src/mcp.rs`. Check with `cargo run -- tools`. Write tools that small
    models can use: see [Tools any AI can use](#tools-any-ai-can-use).
-   Deliberate exceptions, decided by the maintainer: accepting a device pairing and
-   uninstalling hubba stay human-only (no agent tool).
+   Deliberate exceptions, decided by the maintainer: accepting a device pairing,
+   letting other devices browse this computer's files (and choosing the shared folders),
+   and uninstalling hubba stay human-only (no agent tool). Turning browsing off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
 7. **Every pull request starts with a release-notes section** in its description:

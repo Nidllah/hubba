@@ -31,6 +31,9 @@ pub struct Settings {
     /// goes over to them across that edge). Devices not listed sit right of the
     /// rightmost monitor.
     pub screen_layout: Vec<crate::input::layout::Placement>,
+    /// Folders on this computer that paired devices may browse, if they are allowed to
+    /// ([`PairedDevice::browse_files`]). Empty: nothing is shared.
+    pub shared_folders: Vec<String>,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -57,6 +60,7 @@ impl Default for Settings {
             allow_links: true,
             allow_input: true,
             screen_layout: Vec::new(),
+            shared_folders: Vec::new(),
         }
     }
 }
@@ -77,6 +81,10 @@ pub struct PairedDevice {
     /// Keep tasks the same on this device and that one. On unless the person turns it off.
     #[serde(default = "yes")]
     pub sync_tasks: bool,
+    /// This device may browse this computer's shared folders and fetch files from them
+    /// (read-only). Off unless the person turns it on.
+    #[serde(default)]
+    pub browse_files: bool,
 }
 
 fn yes() -> bool {
@@ -184,6 +192,23 @@ pub enum Action {
     SetAllowInput {
         on: bool,
     },
+    /// Stop a paired device from browsing this computer's shared folders. (Turning it
+    /// on and choosing folders is only done by the person, in the window.)
+    StopFileBrowsing {
+        device_id: String,
+    },
+    /// List a folder on a paired device; the answer goes to `browse.json` under
+    /// `request`.
+    Browse {
+        device_id: String,
+        path: String,
+        request: u64,
+    },
+    /// Ask a paired device to send one of its shared files here.
+    Fetch {
+        device_id: String,
+        path: String,
+    },
     /// Put a device's screen here (top-left corner, this computer's desktop pixels).
     PlaceScreen {
         device_id: String,
@@ -247,6 +272,9 @@ pub struct SnapshotDevice {
     /// Its screen, if it lets us control its mouse and keyboard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<crate::wire::Screen>,
+    /// It lets us browse its shared folders (None: not known yet, or an older version).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_browsable: Option<bool>,
     /// Its battery (None: it has none, isn't connected, or runs an older hubba).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery: Option<crate::battery::Battery>,
@@ -263,6 +291,27 @@ pub struct SnapshotDevice {
     /// the versions can't talk fully and one side must be updated.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version_compat: String,
+}
+
+/// `browse.json`: answers to agents' [`Action::Browse`] requests, newest last (the
+/// MCP server waits for its own `request` to show up here).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct BrowseResults {
+    pub results: Vec<BrowseResult>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BrowseResult {
+    pub request: u64,
+    pub device_id: String,
+    pub path: String,
+    #[serde(default)]
+    pub entries: Vec<crate::browse::Entry>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// A file transfer, for agents.
@@ -394,6 +443,11 @@ mod tests {
         let new = Settings::default();
         assert!(!new.clipboard_sync);
         assert!(new.allow_commands && new.allow_links && new.notify_on_receive);
+        // Nothing can be browsed until the person shares a folder AND allows a device.
+        assert!(new.shared_folders.is_empty());
+        let old: PairedDevice =
+            hubba_core::serde_json::from_str(r#"{"id": "a", "name": "Laptop"}"#).unwrap();
+        assert!(!old.browse_files && old.sync_tasks);
         let saved: Settings =
             hubba_core::serde_json::from_str(r#"{"clipboard_sync": true, "allow_links": false}"#)
                 .unwrap();
