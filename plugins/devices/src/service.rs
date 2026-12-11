@@ -373,6 +373,8 @@ pub struct Status {
     pub screens: Vec<input::layout::Target>,
     pub scripts: Vec<Script>,
     pub allow_links: bool,
+    /// This computer's battery (None: it has none).
+    pub battery: Option<Battery>,
 }
 
 /// An agent's request (from `outbox.json`) as a command.
@@ -2586,6 +2588,7 @@ impl Core {
             monitors: self.monitors.clone(),
             screens: self.routes.read().map_or_default(|r| r.targets.clone()),
             scripts: self.settings.get().scripts.clone(),
+            battery: self.battery,
         };
         if let Ok(mut s) = self.status.lock() {
             *s = st;

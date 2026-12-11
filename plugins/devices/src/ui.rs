@@ -12,6 +12,7 @@ use hubba_core::egui::{
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::relative;
 
+use crate::battery::Battery;
 use crate::commands::{self, Run};
 use crate::model::{human_size, Script};
 use crate::service::{
@@ -440,7 +441,7 @@ fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut U
         ui.horizontal(|ui| {
             device_icon(ui, p, None);
             ui.vertical(|ui| {
-                ui.label(RichText::new(&st.my_name).strong());
+                name_row(ui, p, &st.my_name, st.battery);
                 let where_ = if addrs.is_empty() {
                     "not on a network".to_string()
                 } else {
@@ -493,7 +494,7 @@ fn paired_card(
         ui.horizontal(|ui| {
             device_icon(ui, p, Some(d.connected));
             ui.vertical(|ui| {
-                ui.label(RichText::new(&d.name).strong());
+                name_row(ui, p, &d.name, d.battery);
                 status_line(ui, p, d);
                 if d.connected {
                     ui.label(
@@ -544,6 +545,112 @@ fn dashed_outline(ui: &egui::Ui, p: &Palette, rect: Rect) {
         6.0,
         4.0,
     ));
+}
+
+/// A device's name, with its battery next to it when it has one.
+fn name_row(ui: &mut egui::Ui, p: &Palette, name: &str, battery: Option<Battery>) {
+    // A row is normally as tall as a button: keep it as tall as the name, so the card
+    // doesn't grow when a battery is shown.
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(RichText::new(name).strong());
+            if let Some(b) = battery {
+                battery_badge(ui, p, b);
+            }
+        });
+    });
+}
+
+/// A small pill: a battery drawn filled to its level, a bolt while plugged in, and the
+/// percent. Red when it runs low ([`Battery::is_low`]).
+fn battery_badge(ui: &mut egui::Ui, p: &Palette, b: Battery) {
+    const H: f32 = 16.0;
+    const PAD: f32 = 6.0;
+    const GAP: f32 = 4.0;
+    const BODY: egui::Vec2 = egui::vec2(16.0, 8.0);
+    const BOLT_W: f32 = 6.0;
+    let low = b.is_low();
+    let ink = if low { theme::DANGER } else { p.muted };
+    let galley = ui.painter().layout_no_wrap(
+        format!("{} %", b.percent),
+        egui::FontId::proportional(11.5),
+        ink,
+    );
+    let bolt = if b.charging { GAP - 1.0 + BOLT_W } else { 0.0 };
+    // The battery's nub sticks out 2 px past its body.
+    let w = PAD + BODY.x + 2.0 + bolt + GAP + galley.size().x + PAD;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, H), Sense::hover());
+    let ppp = ui.ctx().pixels_per_point();
+    let painter = ui.painter();
+    let fill = if low {
+        theme::DANGER.gamma_multiply(0.16)
+    } else {
+        p.chip
+    };
+    // Radius just under half the height: a fully round pill gets thin lines on Windows
+    // at fractional scaling.
+    painter.rect_filled(rect, CornerRadius::same((H / 2.0 - 1.0) as u8), fill);
+
+    let body = egui::emath::GuiRounding::round_to_pixels(
+        Rect::from_min_size(
+            egui::pos2(rect.left() + PAD, rect.center().y - BODY.y / 2.0),
+            BODY,
+        ),
+        ppp,
+    );
+    painter.rect_stroke(
+        body,
+        CornerRadius::same(2),
+        Stroke::new(1.0, ink),
+        egui::StrokeKind::Inside,
+    );
+    let nub = Rect::from_min_size(
+        egui::pos2(body.right(), body.center().y - 2.0),
+        egui::vec2(2.0, 4.0),
+    );
+    painter.rect_filled(nub, CornerRadius::same(1), ink);
+    let level = if low {
+        theme::DANGER
+    } else if b.charging {
+        p.success
+    } else {
+        p.text.gamma_multiply(0.8)
+    };
+    let inner = body.shrink(2.0);
+    let filled = (inner.width() * f32::from(b.percent) / 100.0).max(1.5);
+    painter.rect_filled(
+        Rect::from_min_size(inner.min, egui::vec2(filled, inner.height())),
+        CornerRadius::same(1),
+        level,
+    );
+
+    let mut x = nub.right();
+    if b.charging {
+        // A lightning bolt: a zigzag line, 6 px wide and 10 px tall.
+        let o = egui::pos2(x + GAP - 1.0, rect.center().y - 5.0);
+        let pts = [(4.5, 0.0), (1.0, 5.5), (5.0, 4.5), (1.5, 10.0)]
+            .map(|(dx, dy)| o + egui::vec2(dx, dy));
+        painter.line(pts.to_vec(), Stroke::new(1.4, p.success));
+        x += GAP - 1.0 + BOLT_W;
+    }
+    let text_pos = egui::pos2(x + GAP, rect.center().y - galley.size().y / 2.0);
+    painter.galley(text_pos, galley, ink);
+
+    resp.on_hover_text(battery_text(b));
+}
+
+/// "Battery 64 %, charging" for the badge's tooltip.
+fn battery_text(b: Battery) -> String {
+    let state = if b.charging {
+        "plugged in"
+    } else if b.is_low() {
+        "running low"
+    } else {
+        "on battery"
+    };
+    format!("Battery {} %, {state}", b.percent)
 }
 
 /// "Connected · hubba 0.2.6" or "Not reachable · last seen 2 h ago".

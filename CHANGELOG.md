@@ -22,6 +22,12 @@ everything KDE Connect can (that will be 1.0).
 
 ## Unreleased
 
+### Features
+
+- **Battery on the Devices page.** Every device with a battery shows its level next to its name, with a bolt while it's plugged in.
+  - It turns red below 20 % when not plugged in, so you see at a glance which device needs charging.
+  - This computer shows its own battery too. A computer without a battery shows nothing.
+
 ### Improvements
 
 - **Copy for Claude speaks English.** The copied prompt is now in English and asks Claude to keep the task's notes updated as it works.
