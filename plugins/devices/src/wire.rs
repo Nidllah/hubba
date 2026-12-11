@@ -213,7 +213,9 @@ pub enum Msg {
         add: bool,
     },
     /// "What's in this folder?" `path` is relative, `/`-separated: "" for the shared
-    /// folders themselves, "Documents/Work" inside one. Answered with
+    /// folders themselves, "Documents/Work" inside one. Or a path as typed on that
+    /// device ("/home/deck/Videos", "C:\Users", "~/Videos"); the answer's `path` then
+    /// says where that is. Answered with
     /// [`Msg::Listing`] (same `id`). Only answered for paired devices that are allowed.
     Browse {
         id: u64,
@@ -230,6 +232,10 @@ pub enum Msg {
         /// There was more than fits in one listing.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+
+        /// `path` as written on the device ("/home/deck/Videos"), for the address bar.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        location: String,
     },
     /// "Send me the file at `path`" (as in [`Msg::Browse`]). Answered with
     /// [`Msg::CommandResult`] (same `id`); the file then comes as an ordinary transfer.
@@ -505,6 +511,7 @@ mod tests {
                 ],
                 error: String::new(),
                 truncated: false,
+                location: "/home/me/Docs".into(),
             },
             Msg::Fetch {
                 id: 4,
@@ -537,6 +544,7 @@ mod tests {
             entries,
             error: String::new(),
             truncated: true,
+            location: "x".repeat(crate::browse::MAX_PATH),
         });
         assert!(big.len() <= MAX_FRAME, "{} bytes", big.len());
     }

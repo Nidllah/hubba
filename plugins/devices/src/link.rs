@@ -777,7 +777,13 @@ impl Link {
         }
         let name = safe_file_name(name);
         let dir = match dest {
-            None => self.shared.download_dir(),
+            // Asked for from here, into a folder chosen here (the Files page).
+            None => self
+                .shared
+                .expected_folder(&self.peer, &name)
+                .and_then(|f| self.shared.access().resolve(&f).ok())
+                .filter(|d| d.is_dir())
+                .unwrap_or_else(|| self.shared.download_dir()),
             // Into one of our folders: only for devices allowed to add files, only into
             // a folder they could browse, and never over a file that's there (see
             // `on_done`).

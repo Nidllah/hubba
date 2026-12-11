@@ -155,6 +155,11 @@ fn parts(rel: &str) -> Result<Vec<&str>, String> {
     Ok(parts)
 }
 
+/// A path [`Access::list`] takes ("Home/Videos"), not one typed on a device.
+pub fn is_relative(path: &str) -> bool {
+    parts(path).is_ok()
+}
+
 /// One name in a path: not empty, not `.`/`..`, not hidden, nothing that could mean
 /// another folder or drive on this system.
 fn valid_part(p: &str) -> bool {
@@ -338,6 +343,85 @@ impl Access {
         } else {
             Err("that is a folder; choose the files in it".into())
         }
+    }
+
+    /// Where a typed or pasted path is, as a path for [`Access::list`]: a path on this
+    /// computer ("/home/deck/Videos", "C:\Users\me", "~/Videos") or one that already is
+    /// one ("Home/Videos"). Only what another device could list is found: the same
+    /// checks as [`Access::resolve`].
+    pub fn locate(&self, typed: &str) -> Result<String, String> {
+        let typed = typed.trim();
+        if typed.len() > MAX_PATH {
+            return Err("that path is too long".into());
+        }
+        let not_found = || "not found".to_owned();
+        let path = if let Some(rest) = typed.strip_prefix('~') {
+            if !(rest.is_empty() || rest.starts_with(['/', '\\'])) {
+                return Err(not_found());
+            }
+            let home = self
+                .shares
+                .iter()
+                .find(|s| s.name == "Home")
+                .ok_or_else(not_found)?;
+            home.root.join(rest.trim_start_matches(['/', '\\']))
+        } else if is_system_path(typed) {
+            // "C:" alone is the drive, not the folder last used on it.
+            PathBuf::from(if typed.len() == 2 {
+                format!("{typed}\\")
+            } else {
+                typed.to_owned()
+            })
+        } else {
+            parts(typed)?;
+            return Ok(typed.trim_matches('/').to_owned());
+        };
+        let actual = fs::canonicalize(&path).map_err(|_| not_found())?;
+        // The innermost shared folder it is in: "Home/Videos", not "Computer/home/...".
+        let (share, root) = self
+            .shares
+            .iter()
+            .filter_map(|s| Some((s, fs::canonicalize(&s.root).ok()?)))
+            .filter(|(_, root)| actual.starts_with(root))
+            .max_by_key(|(_, root)| root.components().count())
+            .ok_or_else(not_found)?;
+        let mut rel = share.name.clone();
+        for part in actual.strip_prefix(&root).map_err(|_| not_found())? {
+            rel = join(&rel, part.to_str().ok_or_else(not_found)?);
+        }
+        self.resolve(&rel).map_err(|_| not_found())?;
+        Ok(rel)
+    }
+
+    /// `rel` as a path on this computer, to show ("" for the list of shared folders, or
+    /// when it isn't there).
+    pub fn shown(&self, rel: &str) -> String {
+        if parts(rel).is_ok_and(|p| p.is_empty()) {
+            return String::new();
+        }
+        self.resolve(rel).map_or_default(|p| plain(&p))
+    }
+}
+
+/// A path written the way this system writes a full path: "/home/me" (Unix), "C:\Users"
+/// or "C:" (Windows).
+fn is_system_path(t: &str) -> bool {
+    if cfg!(windows) {
+        let b = t.as_bytes();
+        b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' || t.starts_with("\\\\")
+    } else {
+        t.starts_with('/')
+    }
+}
+
+/// A path as people write it: without Windows' `\\?\` prefix that
+/// [`fs::canonicalize`] adds.
+fn plain(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
     }
 }
 
@@ -566,5 +650,52 @@ mod tests {
             assert!(!names(&access.list("Computer").unwrap().0).contains(&"proc"));
             assert!(access.list("Computer/etc").is_ok());
         }
+    }
+    #[test]
+    fn typed_paths_are_found() {
+        let (home, _) = tree("locate");
+        let docs = home.join("Docs");
+        // Two shares, one inside the other: the innermost one names the path.
+        let access = Access::new(
+            vec![
+                Share {
+                    name: "Home".into(),
+                    root: docs.clone(),
+                },
+                Share {
+                    name: "Computer".into(),
+                    root: home.clone(),
+                },
+            ],
+            &[docs.join("hubba-data")],
+        );
+        let typed = docs.join("Sub").to_string_lossy().into_owned();
+        assert_eq!(access.locate(&typed).unwrap(), "Home/Sub");
+        assert_eq!(access.locate(&format!("{typed}/")).unwrap(), "Home/Sub");
+        assert_eq!(access.locate("~").unwrap(), "Home");
+        assert_eq!(access.locate("~/Sub").unwrap(), "Home/Sub");
+        assert_eq!(access.locate(" Home/Sub/ ").unwrap(), "Home/Sub");
+        let outside = home.join("outside.txt").to_string_lossy().into_owned();
+        assert_eq!(access.locate(&outside).unwrap(), "Computer/outside.txt");
+        // Hidden, private, made up or outside everything: not found.
+        for bad in [
+            docs.join(".hidden-dir"),
+            docs.join(".hidden-dir").join("c.txt"),
+            docs.join("hubba-data"),
+            docs.join("nope"),
+            docs.join("Sub").join("..").join(".secret"),
+        ] {
+            assert!(access.locate(&bad.to_string_lossy()).is_err(), "{bad:?}");
+        }
+        assert!(access.locate("~root").is_err());
+        assert!(access.locate("Home/../x").is_err());
+        if cfg!(unix) {
+            assert!(access.locate("/").is_err());
+        }
+        assert_eq!(access.shown("Home/Sub"), typed);
+        assert_eq!(access.shown(""), "");
+        assert_eq!(access.shown("Home/nope"), "");
+        assert_eq!(plain(Path::new(r"\\?\C:\Users")), r"C:\Users");
+        assert_eq!(plain(Path::new(r"\\?\UNC\nas\share")), r"\\nas\share");
     }
 }

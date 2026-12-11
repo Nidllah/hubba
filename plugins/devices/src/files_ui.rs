@@ -317,7 +317,7 @@ fn table(
                     );
                     // Drawn by hand on top of the row, so it never moves the rows.
                     let r = ui
-                        .interact(b, egui::Id::new(("hubba-files-get", i)), Sense::click())
+                        .interact(b, egui::Id::unique(("hubba-files-get", i)), Sense::click())
                         .on_hover_text("Copy it to this computer");
                     let fill = if r.hovered() { p.accent } else { p.panel };
                     ui.painter().rect(

@@ -328,6 +328,9 @@ pub struct BrowseResult {
     pub error: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// `path` as written on that device ("/home/deck/Videos").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub location: String,
 }
 
 /// A file transfer, for agents.

@@ -231,6 +231,7 @@ impl DevicesPlugin {
                 return Ok(json!({
                     "device_id": r.device_id,
                     "path": r.path,
+                    "location": r.location,
                     "entries": entries,
                     "truncated": r.truncated,
                     "note": note,
@@ -375,7 +376,7 @@ impl Plugin for DevicesPlugin {
                 "List a folder on a paired device (read-only). Start with no path: that lists the folders the device shares. Then pass an entry's `path` to look inside a folder. Get a file with get_file. Works only with devices that let this computer browse (list_devices: files_browsable).",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
-                    "path": {"type": "string", "description": "A folder's path as browse_files returned it, e.g. \"Home/Documents\". Empty or left out: what the device shares (its home folder and drives)."}
+                    "path": {"type": "string", "description": "A folder's path as browse_files returned it, e.g. \"Home/Documents\", or a full path as written on that device (\"/home/deck/Videos\", \"C:\\Users\", \"~/Videos\"). Empty or left out: what the device shares (its home folder and drives). The answer's `path` is where it is; `location` is the same folder written as on that device."}
                 }, "required": ["device"]}),
             ),
             ToolSpec::new(
@@ -1165,6 +1166,7 @@ mod agent_tools {
                             }],
                             error: String::new(),
                             truncated: false,
+                            location: String::new(),
                         });
                     });
                     return;
@@ -1739,6 +1741,34 @@ mod end_to_end {
             .devices
             .iter()
             .any(|d| d.id == a_id && d.adds_mine));
+        // A path as typed on B is found there, and shown as B writes it.
+        let typed = browse(&share.join("Sub").to_string_lossy(), 6);
+        assert_eq!(
+            (typed.error.as_str(), typed.path.as_str()),
+            ("", "Shared stuff/Sub")
+        );
+        let real_sub = std::fs::canonicalize(share.join("Sub")).unwrap();
+        assert_eq!(typed.location, real_sub.to_string_lossy());
+        // This computer's side of the Files page, and a file taken into a folder there:
+        // it shows up in that folder.
+        a.send(Command::BrowseHere(
+            share.join("Sub").to_string_lossy().into_owned(),
+        ));
+        wait_for(&a, &b, "this computer's folder", |sa, _| {
+            !sa.here.loading && sa.here.path == "Shared stuff/Sub"
+        });
+        a.send(Command::FetchInto(
+            b_id.clone(),
+            "Shared stuff/hello.txt".into(),
+            "Shared stuff/Sub".into(),
+        ));
+        wait_for(&a, &b, "taken into a folder", |sa, _| {
+            sa.here.entries.iter().any(|e| e.name == "hello.txt")
+        });
+        assert_eq!(
+            std::fs::read_to_string(share.join("Sub").join("hello.txt")).unwrap(),
+            "hej från B"
+        );
 
         // Turned off again on B: A is told so, and B answers nothing.
         b.send(Command::SetBrowseFiles(a_id.clone(), false));

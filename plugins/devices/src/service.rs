@@ -62,6 +62,9 @@ pub struct Shared {
     paired: RwLock<HashSet<String>>,
     /// Paired devices that may add files to this computer's folders.
     adders: RwLock<HashSet<String>>,
+    /// Files we asked a device for, to put in a folder here: (device, file name, folder,
+    /// when asked).
+    expected: Mutex<Vec<(String, String, String, Instant)>>,
     /// Never shown to, or written by, other devices: hubba's own data (it holds this
     /// computer's private key) and the system's live views (see `browse`).
     blocked: Vec<PathBuf>,
@@ -83,6 +86,25 @@ impl Shared {
     /// A paired device may add files to this computer's folders.
     pub fn may_add(&self, id: &str) -> bool {
         self.adders.read().is_ok_and(|a| a.contains(id))
+    }
+
+    /// We asked device `id` for a file called `name`, to put it in `folder` here.
+    pub fn expect_file(&self, id: &str, name: &str, folder: String) {
+        if let Ok(mut e) = self.expected.lock() {
+            e.retain(|x| x.3.elapsed() < EXPECT_FOR);
+            e.push((id.to_owned(), name.to_owned(), folder, Instant::now()));
+            let extra = e.len().saturating_sub(1000);
+            e.drain(..extra);
+        }
+    }
+
+    /// Where a file called `name` from device `id` goes, if we asked for it into a
+    /// folder (see [`Shared::expect_file`]).
+    pub fn expected_folder(&self, id: &str, name: &str) -> Option<String> {
+        let mut e = self.expected.lock().ok()?;
+        e.retain(|x| x.3.elapsed() < EXPECT_FOR);
+        let i = e.iter().position(|x| x.0 == id && x.1 == name)?;
+        Some(e.remove(i).2)
     }
 
     /// What other devices may reach on this computer.
@@ -188,6 +210,12 @@ pub enum Event {
         /// An address went away (not only new ones came).
         lost: bool,
     },
+    /// A folder on this computer, listed for the Files page ([`Command::BrowseHere`]).
+    /// `asked`: the path that was asked for (typed, perhaps).
+    HereListed {
+        asked: String,
+        listing: Listing,
+    },
     /// A command another device asked for has finished here.
     RanCommand {
         peer: String,
@@ -247,6 +275,12 @@ pub enum Command {
     },
     /// Ask a paired device to send one of its shared files here.
     Fetch(String, String),
+    /// Ask a paired device for one of its files, to put it in a folder here (a path
+    /// as in `Browse`, on this computer).
+    FetchInto(String, String, String),
+    /// List a folder on this computer for the Files page (a path as in `Browse`, or as
+    /// typed: "/home/me", "C:\Users", "~").
+    BrowseHere(String),
     /// An agent asked for something that can't be done (e.g. an unknown command).
     Nothing,
 }
@@ -401,6 +435,8 @@ pub struct Status {
     pub battery: Option<Battery>,
     /// The folder listing shown on the Files page, per device.
     pub listings: HashMap<String, Listing>,
+    /// The folder on this computer shown on the Files page.
+    pub here: Listing,
 }
 
 /// An agent's request (from `outbox.json`) as a command.
@@ -555,6 +591,7 @@ impl Service {
             input,
             paired: RwLock::new(settings.get().paired.iter().map(|d| d.id.clone()).collect()),
             adders: RwLock::new(adders(settings.get())),
+            expected: Mutex::new(Vec::new()),
             blocked: {
                 let mut b = browse::system_blocked();
                 b.push(ctx.data_dir().to_path_buf());
@@ -640,6 +677,7 @@ impl Service {
             command_results: Vec::new(),
             remote_files: HashMap::new(),
             listings: HashMap::new(),
+            here: Listing::default(),
             sent_into: HashMap::new(),
             browsing: HashMap::new(),
             serving: Arc::new(AtomicUsize::new(0)),
@@ -1054,6 +1092,8 @@ struct Core {
     remote_files: HashMap<String, (bool, bool)>,
     /// The folder listing shown on the Files page, per device.
     listings: HashMap<String, Listing>,
+    /// The folder on this computer shown on the Files page.
+    here: Listing,
     /// Files we send into a folder on another device: (device, transfer) -> folder, to
     /// show that folder again once they're there.
     sent_into: HashMap<(String, u64), String>,
@@ -1083,6 +1123,8 @@ pub struct Listing {
     pub truncated: bool,
     /// Asked for, no answer yet.
     pub loading: bool,
+    /// `path` as written on that computer ("/home/deck/Videos"), for the address bar.
+    pub location: String,
 }
 
 /// Paired devices that may add files here.
@@ -1099,6 +1141,8 @@ const BROWSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// At most this many listings or file requests from other devices at once (each reads
 /// the disk on its own thread, so a slow disk never holds up the rest).
 const MAX_SERVING: usize = 4;
+/// How long a file asked for into a folder ([`Shared::expect_file`]) may take to start.
+const EXPECT_FOR: Duration = Duration::from_secs(600);
 
 /// See the module docs. Well above the window's one-minute safety-net redraw.
 pub const HEARTBEAT_TIMEOUT_SECS: i64 = 180;
@@ -1487,6 +1531,12 @@ impl Core {
                 self.auto_connect();
             }
             Event::Clipboard(text) => self.on_local_clipboard(text),
+            Event::HereListed { asked, listing } => {
+                // Unless the page has moved on to another folder meanwhile.
+                if self.here.path == asked {
+                    self.here = listing;
+                }
+            }
             Event::ClipboardFor(peer, text) => {
                 if text.is_empty() {
                     self.notice("The clipboard has no text to send.".into());
@@ -1742,23 +1792,34 @@ impl Core {
             Msg::Fetch { id, path } if paired => self.serve_files(peer, id, path, true),
             Msg::Listing {
                 id,
+                path,
                 entries,
                 error,
                 truncated,
-                ..
+                location,
             } => {
                 if self.browsing.get(&id).is_some_and(|b| b.peer == peer) {
                     if let Some(b) = self.browsing.remove(&id) {
+                        // Where a typed path turned out to be; else what was asked.
+                        let path = if error.is_empty() && browse::is_relative(&path) {
+                            path.trim_matches('/').to_owned()
+                        } else {
+                            b.path.clone()
+                        };
                         let result = BrowseResult {
                             request: 0,
                             device_id: peer,
-                            // Ours, not the one that came back: it is what was asked.
-                            path: b.path.clone(),
-                            entries: browse::clean_listing(&b.path, entries),
+                            entries: browse::clean_listing(&path, entries),
+                            path,
                             error: error.chars().take(300).collect(),
                             truncated,
+                            location: location
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .take(browse::MAX_PATH)
+                                .collect(),
                         };
-                        self.browse_answer(b.request, result);
+                        self.browse_answer(b.request, &b.path, result);
                     }
                 }
             }
@@ -1847,8 +1908,13 @@ impl Core {
                 }
             }
         }
+        let mut reshow_here = false;
         if let TransferState::Done(path) = &u.state {
             let first = !matches!(t.state, TransferState::Done(_));
+            if first && u.key.incoming && !self.here.path.is_empty() {
+                let here = self.shared.access().resolve(&self.here.path);
+                reshow_here = here.is_ok_and(|h| path.parent() == Some(h.as_path()));
+            }
             if first && u.key.incoming && self.settings.get().notify_on_receive {
                 crate::notify::file_received(&t.peer_name, &t.name, path.clone());
             }
@@ -1865,6 +1931,9 @@ impl Core {
         } // A file we put in the folder shown on the Files page: show it there.
         if let Some((peer, dest)) = reshow {
             self.browse(peer, dest, None);
+        }
+        if reshow_here {
+            self.browse_here(self.here.path.clone());
         }
     }
 
@@ -2054,7 +2123,9 @@ impl Core {
                 path,
                 request,
             } => self.browse(device, path, request),
-            Command::Fetch(id, path) => self.fetch(id, path),
+            Command::Fetch(id, path) => self.fetch(id, path, None),
+            Command::FetchInto(id, path, folder) => self.fetch(id, path, Some(folder)),
+            Command::BrowseHere(path) => self.browse_here(path),
             Command::Nothing => {}
         }
     }
@@ -2202,16 +2273,18 @@ impl Core {
         let result = BrowseResult {
             request: 0,
             device_id: b.peer,
-            path: b.path,
+            path: b.path.clone(),
             entries: Vec::new(),
             error,
             truncated: false,
+            location: String::new(),
         };
-        self.browse_answer(b.request, result);
+        self.browse_answer(b.request, &b.path, result);
     }
 
     /// A listing (or why there is none) arrived. Agents' answers go to `browse.json`.
-    fn browse_answer(&mut self, request: Option<u64>, result: BrowseResult) {
+    /// `asked`: the path in the request (typed, perhaps), `result.path` where it is.
+    fn browse_answer(&mut self, request: Option<u64>, asked: &str, result: BrowseResult) {
         if let Some(request) = request {
             self.browse_results.update(|r| {
                 r.results.push(BrowseResult { request, ..result });
@@ -2221,7 +2294,7 @@ impl Core {
         } else {
             // For the Files page, unless it has moved on to another folder meanwhile.
             let current = self.listings.get(&result.device_id);
-            if current.is_none_or(|l| l.path == result.path) {
+            if current.is_none_or(|l| l.path == asked) {
                 self.listings.insert(
                     result.device_id.clone(),
                     Listing {
@@ -2230,14 +2303,51 @@ impl Core {
                         error: result.error,
                         truncated: result.truncated,
                         loading: false,
+                        location: result.location,
                     },
                 );
             }
         }
     }
 
-    /// Ask a paired device to send us one of its shared files.
-    fn fetch(&mut self, id: String, path: String) {
+    /// List a folder on this computer for the Files page, off this thread.
+    fn browse_here(&mut self, path: String) {
+        self.here.path.clone_from(&path);
+        self.here.loading = true;
+        let shared = self.shared.clone();
+        spawn("hubba-files", move || {
+            let access = shared.access();
+            let listing = match access.locate(&path) {
+                Ok(rel) => {
+                    let (entries, truncated, error) = match access.list(&rel) {
+                        Ok((e, t)) => (e, t, String::new()),
+                        Err(e) => (Vec::new(), false, e),
+                    };
+                    Listing {
+                        location: access.shown(&rel),
+                        path: rel,
+                        entries,
+                        error,
+                        truncated,
+                        loading: false,
+                    }
+                }
+                Err(error) => Listing {
+                    path: path.clone(),
+                    error,
+                    ..Listing::default()
+                },
+            };
+            let _ = shared.events.send(Event::HereListed {
+                asked: path,
+                listing,
+            });
+        });
+    }
+
+    /// Ask a paired device to send us one of its shared files; `into`: a folder here
+    /// to put it in (else the download folder).
+    fn fetch(&mut self, id: String, path: String, into: Option<String>) {
         let device = self.name_of(&id);
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
         let what = format!("Get {}", if name.is_empty() { "file" } else { name });
@@ -2246,6 +2356,10 @@ impl Core {
                 self.record_result(device, what, false, why);
             }
             return;
+        }
+        if let Some(folder) = into {
+            self.shared
+                .expect_file(&id, &crate::model::safe_file_name(name), folder);
         }
         let cid = self.remember_sent(&id, &device, &what);
         self.send_to(&id, Msg::Fetch { id: cid, path });
@@ -2258,19 +2372,21 @@ impl Core {
         let Some(tx) = self.links.get(&peer).map(|l| l.tx.clone()) else {
             return;
         };
-        let answer = move |path: String, r: Result<(Vec<browse::Entry>, bool), String>| {
-            let (entries, truncated, error) = match r {
-                Ok((e, t)) => (e, t, String::new()),
-                Err(e) => (Vec::new(), false, e),
+        let answer =
+            move |path: String, location: String, r: Result<(Vec<browse::Entry>, bool), String>| {
+                let (entries, truncated, error) = match r {
+                    Ok((e, t)) => (e, t, String::new()),
+                    Err(e) => (Vec::new(), false, e),
+                };
+                Msg::Listing {
+                    id,
+                    path,
+                    entries,
+                    error,
+                    truncated,
+                    location,
+                }
             };
-            Msg::Listing {
-                id,
-                path,
-                entries,
-                error,
-                truncated,
-            }
-        };
         let refuse = |why: String| {
             if fetch {
                 Msg::CommandResult {
@@ -2279,7 +2395,7 @@ impl Core {
                     message: why,
                 }
             } else {
-                answer(path.clone(), Err(why))
+                answer(path.clone(), String::new(), Err(why))
             }
         };
         if !self.browse_allowed(&peer) {
@@ -2302,7 +2418,7 @@ impl Core {
             let access = shared.access();
             let events = &shared.events;
             let reply = if fetch {
-                let (ok, message) = match access.file(&path) {
+                let (ok, message) = match access.locate(&path).and_then(|p| access.file(&p)) {
                     Ok(real) => {
                         let name = real
                             .file_name()
@@ -2314,8 +2430,15 @@ impl Core {
                 };
                 Msg::CommandResult { id, ok, message }
             } else {
-                let listed = access.list(&path);
-                answer(path, listed)
+                // A typed path ("/home/me/Videos") is answered with where it is.
+                match access.locate(&path) {
+                    Ok(rel) => {
+                        let listed = access.list(&rel);
+                        let location = access.shown(&rel);
+                        answer(rel, location, listed)
+                    }
+                    Err(e) => answer(path, String::new(), Err(e)),
+                }
             };
             let _ = tx.send(LinkCmd::Send(reply));
             serving.fetch_sub(1, Ordering::Relaxed);
@@ -2737,6 +2860,7 @@ impl Core {
             scripts: self.settings.get().scripts.clone(),
             battery: self.battery,
             listings: self.listings.clone(),
+            here: self.here.clone(),
         };
         if let Ok(mut s) = self.status.lock() {
             *s = st;
