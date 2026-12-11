@@ -20,7 +20,7 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
-## Not released yet
+## 0.2.19 (2026-12-11)
 
 ### Features
 
