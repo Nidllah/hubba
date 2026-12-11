@@ -1,5 +1,7 @@
-//! Runs real plugin files. `fixtures/testkit-api1.wasm` was built once for plugin API 1
-//! and is never rebuilt: if these tests pass, plugins people made for API 1 still work.
+//! Runs real plugin files. `fixtures/testkit-api1.wasm` was built for plugin API 1 as
+//! released and is never rebuilt: if these tests pass, plugins people made for API 1
+//! still work. `fixtures/testkit-latest.wasm` is the same testkit built with today's SDK,
+//! for what was added since (how to rebuild it: tests/testkit/Cargo.toml).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -9,6 +11,7 @@ use hubba_core::{NavStatus, Plugin, PluginContext};
 use hubba_wasm::{load_all, WasmPlugin};
 
 const TESTKIT: &[u8] = include_bytes!("fixtures/testkit-api1.wasm");
+const TESTKIT_LATEST: &[u8] = include_bytes!("fixtures/testkit-latest.wasm");
 
 fn data_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("hubba-wasm-{name}-{}", std::process::id()));
@@ -22,8 +25,12 @@ fn install(dir: &Path, file: &str, bytes: &[u8]) {
 }
 
 fn testkit(name: &str) -> (PathBuf, WasmPlugin) {
+    testkit_from(name, TESTKIT)
+}
+
+fn testkit_from(name: &str, bytes: &[u8]) -> (PathBuf, WasmPlugin) {
     let dir = data_dir(name);
-    install(&dir, "testkit.wasm", TESTKIT);
+    install(&dir, "testkit.wasm", bytes);
     let (mut plugins, errors) = load_all(&PluginContext::new(&dir), &["tasks", "devices"]);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(plugins.len(), 1);
@@ -258,4 +265,116 @@ fn fresh_example_plugin_page_takes_typing() {
     }
     let list = jot.call_tool("list", json!({})).unwrap();
     assert_eq!(list[0]["text"], "ring mamma", "{list}");
+}
+
+/// The page asks about each declared host until the person answers; "Allow" decides.
+#[test]
+fn the_page_asks_before_the_plugin_may_reach_a_host() {
+    use hubba_core::egui::{self, epaint::Shape, Event, PointerButton, RawInput};
+    let (_, mut p) = testkit_from("net-page", TESTKIT_LATEST);
+    let ctx = egui::Context::default();
+    let screen = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1000.0, 700.0),
+    ));
+    let frame = |p: &mut WasmPlugin, events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: screen,
+            events,
+            ..RawInput::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| p.ui(ui));
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|c| match c.shape {
+                Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let texts = frame(&mut p, vec![]);
+    assert!(
+        texts
+            .iter()
+            .any(|(t, _)| t.contains("wants to reach 127.0.0.1")),
+        "{texts:?}"
+    );
+    // Settings shows the host as a switch even though the plugin has no settings page.
+    assert!(p.has_settings());
+    let at = texts.iter().find(|(t, _)| t == "Allow").unwrap().1.center();
+    let click = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    for events in [
+        vec![Event::PointerMoved(at)],
+        vec![click(true)],
+        vec![click(false)],
+    ] {
+        frame(&mut p, events);
+    }
+    assert_eq!(p.network_decisions().allowed_hosts, ["127.0.0.1"]);
+    let texts = frame(&mut p, vec![]);
+    assert!(!texts.iter().any(|(t, _)| t.contains("wants to reach")));
+}
+
+/// A tiny web server on this computer that answers every request with "hello".
+fn serve_hello() -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn network_only_to_declared_hosts_the_user_allowed() {
+    let (_, mut p) = testkit_from("net", TESTKIT_LATEST);
+    let port = serve_hello();
+    let url = format!("http://127.0.0.1:{port}/");
+    let fetch =
+        |p: &mut WasmPlugin, url: &str| p.call_tool("fetch", json!({ "url": url })).unwrap();
+
+    assert_eq!(p.declared_hosts(), ["127.0.0.1"]);
+    assert_eq!(p.undecided_hosts(), ["127.0.0.1"]);
+    let r = fetch(&mut p, &url);
+    assert_eq!(r["permission"], "ask", "{r}");
+    assert_eq!(p.asked_hosts(), ["127.0.0.1"]);
+
+    p.allow_host("127.0.0.1", true);
+    assert!(p.asked_hosts().is_empty());
+    assert!(p.undecided_hosts().is_empty());
+    let r = fetch(&mut p, &url);
+    assert_eq!(
+        (r["status"].as_u64(), r["body"].as_str()),
+        (Some(200), Some("hello")),
+        "{r}"
+    );
+
+    p.allow_host("127.0.0.1", false);
+    assert_eq!(fetch(&mut p, &url)["permission"], "refused");
+
+    // Not declared: never reachable, whatever the user said.
+    let r = fetch(&mut p, &format!("http://localhost:{port}/"));
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap()
+            .contains("not in this plugin's `net` list"),
+        "{r}"
+    );
+    p.allow_host("localhost", true);
+    assert!(p.network_decisions().allowed_hosts.is_empty());
+    assert!(fetch(&mut p, "file:///etc/passwd")["error"].is_string());
 }

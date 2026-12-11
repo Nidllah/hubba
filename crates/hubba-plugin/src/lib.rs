@@ -44,6 +44,7 @@
 //! Build it with `cargo build --release --target wasm32-unknown-unknown`. The whole
 //! walk-through is in `examples/plugins/README.md` in the hubba repository.
 
+pub mod http;
 mod store;
 mod sys;
 mod ui;
@@ -80,6 +81,10 @@ pub struct Info {
     pub guide: &'static str,
     /// `true` if the plugin has a section on the Settings page ([`Plugin::settings_ui`]).
     pub has_settings: bool,
+    /// Host names the plugin wants to reach over the network, e.g.
+    /// `&["api.open-meteo.com", "homeassistant.local"]`. Only these, and only after the
+    /// user allowed each one (see [`http`]).
+    pub net: &'static [&'static str],
 }
 
 /// A tool an AI agent can call (exposed over MCP as `<plugin id>_<name>`).

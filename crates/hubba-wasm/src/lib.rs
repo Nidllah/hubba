@@ -13,6 +13,8 @@
 //! [`WasmPlugin`] wraps one file as an ordinary [`Plugin`], so the window, the search bar
 //! and the MCP server treat it exactly like a built-in plugin.
 
+mod http;
+pub mod permissions;
 mod runtime;
 mod ui;
 
@@ -117,6 +119,8 @@ struct Info {
     guide: String,
     has_settings: bool,
     settings_title: String,
+    /// Hosts the plugin wants to reach (each needs the user's yes).
+    net: Vec<String>,
 }
 
 /// The [`Plugin`] trait hands out `&'static str`s. Plugin files are loaded at runtime, so
@@ -163,6 +167,10 @@ pub struct WasmPlugin {
     state: RefCell<State>,
     /// Work allowed per tool call (see [`WasmPlugin::set_tool_fuel`]).
     tool_fuel: u64,
+    /// Hosts it may ask to reach (`info.net`).
+    net: Vec<String>,
+    /// The user's network decisions, opened on first use (only plugins with `net`).
+    permissions: RefCell<Option<permissions::Permissions>>,
     id: &'static str,
     name: &'static str,
     icon: &'static str,
@@ -195,7 +203,15 @@ impl WasmPlugin {
         if info.name.trim().is_empty() {
             return Err("`info` has no name".into());
         }
-        instance.store.data_mut().id.clone_from(&info.id);
+        let net: Vec<String> = info
+            .net
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        let host = instance.store.data_mut();
+        host.id.clone_from(&info.id);
+        host.net.clone_from(&net);
         let plugin = Self {
             file: file.to_owned(),
             module,
@@ -205,6 +221,8 @@ impl WasmPlugin {
                 crashed: None,
             }),
             tool_fuel: FUEL_TOOL,
+            net,
+            permissions: RefCell::new(None),
             id: intern(&info.id),
             name: intern(info.name.trim()),
             icon: intern(if info.icon.is_empty() {
@@ -230,6 +248,55 @@ impl WasmPlugin {
     /// instruction; the default allows a few seconds).
     pub fn set_tool_fuel(&mut self, fuel: u64) {
         self.tool_fuel = fuel;
+    }
+
+    /// Hosts the plugin tried to reach that the user hasn't allowed or refused yet.
+    pub fn asked_hosts(&self) -> Vec<String> {
+        self.reported(|h| h.asked.iter().cloned().collect())
+    }
+
+    /// Hosts the plugin may ask to reach (`net` in its `info`).
+    pub fn declared_hosts(&self) -> &[String] {
+        &self.net
+    }
+
+    /// What the user decided for this plugin's network access.
+    pub fn network_decisions(&self) -> permissions::PluginDecisions {
+        self.with_permissions(|p| p.of(self.id))
+    }
+
+    /// Declared hosts the user hasn't allowed or refused yet: the page asks about them.
+    pub fn undecided_hosts(&self) -> Vec<String> {
+        if self.net.is_empty() {
+            return Vec::new();
+        }
+        self.with_permissions(|p| {
+            self.net
+                .iter()
+                .filter(|h| p.net(self.id, h) == permissions::Verdict::Ask)
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// The user's answer: may this plugin reach `host`? Only hosts it declared count.
+    /// The plugin gets a `refresh` afterwards, so it can try again right away.
+    pub fn allow_host(&self, host: &str, allow: bool) {
+        let host = host.trim().to_ascii_lowercase();
+        if !self.net.contains(&host) {
+            return;
+        }
+        self.with_permissions(|p| p.decide_net(self.id, &host, allow));
+        if let Some(i) = self.state.borrow_mut().instance.as_mut() {
+            i.store.data_mut().asked.remove(&host);
+        }
+        self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
+        self.ctx.request_repaint();
+    }
+
+    fn with_permissions<R>(&self, f: impl FnOnce(&mut permissions::Permissions) -> R) -> R {
+        let mut slot = self.permissions.borrow_mut();
+        f(slot.get_or_insert_with(|| permissions::Permissions::open(self.ctx.data_dir())))
     }
 
     /// The file this plugin was loaded from.
@@ -262,7 +329,9 @@ impl WasmPlugin {
                     return Err(Fail::Crash(e));
                 }
             };
-            self.id.clone_into(&mut fresh.store.data_mut().id);
+            let host = fresh.store.data_mut();
+            self.id.clone_into(&mut host.id);
+            host.net.clone_from(&self.net);
             // A fresh start has no data loaded yet.
             if request["method"] != "refresh" {
                 if let Err(Fail::Crash(e)) = fresh.request(&json!({"method": "refresh"}), fuel) {
@@ -350,6 +419,83 @@ impl WasmPlugin {
                 self.restart();
             }
         });
+    }
+
+    /// Asks once per declared host the user hasn't answered yet, above the plugin's page.
+    fn network_cards(&self, ui: &mut egui::Ui) {
+        let hosts = self.undecided_hosts();
+        if hosts.is_empty() {
+            return;
+        }
+        let p = theme::palette(ui.ctx());
+        for host in hosts {
+            theme::card(&p, false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("{} wants to reach {host}", self.name))
+                        .size(15.0)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(
+                        RichText::new(
+                            "It can only reach the addresses you allow. \
+                             You can change this later in ",
+                        )
+                        .color(p.muted),
+                    );
+                    if theme::text_button(ui, "Settings", 13.0, theme::Tone::Link).clicked() {
+                        hubba_core::plugin::open_settings(ui.ctx(), self.id);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let allow = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Allow").color(ui::text_on(p.accent)).strong(),
+                            )
+                            .fill(p.accent),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if allow.clicked() {
+                        self.allow_host(&host, true);
+                    }
+                    if theme::text_button(ui, "Don't allow", 13.0, theme::Tone::Quiet).clicked() {
+                        self.allow_host(&host, false);
+                    }
+                });
+            });
+            ui.add_space(12.0);
+        }
+    }
+
+    /// Settings: one switch per declared host (on = allowed).
+    fn network_settings(&self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui.ctx());
+        let decided = self.network_decisions();
+        theme::section_label(ui, &p, "Network");
+        for host in &self.net {
+            let mut on = decided.allowed_hosts.contains(host);
+            ui.horizontal(|ui| {
+                if theme::toggle(ui, &mut on).changed() {
+                    self.allow_host(host, on);
+                }
+                ui.label(RichText::new(host).monospace());
+                if !on && !decided.refused_hosts.contains(host) {
+                    ui.label(RichText::new("not answered yet").small().color(p.muted));
+                }
+            });
+        }
+        ui.label(
+            RichText::new(format!(
+                "{} can only reach the addresses switched on.",
+                self.name
+            ))
+            .small()
+            .color(p.muted),
+        );
     }
 
     /// The page of a plugin that draws none: what it is and which tools it offers.
@@ -498,7 +644,10 @@ impl Plugin for WasmPlugin {
                     .show(ui, |ui| {
                         if let Some(err) = self.crash() {
                             self.crash_card(ui, &err);
-                        } else if self.draw(ui, "ui") == Some(0) {
+                            return;
+                        }
+                        self.network_cards(ui);
+                        if self.draw(ui, "ui") == Some(0) {
                             self.info_card(ui);
                         }
                     });
@@ -506,7 +655,7 @@ impl Plugin for WasmPlugin {
     }
 
     fn has_settings(&self) -> bool {
-        self.has_settings
+        self.has_settings || !self.net.is_empty()
     }
 
     fn settings_title(&self) -> &'static str {
@@ -514,6 +663,15 @@ impl Plugin for WasmPlugin {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.net.is_empty() {
+            self.network_settings(ui);
+            if self.has_settings {
+                ui.add_space(12.0);
+            }
+        }
+        if !self.has_settings {
+            return;
+        }
         if let Some(err) = self.crash() {
             let p = theme::palette(ui.ctx());
             ui.label(RichText::new(format!("It stopped working: {err}")).color(p.warning));

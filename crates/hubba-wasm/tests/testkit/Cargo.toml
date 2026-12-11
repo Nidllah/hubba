@@ -1,6 +1,9 @@
-# A plugin that misbehaves on purpose, for hubba-wasm's tests. Its built file is kept in
-# ../fixtures/testkit-api1.wasm and never rebuilt: it proves that a plugin made for API 1
-# keeps working in every new hubba. Rebuild only for a new API version, as a new file.
+# A plugin that misbehaves on purpose, for hubba-wasm's tests. Its build as released for
+# API 1 is kept in ../fixtures/testkit-api1.wasm and never rebuilt: it proves that a plugin
+# made for API 1 keeps working in every new hubba. Today's build goes to
+# ../fixtures/testkit-latest.wasm (tests for what was added since); rebuild that one with:
+#   cargo build --release --target wasm32-unknown-unknown \
+#     && cp target/wasm32-unknown-unknown/release/testkit.wasm ../fixtures/testkit-latest.wasm
 [package]
 name = "testkit"
 version = "0.1.0"

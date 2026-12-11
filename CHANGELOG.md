@@ -22,6 +22,12 @@ everything KDE Connect can (that will be 1.0).
 
 ## Unreleased
 
+### Features
+
+- **Plugins can go online, with your yes.** A plugin can talk to a web service or your own server, like Home Assistant, once you allow it.
+  - A plugin lists the addresses it needs. The first time, its page asks "wants to reach …" with Allow and Don't allow. It can never reach anything else.
+  - Change your mind any time under Settings, where each address has its own switch.
+
 ### Improvements
 
 - **Copy for Claude speaks English.** The copied prompt is now in English and asks Claude to keep the task's notes updated as it works.
