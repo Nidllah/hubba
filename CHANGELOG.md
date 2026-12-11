@@ -20,6 +20,12 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## Unreleased
+
+### Improvements
+
+- **Copy for Claude speaks English.** The copied prompt is now in English and asks Claude to keep the task's notes updated as it works.
+
 ## 0.2.20 (2026-12-11)
 
 ### Features
