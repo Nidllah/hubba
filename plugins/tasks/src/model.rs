@@ -1023,27 +1023,36 @@ pub const TASK_HELP: [(&str, &str); 6] = [
     ),
 ];
 
-/// "Tasken har 2 bilder …": tells Claude the pictures exist and how to see them.
+/// "(This task has 2 pictures …)": tells Claude the pictures exist and how to see them.
 fn pictures_line(t: &Task) -> Option<String> {
-    let n = t.images().count();
-    let what = match n {
+    let what = match t.images().count() {
         0 => return None,
-        1 => "1 bild".to_owned(),
-        n => format!("{n} bilder"),
+        1 => "1 picture: see it".to_owned(),
+        n => format!("{n} pictures: see them"),
     };
     Some(format!(
-        "(Tasken har {what}: se dem med hubba-verktyget tasks_get_image.)"
+        "(This task has {what} with the hubba tool tasks_get_image.)"
     ))
 }
 
-/// The text "Copy for Claude" puts on the clipboard: what to do (in Swedish, how the
-/// owner talks to Claude), each task's key, title and description, and how to report back.
+/// How Claude keeps the board up to date while it works: the same loop as the
+/// AI guide (plugins/tasks/AGENT_GUIDE.md), in short. `it` is "it" or "each task".
+fn working_loop(it: &str) -> String {
+    format!(
+        "Move {it} to In progress when you start. At each meaningful step, add a short note \
+         with tasks_add_note: what you did, what you found and what is left. If you need my input or are unsure, \
+         add a note that starts with \"Waiting for you:\" and ask me. When {it} is finished, \
+         add a last note and move {it} to Done."
+    )
+}
+
+/// The text "Copy for Claude" puts on the clipboard: what to do, each task's key,
+/// title, description and pictures, and how to keep the board up to date.
 pub fn claude_prompt(tasks: &[&Task]) -> String {
-    const ASK: &str = "Hör av dig om du behöver input eller är osäker på något.";
     match tasks {
         [] => String::new(),
         [t] => {
-            let mut s = format!("Lös hubba-tasken {}: {}\n", t.key(), t.title.trim());
+            let mut s = format!("Work on hubba task {}: {}\n", t.key(), t.title.trim());
             let d = t.description.trim();
             if !d.is_empty() {
                 let _ = write!(s, "\n{d}\n");
@@ -1051,14 +1060,11 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
             if let Some(b) = pictures_line(t) {
                 let _ = write!(s, "\n{b}\n");
             }
-            let _ = write!(
-                s,
-                "\nFlytta den till In progress när du börjar och till Done när den är klar. {ASK}"
-            );
+            let _ = write!(s, "\n{}", working_loop("it"));
             s
         }
         _ => {
-            let mut s = String::from("Lös de här hubba-taskarna, en i taget:\n\n");
+            let mut s = String::from("Work on these hubba tasks, one at a time:\n\n");
             for t in tasks {
                 let _ = writeln!(s, "- {}: {}", t.key(), t.title.trim());
                 for line in t.description.trim().lines() {
@@ -1068,10 +1074,7 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
                     let _ = writeln!(s, "  {b}");
                 }
             }
-            let _ = write!(
-                s,
-                "\nFlytta varje task till In progress när du börjar och till Done när den är klar. {ASK}"
-            );
+            let _ = write!(s, "\n{}", working_loop("each task"));
             s
         }
     }
@@ -1268,12 +1271,15 @@ mod claude_prompt_tests {
         b.create("Fix the tray").description = "Icon is blurry\non Linux".into();
         b.create("Copy button");
         let one = claude_prompt(&[b.get(1).unwrap()]);
-        assert!(one.starts_with("Lös hubba-tasken T-1: Fix the tray\n\nIcon is blurry"));
-        assert!(one.ends_with("osäker på något."));
+        assert!(one.starts_with("Work on hubba task T-1: Fix the tray\n\nIcon is blurry"));
+        assert!(one.contains("Move it to In progress") && one.contains("tasks_add_note"));
+        assert!(one.contains("\"Waiting for you:\"") && one.ends_with("move it to Done."));
         let all: Vec<&Task> = b.tasks.iter().collect();
         let many = claude_prompt(&all);
         assert!(many
             .contains("- T-1: Fix the tray\n  Icon is blurry\n  on Linux\n- T-2: Copy button\n"));
+        assert!(many.starts_with("Work on these hubba tasks, one at a time:\n\n"));
+        assert!(many.ends_with("move each task to Done."));
         assert!(claude_prompt(&[]).is_empty());
 
         // Pictures are mentioned so Claude knows to look at them.
@@ -1288,9 +1294,11 @@ mod claude_prompt_tests {
         assert!(t.add_image(img.clone()));
         assert!(!t.add_image(img));
         let one = claude_prompt(&[b.get(2).unwrap()]);
-        assert!(one.contains("(Tasken har 1 bild: se dem med hubba-verktyget tasks_get_image.)"));
+        assert!(
+            one.contains("(This task has 1 picture: see it with the hubba tool tasks_get_image.)")
+        );
         assert!(b.get_mut(2).unwrap().remove_image("0123456789abcdef"));
-        assert!(!claude_prompt(&[b.get(2).unwrap()]).contains("bild"));
+        assert!(!claude_prompt(&[b.get(2).unwrap()]).contains("picture"));
     }
 
     #[test]

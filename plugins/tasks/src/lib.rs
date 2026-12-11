@@ -571,7 +571,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "copy_for_claude",
-                "The text the board's \"Copy for Claude\" buttons put on the clipboard: a ready prompt (Swedish) asking Claude to solve the task(s), with key, title and description, to move them to In progress/Done and to ask for input when unsure. Pass ids for specific tasks, or status for a whole column (shown in the board's order and tag filter). Returns the text; it does not touch the clipboard.",
+                "The text the board's \"Copy for Claude\" buttons put on the clipboard: a ready prompt asking Claude to work on the task(s), with key, title and description, and to keep the board updated (In progress, short notes with add_note, \"Waiting for you:\" when blocked, Done). Pass ids for specific tasks, or status for a whole column (shown in the board's order and tag filter). Returns the text; it does not touch the clipboard.",
                 json!({"type": "object", "properties": {
                     "ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "Task ids, e.g. [\"T-12\", 13]"},
                     "status": status
@@ -1412,7 +1412,7 @@ mod tests {
         assert!(c["text"]
             .as_str()
             .unwrap()
-            .starts_with("Lös hubba-tasken T-1"));
+            .starts_with("Work on hubba task T-1"));
         assert!(p
             .call_tool("copy_for_claude", json!({"ids": [99]}))
             .is_err());
