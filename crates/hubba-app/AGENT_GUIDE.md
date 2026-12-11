@@ -25,5 +25,6 @@ When the person wants something hubba can't do yet, you can build it for them as
 2. Change src/lib.rs, run `cargo test`, then `cargo build --release --target wasm32-unknown-unknown`.
 3. `hubba install-plugin target/wasm32-unknown-unknown/release/<id>.wasm`. hubba loads it within a second, no restart. Its tools appear as <id>_<tool>.
 4. If it doesn't appear, hubba_list_plugins lists it under `not_started` with the reason.
+5. If a tool answers that it is waiting for the user to allow a host, ask the person to open the plugin's page in the hubba window and click Allow. Only the person can allow network access.
 
 The full guide: examples/plugins/README.md in https://github.com/Nidllah/hubba.

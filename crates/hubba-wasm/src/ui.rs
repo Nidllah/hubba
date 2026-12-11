@@ -132,7 +132,7 @@ fn rich(text: &str, s: i32, p: &Palette) -> RichText {
 }
 
 /// Black or white text, whichever reads better on `fill`.
-fn text_on(fill: Color32) -> Color32 {
+pub(crate) fn text_on(fill: Color32) -> Color32 {
     let l = 0.299 * f32::from(fill.r()) + 0.587 * f32::from(fill.g()) + 0.114 * f32::from(fill.b());
     if l > 150.0 {
         Color32::from_rgb(0x16, 0x1a, 0x22)

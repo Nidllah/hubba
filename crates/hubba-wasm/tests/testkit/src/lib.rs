@@ -22,6 +22,7 @@ impl Plugin for Testkit {
             description: "Misbehaves on purpose.",
             guide: "Only for tests.",
             has_settings: true,
+            net: &["127.0.0.1"],
         }
     }
 
@@ -75,6 +76,13 @@ impl Plugin for Testkit {
             "load" => Ok(self.data.get().clone()),
             "now" => Ok(json!(hubba_plugin::now_ms())),
             "frames" => Ok(json!(self.frames)),
+            "fetch" => {
+                let url = args::required_str(&args, "url")?;
+                match hubba_plugin::http::get(url).wait() {
+                    Ok(r) => Ok(json!({"status": r.status, "body": r.body})),
+                    Err(e) => Ok(json!({"error": e.message, "permission": e.permission})),
+                }
+            }
             "crash_ui" => {
                 self.crash_in_frame = true;
                 Ok(json!("armed"))

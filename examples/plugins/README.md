@@ -141,6 +141,12 @@ grid), `enabled(false, ..)` (greyed out). `jot/src/lib.rs` has a complete page.
 Rules:
 
 - Save data only with `JsonStore` (JSON files in the plugin's own folder).
+- Reach the internet or your network only with `hubba_plugin::http`, and only the hosts
+  listed in `net` in `info` (e.g. `net: &["api.open-meteo.com"]`). hubba asks the user
+  once per host, on your plugin's page; until they say yes a request answers with
+  `HttpError { permission: Some("ask"), .. }`, so show something like "Waiting for
+  network permission" instead of an error. Requests run in the background: start one, keep it, and `poll()` it in
+  `refresh` or `ui`. In a tool call you can `wait()` for it.
 - No `std::time::SystemTime::now()`, files or threads: the plugin runs in a sandbox. Use
   `hubba_plugin::now_ms()` for the time and `hubba_plugin::random_u64()` for ids.
 - A tool returns `Ok(json)` or `Err("what went wrong, for the AI")`.

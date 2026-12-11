@@ -41,6 +41,10 @@ mod imports {
         pub fn ui_available_width() -> f32;
         pub fn ui_begin(kind: i32, width: f32);
         pub fn ui_end();
+
+        pub fn http_request(ptr: *const u8, len: i32) -> i64;
+        pub fn http_poll(handle: i64) -> i32;
+        pub fn http_wait(handle: i64, timeout_ms: i64) -> i32;
     }
 }
 
@@ -205,6 +209,19 @@ mod imp {
     pub fn ui_end() {
         unsafe { h::ui_end() };
     }
+
+    pub fn http_request(json: &[u8]) -> i64 {
+        unsafe { h::http_request(json.as_ptr(), len(json)) }
+    }
+
+    /// The answer (JSON) once it has arrived.
+    pub fn http_poll(handle: i64) -> Option<Vec<u8>> {
+        take_result(unsafe { h::http_poll(handle) })
+    }
+
+    pub fn http_wait(handle: i64, timeout_ms: i64) -> Option<Vec<u8>> {
+        take_result(unsafe { h::http_wait(handle, timeout_ms) })
+    }
 }
 
 /// The fake hubba for native builds (tests).
@@ -302,6 +319,18 @@ mod imp {
     }
     pub fn ui_begin(_kind: i32, _width: f32) {}
     pub fn ui_end() {}
+
+    // No network outside hubba: every request fails at once.
+    pub fn http_request(_json: &[u8]) -> i64 {
+        0
+    }
+    #[expect(clippy::unnecessary_wraps, reason = "same signature as inside hubba")]
+    pub fn http_poll(_handle: i64) -> Option<Vec<u8>> {
+        Some(br#"{"error": "no network outside hubba"}"#.to_vec())
+    }
+    pub fn http_wait(handle: i64, _timeout_ms: i64) -> Option<Vec<u8>> {
+        http_poll(handle)
+    }
 }
 
 pub use imp::*;

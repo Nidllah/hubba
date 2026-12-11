@@ -27,6 +27,9 @@ everything KDE Connect can (that will be 1.0).
 - **Battery on the Devices page.** Every device with a battery shows its level next to its name, with a bolt while it's plugged in.
   - It turns red below 20 % when not plugged in, so you see at a glance which device needs charging.
   - This computer shows its own battery too. A computer without a battery shows nothing.
+- **Plugins can go online, with your yes.** A plugin can talk to a web service or your own server, like Home Assistant, once you allow it.
+  - A plugin lists the addresses it needs. The first time, its page asks "wants to reach …" with Allow and Don't allow. It can never reach anything else.
+  - Change your mind any time under Settings, where each address has its own switch.
 
 ### Improvements
 

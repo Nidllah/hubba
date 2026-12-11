@@ -26,6 +26,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   tests/fixtures/        Plugin files built once for each plugin API: never rebuild them
+                         (only testkit-latest.wasm, today's build, may be rebuilt)
 examples/plugins/      How to write your own plugin + `jot`, a complete example
 crates/hubba-app/      The binary `hubba`
   AGENT_GUIDE.md         The app's part of what an AI is told about hubba (see guide.rs)

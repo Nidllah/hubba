@@ -53,6 +53,12 @@ pub struct Host {
     pub search_revision: Option<u64>,
     /// The page being drawn (see `ui.rs`).
     pub frame: crate::ui::FrameState,
+    /// Hosts the plugin said it wants to reach (`info.net`).
+    pub net: Vec<String>,
+    /// Hosts it tried to reach that the user hasn't decided on yet.
+    pub asked: std::collections::BTreeSet<String>,
+    permissions: Option<crate::permissions::Permissions>,
+    requests: crate::http::Requests,
 }
 
 impl Host {
@@ -73,6 +79,51 @@ impl Host {
             nav: NavStatus::Idle,
             search_revision: None,
             frame: crate::ui::FrameState::default(),
+            net: Vec::new(),
+            asked: std::collections::BTreeSet::new(),
+            permissions: None,
+            requests: crate::http::Requests::default(),
+        }
+    }
+
+    /// Check a request against what the plugin declared and the user decided.
+    fn check_request(&mut self, bytes: &[u8]) -> Result<crate::http::Request, Value> {
+        use crate::permissions::{Permissions, Verdict};
+        use hubba_core::serde_json::json;
+        let request = crate::http::parse(bytes)?;
+        let Some(host) = crate::http::host_of(request.url()) else {
+            return Err(json!({"error": "only http:// and https:// URLs can be reached"}));
+        };
+        if !self.net.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+            return Err(json!({
+                "error": format!("{host} is not in this plugin's `net` list (in `info`)"),
+            }));
+        }
+        let data_dir = self.ctx.data_dir().to_path_buf();
+        let permissions = self
+            .permissions
+            .get_or_insert_with(|| Permissions::open(&data_dir));
+        match permissions.net(&self.id, &host) {
+            Verdict::Allowed => {
+                self.asked.remove(&host);
+                Ok(request)
+            }
+            Verdict::Refused => Err(json!({
+                "error": format!("the user did not allow this plugin to reach {host}"),
+                "permission": "refused",
+            })),
+            Verdict::Ask => {
+                if self.asked.insert(host.clone()) {
+                    self.ctx.request_repaint();
+                }
+                Err(json!({
+                    "error": format!(
+                        "waiting for the user to allow this plugin to reach {host}: \
+                         they can allow it on the plugin's page in the hubba window"
+                    ),
+                    "permission": "ask",
+                }))
+            }
         }
     }
 
@@ -426,6 +477,45 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
                 2 => NavStatus::Attention,
                 _ => NavStatus::Idle,
             };
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "http_request",
+        |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<i64> {
+            let bytes = read_bytes(&c, ptr, len)?;
+            let host = c.data_mut();
+            let request = host.check_request(&bytes);
+            let ctx = host.ctx.clone();
+            Ok(host.requests.start(&ctx, request))
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "http_poll",
+        |mut c: Caller<'_, Host>, handle: i64| -> Res<i32> {
+            let host = c.data_mut();
+            Ok(match host.requests.poll(handle, None) {
+                Some(answer) => give(host, serde_json::to_vec(&answer).unwrap_or_default()),
+                None => -1,
+            })
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "http_wait",
+        |mut c: Caller<'_, Host>, handle: i64, timeout_ms: i64| -> Res<i32> {
+            let host = c.data_mut();
+            // Never block the window: there this is just `http_poll`.
+            let wait = (!host.ctx.background_services()).then(|| {
+                std::time::Duration::from_millis(
+                    u64::try_from(timeout_ms).unwrap_or(0).min(120_000),
+                )
+            });
+            Ok(match host.requests.poll(handle, wait) {
+                Some(answer) => give(host, serde_json::to_vec(&answer).unwrap_or_default()),
+                None => -1,
+            })
         },
     )?;
     l.func_wrap(

@@ -17,7 +17,7 @@ a plugin keeps running after updates.
   its own memory (`input_read`, `result_read`) and hands bytes to hubba (`output_write`).
   hubba never allocates inside the plugin.
 - The plugin runs in a sandbox. It can only do what the functions below allow: no files,
-  no network, no clock, no threads of its own.
+  no network except the hosts the user allowed (see Network), no threads of its own.
 - A call that runs too long (an endless loop) or uses more than 256 MB of memory is
   stopped. The plugin is then restarted fresh on its next use; its saved data is kept.
 
@@ -36,7 +36,7 @@ output: new methods are only ever added, and an empty answer means "the default"
 
 | `method` | Extra fields | Answer |
 |---|---|---|
-| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
+| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `net`: list of host names it wants to reach (see Network). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
 | `tools` | | `[{"name", "description", "input_schema"}]`, like MCP tools. Exposed to AI agents as `<id>_<name>`. |
 | `call_tool` | `name`, `args` (object) | Any JSON. A JSON string is shown to the agent as plain text. Return error `1` for a failed call. |
 | `search_items` | | `[{"id", "title", "subtitle", "keywords", "scopes"}]` for hubba's search bar. |
@@ -69,6 +69,21 @@ output: new methods are only ever added, and an empty answer means "the default"
 
 `set_*` values are kept by hubba, so it never has to call the plugin just to draw the
 sidebar.
+
+## Network (`http_*` imports)
+
+A plugin can only reach the hosts in its `info.net`, and each only after the user allowed
+it. hubba asks on the plugin's page in the window ("<name> wants to reach <host>",
+Allow / Don't allow), once per declared host, and the user can change the answer later
+under Settings (a switch per host in the plugin's section). The answers live in
+`<data>/my-plugins/permissions.json`, outside the plugin's folder. Requests run in the
+background and never block the window.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `http_request` | `(ptr, len) -> i64` | Start a request: JSON `{"method": "GET", "url", "headers": {..}, "body": "text", "timeout_ms": 30000}` (`method`, `headers`, `body`, `timeout_ms` optional; methods GET, HEAD, DELETE, POST, PUT, PATCH; `http`/`https` only). Returns a handle. |
+| `http_poll` | `(handle: i64) -> i32` | `-1` = not done yet, else the length of the answer (then `result_read`): `{"status", "headers", "body"}` (any status, body as text, at most 16 MB) or `{"error": "...", "permission": "ask" \| "refused"}`. Each answer is given once. |
+| `http_wait` | `(handle: i64, timeout_ms: i64) -> i32` | Like `http_poll`, but waits up to `timeout_ms` (max 120 s). In the window it never waits. |
 
 ## Drawing (`ui_*` imports, only during `ui` / `settings_ui`)
 
