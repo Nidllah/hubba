@@ -58,6 +58,7 @@ impl Plugin for Weather {
             icon: "☀",
             description: "The weather where you are.",
             guide: "Use weather_set_city to choose the city.",
+            ..Info::default()
         }
     }
 
@@ -99,9 +100,45 @@ impl Plugin for Weather {
 register!(Weather);
 ```
 
-More you can add (all optional, see the docs on `Plugin`): `search_items` and
-`search_revision` (the search bar), `open_item`, `go_home`, `location` (back/forward
-buttons), `nav_status` (the sidebar dot).
+More you can add (all optional, see the docs on `Plugin`): `ui` (the plugin's page, see
+below), `settings_ui` (a section on the Settings page, with `has_settings: true` in
+`info`), `search_items` and `search_revision` (the search bar), `open_item`, `go_home`,
+`location` (back/forward buttons), `nav_status` (the sidebar dot).
+
+### The plugin's page
+
+`ui` draws the page with hubba's own widgets, so it looks like the rest of the app in
+dark and light mode. It runs on every frame: draw everything from your data, and a
+button returns `true` on the frame it was clicked.
+
+```rust
+use hubba_plugin::Ui;
+
+// In `impl Plugin for Weather` (add `city_draft: String` to the struct):
+fn ui(&mut self, ui: &mut Ui) {
+    ui.heading("Weather");
+    ui.row(|ui| {
+        ui.text_input("City", &mut self.city_draft);
+        let enter = ui.enter_pressed(); // right after the field it is about
+        if ui.primary_button("Save") || enter {
+            let city = self.city_draft.clone();
+            self.settings.update(|s| s.city = city);
+        }
+    });
+    ui.card(|ui| {
+        ui.strong(&self.settings.get().city);
+        ui.muted("No forecast yet");
+    });
+}
+```
+
+Widgets: `heading`, `label`, `muted`, `strong`, `text(.., Text::SMALL | Text::MONO)`,
+`section`, `button`, `primary_button`, `quiet_button`, `link_button`, `danger_button`,
+`remove_button`, `hyperlink`, `toggle`, `checkbox`, `text_input`, `multiline_input`,
+`password_input`, `slider`, `progress`, `chip`, `chip_colored`, `chip_button`,
+`separator`, `space`, `tooltip`. Layout: `row` (side by side), `column`, `card`,
+`card_selected`, `tile(width, ..)` (cards of a fixed width: put several in a `row` for a
+grid), `enabled(false, ..)` (greyed out). `jot/src/lib.rs` has a complete page.
 
 Rules:
 

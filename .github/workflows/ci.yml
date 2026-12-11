@@ -59,6 +59,8 @@ jobs:
           workspaces: |
             .
             examples/plugins/jot
+      - name: SDK as compiled into plugins
+        run: cargo clippy -p hubba-plugin --target wasm32-unknown-unknown -- -D warnings
       - name: Example plugin
         working-directory: examples/plugins/jot
         run: |

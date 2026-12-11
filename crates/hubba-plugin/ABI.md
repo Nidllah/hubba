@@ -36,7 +36,7 @@ output: new methods are only ever added, and an empty answer means "the default"
 
 | `method` | Extra fields | Answer |
 |---|---|---|
-| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
+| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
 | `tools` | | `[{"name", "description", "input_schema"}]`, like MCP tools. Exposed to AI agents as `<id>_<name>`. |
 | `call_tool` | `name`, `args` (object) | Any JSON. A JSON string is shown to the agent as plain text. Return error `1` for a failed call. |
 | `search_items` | | `[{"id", "title", "subtitle", "keywords", "scopes"}]` for hubba's search bar. |
@@ -45,6 +45,8 @@ output: new methods are only ever added, and an empty answer means "the default"
 | `go_to_location` | `location` | Show a place the plugin reported with `set_location` (back/forward buttons). |
 | `refresh` | | Called before tool calls and about once a second in the window: reload data that may have changed (see `store_generation`). |
 | `switched_off` | | The user switched the plugin off. |
+| `ui` | | Draw the plugin's page now with the `ui_*` imports (every frame while it is shown). A plugin that draws nothing gets a page listing its tools. |
+| `settings_ui` | | Draw the plugin's section on the Settings page the same way. |
 
 ## What hubba provides (imports from module `hubba`)
 
@@ -67,3 +69,30 @@ output: new methods are only ever added, and an empty answer means "the default"
 
 `set_*` values are kept by hubba, so it never has to call the plugin just to draw the
 sidebar.
+
+## Drawing (`ui_*` imports, only during `ui` / `settings_ui`)
+
+Immediate mode: the plugin draws its whole page on every frame from its own data, and a
+widget's return value says what the user just did. Widgets use hubba's colours (dark and
+light). Strings are `(ptr, len)`; "last widget" means the one added just before.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `ui_text` | `(ptr, len, style: i32)` | Wrapping text. Style bits: 1 strong, 2 muted, 4 small, 8 monospace, 16 heading, 32 warning, 64 accent, 128 success. |
+| `ui_section` | `(ptr, len)` | Small uppercase grey heading. |
+| `ui_button` | `(ptr, len, style: i32) -> i32` | `1` on the frame it was clicked. Style: 0 normal, 1 primary (accent), 2 quiet text, 3 link, 4 danger, 5 remove "✕" (text may be empty). |
+| `ui_hyperlink` | `(text_ptr, text_len, url_ptr, url_len)` | A link that opens an `http(s)` URL in the browser when clicked. |
+| `ui_toggle` | `(ptr, len, on: i32) -> i32` | On/off switch with a label; returns the state after this frame. |
+| `ui_checkbox` | `(ptr, len, on: i32) -> i32` | Same, as a checkbox. |
+| `ui_text_input` | `(hint_ptr, hint_len, value_ptr, value_len, flags: i32) -> i32` | Text field showing `value`. `-1` = unchanged, else the length of the new text (then `result_read`). Flags: 1 multiline, 2 password. |
+| `ui_slider` | `(ptr, len, value: f64, min: f64, max: f64, step: f64) -> f64` | The value after this frame. `step` 0 = any value. |
+| `ui_progress` | `(fraction: f32, ptr, len)` | Progress bar (0.0-1.0) with optional text. |
+| `ui_chip` | `(ptr, len, rgb: i32, flags: i32) -> i32` | Small rounded label. `rgb` `0xRRGGBB` or `-1` = default. Flags: 1 clickable (then returns `1` when clicked). |
+| `ui_separator` | `()` | Thin line. |
+| `ui_space` | `(points: f32)` | Empty space (at most 400). |
+| `ui_tooltip` | `(ptr, len)` | Hover text for the last widget. |
+| `ui_last` | `(what: i32) -> i32` | About the last widget: 0 hovered, 1 clicked, 2 changed, 3 has focus, 4 lost focus, 5 Enter pressed in it. |
+| `ui_available_width` | `() -> f32` | Width left in the current container. |
+| `ui_begin` | `(kind: i32, width: f32)` | Open a container; everything until the matching `ui_end` goes inside. Kind: 0 row (side by side, wraps), 1 card, 2 selected card (accent border), 3 disabled (greyed out, not clickable), 4 column. `width` > 0 fixes the width (cards: a tile), 0 = as wide as there is room. At most 64 deep. |
+| `ui_end` | `()` | Close the last container. Containers left open at the end of a frame are closed by hubba. |
+

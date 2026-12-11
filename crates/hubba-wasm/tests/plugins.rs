@@ -161,3 +161,101 @@ fn fresh_example_plugin() {
     assert_eq!(list[0]["text"], "buy milk");
     assert_eq!(jot.search_items()[0].title, "buy milk");
 }
+
+/// Draw `p`'s page (or settings) once, headless, like the window does.
+fn draw(ctx: &hubba_core::egui::Context, p: &mut WasmPlugin, settings: bool) -> usize {
+    let mut out = ctx.run_ui(hubba_core::egui::RawInput::default(), |ui| {
+        if settings {
+            p.settings_ui(ui);
+        } else {
+            p.ui(ui);
+        }
+    });
+    out.textures_delta.clear();
+    out.shapes.len()
+}
+
+#[test]
+fn draws_its_own_page_and_settings() {
+    let (_, mut p) = testkit("page");
+    let ctx = hubba_core::egui::Context::default();
+    assert!(draw(&ctx, &mut p, false) > 20);
+    draw(&ctx, &mut p, false);
+    assert_eq!(p.call_tool("frames", json!({})), Ok(json!(2)));
+    assert!(p.has_settings());
+    assert!(draw(&ctx, &mut p, true) > 0);
+    assert!(p.crash().is_none());
+}
+
+#[test]
+fn a_crash_while_drawing_waits_for_start_again_in_the_window() {
+    let dir = data_dir("page-crash");
+    install(&dir, "testkit.wasm", TESTKIT);
+    let window = PluginContext::new(&dir).with_background_services(true);
+    let (mut plugins, _) = load_all(&window, &[]);
+    let p = &mut plugins[0];
+    let ctx = hubba_core::egui::Context::default();
+    p.call_tool("crash_ui", json!({})).unwrap();
+    draw(&ctx, p, false);
+    assert!(p.crash().is_some_and(|c| c.contains("crash while drawing")));
+    // The crash card is drawn instead of the page, without calling the plugin.
+    assert!(draw(&ctx, p, false) > 0);
+    assert!(p.call_tool("echo", json!(1)).is_err());
+    p.restart();
+    assert!(p.crash().is_none());
+    assert_eq!(p.call_tool("echo", json!(1)), Ok(json!(1)));
+    assert_eq!(p.call_tool("frames", json!({})), Ok(json!(0)));
+}
+
+/// Clicks into the example's "New note" field, types and presses Enter, like a person.
+#[test]
+fn fresh_example_plugin_page_takes_typing() {
+    use hubba_core::egui::{self, Event, Key, PointerButton, Pos2, RawInput};
+    let Ok(file) = std::env::var("HUBBA_JOT_WASM") else {
+        eprintln!("HUBBA_JOT_WASM not set: skipped");
+        return;
+    };
+    let dir = data_dir("jot-page");
+    install(&dir, "jot.wasm", &std::fs::read(file).unwrap());
+    let (mut plugins, _) = load_all(&PluginContext::new(&dir), &[]);
+    let jot = &mut plugins[0];
+    let ctx = egui::Context::default();
+    let screen = Some(egui::Rect::from_min_size(
+        Pos2::ZERO,
+        egui::vec2(1000.0, 700.0),
+    ));
+    // The field is the first thing under the heading and the grey line.
+    let at = Pos2::new(100.0, 84.0);
+    let click = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    let enter = Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    };
+    let frames = [
+        vec![Event::PointerMoved(at)],
+        vec![click(true)],
+        vec![click(false)],
+        vec![Event::Text("ring mamma".into())],
+        vec![enter],
+        vec![],
+    ];
+    for events in frames {
+        let input = RawInput {
+            screen_rect: screen,
+            events,
+            ..RawInput::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| jot.ui(ui));
+        out.textures_delta.clear();
+    }
+    let list = jot.call_tool("list", json!({})).unwrap();
+    assert_eq!(list[0]["text"], "ring mamma", "{list}");
+}

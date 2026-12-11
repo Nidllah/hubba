@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use serde_json::{json, Value};
 
-use crate::{sys, NavStatus, Plugin};
+use crate::{sys, NavStatus, Plugin, Ui};
 
 /// What the plugin last reported, so it is only sent again when it changes.
 struct Reported {
@@ -73,6 +73,8 @@ fn dispatch<P: Plugin>(plugin: &mut P, method: &str, request: &Value) -> Result<
         "go_home" => plugin.go_home(),
         "go_to_location" => plugin.go_to_location(&text("location")),
         "switched_off" => plugin.switched_off(),
+        "ui" => plugin.ui(&mut Ui::new()),
+        "settings_ui" => plugin.settings_ui(&mut Ui::new()),
         // Newer hubba, newer request: the default answer.
         _ => {}
     }
