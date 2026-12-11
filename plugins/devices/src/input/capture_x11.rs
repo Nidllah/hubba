@@ -502,9 +502,12 @@ impl Watcher {
         self.motion = Motion::default();
     }
 
+    /// Grab from [`grabber`](Self::grabber), the connection [`ungrab`](Self::ungrab)
+    /// lets go from: X only lets the client holding a grab release it, so a grab held by
+    /// [`conn`](Self::conn) would outlive the trip and keep every click and key here.
     fn grab(&self) -> bool {
         let pointer = self
-            .conn
+            .grabber
             .grab_pointer(
                 false,
                 self.root,
@@ -522,7 +525,7 @@ impl Watcher {
             return false;
         }
         let keyboard = self
-            .conn
+            .grabber
             .grab_keyboard(
                 false,
                 self.root,
@@ -711,6 +714,46 @@ mod tests {
             self.input(BUTTON_RELEASE_EVENT, button, (0, 0));
         }
 
+        /// Whether another program could take the mouse and keyboard now (nobody
+        /// else holds them); lets go right after.
+        fn free(&self) -> bool {
+            let pointer = self
+                .conn
+                .grab_pointer(
+                    false,
+                    self.root,
+                    EventMask::BUTTON_PRESS,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    NONE,
+                    NONE,
+                    CURRENT_TIME,
+                )
+                .unwrap()
+                .reply()
+                .unwrap()
+                .status
+                == GrabStatus::SUCCESS;
+            let keyboard = self
+                .conn
+                .grab_keyboard(
+                    false,
+                    self.root,
+                    CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )
+                .unwrap()
+                .reply()
+                .unwrap()
+                .status
+                == GrabStatus::SUCCESS;
+            self.conn.ungrab_pointer(CURRENT_TIME).unwrap();
+            self.conn.ungrab_keyboard(CURRENT_TIME).unwrap();
+            self.conn.flush().unwrap();
+            pointer && keyboard
+        }
+
         fn pointer(&self) -> (i32, i32) {
             let p = self.conn.query_pointer(self.root).unwrap().reply().unwrap();
             (p.root_x.into(), p.root_y.into())
@@ -776,6 +819,7 @@ mod tests {
         )
         .expect("capture starts");
         let parked = (w / 2, h / 2);
+        assert!(fake.free(), "nothing holds the mouse before it leaves");
 
         // Against the right edge, then further right: over to the device.
         fake.warp(i16::try_from(w - 1).unwrap(), 100);
@@ -783,6 +827,9 @@ mod tests {
         assert_eq!(sent(&q, 1), [InputEv::Move { x: 0, y: 100 }]);
         assert_eq!(*crossings.lock().unwrap(), ["deck"]);
         assert_eq!(fake.pointer(), parked);
+        // Away: hubba holds the mouse and keyboard, so this computer's programs get
+        // nothing.
+        assert!(!fake.free());
 
         // Moving on the device; the real pointer stays parked.
         fake.nudge(10, 3);
@@ -815,6 +862,10 @@ mod tests {
         fake.nudge(-20, 0);
         assert_eq!(sent(&q, 1), [InputEv::Leave]);
         assert_eq!(fake.pointer(), (w - 10, 103));
+        // Home: the mouse and keyboard are this computer's programs' again (a grab
+        // left behind kept every click and key from them, T-110).
+        assert!(fake.free(), "the grab is let go back home");
+        fake.click(1);
 
         // Over again, then Ctrl+Alt+Del: home, the Delete isn't passed on.
         fake.warp(i16::try_from(w - 1).unwrap(), 50);
@@ -841,9 +892,12 @@ mod tests {
         for k in [119, 64, 37] {
             fake.key(k, false);
         }
-        // Home: typing here reaches nobody else.
+        // Home: typing and clicking here reach nobody else, and nothing holds them.
         fake.key(38, true);
         fake.key(38, false);
+        fake.click(1);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(fake.free(), "the grab is let go after Ctrl+Alt+Del");
         drop(cap);
         assert_eq!(*q.lock().unwrap(), []);
         assert_eq!(fake.pointer(), parked);
