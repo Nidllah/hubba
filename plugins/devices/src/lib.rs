@@ -386,19 +386,9 @@ impl Plugin for DevicesPlugin {
                 }, "required": ["device", "path"]}),
             ),
             ToolSpec::new(
-                "set_file_browsing",
-                "Allow or forbid ONE paired device to browse THIS computer's shared folders and copy files from them (read-only; off by default). Only do this when the person asked for it. Which folders are shared: set_shared_folders.",
-                json!({"type": "object", "properties": {
-                    "device": {"type": "string", "description": "Device name (or part of it) or id"},
-                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
-                }, "required": ["device", "allow"]}),
-            ),
-            ToolSpec::new(
-                "set_shared_folders",
-                "Choose which folders on THIS computer devices allowed by set_file_browsing can browse (replaces the list; empty shares nothing). Hidden files and hubba's own data are never shared. Only do this when the person asked for it.",
-                json!({"type": "object", "properties": {
-                    "folders": {"type": "array", "items": {"type": "string"}, "description": "Full paths of folders on this computer"}
-                }, "required": ["folders"]}),
+                "stop_file_browsing",
+                "Stop ONE paired device from browsing THIS computer's shared folders. Only the person can turn browsing on or choose the shared folders (in hubba); an AI can only turn it off.",
+                device.clone(),
             ),
             ToolSpec::new(
                 "list_devices",
@@ -964,49 +954,14 @@ impl Plugin for DevicesPlugin {
                     "note": "the device sends it as a file transfer: get_status shows progress and the saved path; list_devices' recent_commands shows if it was refused"
                 }))
             }
-            "set_file_browsing" => {
+            "stop_file_browsing" => {
                 let id = self.find_device(args::required_str(&a, "device")?)?;
-                let allow = a
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .ok_or("missing boolean `allow`")?;
                 let device_id = id.clone();
-                let mut r = self.set(
-                    Action::SetBrowseFiles {
-                        device_id,
-                        on: allow,
-                    },
-                    |s| {
-                        if let Some(d) = s.paired_mut(&id) {
-                            d.browse_files = allow;
-                        }
-                    },
-                );
-                if allow && self.settings.get().shared_folders.is_empty() {
-                    r["note"] =
-                        json!("No folders are shared yet: set_shared_folders chooses them.");
-                }
-                Ok(r)
-            }
-            "set_shared_folders" => {
-                let list = args::string_list(&a, "folders").ok_or("missing list `folders`")?;
-                let mut folders = Vec::new();
-                for f in list {
-                    let p = std::path::Path::new(f.trim());
-                    if !p.is_absolute() || !p.is_dir() {
-                        return Err(format!(
-                            "`{f}` is not a folder's full path on this computer"
-                        ));
+                Ok(self.set(Action::StopFileBrowsing { device_id }, |s| {
+                    if let Some(d) = s.paired_mut(&id) {
+                        d.browse_files = false;
                     }
-                    folders.push(p.to_string_lossy().into_owned());
-                }
-                let f2 = folders.clone();
-                let shown = json!(folders);
-                let mut r = self.set(Action::SetSharedFolders { folders }, |s| {
-                    s.shared_folders = f2;
-                });
-                r["shared_folders"] = shown;
-                Ok(r)
+                }))
             }
             _ => Err(format!("unknown tool: {name}")),
         }
@@ -1138,30 +1093,15 @@ mod agent_tools {
                 browse_files: false,
             });
         });
-        // Window closed: settings are saved directly; browsing needs the window.
-        p.call_tool(
-            "set_file_browsing",
-            json!({"device": "desk", "allow": true}),
-        )
-        .unwrap();
-        assert!(p.settings.get().paired[0].browse_files);
-        let folder = d.join("Shared");
-        std::fs::create_dir_all(&folder).unwrap();
-        p.call_tool("set_shared_folders", json!({"folders": [folder]}))
+        // Only the person turns browsing on or picks folders: an AI can only stop it.
+        let names: Vec<String> = p.tools().into_iter().map(|t| t.name).collect();
+        assert!(!names.iter().any(|n| n.contains("shared_folders")));
+        assert!(!names.iter().any(|n| n == "set_file_browsing"));
+        p.settings.update(|s| s.paired[0].browse_files = true);
+        p.call_tool("stop_file_browsing", json!({"device": "desk"}))
             .unwrap();
-        assert_eq!(
-            p.settings.get().shared_folders,
-            [folder.to_string_lossy().into_owned()]
-        );
-        assert!(p
-            .call_tool("set_shared_folders", json!({"folders": ["relative/path"]}))
-            .is_err());
-        assert!(p
-            .call_tool(
-                "set_shared_folders",
-                json!({"folders": [d.join("missing")]})
-            )
-            .is_err());
+        assert!(!p.settings.get().paired[0].browse_files);
+        // Window closed: browsing needs the window.
         assert!(p
             .call_tool("browse_files", json!({"device": "desk"}))
             .is_err());

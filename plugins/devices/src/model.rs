@@ -192,14 +192,10 @@ pub enum Action {
     SetAllowInput {
         on: bool,
     },
-    /// Let a paired device browse this computer's shared folders (or not).
-    SetBrowseFiles {
+    /// Stop a paired device from browsing this computer's shared folders. (Turning it
+    /// on and choosing folders is only done by the person, in the window.)
+    StopFileBrowsing {
         device_id: String,
-        on: bool,
-    },
-    /// Replace the list of folders shared with devices that may browse.
-    SetSharedFolders {
-        folders: Vec<String>,
     },
     /// List a folder on a paired device; the answer goes to `browse.json` under
     /// `request`.

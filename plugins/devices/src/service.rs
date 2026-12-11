@@ -219,7 +219,15 @@ pub enum Command {
     PlaceScreen(String, i32, i32),
     /// Let a paired device browse this computer's shared folders (or not).
     SetBrowseFiles(String, bool),
-    /// Replace the folders shared with devices that may browse.
+    /// Replace the folders shared with devices that may browse. Only the person does
+    /// this (no agent tool).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "set from the Devices page once its design is chosen"
+        )
+    )]
     SetSharedFolders(Vec<String>),
     /// List a folder on a paired device. `request`: an agent's request number, to
     /// write the answer to `browse.json`.
@@ -411,8 +419,7 @@ fn action_command(a: Action) -> Command {
         Action::SetAllowInput { on } => Command::SetAllowInput(on),
         Action::PlaceScreen { device_id, x, y } => Command::PlaceScreen(device_id, x, y),
         Action::SetScripts { scripts } => Command::SetScripts(scripts),
-        Action::SetBrowseFiles { device_id, on } => Command::SetBrowseFiles(device_id, on),
-        Action::SetSharedFolders { folders } => Command::SetSharedFolders(folders),
+        Action::StopFileBrowsing { device_id } => Command::SetBrowseFiles(device_id, false),
         Action::Browse {
             device_id,
             path,
