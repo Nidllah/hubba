@@ -27,6 +27,8 @@ pub enum View {
     List,
     ThisComputer,
     Device(String),
+    /// Browsing a paired device's files (the folder is [`UiState::files_path`]).
+    Files(String),
 }
 
 #[derive(Default)]
@@ -64,6 +66,13 @@ pub struct UiState {
     /// The canvas' scale and origin, kept still while dragging (it would otherwise
     /// re-fit around the moving screen and run away from the pointer).
     arrange_view: Option<(f32, egui::Pos2)>,
+    /// The folder shown on the Files page ("" = what the device shares).
+    pub(crate) files_path: String,
+    /// Names picked in that folder (Ctrl/Shift-click), and the row clicked last.
+    pub(crate) files_selected: std::collections::BTreeSet<String>,
+    pub(crate) files_anchor: Option<usize>,
+    /// The folder last asked for (device, path, when), so it's asked once.
+    pub(crate) files_asked: Option<(String, String, Instant)>,
 }
 
 impl UiState {
@@ -78,10 +87,27 @@ impl UiState {
             View::List => String::new(),
             View::ThisComputer => "@this".into(),
             View::Device(id) => id.clone(),
+            View::Files(id) => format!("@files:{id}:{}", self.files_path),
         }
     }
 
+    /// Show a folder on a device's Files page.
+    pub(crate) fn open_folder(&mut self, id: &str, path: String) {
+        self.view = View::Files(id.to_owned());
+        self.files_path = path;
+        self.files_selected.clear();
+        self.files_anchor = None;
+        self.files_asked = None;
+    }
+
     pub fn go_to_location(&mut self, location: &str) {
+        if let Some((id, path)) = location
+            .strip_prefix("@files:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            self.open_folder(id, path.to_owned());
+            return;
+        }
         self.view = match location {
             "" => View::List,
             "@this" => View::ThisComputer,
@@ -106,9 +132,9 @@ impl UiState {
 /// Files are being dragged over the window: how many, and where the pointer is (if the
 /// system can tell us, see `cursor.rs`).
 #[derive(Clone, Copy)]
-struct Drag {
-    files: usize,
-    pos: Option<egui::Pos2>,
+pub(crate) struct Drag {
+    pub files: usize,
+    pub pos: Option<egui::Pos2>,
 }
 
 fn drag_state(ctx: &egui::Context) -> Option<Drag> {
@@ -171,13 +197,20 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
     let page_rect = ui.max_rect().intersect(ui.clip_rect());
 
     // A device that went away (unpaired, maybe by an agent): close its panel.
-    if let View::Device(id) = &st_ui.view {
+    if let View::Device(id) | View::Files(id) = &st_ui.view {
         if !st.devices.iter().any(|d| d.paired && &d.id == id) {
             st_ui.view = View::List;
         }
     }
     let drag = drag_state(ui.ctx());
     handle_drops(ui, &st, st_ui, &send);
+    if let View::Files(id) = st_ui.view.clone() {
+        if let Some(d) = st.devices.iter().find(|d| d.id == id) {
+            pairing_dialogs(ui, &p, &st, &send);
+            crate::files_ui::show(ui, &p, &st, d, st_ui, drag, &send);
+            return;
+        }
+    }
     pairing_dialogs(ui, &p, &st, &send);
     drop_chooser(ui, &st, st_ui, &send);
     arrange_dialog(ui, &p, &st, st_ui, &send);
@@ -251,7 +284,7 @@ fn side_panel(
                                     close = device_page(ui, p, d, st_ui, send);
                                 }
                             }
-                            View::List => {}
+                            View::List | View::Files(_) => {}
                         }
                     });
                 });
@@ -271,7 +304,7 @@ fn side_panel(
 }
 
 /// Warnings and short-lived notices ("Sent photo.jpg to Laptop").
-fn notices(ui: &mut egui::Ui, p: &Palette, st: &Status) {
+pub(crate) fn notices(ui: &mut egui::Ui, p: &Palette, st: &Status) {
     for problem in &st.problems {
         ui.add_space(6.0);
         ui.label(RichText::new(format!("⚠ {problem}")).color(p.warning));
@@ -468,7 +501,7 @@ fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut U
 }
 
 /// "…/Downloads/hubba" instead of the whole path.
-fn short_path(path: &str) -> String {
+pub(crate) fn short_path(path: &str) -> String {
     let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     if parts.len() <= 2 {
         return path.to_owned();
@@ -509,6 +542,7 @@ fn paired_card(
                     match a {
                         More::Run(run) => send(Command::RunOn(d.id.clone(), run)),
                         More::OpenPanel => open = true,
+                        More::Browse => st_ui.open_folder(&d.id, String::new()),
                     }
                 }
                 quick_actions(ui, p, d, compact, send);
@@ -530,7 +564,7 @@ fn paired_card(
 }
 
 /// A dashed accent border around a card that files can be dropped on.
-fn dashed_outline(ui: &egui::Ui, p: &Palette, rect: Rect) {
+pub(crate) fn dashed_outline(ui: &egui::Ui, p: &Palette, rect: Rect) {
     let r = rect.shrink(1.0);
     let points = [
         r.left_top(),
@@ -754,6 +788,7 @@ fn quick_actions(
 enum More {
     Run(Run),
     OpenPanel,
+    Browse,
 }
 
 /// "⋯": lock, sleep, restart, shut down, that computer's own commands, open a link.
@@ -784,11 +819,34 @@ fn more_menu(ui: &mut egui::Ui, d: &DeviceView) -> Option<More> {
             }
         }
         ui.separator();
+        let browse = ui.add_enabled(
+            d.files_browsable == Some(true),
+            Button::new("📂  Browse files"),
+        );
+        if browse.clicked() {
+            picked = Some(More::Browse);
+        }
+        if let Some(why) = browse_off_reason(d) {
+            browse.on_disabled_hover_text(why);
+        }
         if ui.button("🔗  Open link there…").clicked() {
             picked = Some(More::OpenPanel);
         }
     });
     picked
+}
+
+/// Why that device's files can't be browsed from here, if they can't.
+fn browse_off_reason(d: &DeviceView) -> Option<String> {
+    match (d.connected, d.files_browsable) {
+        (false, _) => Some("Not connected right now".into()),
+        (true, Some(true)) => None,
+        (true, Some(false)) => Some(format!(
+            "Turn on \"Let it browse my files\" for this computer in hubba on {}",
+            d.name
+        )),
+        (true, None) => Some("Update hubba on that computer to browse its files".into()),
+    }
 }
 
 fn commands_off_reason(d: &DeviceView) -> Option<&'static str> {
@@ -889,6 +947,8 @@ fn device_page(
             send(Command::SetSyncTasks(d.id.clone(), on));
         }
         line(ui, p);
+        files_rows(ui, p, d, st_ui, send);
+        line(ui, p);
 
         ui.add_space(8.0);
         ui.label("Run there");
@@ -959,6 +1019,60 @@ fn device_page(
         });
     });
     close
+}
+
+/// "Browse files…" on that device, and what it may do with this computer's files.
+fn files_rows(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    d: &DeviceView,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    let why = browse_off_reason(d);
+    row(
+        ui,
+        p,
+        "Files there",
+        "Look through its folders and copy files to this computer.",
+        |ui| {
+            let b = ui.add_enabled(why.is_none(), Button::new("📂  Browse files…"));
+            if b.clicked() {
+                st_ui.open_folder(&d.id, String::new());
+            }
+            if let Some(why) = &why {
+                b.on_disabled_hover_text(why);
+            }
+        },
+    );
+    if let Some(on) = toggle_row(
+        ui,
+        p,
+        "Let it browse my files",
+        &format!(
+            "{} can see your home folder and drives and copy files from them. Hidden \
+             files and hubba's own data stay private.",
+            d.name
+        ),
+        d.browses_mine,
+    ) {
+        send(Command::SetBrowseFiles(d.id.clone(), on));
+    }
+    if d.browses_mine {
+        if let Some(on) = toggle_row(
+            ui,
+            p,
+            "Let it add files",
+            &format!(
+                "{} can put copies of files in your folders. Nothing is ever \
+                 overwritten or deleted.",
+                d.name
+            ),
+            d.adds_mine,
+        ) {
+            send(Command::SetAddFiles(d.id.clone(), on));
+        }
+    }
 }
 
 /// "Open link there": a link typed or pasted here opens in that device's browser.
@@ -1287,6 +1401,20 @@ fn handle_drops(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
             .any(|d| d.id == id && d.paired && d.connected)
     };
     let target = match &st_ui.view {
+        View::Files(id) => {
+            // Into the folder that is shown, when that device allows it.
+            let into = st.devices.iter().any(|d| d.id == *id && d.files_addable)
+                && !st_ui.files_path.is_empty();
+            if into && connected(id) {
+                send(Command::SendFilesTo(
+                    id.clone(),
+                    files,
+                    st_ui.files_path.clone(),
+                ));
+                return;
+            }
+            Some(id.clone())
+        }
         View::Device(id) => Some(id.clone()),
         View::List => crate::cursor::pointer_in_window(ui.ctx()).and_then(|pos| {
             st_ui

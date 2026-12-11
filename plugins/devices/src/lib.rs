@@ -16,6 +16,7 @@ mod browse;
 mod commands;
 mod crypto;
 mod cursor;
+mod files_ui;
 mod input;
 mod link;
 mod links;
@@ -387,7 +388,7 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "stop_file_browsing",
-                "Stop ONE paired device from browsing THIS computer's files (home folder and drives). Only the person can turn browsing on (in hubba); an AI can only turn it off.",
+                "Stop ONE paired device from browsing THIS computer's files (home folder and drives) and adding files to them. Only the person can turn these on (in hubba); an AI can only turn them off.",
                 device.clone(),
             ),
             ToolSpec::new(
@@ -397,10 +398,11 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "send_file",
-                "Send a file from this computer to a paired device over wifi. The device must be connected; the transfer is done by the open hubba window.",
+                "Send a file from this computer to a paired device over wifi. It lands in the device's download folder, or in `folder` when the device lets this computer add files (list_devices: files_addable). The device must be connected; the transfer is done by the open hubba window.",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
-                    "path": {"type": "string", "description": "Absolute path of the file to send"}
+                    "path": {"type": "string", "description": "Absolute path of the file to send"},
+                    "folder": {"type": "string", "description": "Optional: a folder on that device, as browse_files shows it (e.g. \"Home/Documents\")"}
                 }, "required": ["device", "path"]}),
             ),
             ToolSpec::new(
@@ -583,7 +585,9 @@ impl Plugin for DevicesPlugin {
                             "screen": live.and_then(|s| s.screen).map(|s| format!("{}x{}", s.w, s.h)),
                             "battery": live.filter(|s| snap.running && s.connected).and_then(|s| s.battery),
                             "files_browsable": snap.running && live.is_some_and(|s| s.connected && s.files_browsable == Some(true)),
+                            "files_addable": snap.running && live.is_some_and(|s| s.connected && s.files_addable),
                             "may_browse_my_files": d.browse_files,
+                            "may_add_files_here": d.may_add_files(),
                             "hubba_version": live.map_or_default(|s| s.app_version.clone()),
                             "version_compat": live.map_or_default(|s| s.version_compat.clone()),
                         })
@@ -618,12 +622,36 @@ impl Plugin for DevicesPlugin {
                     return Err(format!("`{path}` is not a file"));
                 }
                 let abs = std::fs::canonicalize(p).map_err(|e| e.to_string())?;
-                self.queue(OutboxItem {
-                    device_id: id.clone(),
-                    file: Some(abs.to_string_lossy().into_owned()),
-                    text: None,
-                });
-                Ok(json!({"queued": true, "device_id": id, "path": abs}))
+                let file = abs.to_string_lossy().into_owned();
+                match args::str(&a, "folder")
+                    .map(str::trim)
+                    .filter(|f| !f.is_empty())
+                {
+                    Some(folder) => {
+                        self.needs_window()?;
+                        let snap = self.snapshot.get();
+                        let live = snap.devices.iter().find(|d| d.id == id && d.connected);
+                        if !live.is_some_and(|d| d.files_addable) {
+                            return Err("that device doesn't let this computer add files to its folders (list_devices: files_addable); leave out `folder` to send it to its download folder".into());
+                        }
+                        self.act(Action::SendFileTo {
+                            device_id: id.clone(),
+                            file,
+                            folder: folder.to_owned(),
+                        });
+                        Ok(
+                            json!({"queued": true, "device_id": id, "path": abs, "folder": folder, "note": "a file with the same name there is kept; this one gets a new name like \"name (2)\""}),
+                        )
+                    }
+                    None => {
+                        self.queue(OutboxItem {
+                            device_id: id.clone(),
+                            file: Some(file),
+                            text: None,
+                        });
+                        Ok(json!({"queued": true, "device_id": id, "path": abs}))
+                    }
+                }
             }
             "send_text" => {
                 let id = self.find_device(args::required_str(&a, "device")?)?;
@@ -1018,6 +1046,7 @@ mod agent_tools {
                 last_seen: 0,
                 sync_tasks: true,
                 browse_files: false,
+                add_files: false,
             });
         });
         p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
@@ -1050,6 +1079,7 @@ mod agent_tools {
                 screen: None,
                 battery: None,
                 files_browsable: None,
+                files_addable: false,
                 scripts: Vec::new(),
             });
         });
@@ -1091,6 +1121,7 @@ mod agent_tools {
                 last_seen: 0,
                 sync_tasks: true,
                 browse_files: false,
+                add_files: false,
             });
         });
         // Only the person turns browsing on or picks folders: an AI can only stop it.
@@ -1177,6 +1208,7 @@ mod agent_tools {
                 last_seen: 0,
                 sync_tasks: true,
                 browse_files: false,
+                add_files: false,
             });
         });
         // Window closed: can't reach devices; settings are saved directly.
@@ -1214,6 +1246,7 @@ mod agent_tools {
                     charging: false,
                 }),
                 files_browsable: Some(true),
+                files_addable: false,
                 scripts: vec![wire::ScriptInfo {
                     id: "s9".into(),
                     name: "Start music".into(),
@@ -1628,6 +1661,85 @@ mod end_to_end {
                 .any(|(_, n)| n.contains("Get .secret failed"))
         });
         assert!(!da.join("in").join("secret").exists());
+        // Adding files: off until B allows it, then copies land in the folder, and a
+        // file with the same name is never overwritten.
+        let up = da.join("up.txt");
+        std::fs::write(&up, "first").unwrap();
+        a.send(Command::SendFilesTo(
+            b_id.clone(),
+            vec![up.clone()],
+            "Shared stuff/Sub".into(),
+        ));
+        wait_for(&a, &b, "adding refused", |sa, _| {
+            sa.notices
+                .iter()
+                .any(|(_, n)| n.contains("doesn't let this computer add files"))
+        });
+        b.send(Command::SetAddFiles(a_id.clone(), true));
+        wait_for(&a, &b, "adding allowed", |sa, _| {
+            sa.devices.iter().any(|d| d.id == b_id && d.files_addable)
+        });
+        // The Files page shows Sub; it shows the new file once it's there.
+        a.send(Command::Browse {
+            device: b_id.clone(),
+            path: "Shared stuff/Sub".into(),
+            request: None,
+        });
+        a.send(Command::SendFilesTo(
+            b_id.clone(),
+            vec![up.clone()],
+            "Shared stuff/Sub".into(),
+        ));
+        let landed = share.join("Sub").join("up.txt");
+        wait_for(&a, &b, "file added", |_, _| landed.exists());
+        std::fs::write(&up, "second").unwrap();
+        a.send(Command::SendFilesTo(
+            b_id.clone(),
+            vec![up.clone()],
+            "Shared stuff/Sub".into(),
+        ));
+        let second = share.join("Sub").join("up (2).txt");
+        wait_for(&a, &b, "second copy added", |_, _| second.exists());
+        assert_eq!(std::fs::read_to_string(&landed).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
+        wait_for(&a, &b, "listing shows the new files", |sa, _| {
+            sa.listings.get(&b_id).is_some_and(|l| {
+                !l.loading
+                    && l.path == "Shared stuff/Sub"
+                    && l.entries.iter().any(|e| e.name == "up (2).txt")
+            })
+        });
+        // Nothing gets out of the shared roots, even for a device that may add files.
+        a.send(Command::SendFilesTo(
+            b_id.clone(),
+            vec![up.clone()],
+            "Shared stuff/../data".into(),
+        ));
+        wait_for(&a, &b, "escape refused", |sa, _| {
+            sa.transfers
+                .iter()
+                .any(|t| !t.key.incoming && matches!(&t.state, TransferState::Failed(_)))
+        });
+        assert!(!db.join("data").join("up.txt").exists());
+        // Turning browsing off turns adding off too.
+        b.send(Command::SetBrowseFiles(a_id.clone(), false));
+        wait_for(&a, &b, "adding off with browsing", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && !d.files_addable && d.files_browsable == Some(false))
+        });
+        b.send(Command::SetBrowseFiles(a_id.clone(), true));
+        wait_for(&a, &b, "browsing on again", |sa, _| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.files_browsable == Some(true))
+        });
+        assert!(!b
+            .status()
+            .devices
+            .iter()
+            .any(|d| d.id == a_id && d.adds_mine));
+
         // Turned off again on B: A is told so, and B answers nothing.
         b.send(Command::SetBrowseFiles(a_id.clone(), false));
         wait_for(&a, &b, "browsing off", |sa, _| {

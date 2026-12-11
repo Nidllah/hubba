@@ -125,6 +125,11 @@ pub enum Msg {
         name: String,
         size: u64,
         modified_ms: i64,
+        /// Put it in this folder (a path as in [`Msg::Browse`]) instead of the download
+        /// folder. Only accepted from devices that may add files there; it never
+        /// replaces a file that is already there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dest: Option<String>,
     },
     /// "Go ahead, start at byte `offset`" (non-zero when resuming a broken transfer).
     FileAccept {
@@ -202,6 +207,10 @@ pub enum Msg {
     /// link comes up, at pairing, and whenever it changes.
     Files {
         browse: bool,
+        /// It also lets the receiver add files to its folders ([`Msg::FileOffer`]'s
+        /// `dest`). Copies only: nothing there is ever overwritten or removed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        add: bool,
     },
     /// "What's in this folder?" `path` is relative, `/`-separated: "" for the shared
     /// folders themselves, "Documents/Work" inside one. Answered with
@@ -462,7 +471,17 @@ mod tests {
     fn browse_messages_roundtrip() {
         use crate::browse::Entry;
         for msg in [
-            Msg::Files { browse: true },
+            Msg::Files {
+                browse: true,
+                add: true,
+            },
+            Msg::FileOffer {
+                id: 1,
+                name: "a.txt".into(),
+                size: 3,
+                modified_ms: 0,
+                dest: Some("Home/Documents".into()),
+            },
             Msg::Browse {
                 id: 3,
                 path: "Docs/Work".into(),
@@ -495,6 +514,14 @@ mod tests {
             let mut buf = encode_msg(&msg);
             assert_eq!(next_frame(&mut buf).unwrap(), Some(Frame::Msg(msg)));
         }
+        // From an older version (nothing about adding files): adding is off.
+        assert_eq!(
+            hubba_core::serde_json::from_str::<Msg>(r#"{"t":"files","browse":true}"#).unwrap(),
+            Msg::Files {
+                browse: true,
+                add: false
+            }
+        );
         // A listing that is as big as allowed still fits in one frame.
         let entries = (0..crate::browse::MAX_ENTRIES)
             .map(|i| Entry {

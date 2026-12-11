@@ -28,8 +28,16 @@ use crate::wire::{self, Frame, InputEv, Msg};
 /// What the service can ask a link to do.
 pub enum LinkCmd {
     Send(Msg),
-    SendFile { tid: u64, path: PathBuf },
-    Cancel { tid: u64, incoming: bool },
+    /// `dest`: a folder on the other device to put it in (see `Msg::FileOffer`).
+    SendFile {
+        tid: u64,
+        path: PathBuf,
+        dest: Option<String>,
+    },
+    Cancel {
+        tid: u64,
+        incoming: bool,
+    },
     Close,
 }
 
@@ -415,6 +423,7 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello,
 struct OutFile {
     tid: u64,
     path: PathBuf,
+    dest: Option<String>,
     name: String,
     size: u64,
     offered: bool,
@@ -461,7 +470,7 @@ impl Link {
             loop {
                 match rx.try_recv() {
                     Ok(LinkCmd::Send(m)) => self.send(tls, &m)?,
-                    Ok(LinkCmd::SendFile { tid, path }) => self.queue_file(tid, path),
+                    Ok(LinkCmd::SendFile { tid, path, dest }) => self.queue_file(tid, path, dest),
                     Ok(LinkCmd::Cancel { tid, incoming }) => self.cancel(tls, tid, incoming)?,
                     Ok(LinkCmd::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
                     Err(TryRecvError::Empty) => break,
@@ -521,7 +530,7 @@ impl Link {
         }));
     }
 
-    fn queue_file(&mut self, tid: u64, path: PathBuf) {
+    fn queue_file(&mut self, tid: u64, path: PathBuf, dest: Option<String>) {
         if self.out.iter().any(|f| f.tid == tid) {
             return;
         }
@@ -531,6 +540,7 @@ impl Link {
         self.out.push_back(OutFile {
             tid,
             path,
+            dest,
             name,
             size: 0,
             offered: false,
@@ -564,6 +574,7 @@ impl Link {
                         name: f.name.clone(),
                         size: f.size,
                         modified_ms,
+                        dest: f.dest.clone(),
                     };
                     let (tid, name, size) = (f.tid, f.name.clone(), f.size);
                     self.update(tid, false, &name, size, 0, TransferState::Waiting);
@@ -696,7 +707,13 @@ impl Link {
                         .send(InputIn::Events(self.peer.clone(), ev));
                 }
             }
-            Msg::FileOffer { id, name, size, .. } => self.on_offer(tls, id, &name, size)?,
+            Msg::FileOffer {
+                id,
+                name,
+                size,
+                dest,
+                ..
+            } => self.on_offer(tls, id, &name, size, dest.as_deref())?,
             Msg::FileAccept { id, offset } => self.on_accept(tls, id, offset)?,
             Msg::FileDone { id, sha256 } => self.on_done(tls, id, &sha256)?,
             Msg::FileSaved { id } => {
@@ -746,18 +763,35 @@ impl Link {
         Ok(())
     }
 
-    fn on_offer(&mut self, tls: &mut Tls, id: u64, name: &str, size: u64) -> io::Result<()> {
+    fn on_offer(
+        &mut self,
+        tls: &mut Tls,
+        id: u64,
+        name: &str,
+        size: u64,
+        dest: Option<&str>,
+    ) -> io::Result<()> {
+        let refuse = |reason: String| Msg::FileCancel { id, reason };
         if !self.shared.is_paired(&self.peer) {
-            return self.send(
-                tls,
-                &Msg::FileCancel {
-                    id,
-                    reason: "not paired".into(),
-                },
-            );
+            return self.send(tls, &refuse("not paired".into()));
         }
         let name = safe_file_name(name);
-        let dir = self.shared.download_dir();
+        let dir = match dest {
+            None => self.shared.download_dir(),
+            // Into one of our folders: only for devices allowed to add files, only into
+            // a folder they could browse, and never over a file that's there (see
+            // `on_done`).
+            Some(_) if !self.shared.may_add(&self.peer) => {
+                let why = "adding files is turned off on that computer".to_owned();
+                self.update(id, true, &name, size, 0, TransferState::Failed(why.clone()));
+                return self.send(tls, &refuse(why));
+            }
+            Some(dest) => match self.shared.access().resolve(dest) {
+                Ok(d) if d.is_dir() => d,
+                Ok(_) => return self.send(tls, &refuse("that is not a folder".into())),
+                Err(e) => return self.send(tls, &refuse(e)),
+            },
+        };
         let opened = (|| -> io::Result<(File, PathBuf, u64, aws_lc_rs::digest::Context)> {
             fs::create_dir_all(&dir)?;
             let part = part_path(&dir, &self.peer, &name, size);

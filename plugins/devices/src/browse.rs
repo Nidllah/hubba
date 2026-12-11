@@ -357,8 +357,9 @@ pub fn join(dir: &str, name: &str) -> String {
 }
 
 /// A listing that came from another device, made safe: plain names only, no
-/// duplicates, at most [`MAX_ENTRIES`], sorted.
-pub fn clean_listing(entries: Vec<Entry>) -> Vec<Entry> {
+/// duplicates, at most [`MAX_ENTRIES`]. A folder's contents are sorted; the shared roots
+/// (`path` "") keep the device's order ("Home" first, then its drives).
+pub fn clean_listing(path: &str, entries: Vec<Entry>) -> Vec<Entry> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<Entry> = entries
         .into_iter()
@@ -372,7 +373,9 @@ pub fn clean_listing(entries: Vec<Entry>) -> Vec<Entry> {
         })
         .take(MAX_ENTRIES)
         .collect();
-    sort(&mut out);
+    if !path.trim_matches('/').is_empty() {
+        sort(&mut out);
+    }
     out
 }
 
@@ -520,16 +523,21 @@ mod tests {
             size: 7,
             modified: 1,
         };
-        let got = clean_listing(vec![
-            e("b.txt", false),
-            e("../x", false),
-            e("..", true),
-            e("", false),
-            e("A", true),
-            e("b.txt", false),
-            e("ok\u{7}", false),
-        ]);
+        let got = clean_listing(
+            "Docs",
+            vec![
+                e("b.txt", false),
+                e("../x", false),
+                e("..", true),
+                e("", false),
+                e("A", true),
+                e("b.txt", false),
+                e("ok\u{7}", false),
+            ],
+        );
         assert_eq!(names(&got), ["A", "b.txt", "ok"]);
+        let roots = clean_listing("", vec![e("Home", true), e("Drive C", true)]);
+        assert_eq!(names(&roots), ["Home", "Drive C"], "roots keep their order");
         assert_eq!(got[0].size, 0);
         assert_eq!(join("", "a"), "a");
         assert_eq!(join("Docs/Sub/", "a"), "Docs/Sub/a");
