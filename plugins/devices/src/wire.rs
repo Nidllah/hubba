@@ -125,6 +125,11 @@ pub enum Msg {
         name: String,
         size: u64,
         modified_ms: i64,
+        /// Put it in this folder (a path as in [`Msg::Browse`]) instead of the download
+        /// folder. Only accepted from devices that may add files there; it never
+        /// replaces a file that is already there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dest: Option<String>,
     },
     /// "Go ahead, start at byte `offset`" (non-zero when resuming a broken transfer).
     FileAccept {
@@ -202,9 +207,15 @@ pub enum Msg {
     /// link comes up, at pairing, and whenever it changes.
     Files {
         browse: bool,
+        /// It also lets the receiver add files to its folders ([`Msg::FileOffer`]'s
+        /// `dest`). Copies only: nothing there is ever overwritten or removed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        add: bool,
     },
     /// "What's in this folder?" `path` is relative, `/`-separated: "" for the shared
-    /// folders themselves, "Documents/Work" inside one. Answered with
+    /// folders themselves, "Documents/Work" inside one. Or a path as typed on that
+    /// device ("/home/deck/Videos", "C:\Users", "~/Videos"); the answer's `path` then
+    /// says where that is. Answered with
     /// [`Msg::Listing`] (same `id`). Only answered for paired devices that are allowed.
     Browse {
         id: u64,
@@ -221,6 +232,10 @@ pub enum Msg {
         /// There was more than fits in one listing.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+
+        /// `path` as written on the device ("/home/deck/Videos"), for the address bar.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        location: String,
     },
     /// "Send me the file at `path`" (as in [`Msg::Browse`]). Answered with
     /// [`Msg::CommandResult`] (same `id`); the file then comes as an ordinary transfer.
@@ -462,7 +477,17 @@ mod tests {
     fn browse_messages_roundtrip() {
         use crate::browse::Entry;
         for msg in [
-            Msg::Files { browse: true },
+            Msg::Files {
+                browse: true,
+                add: true,
+            },
+            Msg::FileOffer {
+                id: 1,
+                name: "a.txt".into(),
+                size: 3,
+                modified_ms: 0,
+                dest: Some("Home/Documents".into()),
+            },
             Msg::Browse {
                 id: 3,
                 path: "Docs/Work".into(),
@@ -486,6 +511,7 @@ mod tests {
                 ],
                 error: String::new(),
                 truncated: false,
+                location: "/home/me/Docs".into(),
             },
             Msg::Fetch {
                 id: 4,
@@ -495,6 +521,14 @@ mod tests {
             let mut buf = encode_msg(&msg);
             assert_eq!(next_frame(&mut buf).unwrap(), Some(Frame::Msg(msg)));
         }
+        // From an older version (nothing about adding files): adding is off.
+        assert_eq!(
+            hubba_core::serde_json::from_str::<Msg>(r#"{"t":"files","browse":true}"#).unwrap(),
+            Msg::Files {
+                browse: true,
+                add: false
+            }
+        );
         // A listing that is as big as allowed still fits in one frame.
         let entries = (0..crate::browse::MAX_ENTRIES)
             .map(|i| Entry {
@@ -510,6 +544,7 @@ mod tests {
             entries,
             error: String::new(),
             truncated: true,
+            location: "x".repeat(crate::browse::MAX_PATH),
         });
         assert!(big.len() <= MAX_FRAME, "{} bytes", big.len());
     }

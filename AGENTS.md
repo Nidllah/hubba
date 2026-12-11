@@ -69,6 +69,7 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
                            (where devices' screens sit, edge arithmetic), capture_win.rs
                            (send: Windows low-level hooks), win/x11/uinput.rs (replay)
   src/ui.rs              The Devices page
+  src/files_ui.rs        The Files page: this computer and a device side by side, drag to copy
 ```
 
 ## Rules for agents

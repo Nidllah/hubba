@@ -81,6 +81,17 @@ pub struct PairedDevice {
     /// from them (read-only). Off unless the person turns it on.
     #[serde(default)]
     pub browse_files: bool,
+    /// This device may also put files into those folders (copies; nothing is ever
+    /// overwritten or removed). Only counts while `browse_files` is on.
+    #[serde(default)]
+    pub add_files: bool,
+}
+
+impl PairedDevice {
+    /// It may add files here: both switches are on.
+    pub fn may_add_files(&self) -> bool {
+        self.browse_files && self.add_files
+    }
 }
 
 fn yes() -> bool {
@@ -205,6 +216,12 @@ pub enum Action {
         device_id: String,
         path: String,
     },
+    /// Send a file into a folder on a paired device that lets us add files.
+    SendFileTo {
+        device_id: String,
+        file: String,
+        folder: String,
+    },
     /// Put a device's screen here (top-left corner, this computer's desktop pixels).
     PlaceScreen {
         device_id: String,
@@ -271,6 +288,9 @@ pub struct SnapshotDevice {
     /// It lets us browse its shared folders (None: not known yet, or an older version).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_browsable: Option<bool>,
+    /// It lets us add files to its folders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files_addable: bool,
     /// Its battery (None: it has none, isn't connected, or runs an older hubba).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery: Option<crate::battery::Battery>,
@@ -308,6 +328,9 @@ pub struct BrowseResult {
     pub error: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// `path` as written on that device ("/home/deck/Videos").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub location: String,
 }
 
 /// A file transfer, for agents.
@@ -442,7 +465,12 @@ mod tests {
         // Nothing can be browsed until the person allows a device.
         let old: PairedDevice =
             hubba_core::serde_json::from_str(r#"{"id": "a", "name": "Laptop"}"#).unwrap();
-        assert!(!old.browse_files && old.sync_tasks);
+        assert!(!old.browse_files && !old.add_files && old.sync_tasks);
+        let only_add = PairedDevice {
+            add_files: true,
+            ..old
+        };
+        assert!(!only_add.may_add_files(), "adding needs browsing on too");
         let saved: Settings =
             hubba_core::serde_json::from_str(r#"{"clipboard_sync": true, "allow_links": false}"#)
                 .unwrap();
