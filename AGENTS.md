@@ -61,6 +61,7 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/model.rs           Saved data and helpers
   src/notify.rs          System notifications when a file or sent clipboard arrives
   src/links.rs           "Open link there": check web links, open them in the browser
+  src/battery.rs         This computer's battery (Linux /sys, Windows, macOS IOKit)
   src/input/             Mouse/keyboard sharing across the screen edge: layout.rs
                            (where devices' screens sit, edge arithmetic), capture_win.rs
                            (send: Windows low-level hooks), win/x11/uinput.rs (replay)
