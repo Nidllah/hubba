@@ -26,6 +26,7 @@ everything KDE Connect can (that will be 1.0).
 
 - **Your own plugins survive updates.** Put a plugin file in the my-plugins folder and it keeps working after every hubba update.
   - Write one in Rust with the small hubba-plugin crate: it can save data, add tools for your AI, show up in the search bar and draw its own page with hubba's buttons, switches, text fields and cards. The guide and a complete example are in examples/plugins in the hubba repository.
+  - `hubba new-plugin` starts one from a working template, and `hubba install-plugin` adds it. hubba picks up a new or changed plugin file within a second, without a restart.
   - Each plugin runs in a sandbox. If one crashes, loops forever or uses too much memory, hubba stops it, says why on its page and starts it again the next time it's used.
 
 ### Improvements

@@ -34,7 +34,8 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
-  src/plugins.rs         THE LIST OF PLUGINS (add yours here)
+  src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
+  src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
   src/instance.rs        One window per data folder: a second start shows the first
   src/uninstall.rs       `hubba uninstall`: what is removed, Windows "Installed apps" entry

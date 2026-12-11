@@ -25,6 +25,7 @@ mod history;
 mod instance;
 mod logo;
 mod mcp;
+mod new_plugin;
 mod plugins;
 mod settings;
 mod tray;
@@ -48,6 +49,8 @@ USAGE:
     hubba guide [--data-dir DIR]    print the guide an AI reads when it uses hubba
     hubba connect-claude            add hubba to Claude Desktop and Claude Code
     hubba where                     print where your data is stored
+    hubba new-plugin NAME           start your own plugin (a folder with a template)
+    hubba install-plugin FILE.wasm  check a built plugin and add it to hubba
     hubba uninstall                 remove hubba from this computer (asks first)
     hubba uninstall --yes           remove it without asking; your data is kept
     hubba uninstall --yes --delete-data
@@ -98,6 +101,7 @@ fn main() {
     let mut yes = false;
     let mut delete_data = false;
     let mut in_tray = false;
+    let mut operand: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--data-dir" => data_dir = args.next().map(PathBuf::from),
@@ -113,6 +117,11 @@ fn main() {
                 return;
             }
             _ if command.is_none() => command = Some(a),
+            _ if operand.is_none()
+                && matches!(command.as_deref(), Some("new-plugin" | "install-plugin")) =>
+            {
+                operand = Some(a);
+            }
             _ => {
                 eprintln!("unexpected argument `{a}`\n\n{USAGE}");
                 std::process::exit(2);
@@ -143,7 +152,7 @@ fn main() {
         }
         Some("mcp") => mcp::serve(&ctx),
         Some("tools") => {
-            let tools = mcp::tool_list(&plugins::all(&ctx));
+            let tools = mcp::tool_list(&plugins::all(&ctx).0);
             println!(
                 "{}",
                 serde_json::to_string_pretty(&tools).unwrap_or_default()
@@ -168,6 +177,38 @@ fn main() {
             }
         }
         Some("where") => println!("{}", data_dir.display()),
+        Some("new-plugin") => {
+            let name = operand.unwrap_or_else(|| {
+                eprintln!("usage: hubba new-plugin NAME");
+                std::process::exit(2);
+            });
+            match new_plugin::scaffold(&name, &std::env::current_dir().unwrap_or_default()) {
+                Ok(dir) => println!(
+                    "Created {}.\nNext: cd into it, read README.md, then build and install:\n  \
+                     cargo build --release --target wasm32-unknown-unknown\n  \
+                     hubba install-plugin target/wasm32-unknown-unknown/release/{}.wasm",
+                    dir.display(),
+                    dir.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                Err(e) => {
+                    eprintln!("hubba: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("install-plugin") => {
+            let file = operand.unwrap_or_else(|| {
+                eprintln!("usage: hubba install-plugin FILE.wasm");
+                std::process::exit(2);
+            });
+            match new_plugin::install(std::path::Path::new(&file), &data_dir) {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => {
+                    eprintln!("hubba: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("uninstall") if yes => {
             uninstall_ui::quit_running_window(&data_dir);
             let report = uninstall::uninstall(&data_dir, delete_data);

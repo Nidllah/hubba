@@ -18,17 +18,15 @@ rustup target add wasm32-unknown-unknown
 
 (No Rust yet? Install it from https://rustup.rs first.)
 
-## 2. Start from the example
+## 2. Start from a template
 
-Copy `jot/` to a new folder, e.g. `weather/`, and change in `Cargo.toml`:
-
-```toml
-[package]
-name = "weather"
-
-[dependencies]
-hubba-plugin = { git = "https://github.com/Nidllah/hubba" }
 ```
+hubba new-plugin "Weather"
+```
+
+This makes a folder `weather/` with a plugin that already builds and works: a page, two
+tools and saved data. (Or copy `jot/` from here and set
+`hubba-plugin = { git = "https://github.com/Nidllah/hubba" }` in its `Cargo.toml`.)
 
 ## 3. Write the plugin
 
@@ -153,19 +151,17 @@ Rules:
 
 ```
 cargo build --release --target wasm32-unknown-unknown
+hubba install-plugin target/wasm32-unknown-unknown/release/weather.wasm
 ```
 
-Copy `target/wasm32-unknown-unknown/release/weather.wasm` into the `my-plugins` folder
-inside hubba's data folder, then restart hubba. `hubba where` prints the data folder:
+`install-plugin` checks that the file works and copies it into the `my-plugins` folder
+inside hubba's data folder. An open hubba loads it within a second, no restart needed;
+do the same after every change. (Copying the file there by hand works too. `hubba where`
+prints the data folder: usually `%APPDATA%\hubba\data` on Windows,
+`~/.local/share/hubba` on Linux, `~/Library/Application Support/hubba` on macOS.)
 
-| OS | Usually |
-|---|---|
-| Windows | `%APPDATA%\hubba\data\my-plugins` |
-| Linux | `~/.local/share/hubba/my-plugins` |
-| macOS | `~/Library/Application Support/hubba/my-plugins` |
-
-If the plugin doesn't appear, start hubba from a terminal: it says why a file wasn't
-started.
+If the plugin doesn't appear, `hubba install-plugin` or the AI tool `hubba_list_plugins`
+(`not_started`) says why.
 
 ## What hubba protects you from
 

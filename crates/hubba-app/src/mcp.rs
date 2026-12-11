@@ -40,7 +40,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_list_plugins",
-            "description": "List every plugin (feature) in hubba, whether it is switched on, and how many agent tools it has. Switched-off plugins are hidden in the app and their tools are not offered.",
+            "description": "List every plugin (feature) in hubba, whether it is switched on, and how many agent tools it has. Switched-off plugins are hidden in the app and their tools are not offered. `own: true` marks the user's own plugins (.wasm files in `own_plugins_folder`, loaded again within a second when a file there changes); `not_started` lists plugin files that failed to start, with the reason (use it when building a plugin).",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -137,6 +137,9 @@ fn search(
 /// back on) and the app settings.
 pub struct Server {
     plugins: Vec<Box<dyn Plugin>>,
+    /// The user's own plugins (after the built-in ones) and files that didn't start.
+    own: crate::plugins::Own,
+    ctx: PluginContext,
     /// Prepared search items per plugin (same order as `plugins`).
     indexes: Vec<SearchIndex>,
     settings: JsonStore<Settings>,
@@ -145,13 +148,27 @@ pub struct Server {
 
 impl Server {
     pub fn new(ctx: &PluginContext) -> Self {
-        let plugins = crate::plugins::all(ctx);
+        let (plugins, own) = crate::plugins::all(ctx);
         Self {
+            own,
+            ctx: ctx.clone(),
             indexes: plugins.iter().map(|_| SearchIndex::default()).collect(),
             plugins,
             settings: crate::settings::open(ctx),
             data_dir: ctx.data_dir().to_path_buf(),
         }
+    }
+
+    /// Load the own plugins again if their files changed (an AI building a plugin copies
+    /// a new version in). Returns `true` if it did: the tool list may have changed.
+    fn reload_own(&mut self) -> bool {
+        if !crate::plugins::reload_if_changed(&self.ctx, &mut self.plugins, &mut self.own) {
+            return false;
+        }
+        self.indexes.truncate(self.own.built_in);
+        self.indexes
+            .resize_with(self.plugins.len(), SearchIndex::default);
+        true
     }
 
     fn enabled(&mut self) -> Vec<&mut Box<dyn Plugin>> {
@@ -256,17 +273,29 @@ impl Server {
         let list: Vec<Value> = self
             .plugins
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(i, p)| {
                 json!({
                     "id": p.id(),
                     "name": p.name(),
                     "description": p.description(),
                     "enabled": s.is_enabled(p.id()),
                     "tools": p.tools().len(),
+                    "own": i >= self.own.built_in,
                 })
             })
             .collect();
-        json!({ "plugins": list })
+        let not_started: Vec<Value> = self
+            .own
+            .errors
+            .iter()
+            .map(|e| json!({"file": e.file.display().to_string(), "error": e.error}))
+            .collect();
+        json!({
+            "plugins": list,
+            "own_plugins_folder": hubba_wasm::folder(&self.data_dir).display().to_string(),
+            "not_started": not_started,
+        })
     }
 
     fn set_plugin_enabled(&mut self, a: &Value) -> Result<Value, String> {
@@ -426,6 +455,7 @@ pub fn serve(ctx: &PluginContext) {
         if line.trim().is_empty() {
             continue;
         }
+        let reloaded = server.reload_own();
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
                 let r: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
@@ -440,7 +470,7 @@ pub fn serve(ctx: &PluginContext) {
             let _ = writeln!(out, "{r}");
         }
         let now = server.enabled_ids();
-        if now != on {
+        if now != on || reloaded {
             on = now;
             let _ = writeln!(
                 out,
