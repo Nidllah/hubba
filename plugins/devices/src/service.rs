@@ -219,16 +219,6 @@ pub enum Command {
     PlaceScreen(String, i32, i32),
     /// Let a paired device browse this computer's shared folders (or not).
     SetBrowseFiles(String, bool),
-    /// Replace the folders shared with devices that may browse. Only the person does
-    /// this (no agent tool).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "set from the Devices page once its design is chosen"
-        )
-    )]
-    SetSharedFolders(Vec<String>),
     /// List a folder on a paired device. `request`: an agent's request number, to
     /// write the answer to `browse.json`.
     Browse {
@@ -383,6 +373,8 @@ pub struct Status {
     pub screens: Vec<input::layout::Target>,
     pub scripts: Vec<Script>,
     pub allow_links: bool,
+    /// This computer's battery (None: it has none).
+    pub battery: Option<Battery>,
 }
 
 /// An agent's request (from `outbox.json`) as a command.
@@ -2005,16 +1997,6 @@ impl Core {
                 });
                 self.send_to(&id, self.files_msg(&id));
             }
-            Command::SetSharedFolders(folders) => {
-                let mut clean: Vec<String> = Vec::new();
-                for f in folders {
-                    let f = f.trim().to_owned();
-                    if !f.is_empty() && !clean.contains(&f) {
-                        clean.push(f);
-                    }
-                }
-                self.settings.update(|s| s.shared_folders = clean);
-            }
             Command::Browse {
                 device,
                 path,
@@ -2172,12 +2154,12 @@ impl Core {
         }
         self.serving.fetch_add(1, Ordering::Relaxed);
         let serving = self.serving.clone();
-        let folders = self.settings.get().shared_folders.clone();
         // Never give out hubba's own data (it holds this computer's private key).
-        let blocked = vec![self.window.data_dir().to_path_buf()];
+        let mut blocked = browse::system_blocked();
+        blocked.push(self.window.data_dir().to_path_buf());
         let events = self.shared.events.clone();
         spawn("hubba-files", move || {
-            let access = browse::Access::new(&folders, &blocked);
+            let access = browse::Access::new(browse::shared_roots(), &blocked);
             let reply = if fetch {
                 let (ok, message) = match access.file(&path) {
                     Ok(real) => {
@@ -2606,6 +2588,7 @@ impl Core {
             monitors: self.monitors.clone(),
             screens: self.routes.read().map_or_default(|r| r.targets.clone()),
             scripts: self.settings.get().scripts.clone(),
+            battery: self.battery,
         };
         if let Ok(mut s) = self.status.lock() {
             *s = st;

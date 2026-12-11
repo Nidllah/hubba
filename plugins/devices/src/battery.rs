@@ -19,7 +19,15 @@ pub struct Battery {
     pub charging: bool,
 }
 
+/// Below this (and not plugged in) a battery shows red on the Devices page.
+pub const LOW: u8 = 20;
+
 impl Battery {
+    /// Running low: under [`LOW`] percent and not plugged in.
+    pub fn is_low(self) -> bool {
+        self.percent < LOW && !self.charging
+    }
+
     /// A battery from another device, if its numbers make sense.
     pub fn checked(self) -> Option<Battery> {
         (self.percent <= 100).then_some(self)
@@ -455,6 +463,15 @@ mod tests {
         }
         .checked()
         .is_none());
+    }
+
+    #[test]
+    fn low_means_under_20_and_not_plugged_in() {
+        let b = |percent, charging| Battery { percent, charging };
+        assert!(b(19, false).is_low());
+        assert!(b(0, false).is_low());
+        assert!(!b(20, false).is_low());
+        assert!(!b(5, true).is_low());
     }
 
     #[test]
