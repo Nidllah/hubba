@@ -26,6 +26,7 @@ everything KDE Connect can (that will be 1.0).
 
 - **Browse files on your other computers.** Your folders and another computer's side by side: drag files between them to copy.
   - Each side has back, forward and up buttons, and an address bar where you can type or paste a path.
+  - Drag the line between the sides to give one more room. hubba remembers it for each device; double-click the line for half and half.
   - Files are always copied: nothing is moved, removed or overwritten. A file with the same name gets a new name.
   - Each computer decides who may look: turn on "Let it browse my files" (and "Let it add files") for a device on its own page. Both are off until you turn them on.
 - **Battery on the Devices page.** Every device with a battery shows its level next to its name, with a bolt while it's plugged in.

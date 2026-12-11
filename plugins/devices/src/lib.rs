@@ -1048,6 +1048,7 @@ mod agent_tools {
                 sync_tasks: true,
                 browse_files: false,
                 add_files: false,
+                files_split: None,
             });
         });
         p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
@@ -1123,6 +1124,7 @@ mod agent_tools {
                 sync_tasks: true,
                 browse_files: false,
                 add_files: false,
+                files_split: None,
             });
         });
         // Only the person turns browsing on or picks folders: an AI can only stop it.
@@ -1211,6 +1213,7 @@ mod agent_tools {
                 sync_tasks: true,
                 browse_files: false,
                 add_files: false,
+                files_split: None,
             });
         });
         // Window closed: can't reach devices; settings are saved directly.

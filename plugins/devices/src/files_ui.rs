@@ -18,7 +18,7 @@ use hubba_core::time::local_datetime;
 
 use crate::browse::{self, Entry};
 use crate::model::human_size;
-use crate::service::{Command, DeviceView, Listing, Status, TransferState};
+use crate::service::{Command, DeviceView, Listing, Status, TransferState, MIN_SPLIT};
 use crate::ui::{dashed_outline, notices, Drag, UiState, View};
 
 const ROW_H: f32 = 28.0;
@@ -143,6 +143,9 @@ pub(crate) struct FilesState {
     rects: [Option<Rect>; 2],
     /// While dragging: the folder row under the pointer (side, path).
     drop_row: Option<(Side, String)>,
+    /// The split just dragged to (device, this computer's share), shown until the
+    /// saved one says the same.
+    split: Option<(String, f32)>,
 }
 
 impl FilesState {
@@ -252,7 +255,7 @@ pub fn show(
                 ),
             );
             ui.allocate_rect(area, Sense::hover());
-            let split = 0.5;
+            let split = divider(ui, p, area, fs, d, send);
             let left_w = ((area.width() - GAP) * split).round();
             let left = Rect::from_min_size(area.min, egui::vec2(left_w, area.height()));
             let right = Rect::from_min_max(egui::pos2(left.right() + GAP, area.top()), area.max);
@@ -280,6 +283,63 @@ pub fn show(
         st_ui.files.open(&id, String::new());
         st_ui.view = View::Files(id);
     }
+}
+
+/// The line between the two sides: drag it to give one side more room (remembered per
+/// device), double-click it for half and half. Returns this computer's share.
+fn divider(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    area: Rect,
+    fs: &mut FilesState,
+    d: &DeviceView,
+    send: &dyn Fn(Command),
+) -> f32 {
+    let (lo, hi) = (MIN_SPLIT, 1.0 - MIN_SPLIT);
+    if fs
+        .split
+        .as_ref()
+        .is_some_and(|(id, f)| *id != d.id || (f - d.files_split).abs() < 0.001)
+    {
+        fs.split = None;
+    }
+    let split = fs
+        .split
+        .as_ref()
+        .map_or(d.files_split, |(_, f)| *f)
+        .clamp(lo, hi);
+    let usable = area.width() - GAP;
+    let x = area.left() + (usable * split).round();
+    let line = Rect::from_x_y_ranges(x..=x + GAP, area.y_range());
+    let r = ui
+        .interact(
+            line,
+            egui::Id::unique("hubba-files-split"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text("Drag to resize · double-click: half and half");
+    let active = r.hovered() || r.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let mut split = split;
+    if r.double_clicked() {
+        split = 0.5;
+        fs.split = Some((d.id.clone(), split));
+        send(Command::SetFilesSplit(d.id.clone(), None));
+    } else if r.dragged() {
+        if let Some(pos) = r.interact_pointer_pos() {
+            split = ((pos.x - area.left() - GAP / 2.0) / usable.max(1.0)).clamp(lo, hi);
+            fs.split = Some((d.id.clone(), split));
+        }
+    } else if r.drag_stopped() {
+        send(Command::SetFilesSplit(d.id.clone(), Some(split)));
+    }
+    // A small grip in the middle, brighter while it's pointed at.
+    let grip = Rect::from_center_size(line.center(), egui::vec2(3.0, 44.0));
+    let color = if active { p.accent } else { p.line };
+    ui.painter().rect_filled(grip, CornerRadius::same(2), color);
+    split
 }
 
 /// Why the device's side can't show anything (None: it can).
@@ -421,6 +481,12 @@ impl PaneCtx<'_> {
     /// ← → ↑ and the address bar.
     fn nav_row(&self, ui: &mut egui::Ui, side: Side, fs: &mut FilesState, l: Option<&Listing>) {
         let pane = fs.pane(side);
+        let root = match side {
+            Side::Here => "This computer",
+            Side::There => self.d.name.as_str(),
+        };
+        // A narrow side gets the address on a line of its own, under the buttons.
+        let narrow = ui.available_width() < 300.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let small = |ui: &mut egui::Ui, on: bool, icon: &str, tip: &str| {
@@ -438,12 +504,14 @@ impl PaneCtx<'_> {
             if small(ui, !pane.path.is_empty(), "↑", "Up one folder (Backspace)") {
                 pane.up();
             }
-            let root = match side {
-                Side::Here => "This computer",
-                Side::There => self.d.name.as_str(),
-            };
-            self.address_bar(ui, pane, root, l);
+            if !narrow {
+                self.address_bar(ui, pane, root, l);
+            }
         });
+        if narrow {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| self.address_bar(ui, pane, root, l));
+        }
     }
 
     /// The folder's path. Click it to type or paste one (Enter goes there, Esc doesn't);
@@ -505,12 +573,39 @@ impl PaneCtx<'_> {
             });
             pane.focus_bar = true;
         }
-        // The parts: "Steam Deck › Home › Videos". Long paths keep the last parts.
+        // The parts: "Steam Deck › Home › Videos". What doesn't fit becomes "…", the
+        // last parts stay.
         let path = pane.path.clone();
         let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-        let skip = parts.len().saturating_sub(3);
-        let mut go = None;
+        let crumbs: Vec<(&str, String)> = std::iter::once((root, String::new()))
+            .chain(
+                parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (*name, parts[..=i].join("/"))),
+            )
+            .collect();
         let inner = bar.shrink2(egui::vec2(8.0, 0.0));
+        let width = |text: &str| {
+            let g =
+                ui.painter()
+                    .layout_no_wrap(text.to_owned(), FontId::proportional(12.5), p.text);
+            g.size().x + 14.0
+        };
+        let sep = width("›");
+        let last = crumbs.len() - 1;
+        let mut first = last;
+        let mut used = width(crumbs[last].0);
+        while first > 0 {
+            let w = width(crumbs[first - 1].0) + sep;
+            if used + w > inner.width() {
+                break;
+            }
+            used += w;
+            first -= 1;
+        }
+        let with_root = first > 1 && used + width(root) + 2.0 * sep + width("…") <= inner.width();
+        let mut go = None;
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(inner)
@@ -518,24 +613,26 @@ impl PaneCtx<'_> {
             |ui| {
                 ui.set_clip_rect(inner.intersect(ui.clip_rect()));
                 ui.spacing_mut().item_spacing.x = 5.0;
-                let crumb = |ui: &mut egui::Ui, name: &str, last: bool| {
-                    if last {
-                        ui.label(RichText::new(name).size(12.5).color(p.text));
-                        false
-                    } else {
-                        theme::text_button(ui, name, 12.5, theme::Tone::Link).clicked()
-                    }
+                let muted = |ui: &mut egui::Ui, t: &str| {
+                    ui.label(RichText::new(t).size(12.5).color(p.muted));
                 };
-                if crumb(ui, root, parts.is_empty()) {
-                    go = Some(String::new());
+                if with_root {
+                    if theme::text_button(ui, root, 12.5, theme::Tone::Link).clicked() {
+                        go = Some(String::new());
+                    }
+                    muted(ui, "›");
                 }
-                if skip > 0 {
-                    ui.label(RichText::new("› …").size(12.5).color(p.muted));
+                if first > 0 {
+                    muted(ui, "…");
                 }
-                for (i, name) in parts.iter().enumerate().skip(skip) {
-                    ui.label(RichText::new("›").size(12.5).color(p.muted));
-                    if crumb(ui, name, i + 1 == parts.len()) {
-                        go = Some(parts[..=i].join("/"));
+                for (i, (name, target)) in crumbs.iter().enumerate().skip(first) {
+                    if i > 0 {
+                        muted(ui, "›");
+                    }
+                    if i == last {
+                        ui.label(RichText::new(*name).size(12.5).color(p.text));
+                    } else if theme::text_button(ui, name, 12.5, theme::Tone::Link).clicked() {
+                        go = Some(target.clone());
                     }
                 }
             },
