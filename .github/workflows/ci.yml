@@ -104,7 +104,7 @@ jobs:
       # where there is no display): crossing over and back, grabs let go.
       - name: X11 input tests
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p hubba-devices --lib input::
+        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p hubba-devices --lib input
       - run: cargo build --release
         if: runner.os != 'Linux'
       # Linux test builds use the same old glibc (2.31) as releases, so a PR's build
