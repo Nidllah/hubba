@@ -446,7 +446,7 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "place_screen",
-                "Put a paired device's screen next to one of THIS computer's monitors, like arranging monitors in Windows display settings. Moving the mouse over that edge then moves it on the device, and the keyboard types there; moving back over the same edge returns. Monitors are numbered left to right (list_devices: this_computer.monitors). The device must be connected and allow it (list_devices: can_be_controlled). Devices never placed sit right of the rightmost monitor.",
+                "Put a paired device's screen next to one of THIS computer's monitors, like arranging monitors in Windows display settings. Moving the mouse over that edge then moves it on the device, and the keyboard types there; moving back over the same edge returns. Monitors are numbered left to right (list_devices: this_computer.monitors). The device must be connected and allow it (list_devices: can_be_controlled). Devices never placed sit right of the rightmost monitor. The mouse only crosses where list_devices shows this_computer.can_send_mouse (Windows, and Linux on X11; a Steam Deck only receives).",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
                     "side": {"type": "string", "enum": ["left", "right", "top", "bottom"]},
@@ -506,6 +506,8 @@ impl Plugin for DevicesPlugin {
                         "allow_commands": s.allow_commands,
                         "allow_links": s.allow_links,
                         "allow_input": s.allow_input,
+                        "can_send_mouse": input::send_blocked().is_none(),
+                        "can_send_mouse_why_not": input::send_blocked().unwrap_or_default(),
                         "monitors": input::monitors().iter().enumerate().map(|(i, m)| json!({"number": i + 1, "x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
                         "screen_layout": s.screen_layout.iter().map(|p| json!({"device_id": p.device_id, "x": p.x, "y": p.y})).collect::<Vec<_>>(),
                         "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),

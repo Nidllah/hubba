@@ -1280,14 +1280,8 @@ fn arrange_dialog(
             .color(p.muted),
         );
         ui.add_space(10.0);
-        if !crate::input::CAN_SEND {
-            ui.label(
-                RichText::new(
-                    "Moving the mouse over to your devices works from Windows so far; \
-                     from here, soon.",
-                )
-                .color(p.warning),
-            );
+        if let Some(why) = crate::input::send_blocked() {
+            ui.label(RichText::new(why).color(p.warning));
             ui.add_space(6.0);
         }
         if st.monitors.is_empty() {
