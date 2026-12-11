@@ -692,7 +692,9 @@ mod tests {
         if cfg!(unix) {
             assert!(access.locate("/").is_err());
         }
-        assert_eq!(access.shown("Home/Sub"), typed);
+        // As the system writes it (Windows: the long names, without "\\?\").
+        let real = plain(&fs::canonicalize(docs.join("Sub")).unwrap());
+        assert_eq!(access.shown("Home/Sub"), real);
         assert_eq!(access.shown(""), "");
         assert_eq!(access.shown("Home/nope"), "");
         assert_eq!(plain(Path::new(r"\\?\C:\Users")), r"C:\Users");

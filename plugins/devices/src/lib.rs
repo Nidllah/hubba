@@ -1748,7 +1748,8 @@ mod end_to_end {
             ("", "Shared stuff/Sub")
         );
         let real_sub = std::fs::canonicalize(share.join("Sub")).unwrap();
-        assert_eq!(typed.location, real_sub.to_string_lossy());
+        let real_sub = real_sub.to_string_lossy();
+        assert_eq!(typed.location, real_sub.trim_start_matches(r"\\?\"));
         // This computer's side of the Files page, and a file taken into a folder there:
         // it shows up in that folder.
         a.send(Command::BrowseHere(
