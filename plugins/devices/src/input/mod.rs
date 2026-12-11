@@ -241,6 +241,13 @@ pub fn monitors() -> Vec<Rect> {
 
 /// Why the mouse can't go over to other devices from this computer, in words for the
 /// person; `None` if it can.
+#[cfg_attr(
+    not(any(windows, target_os = "linux")),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "always a reason here, never elsewhere"
+    )
+)]
 pub fn send_blocked() -> Option<&'static str> {
     #[cfg(windows)]
     {
