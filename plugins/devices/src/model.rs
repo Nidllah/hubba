@@ -31,9 +31,6 @@ pub struct Settings {
     /// goes over to them across that edge). Devices not listed sit right of the
     /// rightmost monitor.
     pub screen_layout: Vec<crate::input::layout::Placement>,
-    /// Folders on this computer that paired devices may browse, if they are allowed to
-    /// ([`PairedDevice::browse_files`]). Empty: nothing is shared.
-    pub shared_folders: Vec<String>,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -60,7 +57,6 @@ impl Default for Settings {
             allow_links: true,
             allow_input: true,
             screen_layout: Vec::new(),
-            shared_folders: Vec::new(),
         }
     }
 }
@@ -81,8 +77,8 @@ pub struct PairedDevice {
     /// Keep tasks the same on this device and that one. On unless the person turns it off.
     #[serde(default = "yes")]
     pub sync_tasks: bool,
-    /// This device may browse this computer's shared folders and fetch files from them
-    /// (read-only). Off unless the person turns it on.
+    /// This device may browse this computer's home folder and drives and fetch files
+    /// from them (read-only). Off unless the person turns it on.
     #[serde(default)]
     pub browse_files: bool,
 }
@@ -443,8 +439,7 @@ mod tests {
         let new = Settings::default();
         assert!(!new.clipboard_sync);
         assert!(new.allow_commands && new.allow_links && new.notify_on_receive);
-        // Nothing can be browsed until the person shares a folder AND allows a device.
-        assert!(new.shared_folders.is_empty());
+        // Nothing can be browsed until the person allows a device.
         let old: PairedDevice =
             hubba_core::serde_json::from_str(r#"{"id": "a", "name": "Laptop"}"#).unwrap();
         assert!(!old.browse_files && old.sync_tasks);

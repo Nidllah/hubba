@@ -2,10 +2,10 @@
 //! device can list folders and ask for a file (which then comes over as an ordinary
 //! file transfer), nothing else.
 //!
-//! Only folders the person chose are reachable, and only by devices they allowed one by
-//! one (both off by default). Paths on the wire are relative and `/`-separated:
-//! `""` lists the shared folders themselves, `"Documents/Work/plan.pdf"` is a file in the
-//! shared folder named "Documents". This module turns such a path into a real path, and
+//! What is shared: the home folder and every drive ([`shared_roots`]), and only with
+//! devices the person allowed one by one (off by default). Paths on the wire are
+//! relative and `/`-separated: `""` lists the shared roots themselves ("Home",
+//! "Drive C"…), `"Home/Documents/plan.pdf"` is a file in the home folder. This module turns such a path into a real path, and
 //! refuses anything that would get out of a shared folder: `..`, absolute paths, drive
 //! letters, links that point elsewhere, hidden files and folders, and hubba's own data
 //! folder (it holds this computer's private key).
@@ -43,7 +43,54 @@ pub struct Share {
     pub root: PathBuf,
 }
 
-/// The shared folders, each with a name other devices can use: the folder's own name
+/// What a device that may browse sees: the home folder ("Home") and every drive ("Drive
+/// C", "Drive D"… on Windows; "Computer", the whole file system, elsewhere).
+pub fn shared_roots() -> Vec<Share> {
+    #[cfg(test)]
+    if let Some(roots) = TEST_ROOTS.lock().ok().and_then(|r| r.clone()) {
+        return shares(&roots);
+    }
+    let mut out = Vec::new();
+    if let Some(home) = directories::UserDirs::new() {
+        out.push(Share {
+            name: "Home".into(),
+            root: home.home_dir().to_path_buf(),
+        });
+    }
+    #[cfg(windows)]
+    let drives: Vec<String> = (b'A'..=b'Z')
+        .map(|l| format!("{}:\\", char::from(l)))
+        .filter(|d| Path::new(d).exists())
+        .collect();
+    #[cfg(not(windows))]
+    let drives = vec!["/".to_owned()];
+    out.extend(
+        shares(&drives)
+            .into_iter()
+            .filter(|s| !s.name.eq_ignore_ascii_case("Home")),
+    );
+    out
+}
+
+/// Tests share these folders instead of the real home folder and drives.
+#[cfg(test)]
+pub static TEST_ROOTS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Never shown or sent, even inside a shared root: the system's live views of running
+/// programs and devices (e.g. `/proc/<pid>/environ` would give out a program's
+/// passwords and keys), on top of hubba's own data folder.
+pub fn system_blocked() -> Vec<PathBuf> {
+    if cfg!(unix) {
+        ["/proc", "/sys", "/dev", "/run"]
+            .iter()
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Folders as shares, each with a name other devices can use: the folder's own name
 /// ("Documents"), or e.g. "Documents (2)" when two have the same name. A drive root
 /// ("C:\", "/") has no name of its own and is called by what it is.
 pub fn shares(folders: &[String]) -> Vec<Share> {
@@ -154,11 +201,11 @@ fn unix_secs(meta: &fs::Metadata) -> i64 {
 }
 
 impl Access {
-    /// `folders`: the shared folders (settings). `blocked`: folders never to give out,
-    /// even inside a shared one.
-    pub fn new(folders: &[String], blocked: &[PathBuf]) -> Self {
+    /// `shares`: what is shared ([`shared_roots`]). `blocked`: folders never to give
+    /// out, even inside a shared one.
+    pub fn new(shares: Vec<Share>, blocked: &[PathBuf]) -> Self {
         Self {
-            shares: shares(folders),
+            shares,
             blocked: blocked
                 .iter()
                 .map(|b| fs::canonicalize(b).unwrap_or_else(|_| b.clone()))
@@ -354,7 +401,7 @@ mod tests {
         fs::write(docs.join("hubba-data").join("identity.json"), "key").unwrap();
         fs::write(home.join("outside.txt"), "nope").unwrap();
         let access = Access::new(
-            &[docs.to_string_lossy().into_owned()],
+            shares(&[docs.to_string_lossy().into_owned()]),
             &[docs.join("hubba-data")],
         );
         (home, access)
@@ -460,7 +507,7 @@ mod tests {
 
     #[test]
     fn nothing_is_shared_by_default() {
-        let access = Access::new(&[], &[]);
+        let access = Access::new(Vec::new(), &[]);
         assert_eq!(access.list("").unwrap(), (Vec::new(), false));
         assert!(access.resolve("anything").is_err());
     }
@@ -486,5 +533,30 @@ mod tests {
         assert_eq!(got[0].size, 0);
         assert_eq!(join("", "a"), "a");
         assert_eq!(join("Docs/Sub/", "a"), "Docs/Sub/a");
+    }
+
+    #[test]
+    fn home_and_drives_are_shared() {
+        let roots = shared_roots();
+        assert_eq!(roots[0].name, "Home");
+        assert!(roots.len() >= 2, "{roots:?}");
+        if cfg!(windows) {
+            assert!(roots.iter().any(|s| s.name == "Drive C"));
+        } else {
+            assert_eq!(roots[1].name, "Computer");
+        }
+        // The whole file system is shared, but not the views of running programs.
+        if cfg!(target_os = "linux") {
+            let access = Access::new(
+                vec![Share {
+                    name: "Computer".into(),
+                    root: "/".into(),
+                }],
+                &system_blocked(),
+            );
+            assert!(access.file("Computer/proc/self/environ").is_err());
+            assert!(!names(&access.list("Computer").unwrap().0).contains(&"proc"));
+            assert!(access.list("Computer/etc").is_ok());
+        }
     }
 }
