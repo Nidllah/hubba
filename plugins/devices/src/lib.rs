@@ -221,7 +221,7 @@ impl DevicesPlugin {
                     })
                     .collect();
                 let note = if r.path.trim_matches('/').is_empty() && entries.is_empty() {
-                    "That computer shares no folders yet. The person chooses them in hubba there."
+                    "That computer shares nothing it can show."
                 } else if r.truncated {
                     "Only the first entries are shown: the folder has more."
                 } else {
@@ -374,12 +374,12 @@ impl Plugin for DevicesPlugin {
                 "List a folder on a paired device (read-only). Start with no path: that lists the folders the device shares. Then pass an entry's `path` to look inside a folder. Get a file with get_file. Works only with devices that let this computer browse (list_devices: files_browsable).",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
-                    "path": {"type": "string", "description": "A folder's path as browse_files returned it, e.g. \"Documents/Work\". Empty or left out: the shared folders."}
+                    "path": {"type": "string", "description": "A folder's path as browse_files returned it, e.g. \"Home/Documents\". Empty or left out: what the device shares (its home folder and drives)."}
                 }, "required": ["device"]}),
             ),
             ToolSpec::new(
                 "get_file",
-                "Copy a file from a paired device's shared folders to THIS computer's download folder (list_devices: this_computer.download_folder). The path comes from browse_files. The copy arrives as a normal file transfer: get_status shows its progress and where it was saved.",
+                "Copy a file from a paired device to THIS computer's download folder (list_devices: this_computer.download_folder). The path comes from browse_files. The copy arrives as a normal file transfer: get_status shows its progress and where it was saved.",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
                     "path": {"type": "string", "description": "The file's path as browse_files returned it, e.g. \"Documents/plan.pdf\""}
@@ -387,7 +387,7 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "stop_file_browsing",
-                "Stop ONE paired device from browsing THIS computer's shared folders. Only the person can turn browsing on or choose the shared folders (in hubba); an AI can only turn it off.",
+                "Stop ONE paired device from browsing THIS computer's files (home folder and drives). Only the person can turn browsing on (in hubba); an AI can only turn it off.",
                 device.clone(),
             ),
             ToolSpec::new(
@@ -604,7 +604,7 @@ impl Plugin for DevicesPlugin {
                         "monitors": input::monitors().iter().enumerate().map(|(i, m)| json!({"number": i + 1, "x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
                         "screen_layout": s.screen_layout.iter().map(|p| json!({"device_id": p.device_id, "x": p.x, "y": p.y})).collect::<Vec<_>>(),
                         "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
-                        "shared_folders": s.shared_folders,
+                        "shared_with_allowed_devices": browse::shared_roots().iter().map(|r| json!({"name": r.name, "folder": r.root})).collect::<Vec<_>>(),
                         "download_folder": s.download_dir(),
                     },
                     "note": if snap.running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
@@ -1095,7 +1095,7 @@ mod agent_tools {
         });
         // Only the person turns browsing on or picks folders: an AI can only stop it.
         let names: Vec<String> = p.tools().into_iter().map(|t| t.name).collect();
-        assert!(!names.iter().any(|n| n.contains("shared_folders")));
+        assert!(!names.iter().any(|n| n.contains("share")));
         assert!(!names.iter().any(|n| n == "set_file_browsing"));
         p.settings.update(|s| s.paired[0].browse_files = true);
         p.call_tool("stop_file_browsing", json!({"device": "desk"}))
@@ -1562,14 +1562,13 @@ mod end_to_end {
         assert!(got == data, "resumed file content differs");
         assert!(!part.exists(), "partial file should be gone");
 
-        // A browses B's shared folders and takes a file. Off until B allows A.
+        // A browses B's files and takes one. Off until B allows A.
         let share = db.join("Shared stuff");
         std::fs::create_dir_all(share.join("Sub")).unwrap();
         std::fs::write(share.join("hello.txt"), "hej från B").unwrap();
         std::fs::write(share.join(".secret"), "no").unwrap();
-        b.send(Command::SetSharedFolders(vec![share
-            .to_string_lossy()
-            .into_owned()]));
+        *crate::browse::TEST_ROOTS.lock().unwrap() =
+            Some(vec![share.to_string_lossy().into_owned()]);
         a.send(Command::SetDownloadDir(
             da.join("in").to_string_lossy().into_owned(),
         ));
