@@ -16,19 +16,23 @@ on:
 permissions:
   contents: write
 
+# mlugg/setup-zig has no Node 24 release yet; run it on Node 24 anyway.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   notes:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Release notes from CHANGELOG.md
         run: |
           # Version shown to people: MAJOR.MINOR from Cargo.toml + build number as PATCH.
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2 | cut -d. -f1-2).${{ github.run_number }}"
           python3 ci/release_notes.py "$version" > notes.md
           cat notes.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: notes.md
@@ -55,7 +59,7 @@ jobs:
     env:
       HUBBA_BUILD: ${{ github.run_number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The Rust version pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -80,7 +84,7 @@ jobs:
       - name: Rename
         shell: bash
         run: mkdir dist && cp "${{ matrix.file }}" "dist/${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -89,13 +93,13 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: hubba-*
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-notes
       - name: Create release
