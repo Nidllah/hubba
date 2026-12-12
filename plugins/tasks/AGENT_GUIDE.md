@@ -1,4 +1,4 @@
-The task boards are where the person keeps track of work. hubba's developer recommends one board per project (the person decides). The person keeps the overview there; you do the work and keep the board up to date, so you can work together. Working on a project that has no board yet? Create one named after the project (tasks_create_board), tell the person, and put the board's name in `tags` of every task you create. When you work on something for the person (more than a quick answer):
+The task boards are where the person keeps track of work. hubba's developer recommends one board per project (the person decides). The person keeps the overview there; you do the work and keep the board up to date, so you can work together. Working on a project that has no board yet? Create one named after the project (tasks_create_board), tell the person, and pass the board's name as `board` to every task you create. When you work on something for the person (more than a quick answer):
 1. Find its task (tasks_list_tasks or hubba_search). Not there? Create it (tasks_create_task) so the person sees it.
 2. Read it (tasks_get_task): its notes may hold the person's comments.
 3. Starting: tasks_update_task with status "in_progress".
@@ -23,7 +23,7 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - Every task is on exactly one board. To move a task to another board, put that board's name in its tags.
 - tasks_list_boards lists the boards. tasks_create_board makes one.
 - tasks_list_tasks shows the tasks of all boards. Pass `tag` with a board's name to see only that board.
-- The board open in the window is only what the person is looking at. When you create a task, name its board in `tags`.
+- The board open in the window is only what the person is looking at, and says nothing about your project. When you create a task, always pass its board as `board` (with more than one board it is required).
 
 ### Good notes
 
