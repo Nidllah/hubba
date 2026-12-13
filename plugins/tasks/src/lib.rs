@@ -358,6 +358,58 @@ fn id_arg(a: &Value) -> Result<u64, String> {
     }
 }
 
+/// The board an agent's new task goes on (`create_task`), as the board's own name.
+/// `board` names it; otherwise a board's name in `tags`; otherwise the only board.
+/// With several boards and none named it is an error listing them, never the board
+/// open in the window. With no boards yet, `None`: the first refresh makes one.
+fn new_task_board(
+    b: &Board,
+    asked: Option<&str>,
+    tags: &[String],
+) -> Result<Option<String>, String> {
+    let names = || {
+        let v: Vec<String> = b
+            .board_list()
+            .iter()
+            .map(|d| format!("\"{}\"", d.name))
+            .collect();
+        v.join(", ")
+    };
+    if let Some(name) = asked {
+        let d = b.find_board(name).ok_or_else(|| {
+            format!(
+                "there is no board called “{name}”. The boards: {}. Make one with create_board if the work belongs to a new project.",
+                names()
+            )
+        })?;
+        // A different board in `tags` too: ask rather than pick one.
+        if let Some(other) = tags
+            .iter()
+            .find(|x| b.is_board(x) && model::tag_key(x) != model::tag_key(&d.name))
+        {
+            return Err(format!(
+                "`board` is “{}” but `tags` names the board “{other}”: a task is on one board",
+                d.name
+            ));
+        }
+        return Ok(Some(d.name.clone()));
+    }
+    let in_tags: Vec<&String> = tags.iter().filter(|x| b.is_board(x)).collect();
+    match in_tags.as_slice() {
+        [one] => return Ok(b.find_board(one).map(|d| d.name.clone())),
+        [_, _, ..] => return Err("`tags` names more than one board: a task is on one board. Pass the right one as `board`".into()),
+        [] => {}
+    }
+    match b.board_list().as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(only.name.clone())),
+        _ => Err(format!(
+            "say which board the task goes on: pass `board`, one of {} (see list_boards). The board open in the window is only what the person is looking at.",
+            names()
+        )),
+    }
+}
+
 fn apply_fields(t: &mut Task, a: &Value) -> Result<(), String> {
     if let Some(title) = args::str(a, "title") {
         if title.trim().is_empty() {
@@ -488,10 +540,11 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "create_task",
-                "Create a task, so the person sees the work on their board. Put the board's name in `tags` (see list_boards); without one, it goes on the board that is open in the window. Starts in `todo` unless a status is given.",
+                "Create a task, so the person sees the work on their board. Pass `board`: the project's board (see list_boards; create_board if the project has none). It is required when there is more than one board, and never guessed from the board open in the window. Starts in `todo` unless a status is given.",
                 json!({"type": "object", "properties": {
                     "title": title, "description": description,
-                    "status": status, "priority": priority, "tags": tags
+                    "status": status, "priority": priority, "tags": tags,
+                    "board": {"type": "string", "description": "The board the task goes on, e.g. \"myproject\" (a name from list_boards). Required when there is more than one board"}
                 }, "required": ["title"]}),
             ),
             ToolSpec::new(
@@ -770,17 +823,22 @@ impl Plugin for TasksPlugin {
                 }
                 // Check the arguments before anything is saved.
                 apply_fields(Board::default().create("probe"), &a)?;
-                let open = self.view.get().board.clone();
+                let asked = args::str(&a, "board").map(str::to_owned);
+                let tags = args::string_list(&a, "tags").unwrap_or_default();
                 self.store.update(|b| {
+                    // Never the board that happens to be open in the window: that is
+                    // only what the person is looking at (an agent's task once landed
+                    // on another project's board that way).
+                    let home = new_task_board(b, asked.as_deref(), &tags)?;
                     let id = b.create(&title).id;
                     apply_fields(b.get_mut(id).expect("just made"), &a)?;
-                    // On the board asked for (a board tag), else on the open board.
-                    let tags = b.get(id).map_or_default(|t| t.tags.clone());
-                    if !tags.iter().any(|x| b.is_board(x)) {
-                        let t = b.get_mut(id).expect("just made");
-                        t.tags.extend(open);
+                    let t = b.get_mut(id).expect("just made");
+                    if let Some(home) = home {
+                        t.tags
+                            .retain(|x| model::tag_key(x) != model::tag_key(&home));
+                        t.tags.insert(0, home);
                     }
-                    Ok(task_json(b.get(id).expect("just made")))
+                    Ok(task_json(t))
                 })
             }
             "update_task" => {
@@ -1223,12 +1281,39 @@ mod tests {
         assert_eq!(p.view.get().board.as_deref(), Some("hubba"));
         p.call_tool("create_board", json!({"name": "home"}))
             .unwrap();
-        // New tasks go on the open board, or the board their tags name.
-        p.call_tool("create_task", json!({"title": "B"})).unwrap();
+        // With two boards an agent must say which one: never the one open in the
+        // window (an agent's task once landed on another project's board that way).
+        p.call_tool("set_board_view", json!({"board": "home"}))
+            .unwrap();
+        let e = p
+            .call_tool("create_task", json!({"title": "B"}))
+            .unwrap_err();
+        assert!(e.contains("\"home\", \"hubba\""), "{e}");
+        assert_eq!(p.board().tasks.len(), 1, "nothing made");
+        let e = p
+            .call_tool("create_task", json!({"title": "B", "board": "work"}))
+            .unwrap_err();
+        assert!(e.contains("no board called “work”"), "{e}");
+        let e = p
+            .call_tool(
+                "create_task",
+                json!({"title": "B", "board": "hubba", "tags": ["home"]}),
+            )
+            .unwrap_err();
+        assert!(e.contains("one board"), "{e}");
+        assert_eq!(p.board().tasks.len(), 1, "nothing made");
+        // `board` (any case, stored as the board's own name), or a board in `tags`.
+        p.call_tool(
+            "create_task",
+            json!({"title": "B", "board": "HUBBA", "tags": ["hubba"]}),
+        )
+        .unwrap();
         p.call_tool("create_task", json!({"title": "C", "tags": ["HOME"]}))
             .unwrap();
+        p.call_tool("set_board_view", json!({"board": "hubba"}))
+            .unwrap();
         assert_eq!(p.board().get(2).unwrap().tags, ["hubba"]);
-        assert_eq!(p.board().get(3).unwrap().tags, ["HOME"]);
+        assert_eq!(p.board().get(3).unwrap().tags, ["home"]);
         let l = p.call_tool("list_boards", json!({})).unwrap();
         assert_eq!(
             l["boards"],
