@@ -11,6 +11,7 @@
 //! The network service only runs inside the window (`hubba`), never inside `hubba mcp`.
 //! Agent tools talk to it through `outbox.json` and read `status.json`.
 
+mod bar;
 mod battery;
 mod browse;
 mod commands;
@@ -263,16 +264,15 @@ impl DevicesPlugin {
             "transfers": snap.transfers,
             "problems": snap.problems,
             "commands": {
-                "allow_on_this_computer": st.allow_commands,
                 "my_scripts": st.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
                 "recent_results": snap.command_results,
             },
-            "links": {
-                "allow_on_this_computer": st.allow_links,
-            },
-            "mouse_and_keyboard": {
-                "allow_on_this_computer": st.allow_input,
-            },
+            "what_each_device_may_do_here": st.paired.iter().map(|d| json!({
+                "device": d.name,
+                "control_mouse_and_keyboard": d.control,
+                "run_commands": d.run_commands,
+                "open_links": d.open_links,
+            })).collect::<Vec<_>>(),
         })
     }
 }
@@ -524,20 +524,6 @@ impl Plugin for DevicesPlugin {
                 }, "required": ["device", "url"]}),
             ),
             ToolSpec::new(
-                "set_allow_links",
-                "Allow or forbid paired devices to open web links in THIS computer's browser (on by default).",
-                json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
-                }, "required": ["allow"]}),
-            ),
-            ToolSpec::new(
-                "set_allow_input",
-                "Allow or forbid paired devices to move THIS computer's mouse and type on it when their mouse crosses the screen edge onto this one (on by default). list_devices shows which devices allow it (can_be_controlled).",
-                json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
-                }, "required": ["allow"]}),
-            ),
-            ToolSpec::new(
                 "place_screen",
                 "Put a paired device's screen next to one of THIS computer's monitors, like arranging monitors in Windows display settings. Moving the mouse over that edge then moves it on the device, and the keyboard types there; moving back over the same edge returns. Monitors are numbered left to right (list_devices: this_computer.monitors). The arrangement is the same on all paired devices (list_devices: this_computer.desk), and placing works whether or not the device lets others control it (can_be_controlled) and while it's offline, once hubba has seen its screens. Devices never placed sit right of everything placed. The mouse only crosses where list_devices shows this_computer.can_send_mouse (Windows, and Linux on X11; a Steam Deck only receives).",
                 json!({"type": "object", "properties": {
@@ -546,13 +532,6 @@ impl Plugin for DevicesPlugin {
                     "monitor": {"type": "integer", "description": "Monitor number, 1 = leftmost. Default: the outermost monitor on that side."},
                     "offset": {"type": "integer", "description": "Pixels along that side, from its top (left/right) or left end (top/bottom). Default 0."}
                 }, "required": ["device", "side"]}),
-            ),
-            ToolSpec::new(
-                "set_allow_commands",
-                "Allow or forbid paired devices to run commands (lock, sleep, restart, shut down, scripts) on THIS computer.",
-                json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
-                }, "required": ["allow"]}),
             ),
         ]
     }
@@ -590,6 +569,9 @@ impl Plugin for DevicesPlugin {
                             "files_addable": snap.running && live.is_some_and(|s| s.connected && s.files_addable),
                             "may_browse_my_files": d.browse_files,
                             "may_add_files_here": d.may_add_files(),
+                            "may_control_this_computer": d.control,
+                            "may_run_commands_here": d.run_commands,
+                            "may_open_links_here": d.open_links,
                             "hubba_version": live.map_or_default(|s| s.app_version.clone()),
                             "version_compat": live.map_or_default(|s| s.version_compat.clone()),
                         })
@@ -602,9 +584,7 @@ impl Plugin for DevicesPlugin {
                     "recent_commands": snap.command_results,
                     "this_computer": {
                         "battery": battery::read(),
-                        "allow_commands": s.allow_commands,
-                        "allow_links": s.allow_links,
-                        "allow_input": s.allow_input,
+                        "controlled_by": snap.controlled_by,
                         "can_send_mouse": input::send_blocked().is_none(),
                         "can_send_mouse_why_not": input::send_blocked().unwrap_or_default(),
                         "monitors": input::monitors().iter().enumerate().map(|(i, m)| json!({"number": i + 1, "x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
@@ -873,15 +853,6 @@ impl Plugin for DevicesPlugin {
                     "note": "list_devices shows the result under recent_commands within a few seconds"
                 }))
             }
-            "set_allow_links" => {
-                let allow = a
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .ok_or("missing boolean `allow`")?;
-                Ok(self.set(Action::SetAllowLinks { on: allow }, |s| {
-                    s.allow_links = allow;
-                }))
-            }
             "place_screen" => {
                 let id = self.find_device(args::required_str(&a, "device")?)?;
                 let side: input::layout::Side =
@@ -934,24 +905,6 @@ impl Plugin for DevicesPlugin {
                 let mut r = json!({"ok": true, "applied": "by the open hubba window, within a second, and on all your devices"});
                 r["placed_at"] = json!({"x": x, "y": y, "width": block.w, "height": block.h});
                 Ok(r)
-            }
-            "set_allow_input" => {
-                let allow = a
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .ok_or("missing boolean `allow`")?;
-                Ok(self.set(Action::SetAllowInput { on: allow }, |s| {
-                    s.allow_input = allow;
-                }))
-            }
-            "set_allow_commands" => {
-                let allow = a
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .ok_or("missing boolean `allow`")?;
-                Ok(self.set(Action::SetAllowCommands { on: allow }, |s| {
-                    s.allow_commands = allow;
-                }))
             }
             "browse_files" => {
                 let id = self.find_device(args::required_str(&a, "device")?)?;
@@ -1060,6 +1013,9 @@ mod agent_tools {
                 browse_files: false,
                 add_files: false,
                 files_split: None,
+                control: false,
+                run_commands: false,
+                open_links: false,
             });
         });
         p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
@@ -1136,6 +1092,9 @@ mod agent_tools {
                 browse_files: false,
                 add_files: false,
                 files_split: None,
+                control: false,
+                run_commands: false,
+                open_links: false,
             });
         });
         // Only the person turns browsing on or picks folders: an AI can only stop it.
@@ -1225,6 +1184,9 @@ mod agent_tools {
                 browse_files: false,
                 add_files: false,
                 files_split: None,
+                control: false,
+                run_commands: false,
+                open_links: false,
             });
         });
         // Window closed: can't reach devices; settings are saved directly.
@@ -1282,8 +1244,10 @@ mod agent_tools {
         assert!(p
             .call_tool("run_command", json!({"device": "lap", "command": "dance"}))
             .is_err());
-        p.call_tool("set_allow_commands", json!({"allow": false}))
-            .unwrap();
+        // What other devices may do here is only for the person to choose.
+        for tool in ["set_allow_commands", "set_allow_links", "set_allow_input"] {
+            assert!(p.call_tool(tool, json!({"allow": true})).is_err(), "{tool}");
+        }
         let sent = p
             .call_tool(
                 "open_link",
@@ -1303,10 +1267,6 @@ mod agent_tools {
         assert_eq!(listed["devices"][0]["screen"], "1280x800");
         assert_eq!(listed["devices"][0]["battery"]["percent"], 15);
         assert_eq!(listed["devices"][0]["battery"]["charging"], false);
-        p.call_tool("set_allow_links", json!({"allow": false}))
-            .unwrap();
-        p.call_tool("set_allow_input", json!({"allow": false}))
-            .unwrap();
         assert_eq!(
             p.outbox.get().actions,
             vec![
@@ -1318,13 +1278,10 @@ mod agent_tools {
                     device_id: id.clone(),
                     command: "script:s9".into()
                 },
-                Action::SetAllowCommands { on: false },
                 Action::OpenLink {
                     device_id: id.clone(),
                     url: "https://youtube.com/watch?v=1&t=2".into()
                 },
-                Action::SetAllowLinks { on: false },
-                Action::SetAllowInput { on: false },
             ]
         );
         let _ = std::fs::remove_dir_all(&d);
@@ -1338,8 +1295,14 @@ mod end_to_end {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use super::service::{Command, Pairing, Service, Status, TransferState};
+    use super::model::Access;
+    use super::service::{Command, DeviceView, Pairing, Service, Status, TransferState};
     use hubba_core::PluginContext;
+
+    /// What `on` shows about device `id`, checked by `ok`.
+    fn sb_view(on: &Service, id: &str, ok: impl Fn(&DeviceView) -> bool) -> bool {
+        on.status().devices.iter().any(|d| d.id == id && ok(d))
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hubba-e2e-{name}-{}", std::process::id()));
@@ -1438,16 +1401,33 @@ mod end_to_end {
                 && sb.devices.iter().any(|d| d.id == a_id && d.paired)
         });
         // Both learn right away what the other allows (commands, links, its screen),
-        // without waiting for a reconnect.
+        // without waiting for a reconnect. A new device may do nothing (T-145).
         wait_for(&a, &b, "allowed after pairing", |sa, sb| {
+            let nothing = |d: &DeviceView| {
+                d.commands_allowed == Some(false)
+                    && d.links_allowed == Some(false)
+                    && d.screen.is_none()
+                    && d.scripts.is_empty()
+            };
+            sa.devices.iter().any(|d| d.id == b_id && nothing(d))
+                && sb.devices.iter().any(|d| d.id == a_id && nothing(d))
+        });
+        assert!(sb_view(&b, &a_id, |d| !d.controls_mine
+            && !d.runs_mine
+            && !d.opens_mine));
+        // B lets A run commands: A learns it at once. (B can't let A have what it
+        // doesn't have: allowing is per device, and only for B's own computer.)
+        b.send(Command::SetAccess(a_id.clone(), Access::Commands, true));
+        wait_for(&a, &b, "commands allowed", |sa, sb| {
             sa.devices
                 .iter()
                 .any(|d| d.id == b_id && d.commands_allowed == Some(true))
-                && sb
-                    .devices
-                    .iter()
-                    .any(|d| d.id == a_id && d.commands_allowed == Some(true))
+                && sb.devices.iter().any(|d| d.id == a_id && d.runs_mine)
         });
+        assert!(
+            sb_view(&a, &b_id, |d| !d.runs_mine),
+            "A's own access to itself is unchanged"
+        );
 
         // ... and each other's battery.
         wait_for(&a, &b, "battery after pairing", |sa, sb| {
@@ -1462,7 +1442,6 @@ mod end_to_end {
 
         // Arranging screens on one device shows on the other, also when that one
         // doesn't let its mouse and keyboard be controlled (arranging is only setup).
-        b.send(Command::SetAllowInput(false));
         a.send(Command::PlaceOnDesk(b_id.clone(), -1440, 100));
         wait_for(&a, &b, "desk synced", |_, sb| {
             sb.desk.get(&b_id).and_then(|d| d.pos) == Some((-1440, 100))
@@ -1533,7 +1512,7 @@ mod end_to_end {
         });
         assert!(marker.exists());
         // Turned off on B: A is told no, and nothing runs.
-        b.send(Command::SetAllowCommands(false));
+        b.send(Command::SetAccess(a_id.clone(), Access::Commands, false));
         wait_for(&a, &b, "commands off", |sa, _| {
             sa.devices
                 .iter()
@@ -1545,12 +1524,16 @@ mod end_to_end {
             crate::commands::Run::Script("s1".into()),
         ));
         wait_for(&a, &b, "refused", |sa, _| {
-            sa.notices.iter().any(|(_, n)| n.contains("turned off"))
+            sa.notices
+                .iter()
+                .any(|(_, n)| n.contains("doesn't let this one run commands"))
         });
         assert!(!marker.exists());
-        b.send(Command::SetAllowCommands(true));
+        b.send(Command::SetAccess(a_id.clone(), Access::Commands, true));
 
-        // A opens a link on B. Turned off on B: A is told no, and nothing opens.
+        // A opens a link on B, once B allows it. Turned off on B: A is told no, and
+        // nothing opens.
+        b.send(Command::SetAccess(a_id.clone(), Access::Links, true));
         wait_for(&a, &b, "links offered", |sa, _| {
             sa.devices
                 .iter()
@@ -1567,7 +1550,7 @@ mod end_to_end {
         });
         let opened = || crate::links::OPENED.lock().unwrap().clone();
         assert!(opened().contains(&"https://example.com/hej?a=1&b=2".to_string()));
-        b.send(Command::SetAllowLinks(false));
+        b.send(Command::SetAccess(a_id.clone(), Access::Links, false));
         wait_for(&a, &b, "links off", |sa, _| {
             sa.devices
                 .iter()
@@ -1580,7 +1563,7 @@ mod end_to_end {
         wait_for(&a, &b, "link refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("opening links is turned off"))
+                .any(|(_, n)| n.contains("doesn't let this one open links"))
         });
         assert!(!opened().iter().any(|u| u.contains("example.org")));
 

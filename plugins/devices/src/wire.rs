@@ -184,9 +184,15 @@ pub enum Msg {
         /// switched off): it can't be controlled.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         screen: Option<Screen>,
+        /// The sender can send its own mouse and keyboard to other devices. `false`:
+        /// it never can (Wayland, Steam Deck), so no one needs to let it control them.
+        /// Missing: older versions, which don't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sends_input: Option<bool>,
     },
     /// Mouse and keyboard events to replay here, from a paired device whose mouse just
-    /// crossed onto our screen. Only accepted if we allow it (see `screen` above).
+    /// crossed onto our screen. Only accepted from devices we let control us (and only
+    /// those get our `screen` above).
     Input {
         ev: Vec<InputEv>,
     },

@@ -365,6 +365,7 @@ fn run(
         last_sent: Instant::now(),
         last_recv: Instant::now(),
         input,
+        mouse: MouseState::default(),
     };
     let why = link.run(&mut tls, &rx, &mut inbuf);
     if let Err(e) = &why {
@@ -453,6 +454,85 @@ struct Link {
     last_recv: Instant,
     /// Mouse and keyboard events to send (see [`LinkTx::send_input`]).
     input: Arc<Mutex<Vec<InputEv>>>,
+    /// Who has whose mouse on this link.
+    mouse: MouseState,
+}
+
+/// How long after the mouse came back from a device its clipboard may still follow.
+const FOLLOW_GRACE: Duration = Duration::from_secs(5);
+
+/// Who has whose mouse on one link: decides when a clipboard may follow the mouse.
+/// The clipboard only goes along when the mouse really crossed (T-146): a device that
+/// never had the mouse here can't fetch our clipboard by saying it gave it back, and
+/// can't put things on our clipboard by claiming its mouse came along.
+#[derive(Default, Debug)]
+struct MouseState {
+    /// The device's mouse is on this computer (it sent input and hasn't let go).
+    controlling: bool,
+    /// Our mouse is on the device (we sent input and haven't let go).
+    ours_there: bool,
+    /// When our mouse last came back from the device.
+    ours_back: Option<Instant>,
+    /// A clipboard the device sent along with its mouse before the mouse itself got
+    /// here: used if the mouse follows within [`FOLLOW_GRACE`].
+    held_clip: Option<(Msg, Instant)>,
+}
+
+/// What became of the device's mouse after events from it ([`MouseState::received`]).
+#[derive(Debug, PartialEq, Eq)]
+struct Received {
+    /// It started (`Some(true)`) or stopped (`Some(false)`) controlling this computer.
+    changed: Option<bool>,
+    /// It had the mouse here and gave it back: our clipboard goes along.
+    gave_back: bool,
+}
+
+impl MouseState {
+    /// Events we are sending to the device.
+    fn sending(&mut self, evs: &[InputEv]) {
+        for e in evs {
+            match e {
+                InputEv::Leave => {
+                    if self.ours_there {
+                        self.ours_back = Some(Instant::now());
+                    }
+                    self.ours_there = false;
+                }
+                InputEv::Unknown => {}
+                _ => self.ours_there = true,
+            }
+        }
+    }
+
+    /// Events from the device (one it lets control this computer).
+    fn received(&mut self, evs: &[InputEv]) -> Received {
+        let was = self.controlling;
+        let mut gave_back = false;
+        for e in evs {
+            match e {
+                InputEv::Leave => {
+                    gave_back |= self.controlling;
+                    self.controlling = false;
+                }
+                InputEv::Unknown => {}
+                _ => self.controlling = true,
+            }
+        }
+        Received {
+            changed: (self.controlling != was).then_some(self.controlling),
+            // Moving between the device's own monitors lets go and comes back at once:
+            // the mouse is still here then.
+            gave_back: gave_back && !self.controlling,
+        }
+    }
+
+    /// A clipboard that came with the mouse may be used: the device's mouse is here,
+    /// or ours is there or just came back from it.
+    fn clipboard_may_follow(&self) -> bool {
+        self.controlling
+            || self.ours_there
+            || self.ours_back.is_some_and(|t| t.elapsed() < FOLLOW_GRACE)
+    }
 }
 
 impl Link {
@@ -481,6 +561,7 @@ impl Link {
                 .lock()
                 .map_or_default(|mut q| std::mem::take(&mut *q));
             if !evs.is_empty() {
+                self.mouse.sending(&evs);
                 self.send(tls, &Msg::Input { ev: coalesce(evs) })?;
             }
             // 2. Files going out.
@@ -681,6 +762,42 @@ impl Link {
         self.send(tls, &Msg::FileCancel { id: tid, reason })
     }
 
+    fn to_service(&self, msg: Msg) {
+        let _ = self.shared.events.send(Event::Msg {
+            peer: self.peer.clone(),
+            msg,
+        });
+    }
+
+    /// Mouse and keyboard events from the device: straight to the input thread (see
+    /// `input`), not through the service, and only if we let it control us.
+    fn on_input(&mut self, ev: Vec<InputEv>) {
+        let peer = &self.peer;
+        if !self.shared.is_paired(peer) || !self.shared.may_control(peer) {
+            // Not (or no longer) allowed. The service already let go of whatever it
+            // held down when that changed.
+            self.mouse.controlling = false;
+            return;
+        }
+        let r = self.mouse.received(&ev);
+        let _ = self.shared.input.send(InputIn::Events(peer.clone(), ev));
+        let events = &self.shared.events;
+        if let Some(on) = r.changed {
+            let peer = peer.clone();
+            let _ = events.send(Event::Controlled { peer, on });
+        }
+        if r.changed == Some(true) {
+            if let Some((clip, at)) = self.mouse.held_clip.take() {
+                if at.elapsed() < FOLLOW_GRACE {
+                    self.to_service(clip);
+                }
+            }
+        }
+        if r.gave_back {
+            let _ = events.send(Event::MouseCrossed(self.peer.clone()));
+        }
+    }
+
     fn handle(&mut self, tls: &mut Tls, frame: Frame) -> io::Result<()> {
         let msg = match frame {
             Frame::Chunk { id, data } => return self.on_chunk(tls, id, &data),
@@ -689,22 +806,20 @@ impl Link {
         match msg {
             Msg::Ping => self.send(tls, &Msg::Pong)?,
             Msg::Pong | Msg::Unknown | Msg::Hello { .. } => {}
-            // Straight to the input thread (see `input`), not through the service.
-            Msg::Input { ev } => {
-                if self.shared.is_paired(&self.peer)
-                    && self.shared.allow_input.load(Ordering::Relaxed)
-                {
-                    // The mouse went back: our clipboard goes along.
-                    if ev.contains(&InputEv::Leave) {
-                        let _ = self
-                            .shared
-                            .events
-                            .send(Event::MouseCrossed(self.peer.clone()));
-                    }
-                    let _ = self
-                        .shared
-                        .input
-                        .send(InputIn::Events(self.peer.clone(), ev));
+            Msg::Input { mut ev } => {
+                ev.truncate(crate::input::MAX_EVENTS);
+                self.on_input(ev);
+            }
+            m @ Msg::Clipboard {
+                follow: true,
+                manual: false,
+                ..
+            } => {
+                if self.mouse.clipboard_may_follow() {
+                    self.to_service(m);
+                } else if self.shared.may_control(&self.peer) {
+                    // Its mouse may be right behind (see `MouseState::held_clip`).
+                    self.mouse.held_clip = Some((m, Instant::now()));
                 }
             }
             Msg::FileOffer {
@@ -1001,6 +1116,78 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MOVE: InputEv = InputEv::Move { x: 5, y: 5 };
+
+    #[test]
+    fn a_device_that_never_had_the_mouse_cant_take_the_clipboard() {
+        // T-146: "I give the mouse back" from a device that never had it sends nothing.
+        let mut m = MouseState::default();
+        let r = m.received(&[InputEv::Leave]);
+        assert_eq!(
+            r,
+            Received {
+                changed: None,
+                gave_back: false
+            }
+        );
+        // Nor can it put things on our clipboard by claiming its mouse came along.
+        assert!(!m.clipboard_may_follow());
+    }
+
+    #[test]
+    fn the_clipboard_follows_a_real_crossing_both_ways() {
+        let mut m = MouseState::default();
+        // Its mouse comes here: control starts, its clipboard may come along.
+        let r = m.received(&[MOVE, MOVE]);
+        assert_eq!(r.changed, Some(true));
+        assert!(!r.gave_back && m.clipboard_may_follow());
+        // Moving to another of its monitors lets go and takes it again at once: still
+        // here, nothing changes and no clipboard goes.
+        let r = m.received(&[InputEv::Leave, MOVE]);
+        assert_eq!(
+            r,
+            Received {
+                changed: None,
+                gave_back: false
+            }
+        );
+        // It gives the mouse back: control ends and our clipboard goes to it.
+        let r = m.received(&[MOVE, InputEv::Leave]);
+        assert_eq!(
+            r,
+            Received {
+                changed: Some(false),
+                gave_back: true
+            }
+        );
+        assert!(!m.clipboard_may_follow());
+        // In and straight out again in one message still counts as having had it.
+        let r = m.received(&[MOVE, InputEv::Leave]);
+        assert_eq!(
+            r,
+            Received {
+                changed: None,
+                gave_back: true
+            }
+        );
+
+        // Our mouse goes there: its clipboard may come back to us while it's there and
+        // just after it comes home, not any time later.
+        let mut ours = MouseState::default();
+        ours.sending(&[MOVE]);
+        assert!(ours.clipboard_may_follow());
+        ours.sending(&[InputEv::Leave]);
+        assert!(ours.clipboard_may_follow());
+        if let Some(then) = Instant::now().checked_sub(FOLLOW_GRACE) {
+            ours.ours_back = Some(then);
+            assert!(!ours.clipboard_may_follow());
+        }
+        // A Leave without having been there doesn't open the window either.
+        let mut never = MouseState::default();
+        never.sending(&[InputEv::Leave]);
+        assert!(!never.clipboard_may_follow());
+    }
 
     #[test]
     fn coalesce_keeps_the_last_of_each_run_of_moves() {

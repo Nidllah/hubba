@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// `devices.json`: settings and the list of paired devices.
+///
+/// Read through [`Settings::migrate`] (see the `Deserialize` impl below), so every
+/// process that loads the file sees it the same way.
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(default)]
+#[serde(default, remote = "Self")]
 pub struct Settings {
     /// This computer's name as others see it. Empty: use the computer's own name.
     pub name: String,
@@ -15,18 +18,23 @@ pub struct Settings {
     /// Where received files go. Empty: `Downloads/hubba`.
     pub download_dir: String,
     pub paired: Vec<PairedDevice>,
-    /// Paired devices may run commands here (lock, sleep, restart, shut down, scripts).
-    pub allow_commands: bool,
     /// Your own commands that paired devices can run on this computer.
     pub scripts: Vec<Script>,
     /// Show a system notification when a file arrives, or when another device sends
     /// its clipboard here with "Send clipboard" (automatic clipboard sharing stays quiet).
     pub notify_on_receive: bool,
-    /// Paired devices may open web links in this computer's browser.
-    pub allow_links: bool,
-    /// Paired devices may move this computer's mouse and type on it, when their mouse
-    /// crosses the screen edge onto this one.
-    pub allow_input: bool,
+    /// What each paired device may do here is set per device ([`PairedDevice::control`]
+    /// and the two after it). Missing (files from before that): see `migrate`.
+    #[serde(default)]
+    pub access_per_device: bool,
+    /// Older versions' switches, for all paired devices at once. Only read once, to
+    /// give each device that was already paired the same access (see `migrate`).
+    #[serde(rename = "allow_commands", skip_serializing)]
+    pub old_allow_commands: Option<bool>,
+    #[serde(rename = "allow_links", skip_serializing)]
+    pub old_allow_links: Option<bool>,
+    #[serde(rename = "allow_input", skip_serializing)]
+    pub old_allow_input: Option<bool>,
     /// Older versions' layout: where other devices' screens sat next to this
     /// computer's monitors. Only read once, to start the desk from it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -54,11 +62,12 @@ impl Default for Settings {
             clipboard_sync: false,
             download_dir: String::new(),
             paired: Vec::new(),
-            allow_commands: true,
             scripts: Vec::new(),
             notify_on_receive: true,
-            allow_links: true,
-            allow_input: true,
+            access_per_device: true,
+            old_allow_commands: None,
+            old_allow_links: None,
+            old_allow_input: None,
             screen_layout: Vec::new(),
             desk: crate::desk::Desk::default(),
         }
@@ -93,9 +102,48 @@ pub struct PairedDevice {
     /// (0.2 to 0.8; None: half), as the user dragged it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_split: Option<f32>,
+    /// This device may move this computer's mouse and type on it, when its mouse
+    /// crosses the screen edge onto this one. Off unless the person turns it on.
+    #[serde(default)]
+    pub control: bool,
+    /// This device may run commands here (lock, sleep, restart, shut down, scripts).
+    /// Off unless the person turns it on.
+    #[serde(default)]
+    pub run_commands: bool,
+    /// This device may open web links in this computer's browser. Off unless the
+    /// person turns it on.
+    #[serde(default)]
+    pub open_links: bool,
+}
+
+/// One of the things a paired device may be allowed to do on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Move the mouse and type ([`PairedDevice::control`]).
+    Control,
+    /// Run commands ([`PairedDevice::run_commands`]).
+    Commands,
+    /// Open links ([`PairedDevice::open_links`]).
+    Links,
 }
 
 impl PairedDevice {
+    pub fn may(&self, what: Access) -> bool {
+        match what {
+            Access::Control => self.control,
+            Access::Commands => self.run_commands,
+            Access::Links => self.open_links,
+        }
+    }
+
+    pub fn set(&mut self, what: Access, on: bool) {
+        match what {
+            Access::Control => self.control = on,
+            Access::Commands => self.run_commands = on,
+            Access::Links => self.open_links = on,
+        }
+    }
+
     /// It may add files here: both switches are on.
     pub fn may_add_files(&self) -> bool {
         self.browse_files && self.add_files
@@ -106,7 +154,51 @@ fn yes() -> bool {
     true
 }
 
+impl Serialize for Settings {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Settings::serialize(self, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Settings {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut s = Settings::deserialize(d)?;
+        s.migrate();
+        Ok(s)
+    }
+}
+
+/// Devices that were already paired when per-device access came (0.2.24) keep what the
+/// old shared switches let them do, so nothing that worked stops working. Devices
+/// paired after that start with everything off.
+const KEEP_OLD_ACCESS: bool = true;
+
 impl Settings {
+    /// Files from before per-device access: give each paired device what the old
+    /// shared switches allowed (they were on unless turned off). Does nothing after
+    /// that, so it's the same whichever process loads the file first.
+    fn migrate(&mut self) {
+        if !self.access_per_device {
+            let input = self.old_allow_input.unwrap_or(true) && KEEP_OLD_ACCESS;
+            let commands = self.old_allow_commands.unwrap_or(true) && KEEP_OLD_ACCESS;
+            let links = self.old_allow_links.unwrap_or(true) && KEEP_OLD_ACCESS;
+            for d in &mut self.paired {
+                d.control = input;
+                d.run_commands = commands;
+                d.open_links = links;
+            }
+            self.access_per_device = true;
+        }
+        self.old_allow_input = None;
+        self.old_allow_commands = None;
+        self.old_allow_links = None;
+    }
+
+    /// The paired device `id` may do `what` here.
+    pub fn may(&self, id: &str, what: Access) -> bool {
+        self.paired(id).is_some_and(|d| d.may(what))
+    }
+
     pub fn paired(&self, id: &str) -> Option<&PairedDevice> {
         self.paired.iter().find(|d| d.id == id)
     }
@@ -190,9 +282,6 @@ pub enum Action {
         device_id: String,
         command: String,
     },
-    SetAllowCommands {
-        on: bool,
-    },
     SetScripts {
         scripts: Vec<Script>,
     },
@@ -200,12 +289,6 @@ pub enum Action {
     OpenLink {
         device_id: String,
         url: String,
-    },
-    SetAllowLinks {
-        on: bool,
-    },
-    SetAllowInput {
-        on: bool,
     },
     /// Stop a paired device from browsing this computer's shared folders. (Turning it
     /// on and choosing folders is only done by the person, in the window.)
@@ -264,6 +347,10 @@ pub struct Snapshot {
     /// Latest results of commands sent to other devices, newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_results: Vec<CommandResult>,
+    /// The paired device controlling this computer's mouse and keyboard right now
+    /// (its name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controlled_by: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -470,7 +557,7 @@ mod tests {
     fn new_installs_dont_share_the_clipboard_but_saved_choices_stay() {
         let new = Settings::default();
         assert!(!new.clipboard_sync);
-        assert!(new.allow_commands && new.allow_links && new.notify_on_receive);
+        assert!(new.notify_on_receive && new.access_per_device);
         // Nothing can be browsed until the person allows a device.
         let old: PairedDevice =
             hubba_core::serde_json::from_str(r#"{"id": "a", "name": "Laptop"}"#).unwrap();
@@ -485,7 +572,42 @@ mod tests {
             hubba_core::serde_json::from_str(r#"{"clipboard_sync": true, "allow_links": false}"#)
                 .unwrap();
         assert!(saved.clipboard_sync);
-        assert!(!saved.allow_links);
+    }
+
+    #[test]
+    fn devices_paired_before_per_device_access_keep_what_they_had() {
+        let old = r#"{"allow_links": false, "allow_input": true,
+            "paired": [{"id": "a", "name": "Laptop"}, {"id": "b", "name": "Deck"}]}"#;
+        let s: Settings = hubba_core::serde_json::from_str(old).unwrap();
+        assert!(s.access_per_device);
+        for d in &s.paired {
+            // allow_commands was missing: it was on by default.
+            assert!(d.control && d.run_commands && !d.open_links, "{d:?}");
+        }
+        // Saved again: the old switches are gone and the devices keep their access.
+        let json = hubba_core::serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("allow_"), "{json}");
+        let again: Settings = hubba_core::serde_json::from_str(&json).unwrap();
+        assert_eq!(again.paired, s.paired);
+
+        // A device turned off later stays off when the file is read again.
+        let mut s = again;
+        s.paired[0].set(Access::Control, false);
+        let json = hubba_core::serde_json::to_string(&s).unwrap();
+        let again: Settings = hubba_core::serde_json::from_str(&json).unwrap();
+        assert!(!again.may("a", Access::Control) && again.may("b", Access::Control));
+    }
+
+    #[test]
+    fn newly_paired_devices_may_do_nothing() {
+        let s: Settings = hubba_core::serde_json::from_str(
+            r#"{"access_per_device": true, "paired": [{"id": "a", "name": "New"}]}"#,
+        )
+        .unwrap();
+        for what in [Access::Control, Access::Commands, Access::Links] {
+            assert!(!s.may("a", what));
+        }
+        assert!(!s.may("unknown", Access::Control));
     }
 
     #[test]
