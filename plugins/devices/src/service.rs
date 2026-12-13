@@ -31,7 +31,8 @@ use crate::battery::{self, Battery};
 use crate::browse;
 use crate::commands::{self, Run};
 use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
-use crate::input::layout::{Placement, Rect};
+use crate::desk::Desk;
+use crate::input::layout::Rect;
 use crate::input::{self, InputIn};
 use crate::link::{self, LinkCmd, LinkTx};
 use crate::links;
@@ -260,6 +261,9 @@ pub enum Command {
     SetAllowInput(bool),
     /// Put a device's screen at (x, y) next to this computer's monitors.
     PlaceScreen(String, i32, i32),
+    /// Put a device (this computer too) with its desktop's top-left corner here, in
+    /// desk pixels (see `desk`).
+    PlaceOnDesk(String, i32, i32),
     /// Let a paired device browse this computer's shared folders (or not).
     SetBrowseFiles(String, bool),
     /// Let a paired device add files to this computer's folders (or not).
@@ -437,6 +441,8 @@ pub struct Status {
     pub monitors: Vec<Rect>,
     /// Devices the mouse can go to, and where their screens sit.
     pub screens: Vec<input::layout::Target>,
+    /// Where all the devices' screens sit (the same on every paired device).
+    pub desk: Desk,
     pub scripts: Vec<Script>,
     pub allow_links: bool,
     /// This computer's battery (None: it has none).
@@ -673,6 +679,7 @@ impl Service {
             remote_commands: HashMap::new(),
             remote_links: HashMap::new(),
             remote_screens: HashMap::new(),
+            desk_peers: HashSet::new(),
             screen: None,
             last_screen_check: None,
             battery: None,
@@ -1077,6 +1084,9 @@ struct Core {
     remote_links: HashMap<String, bool>,
     /// Connected devices whose mouse and keyboard we may control: their screen.
     remote_screens: HashMap<String, Screen>,
+    /// Connected devices that sent us their desk on this link (newer versions, which
+    /// say their own monitors there).
+    desk_peers: HashSet<String>,
     /// Our own screen as we last told paired devices (`None`: not controllable).
     screen: Option<Screen>,
     last_screen_check: Option<Instant>,
@@ -1174,6 +1184,7 @@ impl Core {
         self.screen = input::screen();
         self.monitors = input::monitors();
         self.last_screen_check = Some(Instant::now());
+        self.start_desk();
         self.battery = battery::read();
         self.last_battery_check = Some(Instant::now());
         self.publish();
@@ -1317,6 +1328,7 @@ impl Core {
             let monitors = input::monitors();
             if monitors != self.monitors {
                 self.monitors = monitors;
+                self.desk_info();
                 self.update_routes();
             }
         }
@@ -1440,6 +1452,7 @@ impl Core {
                 self.browse_failed(b, "lost the connection to the device".into());
             }
         }
+        self.desk_peers.remove(peer);
         if self.remote_screens.remove(peer).is_some() {
             self.update_routes();
         }
@@ -1650,6 +1663,9 @@ impl Core {
                     d.last_addr = addr_s;
                 }
             });
+            // The desk first: then a device's Commands (with its screen) come after its
+            // own monitors, and an older version is told apart by sending none.
+            let _ = tx.send(LinkCmd::Send(self.desk_msg()));
             let _ = tx.send(LinkCmd::Send(self.commands_msg()));
             let _ = tx.send(LinkCmd::Send(self.files_msg(&peer)));
             if self.battery.is_some() {
@@ -1705,6 +1721,7 @@ impl Core {
                     // while offline). Their identity is proven, so accept again.
                     self.send_to(&peer, Msg::PairAccept);
                     // They ignored what we allow here while unpaired: say it again.
+                    self.send_to(&peer, self.desk_msg());
                     self.send_to(&peer, self.commands_msg());
                     self.send_to(&peer, self.files_msg(&peer));
                     self.send_battery(&peer);
@@ -1779,6 +1796,12 @@ impl Core {
                     Some(s) => self.remote_screens.insert(peer.clone(), s),
                     None => self.remote_screens.remove(&peer),
                 };
+                if let Some(s) = screen.filter(|_| !self.desk_peers.contains(&peer)) {
+                    // An older version: its screen is all we learn of it, so that is
+                    // what goes on the desk until it says more itself.
+                    let name = self.name_of(&peer);
+                    self.change_desk(|d| d.guess_info(&peer, &name, s.w as i32, s.h as i32));
+                }
                 if old != screen {
                     self.update_routes();
                 }
@@ -1791,6 +1814,10 @@ impl Core {
                     })
                     .collect();
                 self.remote_commands.insert(peer, (allowed, scripts));
+            }
+            Msg::Desk { desk } if paired => {
+                self.desk_peers.insert(peer.clone());
+                self.change_desk(|d| d.merge(&desk));
             }
             Msg::Battery { battery } if paired => {
                 match battery.and_then(Battery::checked) {
@@ -2056,6 +2083,7 @@ impl Core {
                 self.hub
                     .set_device_name(&self.settings.get().display_name());
                 self.shared.rescan.store(true, Ordering::Relaxed);
+                self.desk_info();
             }
             Command::SetDownloadDir(dir) => {
                 self.settings.update(|s| s.download_dir = dir);
@@ -2115,15 +2143,20 @@ impl Core {
                 self.broadcast_commands();
             }
             Command::PlaceScreen(id, x, y) => {
-                self.settings.update(|s| {
-                    s.screen_layout.retain(|p| p.device_id != id);
-                    s.screen_layout.push(Placement {
-                        device_id: id,
-                        x,
-                        y,
-                    });
-                });
-                self.update_routes();
+                let me = self.shared.identity.fingerprint.clone();
+                let Some(at) = self
+                    .settings
+                    .get()
+                    .desk
+                    .local_to_desk(&me, &self.monitors, (x, y))
+                else {
+                    return;
+                };
+                self.change_desk(|d| d.place(&id, at, crate::model::now_ms(), &me));
+            }
+            Command::PlaceOnDesk(id, x, y) => {
+                let me = self.shared.identity.fingerprint.clone();
+                self.change_desk(|d| d.place(&id, (x, y), crate::model::now_ms(), &me));
             }
             Command::SetBrowseFiles(id, on) => self.set_file_access(&id, |d| {
                 d.browse_files = on;
@@ -2488,6 +2521,51 @@ impl Core {
         });
     }
 
+    /// Put this computer on the desk: from older versions' layout the first time, then
+    /// with its name and monitors.
+    fn start_desk(&mut self) {
+        let me = self.shared.identity.fingerprint.clone();
+        let fresh = self.settings.get().desk.devices.is_empty();
+        if fresh && !self.monitors.is_empty() {
+            let old = self.settings.get().screen_layout.clone();
+            let desk = Desk::from_old_layout(&me, &self.monitors, &old);
+            self.settings.update(|s| {
+                s.desk = desk;
+                s.screen_layout.clear();
+            });
+        }
+        self.desk_info();
+    }
+
+    /// Tell the desk this computer's name and monitors, if they changed.
+    fn desk_info(&mut self) {
+        let me = self.shared.identity.fingerprint.clone();
+        let name = self.shared.my_name();
+        let monitors = self.monitors.clone();
+        self.change_desk(|d| d.set_info(&me, &name, &monitors, crate::model::now_ms()));
+    }
+
+    /// Change the desk. If that changed it: save it, pass it on to paired devices and
+    /// work out again where the mouse can go.
+    fn change_desk(&mut self, f: impl FnOnce(&mut Desk) -> bool) {
+        let me = self.shared.identity.fingerprint.clone();
+        let mut desk = self.settings.get().desk.clone();
+        let changed = f(&mut desk) | desk.place_new(&me);
+        if !changed {
+            return;
+        }
+        self.settings.update(|s| s.desk = desk);
+        self.broadcast(&self.desk_msg());
+        self.update_routes();
+        self.publish();
+    }
+
+    fn desk_msg(&self) -> Msg {
+        Msg::Desk {
+            desk: self.settings.get().desk.clone(),
+        }
+    }
+
     /// What we tell paired devices they may run here.
     fn commands_msg(&self) -> Msg {
         let s = self.settings.get();
@@ -2509,19 +2587,19 @@ impl Core {
     /// Tell the mouse watcher where other devices' screens are now, and start or stop
     /// it.
     fn update_routes(&mut self) {
-        let mut screens: Vec<(String, (i32, i32))> = self
+        let mut reachable: Vec<String> = self
             .remote_screens
-            .iter()
-            .filter(|(id, _)| self.shared.is_paired(id) && self.links.contains_key(*id))
-            .map(|(id, s)| (id.clone(), (s.w as i32, s.h as i32)))
+            .keys()
+            .filter(|id| self.shared.is_paired(id) && self.links.contains_key(*id))
+            .cloned()
             .collect();
-        screens.sort();
-        let placements = self.settings.get().screen_layout.clone();
-        let targets = if self.monitors.is_empty() {
-            Vec::new()
-        } else {
-            input::layout::targets(&self.monitors, &placements, &screens)
-        };
+        reachable.sort();
+        let me = &self.shared.identity.fingerprint;
+        let targets = self
+            .settings
+            .get()
+            .desk
+            .targets(me, &self.monitors, &reachable);
         let links = targets
             .iter()
             .filter_map(|t| self.links.get(&t.id).map(|l| l.tx.clone()))
@@ -2750,6 +2828,7 @@ impl Core {
         // What we allow here (commands, links, mouse and keyboard) is only sent to paired
         // devices: the link came up before the pairing, so send it now. Otherwise the
         // other side only learns it at the next reconnect.
+        self.send_to(id, self.desk_msg());
         self.send_to(id, self.commands_msg());
         self.send_to(id, self.files_msg(id));
         self.send_battery(id);
@@ -2902,6 +2981,7 @@ impl Core {
             allow_input: self.settings.get().allow_input,
             monitors: self.monitors.clone(),
             screens: self.routes.read().map_or_default(|r| r.targets.clone()),
+            desk: self.settings.get().desk.clone(),
             scripts: self.settings.get().scripts.clone(),
             battery: self.battery,
             listings: self.listings.clone(),

@@ -382,7 +382,7 @@ impl Watcher {
         let at = match self.routes.read() {
             Ok(r) if r.targets.get(i).is_some_and(|t| t.id == id) => {
                 r.links[i].send_input([InputEv::Move { x: on.0, y: on.1 }]);
-                (r.targets[i].rect.x + on.0, r.targets[i].rect.y + on.1)
+                (r.targets[i].origin.0 + on.0, r.targets[i].origin.1 + on.1)
             }
             _ => {
                 self.ungrab();
@@ -807,6 +807,7 @@ mod tests {
             targets: vec![crate::input::layout::Target {
                 id: "deck".into(),
                 rect: deck,
+                origin: (deck.x, deck.y),
             }],
             links: vec![link],
         }));
