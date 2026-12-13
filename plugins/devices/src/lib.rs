@@ -263,16 +263,15 @@ impl DevicesPlugin {
             "transfers": snap.transfers,
             "problems": snap.problems,
             "commands": {
-                "allow_on_this_computer": st.allow_commands,
                 "my_scripts": st.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
                 "recent_results": snap.command_results,
             },
-            "links": {
-                "allow_on_this_computer": st.allow_links,
-            },
-            "mouse_and_keyboard": {
-                "allow_on_this_computer": st.allow_input,
-            },
+            "what_each_device_may_do_here": st.paired.iter().map(|d| json!({
+                "device": d.name,
+                "control_mouse_and_keyboard": d.control,
+                "run_commands": d.run_commands,
+                "open_links": d.open_links,
+            })).collect::<Vec<_>>(),
         })
     }
 }
@@ -524,20 +523,6 @@ impl Plugin for DevicesPlugin {
                 }, "required": ["device", "url"]}),
             ),
             ToolSpec::new(
-                "set_allow_links",
-                "Allow or forbid paired devices to open web links in THIS computer's browser (on by default).",
-                json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
-                }, "required": ["allow"]}),
-            ),
-            ToolSpec::new(
-                "set_allow_input",
-                "Allow or forbid paired devices to move THIS computer's mouse and type on it when their mouse crosses the screen edge onto this one (on by default). list_devices shows which devices allow it (can_be_controlled).",
-                json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
-                }, "required": ["allow"]}),
-            ),
-            ToolSpec::new(
                 "place_screen",
                 "Put a paired device's screen next to one of THIS computer's monitors, like arranging monitors in Windows display settings. Moving the mouse over that edge then moves it on the device, and the keyboard types there; moving back over the same edge returns. Monitors are numbered left to right (list_devices: this_computer.monitors). The arrangement is the same on all paired devices (list_devices: this_computer.desk), and placing works whether or not the device lets others control it (can_be_controlled) and while it's offline, once hubba has seen its screens. Devices never placed sit right of everything placed. The mouse only crosses where list_devices shows this_computer.can_send_mouse (Windows, and Linux on X11; a Steam Deck only receives).",
                 json!({"type": "object", "properties": {
@@ -546,13 +531,6 @@ impl Plugin for DevicesPlugin {
                     "monitor": {"type": "integer", "description": "Monitor number, 1 = leftmost. Default: the outermost monitor on that side."},
                     "offset": {"type": "integer", "description": "Pixels along that side, from its top (left/right) or left end (top/bottom). Default 0."}
                 }, "required": ["device", "side"]}),
-            ),
-            ToolSpec::new(
-                "set_allow_commands",
-                "Allow or forbid paired devices to run commands (lock, sleep, restart, shut down, scripts) on THIS computer.",
-                json!({"type": "object", "properties": {
-                    "allow": {"type": "boolean", "description": "true allows it, false forbids it"}
-                }, "required": ["allow"]}),
             ),
         ]
     }
@@ -590,6 +568,9 @@ impl Plugin for DevicesPlugin {
                             "files_addable": snap.running && live.is_some_and(|s| s.connected && s.files_addable),
                             "may_browse_my_files": d.browse_files,
                             "may_add_files_here": d.may_add_files(),
+                            "may_control_this_computer": d.control,
+                            "may_run_commands_here": d.run_commands,
+                            "may_open_links_here": d.open_links,
                             "hubba_version": live.map_or_default(|s| s.app_version.clone()),
                             "version_compat": live.map_or_default(|s| s.version_compat.clone()),
                         })
@@ -602,9 +583,7 @@ impl Plugin for DevicesPlugin {
                     "recent_commands": snap.command_results,
                     "this_computer": {
                         "battery": battery::read(),
-                        "allow_commands": s.allow_commands,
-                        "allow_links": s.allow_links,
-                        "allow_input": s.allow_input,
+                        "controlled_by": snap.controlled_by,
                         "can_send_mouse": input::send_blocked().is_none(),
                         "can_send_mouse_why_not": input::send_blocked().unwrap_or_default(),
                         "monitors": input::monitors().iter().enumerate().map(|(i, m)| json!({"number": i + 1, "x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
@@ -873,15 +852,6 @@ impl Plugin for DevicesPlugin {
                     "note": "list_devices shows the result under recent_commands within a few seconds"
                 }))
             }
-            "set_allow_links" => {
-                let allow = a
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .ok_or("missing boolean `allow`")?;
-                Ok(self.set(Action::SetAllowLinks { on: allow }, |s| {
-                    s.allow_links = allow;
-                }))
-            }
             "place_screen" => {
                 let id = self.find_device(args::required_str(&a, "device")?)?;
                 let side: input::layout::Side =
@@ -934,24 +904,6 @@ impl Plugin for DevicesPlugin {
                 let mut r = json!({"ok": true, "applied": "by the open hubba window, within a second, and on all your devices"});
                 r["placed_at"] = json!({"x": x, "y": y, "width": block.w, "height": block.h});
                 Ok(r)
-            }
-            "set_allow_input" => {
-                let allow = a
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .ok_or("missing boolean `allow`")?;
-                Ok(self.set(Action::SetAllowInput { on: allow }, |s| {
-                    s.allow_input = allow;
-                }))
-            }
-            "set_allow_commands" => {
-                let allow = a
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .ok_or("missing boolean `allow`")?;
-                Ok(self.set(Action::SetAllowCommands { on: allow }, |s| {
-                    s.allow_commands = allow;
-                }))
             }
             "browse_files" => {
                 let id = self.find_device(args::required_str(&a, "device")?)?;
@@ -1060,6 +1012,9 @@ mod agent_tools {
                 browse_files: false,
                 add_files: false,
                 files_split: None,
+                control: false,
+                run_commands: false,
+                open_links: false,
             });
         });
         p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
@@ -1136,6 +1091,9 @@ mod agent_tools {
                 browse_files: false,
                 add_files: false,
                 files_split: None,
+                control: false,
+                run_commands: false,
+                open_links: false,
             });
         });
         // Only the person turns browsing on or picks folders: an AI can only stop it.
@@ -1225,6 +1183,9 @@ mod agent_tools {
                 browse_files: false,
                 add_files: false,
                 files_split: None,
+                control: false,
+                run_commands: false,
+                open_links: false,
             });
         });
         // Window closed: can't reach devices; settings are saved directly.
@@ -1282,8 +1243,10 @@ mod agent_tools {
         assert!(p
             .call_tool("run_command", json!({"device": "lap", "command": "dance"}))
             .is_err());
-        p.call_tool("set_allow_commands", json!({"allow": false}))
-            .unwrap();
+        // What other devices may do here is only for the person to choose.
+        for tool in ["set_allow_commands", "set_allow_links", "set_allow_input"] {
+            assert!(p.call_tool(tool, json!({"allow": true})).is_err(), "{tool}");
+        }
         let sent = p
             .call_tool(
                 "open_link",
@@ -1303,10 +1266,6 @@ mod agent_tools {
         assert_eq!(listed["devices"][0]["screen"], "1280x800");
         assert_eq!(listed["devices"][0]["battery"]["percent"], 15);
         assert_eq!(listed["devices"][0]["battery"]["charging"], false);
-        p.call_tool("set_allow_links", json!({"allow": false}))
-            .unwrap();
-        p.call_tool("set_allow_input", json!({"allow": false}))
-            .unwrap();
         assert_eq!(
             p.outbox.get().actions,
             vec![
@@ -1318,13 +1277,10 @@ mod agent_tools {
                     device_id: id.clone(),
                     command: "script:s9".into()
                 },
-                Action::SetAllowCommands { on: false },
                 Action::OpenLink {
                     device_id: id.clone(),
                     url: "https://youtube.com/watch?v=1&t=2".into()
                 },
-                Action::SetAllowLinks { on: false },
-                Action::SetAllowInput { on: false },
             ]
         );
         let _ = std::fs::remove_dir_all(&d);

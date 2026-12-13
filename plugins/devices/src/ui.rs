@@ -14,7 +14,7 @@ use hubba_core::time::relative;
 
 use crate::battery::Battery;
 use crate::commands::{self, Run};
-use crate::model::{human_size, Script};
+use crate::model::{human_size, Access, Script};
 use crate::service::{
     Command, Compat, DeviceView, Pairing, Service, Status, TransferState, TransferView,
 };
@@ -1197,36 +1197,6 @@ fn this_computer_page(
             send(Command::SetNotifyOnReceive(on));
         }
         line(ui, p);
-        if let Some(on) = toggle_row(
-            ui,
-            p,
-            "Let my devices open links here",
-            "Links they send open in this computer's browser.",
-            st.allow_links,
-        ) {
-            send(Command::SetAllowLinks(on));
-        }
-        line(ui, p);
-        if let Some(on) = toggle_row(
-            ui,
-            p,
-            "Let my devices run commands here",
-            "Lock, sleep, restart, shut down, and your own commands below.",
-            st.allow_commands,
-        ) {
-            send(Command::SetAllowCommands(on));
-        }
-        line(ui, p);
-        if let Some(on) = toggle_row(
-            ui,
-            p,
-            "Let my devices control the mouse and keyboard here",
-            "When their mouse crosses the screen edge onto this one.",
-            st.allow_input,
-        ) {
-            send(Command::SetAllowInput(on));
-        }
-        line(ui, p);
         let dir = st.download_dir.display().to_string();
         row(ui, p, "Received files are saved in", &dir, |ui| {
             if ui.button("Open").clicked() {
@@ -1241,21 +1211,134 @@ fn this_computer_page(
         });
     });
 
-    if st.allow_commands {
-        ui.add_space(14.0);
-        let arrow = if st_ui.advanced_open { "▾" } else { "▸" };
-        if theme::text_button(ui, &format!("{arrow}  Advanced"), 13.0, theme::Tone::Quiet)
-            .on_hover_text("Your own commands")
-            .clicked()
-        {
-            st_ui.advanced_open = !st_ui.advanced_open;
-        }
-        if st_ui.advanced_open {
-            ui.add_space(6.0);
-            my_commands(ui, p, st, st_ui, send);
-        }
+    ui.add_space(14.0);
+    access_table(ui, p, st, send);
+
+    ui.add_space(14.0);
+    let arrow = if st_ui.advanced_open { "▾" } else { "▸" };
+    if theme::text_button(ui, &format!("{arrow}  Advanced"), 13.0, theme::Tone::Quiet)
+        .on_hover_text("Your own commands")
+        .clicked()
+    {
+        st_ui.advanced_open = !st_ui.advanced_open;
+    }
+    if st_ui.advanced_open {
+        ui.add_space(6.0);
+        my_commands(ui, p, st, st_ui, send);
     }
     close
+}
+
+/// "Who may do what on this computer": one row per paired device, a box per thing it
+/// may do here. New devices start with every box empty (T-145).
+fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
+    theme::section_label(ui, p, "Who may do what on this computer");
+    let paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
+    if paired.is_empty() {
+        ui.label(
+            RichText::new("Pair a device first. It starts with everything off.")
+                .size(12.5)
+                .color(p.muted),
+        );
+        return;
+    }
+    let columns = [
+        (Access::Control, "Mouse &\nkeyboard", "Move this computer's mouse and type on it, when its mouse crosses the screen edge onto this one"),
+        (Access::Commands, "Commands", "Lock, sleep, restart, shut down, and your own commands"),
+        (Access::Links, "Links", "Open web pages in this computer's browser"),
+    ];
+    ui.add_space(4.0);
+    egui::Grid::new("access_table")
+        .num_columns(4)
+        .spacing([18.0, 10.0])
+        .min_col_width(60.0)
+        .show(ui, |ui| {
+            ui.label("");
+            for (_, title, help) in columns {
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(title).size(12.0).color(p.muted))
+                        .on_hover_text(help);
+                });
+            }
+            ui.end_row();
+            for d in paired {
+                // A Steam Deck (or Wayland) can never send its mouse anywhere.
+                let receive_only = d.sends_input == Some(false);
+                ui.vertical(|ui| {
+                    ui.label(&d.name);
+                    if receive_only {
+                        ui.label(RichText::new("can't control others").size(11.5).color(p.muted));
+                    }
+                });
+                for (what, title, help) in columns {
+                    let on = match what {
+                        Access::Control => d.controls_mine,
+                        Access::Commands => d.runs_mine,
+                        Access::Links => d.opens_mine,
+                    };
+                    let usable = !(receive_only && what == Access::Control);
+                    ui.vertical_centered(|ui| {
+                        let r = tick_box(ui, p, on, usable);
+                        let title = title.replace('\n', " ");
+                        let r = if usable {
+                            let verb = if on { "Allowed" } else { "Not allowed" };
+                            r.on_hover_text(format!("{verb}: {}. {help}.", title.to_lowercase()))
+                        } else {
+                            r.on_hover_text(format!("{} only receives: it can't control other devices.", d.name))
+                        };
+                        if usable && r.clicked() {
+                            send(Command::SetAccess(d.id.clone(), what, !on));
+                        }
+                    });
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("New devices start with everything off.")
+            .size(12.0)
+            .color(p.muted),
+    );
+}
+
+/// A square tick box for the access table: hover shows it can be clicked.
+fn tick_box(ui: &mut egui::Ui, p: &Palette, on: bool, usable: bool) -> egui::Response {
+    let sense = if usable { Sense::click() } else { Sense::hover() };
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), sense);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, on, ""));
+    if ui.is_rect_visible(rect) {
+        let hover = usable && r.hovered();
+        let fill = if on { p.accent } else { p.column };
+        let border = match (on, hover) {
+            (true, _) => p.accent,
+            (false, true) => p.accent,
+            (false, false) => p.line,
+        };
+        let fade = if usable { 1.0 } else { 0.35 };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            4.0,
+            fill.gamma_multiply(fade),
+            egui::Stroke::new(if hover { 1.5 } else { 1.0 }, border.gamma_multiply(fade)),
+            egui::StrokeKind::Inside,
+        );
+        if on {
+            let c = rect.center();
+            let pts = vec![
+                c + egui::vec2(-4.5, 0.0),
+                c + egui::vec2(-1.5, 3.5),
+                c + egui::vec2(4.5, -3.5),
+            ];
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, Color32::WHITE)));
+        }
+    }
+    if usable {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        r
+    }
 }
 
 /// The user's own commands: they become buttons on the other devices.

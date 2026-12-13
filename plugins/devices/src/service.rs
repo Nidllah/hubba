@@ -37,7 +37,7 @@ use crate::input::{self, InputIn};
 use crate::link::{self, LinkCmd, LinkTx};
 use crate::links;
 use crate::model::{
-    now_ms, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice, Script,
+    now_ms, Access, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice, Script,
     Settings, Snapshot, SnapshotDevice, SnapshotTransfer,
 };
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
@@ -56,8 +56,8 @@ pub struct Shared {
     pub rescan: AtomicBool,
     /// Clipboard watching is only needed while a paired device is connected.
     pub clipboard_active: AtomicBool,
-    /// Paired devices may control the mouse and keyboard here (settings' `allow_input`).
-    pub allow_input: AtomicBool,
+    /// Paired devices that may control the mouse and keyboard here.
+    controllers: RwLock<HashSet<String>>,
     /// Mouse and keyboard events from other devices, straight to the input thread.
     pub input: Sender<InputIn>,
     paired: RwLock<HashSet<String>>,
@@ -82,6 +82,11 @@ impl Shared {
 
     pub fn download_dir(&self) -> PathBuf {
         self.download_dir.read().map_or_default(|d| d.clone())
+    }
+
+    /// A paired device may control the mouse and keyboard here.
+    pub fn may_control(&self, id: &str) -> bool {
+        self.controllers.read().is_ok_and(|c| c.contains(id))
     }
 
     /// A paired device may add files to this computer's folders.
@@ -198,7 +203,12 @@ pub enum Event {
     ClipboardFor(String, String),
     /// The mouse went over to this device, or came back from it: send it our
     /// clipboard (read by the clipboard thread, then [`Event::ClipboardFollows`]).
+    /// Only sent by this computer's own mouse watcher, and by a link when the device
+    /// that really had the mouse here gave it back (see `link`).
     MouseCrossed(String),
+    /// A paired device started (`true`) or stopped controlling this computer's mouse
+    /// and keyboard.
+    Controlled { peer: String, on: bool },
     /// The local clipboard, read because the mouse crossed to or from this device.
     ClipboardFollows(String, String),
     Problem(String),
@@ -250,15 +260,13 @@ pub enum Command {
     Rescan,
     /// Run a command on a paired device.
     RunOn(String, Run),
-    /// Let paired devices run commands on this computer (or not).
-    SetAllowCommands(bool),
     /// Replace this computer's own scripts.
     SetScripts(Vec<Script>),
     /// Open a web link in a paired device's browser.
     OpenLink(String, String),
-    /// Let paired devices open links on this computer (or not).
-    SetAllowLinks(bool),
-    SetAllowInput(bool),
+    /// Let one paired device do something on this computer (or not). Only the person
+    /// can change this, never an agent.
+    SetAccess(String, Access, bool),
     /// Put a device's screen at (x, y) next to this computer's monitors.
     PlaceScreen(String, i32, i32),
     /// Put a device (this computer too) with its desktop's top-left corner here, in
@@ -335,6 +343,13 @@ pub struct DeviceView {
     pub files_browsable: Option<bool>,
     /// It lets us add files to its folders.
     pub files_addable: bool,
+    /// We let it control our mouse and keyboard / run commands / open links here.
+    pub controls_mine: bool,
+    pub runs_mine: bool,
+    pub opens_mine: bool,
+    /// It can send its mouse to other devices (None: it hasn't said, e.g. an older
+    /// version). `Some(false)`: a Steam Deck or Wayland, receive only.
+    pub sends_input: Option<bool>,
     /// We let it browse our files / add files here.
     pub browses_mine: bool,
     pub adds_mine: bool,
@@ -434,13 +449,12 @@ pub struct Status {
     pub notices: Vec<(i64, String)>,
     /// Last clipboard text that came from another device: (device name, unix time).
     pub last_clipboard_from: Option<(String, i64)>,
-    pub allow_commands: bool,
-    /// Paired devices may control the mouse and keyboard here.
-    pub allow_input: bool,
+    /// The paired device controlling this computer's mouse and keyboard right now
+    /// (its id and name).
+    pub controlled_by: Option<(String, String)>,
     /// Where all the devices' screens sit (the same on every paired device).
     pub desk: Desk,
     pub scripts: Vec<Script>,
-    pub allow_links: bool,
     /// This computer's battery (None: it has none).
     pub battery: Option<Battery>,
     /// The folder listing shown on the Files page, per device.
@@ -477,10 +491,7 @@ fn action_command(a: Action) -> Command {
             Some(r) => Command::RunOn(device_id, r),
             None => Command::Nothing,
         },
-        Action::SetAllowCommands { on } => Command::SetAllowCommands(on),
         Action::OpenLink { device_id, url } => Command::OpenLink(device_id, url),
-        Action::SetAllowLinks { on } => Command::SetAllowLinks(on),
-        Action::SetAllowInput { on } => Command::SetAllowInput(on),
         Action::PlaceScreen { device_id, x, y } => Command::PlaceScreen(device_id, x, y),
         Action::SetScripts { scripts } => Command::SetScripts(scripts),
         Action::StopFileBrowsing { device_id } => Command::SetBrowseFiles(device_id, false),
@@ -597,7 +608,7 @@ impl Service {
             heartbeat: AtomicI64::new(now_unix()),
             rescan: AtomicBool::new(false),
             clipboard_active: AtomicBool::new(false),
-            allow_input: AtomicBool::new(settings.get().allow_input),
+            controllers: RwLock::new(allowed(settings.get(), Access::Control)),
             input,
             paired: RwLock::new(settings.get().paired.iter().map(|d| d.id.clone()).collect()),
             adders: RwLock::new(adders(settings.get())),
@@ -674,6 +685,8 @@ impl Service {
             sync_too_big: false,
             remote_commands: HashMap::new(),
             remote_links: HashMap::new(),
+            remote_sends_input: HashMap::new(),
+            controlled_by: None,
             remote_screens: HashMap::new(),
             desk_peers: HashSet::new(),
             screen: None,
@@ -1078,6 +1091,10 @@ struct Core {
     remote_commands: HashMap<String, (bool, Vec<ScriptInfo>)>,
     /// Connected devices that said whether they open links we send.
     remote_links: HashMap<String, bool>,
+    /// Connected devices that said whether they can send their mouse to others.
+    remote_sends_input: HashMap<String, bool>,
+    /// The device controlling this computer's mouse and keyboard right now.
+    controlled_by: Option<String>,
     /// Connected devices whose mouse and keyboard we may control: their screen.
     remote_screens: HashMap<String, Screen>,
     /// Connected devices that sent us their desk on this link (newer versions, which
@@ -1142,6 +1159,15 @@ pub struct Listing {
     pub loading: bool,
     /// `path` as written on that computer ("/home/deck/Videos"), for the address bar.
     pub location: String,
+}
+
+/// Paired devices that may do `what` here.
+fn allowed(s: &Settings, what: Access) -> HashSet<String> {
+    s.paired
+        .iter()
+        .filter(|d| d.may(what))
+        .map(|d| d.id.clone())
+        .collect()
 }
 
 /// Paired devices that may add files here.
@@ -1435,6 +1461,10 @@ impl Core {
         self.links.remove(peer);
         self.remote_commands.remove(peer);
         self.remote_links.remove(peer);
+        self.remote_sends_input.remove(peer);
+        if self.controlled_by.as_deref() == Some(peer) {
+            self.controlled_by = None;
+        }
         self.remote_batteries.remove(peer);
         self.remote_files.remove(peer);
         let lost: Vec<u64> = self
@@ -1578,6 +1608,17 @@ impl Core {
                     self.notice(format!("Sent the clipboard to {name}."));
                 }
             }
+            Event::Controlled { peer, on } => {
+                let was = self.controlled_by.clone();
+                if on && self.shared.may_control(&peer) {
+                    self.controlled_by = Some(peer);
+                } else if !on && was.as_deref() == Some(peer.as_str()) {
+                    self.controlled_by = None;
+                }
+                if self.controlled_by != was {
+                    self.publish();
+                }
+            }
             Event::MouseCrossed(peer) => {
                 if self.shared.is_paired(&peer) {
                     let _ = self.clip_tx.send(ClipReq::Follow(peer));
@@ -1662,7 +1703,7 @@ impl Core {
             // The desk first: then a device's Commands (with its screen) come after its
             // own monitors, and an older version is told apart by sending none.
             let _ = tx.send(LinkCmd::Send(self.desk_msg()));
-            let _ = tx.send(LinkCmd::Send(self.commands_msg()));
+            let _ = tx.send(LinkCmd::Send(self.commands_msg(&peer)));
             let _ = tx.send(LinkCmd::Send(self.files_msg(&peer)));
             if self.battery.is_some() {
                 let _ = tx.send(LinkCmd::Send(Msg::Battery {
@@ -1718,7 +1759,7 @@ impl Core {
                     self.send_to(&peer, Msg::PairAccept);
                     // They ignored what we allow here while unpaired: say it again.
                     self.send_to(&peer, self.desk_msg());
-                    self.send_to(&peer, self.commands_msg());
+                    self.send_to(&peer, self.commands_msg(&peer));
                     self.send_to(&peer, self.files_msg(&peer));
                     self.send_battery(&peer);
                 } else if matches!(self.pairing.get(&peer), Some((false, _))) {
@@ -1781,7 +1822,16 @@ impl Core {
                 scripts,
                 links,
                 screen,
+                sends_input,
             } if paired => {
+                match sends_input {
+                    Some(on) => self.remote_sends_input.insert(peer.clone(), on),
+                    None => self.remote_sends_input.remove(&peer),
+                };
+                if sends_input == Some(false) && self.settings.get().may(&peer, Access::Control) {
+                    // It can never send its mouse here (a Steam Deck): nothing to allow.
+                    self.set_access(&peer, Access::Control, false);
+                }
                 match links {
                     Some(on) => self.remote_links.insert(peer.clone(), on),
                     None => self.remote_links.remove(&peer),
@@ -2121,23 +2171,12 @@ impl Core {
                 );
                 self.notice(format!("Sent \"{what}\" to {device}…"));
             }
-            Command::SetAllowCommands(on) => {
-                self.settings.update(|s| s.allow_commands = on);
-                self.broadcast_commands();
-            }
             Command::SetScripts(scripts) => {
                 self.settings.update(|s| s.scripts = scripts);
                 self.broadcast_commands();
             }
             Command::OpenLink(id, url) => self.send_link(id, url),
-            Command::SetAllowLinks(on) => {
-                self.settings.update(|s| s.allow_links = on);
-                self.broadcast_commands();
-            }
-            Command::SetAllowInput(on) => {
-                self.settings.update(|s| s.allow_input = on);
-                self.broadcast_commands();
-            }
+            Command::SetAccess(id, what, on) => self.set_access(&id, what, on),
             Command::PlaceScreen(id, x, y) => {
                 let me = self.shared.identity.fingerprint.clone();
                 let Some(at) = self
@@ -2562,21 +2601,25 @@ impl Core {
         }
     }
 
-    /// What we tell paired devices they may run here.
-    fn commands_msg(&self) -> Msg {
+    /// What we tell a paired device it may do here. Our screen only goes to devices
+    /// that may control it, and our scripts' names only to devices that may run them.
+    fn commands_msg(&self, peer: &str) -> Msg {
         let s = self.settings.get();
+        let allowed = s.may(peer, Access::Commands);
         Msg::Commands {
-            links: Some(s.allow_links),
-            screen: if s.allow_input { self.screen } else { None },
-            allowed: s.allow_commands,
+            links: Some(s.may(peer, Access::Links)),
+            screen: self.screen.filter(|_| s.may(peer, Access::Control)),
+            allowed,
             scripts: s
                 .scripts
                 .iter()
+                .filter(|_| allowed)
                 .map(|x| ScriptInfo {
                     id: x.id.clone(),
                     name: x.name.clone(),
                 })
                 .collect(),
+            sends_input: Some(input::send_blocked().is_none()),
         }
     }
 
@@ -2621,11 +2664,46 @@ impl Core {
         }
     }
 
+    /// Tell each connected paired device what it may do here (after a change).
     fn broadcast_commands(&mut self) {
-        self.shared
-            .allow_input
-            .store(self.settings.get().allow_input, Ordering::Relaxed);
-        self.broadcast(&self.commands_msg());
+        self.update_controllers();
+        for (id, l) in &self.links {
+            if self.shared.is_paired(id) {
+                let _ = l.tx.send(LinkCmd::Send(self.commands_msg(id)));
+            }
+        }
+    }
+
+    /// Hand the list of devices that may control this computer to the link threads.
+    /// One that may not anymore lets go of whatever it held down, at once.
+    fn update_controllers(&mut self) {
+        let now = allowed(self.settings.get(), Access::Control);
+        if let Ok(mut c) = self.shared.controllers.write() {
+            for gone in c.difference(&now) {
+                let _ = self.shared.input.send(InputIn::Gone(gone.clone()));
+            }
+            *c = now;
+        }
+        if let Some(id) = self.controlled_by.clone() {
+            if !self.shared.may_control(&id) {
+                self.controlled_by = None;
+                self.publish();
+            }
+        }
+    }
+
+    /// Let a paired device do something here (or not), and tell it.
+    fn set_access(&mut self, id: &str, what: Access, on: bool) {
+        if self.settings.get().may(id, what) == on || self.settings.get().paired(id).is_none() {
+            return;
+        }
+        self.settings.update(|s| {
+            if let Some(d) = s.paired_mut(id) {
+                d.set(what, on);
+            }
+        });
+        self.broadcast_commands();
+        self.publish();
     }
 
     /// Send a message to every connected paired device.
@@ -2701,8 +2779,8 @@ impl Core {
     fn run_for(&mut self, peer: String, id: u64, action: &str) {
         let reply = |ok: bool, message: String| Msg::CommandResult { id, ok, message };
         let settings = self.settings.get();
-        if !settings.allow_commands {
-            let msg = reply(false, "commands are turned off on that computer".into());
+        if !settings.may(&peer, Access::Commands) {
+            let msg = reply(false, "that computer doesn't let this one run commands".into());
             self.send_to(&peer, msg);
             return;
         }
@@ -2769,8 +2847,8 @@ impl Core {
     /// A paired device asked us to open a link.
     fn open_for(&mut self, peer: String, id: u64, url: &str) {
         let reply = |ok: bool, message: String| Msg::CommandResult { id, ok, message };
-        if !self.settings.get().allow_links {
-            let msg = reply(false, "opening links is turned off on that computer".into());
+        if !self.settings.get().may(&peer, Access::Links) {
+            let msg = reply(false, "that computer doesn't let this one open links".into());
             self.send_to(&peer, msg);
             return;
         }
@@ -2814,6 +2892,9 @@ impl Core {
                     browse_files: false,
                     add_files: false,
                     files_split: None,
+                    control: false,
+                    run_commands: false,
+                    open_links: false,
                 });
             }
         });
@@ -2825,7 +2906,7 @@ impl Core {
         // devices: the link came up before the pairing, so send it now. Otherwise the
         // other side only learns it at the next reconnect.
         self.send_to(id, self.desk_msg());
-        self.send_to(id, self.commands_msg());
+        self.send_to(id, self.commands_msg(id));
         self.send_to(id, self.files_msg(id));
         self.send_battery(id);
         self.update_clipboard_active();
@@ -2842,6 +2923,7 @@ impl Core {
         self.pairing.remove(id);
         self.listings.remove(id);
         self.update_adders();
+        self.update_controllers();
         self.update_clipboard_active();
     }
 
@@ -2921,6 +3003,10 @@ impl Core {
                 battery: self.remote_batteries.get(&id).copied(),
                 files_browsable: self.remote_files.get(&id).map(|f| f.0),
                 files_addable: self.remote_files.get(&id).is_some_and(|f| f.1),
+                controls_mine: p.is_some_and(|d| d.control),
+                runs_mine: p.is_some_and(|d| d.run_commands),
+                opens_mine: p.is_some_and(|d| d.open_links),
+                sends_input: self.remote_sends_input.get(&id).copied(),
                 browses_mine: p.is_some_and(|d| d.browse_files),
                 adds_mine: p.is_some_and(|d| d.add_files),
                 files_split: p.and_then(|d| d.files_split).unwrap_or(0.5),
@@ -2950,6 +3036,7 @@ impl Core {
             transfers: self.transfers.iter().map(snapshot_transfer).collect(),
             problems: self.problems.clone(),
             command_results: self.command_results.clone(),
+            controlled_by: self.controlled_by.as_ref().map(|id| self.name_of(id)),
         };
         let mut old = self.snapshot.get().clone();
         old.updated = 0;
@@ -2972,9 +3059,10 @@ impl Core {
             problems: self.problems.clone(),
             notices: self.notices.clone(),
             last_clipboard_from: self.last_clipboard_from.clone(),
-            allow_commands: self.settings.get().allow_commands,
-            allow_links: self.settings.get().allow_links,
-            allow_input: self.settings.get().allow_input,
+            controlled_by: self
+                .controlled_by
+                .as_ref()
+                .map(|id| (id.clone(), self.name_of(id))),
             desk: self.settings.get().desk.clone(),
             scripts: self.settings.get().scripts.clone(),
             battery: self.battery,
