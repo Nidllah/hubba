@@ -20,6 +20,34 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.23 (2026-12-13)
+
+### Features
+
+- **Rename and delete boards.** The ··· next to a board's name renames it or deletes it, with its tasks kept safe in the trash.
+  - Deleting shows what goes with the board and only unlocks once you type the board's name.
+  - Restore board brings everything back for 30 days, and Ctrl+Z undoes it right away.
+- **New board dialog.** "+ New board…" lets you name a board, pick tag presets and choose who works there.
+  - Pick one or more tag presets, copy another board's tags, or start with none.
+  - Choose "You + AI" or "Private" for each board.
+- **Private boards.** A private board is completely hidden from AI: its name, tasks, tags and search results.
+  - Only you can make a board private or shared again.
+- **Tags per board.** Each board has its own tags, most used first, with the same colour on every board.
+  - Settings → Tags has a board picker on top, and tag presets you can edit, rename and create.
+- **Arrange all your screens in one place.** "Arrange screens" on the Devices page shows every device's screens, the same on all your devices.
+  - Move the laptop next to the PC and the laptop sees it too.
+  - You can arrange a device even when it's offline or doesn't allow control, since arranging is just a setting.
+- **Choose what each device may do.** A table under This computer lets you allow mouse and keyboard, commands and links per device.
+  - New devices get nothing until you tick the boxes. Devices you already paired keep what they could do before.
+  - An AI can no longer turn these on for you. Only you can.
+
+### Improvements
+
+- **See when another device is in control.** A bar at the top of the screen names the device controlling this computer, with Stop.
+  - Stop takes away that device's control at once. The bar never takes focus, so your typing doesn't end up in it.
+  - The same line shows at the top of the Devices page.
+- **Clipboard only follows a real mouse crossing.** Your clipboard goes along only when the other device really had the mouse here.
+
 ## 0.2.22 (2026-12-13)
 
 ### Bug fixes
