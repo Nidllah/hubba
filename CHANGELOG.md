@@ -20,6 +20,14 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.22 (2026-12-13)
+
+### Bug fixes
+
+- **AI tasks land on the right board.** An AI's new task no longer ends up on whichever board you have open.
+  - Before, a task an AI created without naming a board was put on the board open in the window, even if it belonged elsewhere.
+  - Now the AI names the board. With only one board, it is picked for you; with several, the AI gets the list and tries again.
+
 ## 0.2.21 (2026-12-11)
 
 ### Features
