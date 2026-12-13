@@ -118,6 +118,17 @@ pub fn bounds(rects: &[Rect]) -> Option<Rect> {
     })
 }
 
+/// `a` and `b` share a piece of edge the mouse can cross.
+fn side_by_side(a: &Rect, b: &Rect) -> bool {
+    let along = |s0: i32, l0: i32, s1: i32, l1: i32| s0 < s1 + l1 && s1 < s0 + l0;
+    ((a.x + a.w == b.x || b.x + b.w == a.x) && along(a.y, a.h, b.y, b.h))
+        || ((a.y + a.h == b.y || b.y + b.h == a.y) && along(a.x, a.w, b.x, b.w))
+}
+
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
 /// `(at, by)` is newer than `(than_at, than_by)`: later, or at the same time from the
 /// smaller device id.
 fn newer(at: i64, by: &str, than_at: i64, than_by: &str) -> bool {
@@ -235,23 +246,50 @@ impl Desk {
         changed
     }
 
-    /// Give every device that has monitors but no place one: right of everything
+    /// Give every device that has monitors a place of its own: right of everything
     /// placed, top-aligned with what is rightmost (where a new monitor goes in
-    /// Windows). `true` if any was placed.
+    /// Windows). That is for a device without a place, and for one put somewhere by
+    /// this rule that now overlaps another device: each device puts itself at (0, 0)
+    /// before it has met the others. Of two such, the smaller id keeps its place, so
+    /// every device works out the same. `true` if any was placed.
     pub fn place_new(&mut self, by: &str) -> bool {
+        self.devices.sort_by(|a, b| a.id.cmp(&b.id));
         let mut changed = false;
         for i in 0..self.devices.len() {
-            if self.devices[i].pos.is_some() || self.devices[i].monitors.is_empty() {
+            let d = &self.devices[i];
+            if d.monitors.is_empty() {
+                continue;
+            }
+            let needs = match d.pos {
+                None => true,
+                Some(_) if d.pos_at == AUTO => {
+                    let mine = d.placed_monitors();
+                    self.devices.iter().enumerate().any(|(j, o)| {
+                        j != i
+                            && (j < i || o.pos_at != AUTO)
+                            && o.placed_monitors()
+                                .iter()
+                                .any(|m| mine.iter().any(|n| overlap(m, n)))
+                    })
+                }
+                Some(_) => false,
+            };
+            if !needs {
                 continue;
             }
             let right = self
                 .devices
                 .iter()
-                .filter_map(DeskDevice::bounds)
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .filter_map(|(_, o)| o.bounds())
                 .max_by_key(|b| b.x + b.w);
             let min = bounds(&self.devices[i].monitors).expect("has monitors");
             let pos = right.map_or((-min.x, -min.y), |r| (r.x + r.w - min.x, r.y - min.y));
             let d = &mut self.devices[i];
+            if d.pos == Some(pos) && d.pos_at == AUTO {
+                continue;
+            }
             d.pos = Some(pos);
             d.pos_at = AUTO;
             by.clone_into(&mut d.pos_by);
@@ -329,6 +367,20 @@ impl Desk {
             }
         }
         out
+    }
+
+    /// Device `id` sits against another device's screen, so the mouse can cross over
+    /// between them (only placed devices with known screens count).
+    pub fn touches_another(&self, id: &str) -> bool {
+        let Some(d) = self.get(id) else {
+            return false;
+        };
+        let mine = d.placed_monitors();
+        self.devices
+            .iter()
+            .filter(|o| o.id != id)
+            .flat_map(DeskDevice::placed_monitors)
+            .any(|o| mine.iter().any(|m| side_by_side(m, &o)))
     }
 
     /// Where device `id`, dropped with its desktop corner at `want`, ends up: its block
@@ -496,6 +548,26 @@ mod tests {
     }
 
     #[test]
+    fn two_devices_that_each_put_themselves_at_zero_end_up_side_by_side() {
+        let mut a = Desk::default();
+        a.set_info("aa", "A", &[r(0, 0, 1440, 900)], 5);
+        a.place_new("aa");
+        let mut b = Desk::default();
+        b.set_info("bb", "B", &[r(0, 0, 1920, 1080), r(1920, 0, 2560, 1440)], 5);
+        b.place_new("bb");
+        assert_eq!(b.get("bb").unwrap().pos, Some((0, 0)));
+        a.merge(&b);
+        assert!(a.place_new("aa"));
+        b.merge(&a);
+        assert!(!b.place_new("bb"));
+        assert_eq!(a, b);
+        assert_eq!(a.get("aa").unwrap().pos, Some((0, 0)));
+        assert_eq!(a.get("bb").unwrap().pos, Some((1440, 0)));
+        // Once there, it stays (nothing new to send).
+        assert!(!a.place_new("aa"));
+    }
+
+    #[test]
     fn an_old_layout_becomes_the_desk() {
         let mons = [r(0, 0, 1920, 1080), r(1920, 0, 2560, 1440)];
         let old = [
@@ -536,6 +608,10 @@ mod tests {
         let d = desk();
         // The Deck dropped a little off the PC's right side snaps against it.
         assert_eq!(d.snap("deck", (4600, 20)), (4480, 0));
+        assert!(d.touches_another("deck") && d.touches_another("lap"));
+        let mut d = d;
+        d.place("deck", (9000, 0), 30, "pc");
+        assert!(!d.touches_another("deck"));
         let lap = [r(0, 0, 1440, 900)];
         assert_eq!(d.local_to_desk("lap", &lap, (10, 10)), Some((-1430, 110)));
     }

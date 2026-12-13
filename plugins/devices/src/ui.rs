@@ -328,7 +328,21 @@ fn list(
     drag: Option<Drag>,
     send: &dyn Fn(Command),
 ) {
-    ui.label(RichText::new("Devices").size(22.0).strong());
+    egui::Sides::new().show(
+        ui,
+        |ui| ui.label(RichText::new("Devices").size(22.0).strong()),
+        |ui| {
+            // Its own button (T-108): arranging is setup for all your devices, not a
+            // setting of this computer.
+            let b = ui
+                .button(RichText::new("Arrange screens").size(13.5))
+                .on_hover_text("Where your devices' screens sit next to each other")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if b.clicked() {
+                st_ui.arrange_open = true;
+            }
+        },
+    );
     notices(ui, p, st);
 
     ui.add_space(14.0);
@@ -1213,18 +1227,6 @@ fn this_computer_page(
             send(Command::SetAllowInput(on));
         }
         line(ui, p);
-        row(
-            ui,
-            p,
-            "Screen layout",
-            "Where your devices sit next to your screens.",
-            |ui| {
-                if ui.button("Arrange…").clicked() {
-                    st_ui.arrange_open = true;
-                }
-            },
-        );
-        line(ui, p);
         let dir = st.download_dir.display().to_string();
         row(ui, p, "Received files are saved in", &dir, |ui| {
             if ui.button("Open").clicked() {
@@ -1473,9 +1475,8 @@ fn drop_chooser(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
     });
 }
 
-/// "Arrange screens": this computer's monitors and the devices next to them, like
-/// Windows' display settings. Drag a device's screen; it snaps against the nearest
-/// monitor side (see `layout::snap`), and the mouse goes over across that edge.
+/// "Arrange screens" (the button at the top of the Devices page): all your devices'
+/// screens where they sit, the same on every device, and the list of devices.
 fn arrange_dialog(
     ui: &egui::Ui,
     p: &Palette,
@@ -1488,7 +1489,7 @@ fn arrange_dialog(
     }
     let mut close = false;
     let modal = egui::Modal::new(egui::Id::unique("hubba-arrange-screens")).show(ui.ctx(), |ui| {
-        ui.set_width(620.0);
+        ui.set_width(720.0);
         egui::Sides::new().show(
             ui,
             |ui| {
@@ -1763,10 +1764,15 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
     };
     let row = |ui: &mut egui::Ui, on: bool, name: &str, state: &str, tag: &str, good: bool| {
         ui.horizontal(|ui| {
+            ui.set_min_height(24.0);
             dot(ui, on);
-            ui.add_sized(
+            ui.allocate_ui_with_layout(
                 egui::vec2(150.0, 20.0),
-                egui::Label::new(RichText::new(name).strong()).truncate(),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(150.0);
+                    ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+                },
             );
             ui.label(RichText::new(state).color(p.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1778,7 +1784,7 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
                 Frame::new()
                     .fill(fill)
                     .corner_radius(CornerRadius::same(99))
-                    .inner_margin(Margin::symmetric(8, 2))
+                    .inner_margin(Margin::symmetric(8, 1))
                     .show(ui, |ui| ui.label(RichText::new(tag).size(11.0).color(text)));
             });
         });
@@ -1794,6 +1800,7 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
         let known = st.desk.get(&d.id).is_some_and(|x| !x.monitors.is_empty());
         let state = match (d.connected, known) {
             (_, false) => "screens not known yet: connect it once",
+            _ if !st.desk.touches_another(&d.id) => "not next to any screen: drag it there",
             (true, true) => "connected",
             (false, true) => "offline · stays where you put it",
         };
