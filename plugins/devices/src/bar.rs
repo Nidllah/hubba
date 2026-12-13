@@ -59,6 +59,7 @@ impl Bar {
     }
 
     /// Show the bar for this device (by name), or hide it (`None`).
+    #[cfg_attr(target_os = "macos", allow(clippy::unused_self))]
     pub fn show(&self, device: Option<&str>) {
         #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
         self.inner.show(device.map(str::to_owned));
