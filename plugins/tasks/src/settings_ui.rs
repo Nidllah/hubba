@@ -1,5 +1,7 @@
-//! The Tasks section on the Settings page (Tag colours): every tag with its colour.
-//! Click a tag's name to rename it, the colour box to pick a colour, ✕ to delete it.
+//! The Tasks section on the Settings page ("Tags", T-143): pick a board at the top and
+//! see its tags, most used first. Click a tag's name to rename it, the colour box to
+//! pick a colour, ✕ to take it off the board. Below: the tag presets new boards can
+//! start with ([`presets`]).
 
 use hubba_core::egui::{self, Color32, RichText};
 use hubba_core::theme;
@@ -10,10 +12,14 @@ use crate::TasksPlugin;
 
 pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
-    let tags = plugin.board().tags();
-    if tags.is_empty() {
-        ui.label(RichText::new("No tags yet.").color(p.muted));
+    let Some(board_name) = board_choice(plugin, ui, &p) else {
+        ui.label(RichText::new("No boards yet.").color(p.muted));
         return;
+    };
+    ui.add_space(6.0);
+    let tags = plugin.board().board_tags(&board_name);
+    if tags.is_empty() {
+        ui.label(RichText::new("No tags on this board yet.").color(p.muted));
     }
     let mut change = None;
     let mut delete = None;
@@ -44,7 +50,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         }
                         if e.lost_focus() && !r.ask_join {
                             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                if board.rename_merges(&r.old, &r.new) {
+                                if board_merges(board, &board_name, &r.old, &r.new) {
                                     r.ask_join = true;
                                 } else {
                                     rename = Some((r.old.clone(), r.new.clone()));
@@ -61,7 +67,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         *renaming = None;
                     }
                 } else if crate::ui::tag_chip_editable(ui, &p, &t.name, t.color)
-                    .on_hover_text("Click to rename (on every task)")
+                    .on_hover_text("Click to rename (on this board)")
                     .clicked()
                 {
                     *confirm = None;
@@ -109,12 +115,11 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         });
                     } else if asking {
                         ui.horizontal(|ui| {
-                            let n = if t.count == 1 {
-                                "1 task".to_owned()
-                            } else {
-                                format!("{} tasks", t.count)
-                            };
-                            ui.label(format!("Remove from {n}?"));
+                            ui.label(match t.count {
+                                0 => "Remove from this board?".to_owned(),
+                                1 => "Remove from 1 task?".to_owned(),
+                                n => format!("Remove from {n} tasks?"),
+                            });
                             let btn =
                                 egui::Button::new(RichText::new("Remove").color(Color32::WHITE))
                                     .fill(p.warning);
@@ -127,17 +132,18 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         });
                     } else {
                         ui.horizontal(|ui| {
-                            // A board's tag goes with the board (T-59), not here.
-                            if ui
-                                .add_enabled_ui(!board.is_board(&t.name), |ui| {
-                                    theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
-                                })
-                                .inner
-                                .on_hover_text("Delete this tag (removes it from every task)")
-                                .on_disabled_hover_text(
-                                    "This tag is a board. Remove the board in the Tasks \
-                                     board menu instead.",
-                                )
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(74.0, 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_min_width(74.0);
+                                    ui.label(
+                                        RichText::new(uses(t.count)).size(12.0).color(p.muted),
+                                    );
+                                },
+                            );
+                            if theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                                .on_hover_text("Take this tag off the board (and its tasks)")
                                 .clicked()
                             {
                                 *confirm = Some(t.name.clone());
@@ -151,8 +157,9 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     if let Some((tag, c)) = change {
         plugin.store.update(|b| b.set_tag_color(&tag, c));
     }
+    add_tag_field(plugin, ui, &p, &board_name);
     if let Some((old, new)) = rename {
-        match plugin.rename_tag(&old, &new) {
+        match plugin.rename_board_tag(&board_name, &old, &new) {
             Ok(_) => plugin.ui.tag_rename = None,
             Err(e) => {
                 if let Some(r) = &mut plugin.ui.tag_rename {
@@ -164,8 +171,293 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         }
     }
     if let Some(tag) = delete {
-        crate::safety_ui::tag_removed(plugin, ui.ctx(), &tag);
+        crate::safety_ui::board_tag_removed(plugin, ui.ctx(), &board_name, &tag);
         plugin.ui.confirm_tag_delete = None;
     }
+    ui.add_space(16.0);
+    presets(plugin, ui, &p);
+    crate::board_ui::show(plugin, ui, &p);
     crate::safety_ui::show(plugin, ui, &p);
+}
+
+/// "12 tasks", or "not used yet".
+fn uses(n: usize) -> String {
+    match n {
+        0 => "not used yet".to_owned(),
+        1 => "1 task".to_owned(),
+        n => format!("{n} tasks"),
+    }
+}
+
+/// Would renaming `old` to `new` on `board` join it with a tag the board already has?
+fn board_merges(b: &crate::model::Board, board: &str, old: &str, new: &str) -> bool {
+    let (fk, nk) = (tag_key(old), tag_key(new));
+    fk != nk && !nk.is_empty() && b.board_tags(board).iter().any(|t| tag_key(&t.name) == nk)
+}
+
+/// "Board: [hubba ▾]" at the top: whose tags are shown. Starts on the open board.
+/// Returns the chosen board's name.
+fn board_choice(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) -> Option<String> {
+    let boards: Vec<String> = plugin
+        .board()
+        .board_list()
+        .iter()
+        .map(|b| b.name.clone())
+        .collect();
+    let chosen = plugin
+        .ui
+        .settings_board
+        .clone()
+        .or_else(|| plugin.view.get().board.clone())
+        .and_then(|c| boards.iter().find(|b| tag_key(b) == tag_key(&c)).cloned())
+        .or_else(|| boards.first().cloned())?;
+    let mut pick = chosen.clone();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Board").color(p.muted));
+        egui::ComboBox::from_id_salt("hubba-tasks-settings-board")
+            .selected_text(RichText::new(&pick).strong())
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                for b in &boards {
+                    ui.selectable_value(&mut pick, b.clone(), b);
+                }
+            })
+            .response
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if theme::text_button(ui, "⚙ Board settings…", 12.5, theme::Tone::Link)
+            .on_hover_text("This board's name, tags, and whether your AI can see it")
+            .clicked()
+        {
+            plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(&pick));
+        }
+    });
+    ui.label(
+        RichText::new("Most used first. A colour is the same on every board.")
+            .size(12.0)
+            .color(p.muted),
+    );
+    if pick != chosen {
+        plugin.ui.settings_board = Some(pick.clone());
+        plugin.ui.tag_rename = None;
+        plugin.ui.confirm_tag_delete = None;
+    }
+    Some(pick)
+}
+
+/// "+ Add tag" under the list: gives the board a tag before any task has it.
+fn add_tag_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette, board: &str) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let e = ui.add(
+            egui::TextEdit::singleline(&mut plugin.ui.new_board_tag)
+                .hint_text("+ Add tag")
+                .desired_width(140.0),
+        );
+        if e.changed() {
+            plugin.ui.board_tag_error = None;
+        }
+        if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let tag = std::mem::take(&mut plugin.ui.new_board_tag);
+            if !tag.trim().is_empty() {
+                let board = board.to_owned();
+                if let Err(e) = plugin.store.update(|b| b.add_board_tag(&board, &tag)) {
+                    plugin.ui.board_tag_error = Some(e);
+                }
+            }
+        }
+        if let Some(e) = &plugin.ui.board_tag_error {
+            ui.label(RichText::new(e).size(12.0).color(p.warning));
+        }
+    });
+}
+
+/// "Tag presets": sets of tags a new board can start with. Click one to see and change
+/// its tags; ✎ renames it, ✕ deletes it (boards made from it keep their tags).
+fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
+    ui.label(
+        RichText::new("Tag presets")
+            .size(14.0)
+            .strong()
+            .color(p.text),
+    );
+    ui.label(
+        RichText::new(
+            "Ready-made sets of tags to start a new board with. A board keeps its own copy.",
+        )
+        .size(12.0)
+        .color(p.muted),
+    );
+    ui.add_space(6.0);
+    let list = plugin.board().presets();
+    let mut save: Option<(String, String, Vec<String>)> = None;
+    let mut delete = None;
+    for preset in &list {
+        let open = plugin
+            .ui
+            .preset_open
+            .as_deref()
+            .is_some_and(|o| tag_key(o) == tag_key(&preset.name));
+        egui::Frame::new()
+            .fill(p.column)
+            .stroke(egui::Stroke::new(1.0, p.line))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().min(520.0));
+                ui.horizontal(|ui| {
+                    let renaming = plugin
+                        .ui
+                        .preset_rename
+                        .as_mut()
+                        .filter(|(o, _)| tag_key(o) == tag_key(&preset.name));
+                    if let Some((old, new)) = renaming {
+                        let e = ui.add(egui::TextEdit::singleline(new).desired_width(160.0));
+                        if !e.has_focus() && !e.lost_focus() {
+                            e.request_focus();
+                        }
+                        if e.lost_focus() {
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                save = Some((old.clone(), new.clone(), preset.tags.clone()));
+                            }
+                            plugin.ui.preset_rename = None;
+                        }
+                    } else {
+                        let arrow = if open { "▾" } else { "▸" };
+                        let head = theme::text_button(
+                            ui,
+                            &format!("{arrow}  {}", preset.name),
+                            13.5,
+                            theme::Tone::Quiet,
+                        )
+                        .on_hover_text(if open {
+                            "Fold"
+                        } else {
+                            "Show its tags"
+                        });
+                        if head.clicked() {
+                            plugin.ui.preset_open = (!open).then(|| preset.name.clone());
+                        }
+                        ui.label(
+                            RichText::new(match preset.tags.len() {
+                                1 => "1 tag".to_owned(),
+                                n => format!("{n} tags"),
+                            })
+                            .size(12.0)
+                            .color(p.muted),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let asking = plugin
+                            .ui
+                            .confirm_preset_delete
+                            .as_deref()
+                            .is_some_and(|c| tag_key(c) == tag_key(&preset.name));
+                        if asking {
+                            if ui.button("Cancel").clicked() {
+                                plugin.ui.confirm_preset_delete = None;
+                            }
+                            let btn =
+                                egui::Button::new(RichText::new("Delete").color(Color32::WHITE))
+                                    .fill(p.warning);
+                            if ui.add(btn).clicked() {
+                                delete = Some(preset.name.clone());
+                            }
+                            ui.label(RichText::new("Delete this preset?").size(12.5));
+                        } else {
+                            if theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                                .on_hover_text("Delete this preset (boards keep their tags)")
+                                .clicked()
+                            {
+                                plugin.ui.confirm_preset_delete = Some(preset.name.clone());
+                            }
+                            if theme::text_button(ui, "✎", 13.0, theme::Tone::Quiet)
+                                .on_hover_text("Rename")
+                                .clicked()
+                            {
+                                plugin.ui.preset_rename =
+                                    Some((preset.name.clone(), preset.name.clone()));
+                            }
+                        }
+                    });
+                });
+                if open {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        for tag in &preset.tags {
+                            let color = plugin.board().tag_color(tag);
+                            let text = format!("{tag}  ✕");
+                            let r = crate::ui::tag_button(ui, p, &text, color);
+                            if r.hovered() {
+                                crate::ui::red_cross(ui, &r, &text);
+                            }
+                            if r.on_hover_text("Click to remove").clicked() {
+                                let mut tags = preset.tags.clone();
+                                tags.retain(|x| tag_key(x) != tag_key(tag));
+                                save = Some((preset.name.clone(), preset.name.clone(), tags));
+                            }
+                        }
+                        let e = ui.add(
+                            egui::TextEdit::singleline(&mut plugin.ui.preset_new_tag)
+                                .hint_text("+ Add")
+                                .desired_width(90.0),
+                        );
+                        if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let mut tags = preset.tags.clone();
+                            tags.extend(crate::model::parse_tags(&std::mem::take(
+                                &mut plugin.ui.preset_new_tag,
+                            )));
+                            save = Some((preset.name.clone(), preset.name.clone(), tags));
+                            e.request_focus();
+                        }
+                    });
+                }
+            });
+        ui.add_space(6.0);
+    }
+    ui.horizontal(|ui| {
+        let e = ui.add(
+            egui::TextEdit::singleline(&mut plugin.ui.new_preset)
+                .hint_text("+ New preset")
+                .desired_width(160.0),
+        );
+        if e.changed() {
+            plugin.ui.preset_error = None;
+        }
+        if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let name = std::mem::take(&mut plugin.ui.new_preset);
+            if !name.trim().is_empty() {
+                match plugin.store.update(|b| b.save_preset(None, &name, &[])) {
+                    Ok(n) => plugin.ui.preset_open = Some(n),
+                    Err(e) => plugin.ui.preset_error = Some(e),
+                }
+            }
+        }
+        if let Some(e) = &plugin.ui.preset_error {
+            ui.label(RichText::new(e).size(12.0).color(p.warning));
+        }
+    });
+    if let Some((old, name, tags)) = save {
+        match plugin
+            .store
+            .update(|b| b.save_preset(Some(&old), &name, &tags))
+        {
+            Ok(n) => {
+                if plugin
+                    .ui
+                    .preset_open
+                    .as_deref()
+                    .is_some_and(|o| tag_key(o) == tag_key(&old))
+                {
+                    plugin.ui.preset_open = Some(n);
+                }
+                plugin.ui.preset_error = None;
+            }
+            Err(e) => plugin.ui.preset_error = Some(e),
+        }
+    }
+    if let Some(name) = delete {
+        plugin.store.update(|b| b.delete_preset(&name));
+        plugin.ui.confirm_preset_delete = None;
+    }
 }

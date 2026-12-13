@@ -7,6 +7,7 @@
 //! Files: `model.rs` (data + rules, no UI), `images.rs` (picture files), `view.rs` (filter + sort on this computer),
 //! `ui.rs` (the board), `settings_ui.rs` (tag colours in Settings), this file (glue).
 
+mod board_ui;
 mod conflict_ui;
 mod images;
 mod model;
@@ -48,6 +49,11 @@ pub struct TasksPlugin {
     sync: Option<SyncState>,
     /// Prepared search text of every task, for `list_tasks` with a `query` (T-85).
     search: hubba_core::search::SearchIndex,
+    /// While an agent's tool runs: the board without private boards (T-144), which is
+    /// what [`TasksPlugin::board`] then shows.
+    agent_view: Option<Board>,
+    /// Not the window (the MCP server): search leaves out private boards.
+    for_agents: bool,
 }
 
 struct SyncState {
@@ -78,13 +84,110 @@ impl TasksPlugin {
             view: ctx.store(ID, "view.json"),
             images: images::Images::new(ctx.plugin_dir(ID).join("images")),
             ui: ui::UiState::default(),
+            for_agents: sync.is_none(),
             sync,
             search: hubba_core::search::SearchIndex::default(),
+            agent_view: None,
         }
     }
 
+    /// The tasks data; while an agent's tool runs, without private boards (T-144).
     pub fn board(&self) -> &Board {
-        self.store.get()
+        self.agent_view.as_ref().unwrap_or_else(|| self.store.get())
+    }
+
+    /// The boards an agent can see, by name.
+    fn visible_board_names(&self) -> Vec<String> {
+        self.board()
+            .board_list()
+            .iter()
+            .map(|d| d.name.clone())
+            .collect()
+    }
+
+    /// The board open in the window, unless an agent may not see it (T-144).
+    fn open_board_for_agent(&self) -> Option<String> {
+        self.view
+            .get()
+            .board
+            .clone()
+            .filter(|b| self.board().find_board(b).is_some())
+    }
+
+    /// Before an agent's tool runs when there are private boards (T-144): refuse
+    /// anything that names a private board or one of its tasks, exactly as if it didn't
+    /// exist. Reading goes through [`Board::without_private`] instead.
+    fn guard_private(&self, name: &str, a: &Value, private: &[String]) -> Result<(), String> {
+        let b = self.store.get();
+        let hidden = |s: &str| private.contains(&model::tag_key(s));
+        let board_tool = matches!(
+            name,
+            "rename_board" | "delete_board" | "restore_board" | "create_board"
+        );
+        let mut names: Vec<(&str, String)> = ["board", "copy_tags_from", "tag", "new_name"]
+            .iter()
+            .filter_map(|k| args::str(a, k).map(|v| (*k, v.to_owned())))
+            .collect();
+        if board_tool {
+            if let Some(v) = args::str(a, "name") {
+                names.push(("name", v.to_owned()));
+            }
+        }
+        if matches!(
+            name,
+            "create_task" | "update_task" | "set_board_view" | "list_tasks"
+        ) {
+            for k in ["tags", "filter"] {
+                for v in args::string_list(a, k).unwrap_or_default() {
+                    names.push((k, v));
+                }
+            }
+        }
+        for (k, v) in names {
+            if hidden(&v) {
+                return Err(match (k, name) {
+                    (_, "create_board") | ("new_name", "rename_board") => {
+                        format!("there is already a board called “{}”", v.trim())
+                    }
+                    ("board" | "name" | "copy_tags_from", _) => {
+                        format!("no board called `{v}` (see list_boards)")
+                    }
+                    _ => format!("the tag `{v}` can't be used"),
+                });
+            }
+        }
+        let mut ids = Vec::new();
+        if name != "resolve_conflict" || a.get("id").is_some() {
+            if let Ok(id) = id_arg(a) {
+                ids.push(id);
+            }
+        }
+        if let Some(list) = a.get("ids").and_then(Value::as_array) {
+            ids.extend(list.iter().filter_map(|v| id_arg(&json!({ "id": v })).ok()));
+        }
+        for id in ids {
+            let on_private = b
+                .tasks
+                .iter()
+                .chain(&b.deleted)
+                .filter(|t| t.id == id)
+                .any(|t| b.is_private(t));
+            if on_private {
+                return Err(no_task(id));
+            }
+        }
+        if name == "empty_trash" {
+            let now = hubba_core::time::now_unix();
+            let full = b.trash_len(now);
+            let seen = b.without_private().trash_len(now);
+            if full != seen {
+                return Err(
+                    "only the person can empty the trash right now: ask them to do it in hubba"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Pictures travel separately from the board, only to devices that ask for them:
@@ -247,6 +350,70 @@ impl TasksPlugin {
 
     /// Rename a tag everywhere (see [`Board::rename_tag`]) and in this computer's
     /// filter and open board, so the view keeps showing the same tasks.
+    /// Rename a tag on one board (Settings, T-143), and in the filter if that board is
+    /// open.
+    pub(crate) fn rename_board_tag(
+        &mut self,
+        board: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<model::RenamedTag, String> {
+        let r = self.store.update(|b| b.rename_board_tag(board, old, new))?;
+        let open = self
+            .view
+            .get()
+            .board
+            .as_deref()
+            .is_some_and(|b| model::tag_key(b) == model::tag_key(board));
+        if open {
+            self.rename_in_filter(old, &r.name);
+        }
+        Ok(r)
+    }
+
+    /// The filter shows `new` where it showed `old` (once).
+    fn rename_in_filter(&mut self, old: &str, new: &str) {
+        let (ok, nk) = (model::tag_key(old), model::tag_key(new));
+        if !self.view.get().is_filtered_by(old) {
+            return;
+        }
+        self.view.update(|v| {
+            let mut seen = false;
+            v.filter.retain_mut(|t| {
+                let k = model::tag_key(t);
+                if k != ok && k != nk {
+                    return true;
+                }
+                let first = !seen;
+                seen = true;
+                new.clone_into(t);
+                first
+            });
+        });
+    }
+
+    /// Take a tag off one board (Settings, T-143), and out of the filter if that board
+    /// is open.
+    pub(crate) fn delete_board_tag(&mut self, board: &str, tag: &str) -> usize {
+        let n = self
+            .store
+            .update(|b| b.delete_board_tag(board, tag))
+            .unwrap_or(0);
+        let open = self
+            .view
+            .get()
+            .board
+            .as_deref()
+            .is_some_and(|b| model::tag_key(b) == model::tag_key(board));
+        if open && self.view.get().is_filtered_by(tag) {
+            self.view.update(|v| {
+                v.filter
+                    .retain(|t| model::tag_key(t) != model::tag_key(tag));
+            });
+        }
+        n
+    }
+
     pub(crate) fn rename_tag(&mut self, old: &str, new: &str) -> Result<model::RenamedTag, String> {
         let r = self.store.update(|b| b.rename_tag(old, new))?;
         let (ok, nk) = (model::tag_key(old), model::tag_key(&r.name));
@@ -466,27 +633,34 @@ impl Plugin for TasksPlugin {
     }
 
     fn search_items(&self) -> Vec<SearchItem> {
-        self.board()
-            .tasks
-            .iter()
-            .map(|t| SearchItem {
-                id: t.id.to_string(),
-                title: t.title.clone(),
-                subtitle: format!("{} · {}", t.key(), t.status.label()),
-                keywords: format!(
-                    "{} {} {}",
-                    t.tags.join(" "),
-                    t.description,
-                    t.notes
-                        .iter()
-                        .map(|n| n.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-                // "@hubba" in the search finds only tasks on that board.
-                scopes: self.board().boards_of(t).cloned().collect(),
-            })
-            .collect()
+        let b = self.board();
+        // The MCP server's search (hubba_search) never shows private boards (T-144).
+        let hide = self.for_agents && !b.private_keys().is_empty();
+        // Sized up front: the filter would otherwise make the list regrow (heap budget).
+        let mut items = Vec::with_capacity(b.tasks.len());
+        items.extend(
+            b.tasks
+                .iter()
+                .filter(|t| !(hide && b.is_private(t)))
+                .map(|t| SearchItem {
+                    id: t.id.to_string(),
+                    title: t.title.clone(),
+                    subtitle: format!("{} · {}", t.key(), t.status.label()),
+                    keywords: format!(
+                        "{} {} {}",
+                        t.tags.join(" "),
+                        t.description,
+                        t.notes
+                            .iter()
+                            .map(|n| n.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                    // "@hubba" in the search finds only tasks on that board.
+                    scopes: self.board().boards_of(t).cloned().collect(),
+                }),
+        );
+        items
     }
 
     fn open_item(&mut self, item_id: &str) {
@@ -578,8 +752,13 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_tags",
-                "Every tag used on the board with how many tasks have it and its colour (custom = picked by the person; otherwise automatic: issue/bug red, feature blue). Also returns the colours you can pick.",
-                json!({"type": "object", "properties": {}}),
+                "Tags with how many tasks have them and their colour (custom = picked by the person; otherwise automatic: issue/bug red, feature blue). Each board has its own tags: pass `board` to get that board's, most used first (Done included), then the ones it has without tasks yet. Without `board`: every tag on every board. Also returns the colours you can pick (a colour belongs to the tag's name, on every board).",
+                json!({"type": "object", "properties": {"board": {"type": "string", "description": "Only this board's tags (a name from list_boards). Use it to pick tags for a task on that board"}}}),
+            ),
+            ToolSpec::new(
+                "add_board_tag",
+                "Give a board a tag before any task has it, so the person sees it offered on that board.",
+                json!({"type": "object", "properties": {"board": board, "tag": tag}, "required": ["board", "tag"]}),
             ),
             ToolSpec::new(
                 "set_tag_color",
@@ -590,14 +769,15 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "delete_tag",
-                "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it. A board's tag can't be deleted (see rename_board, delete_board).",
-                json!({"type": "object", "properties": {"tag": tag}, "required": ["tag"]}),
+                "Delete a tag (synced to paired devices). With `board`: only from that board (its tasks and its tag list). Without: from every task on every board, and its colour is forgotten. Returns how many tasks had it. A board's tag can't be deleted (see rename_board, delete_board).",
+                json!({"type": "object", "properties": {"tag": tag, "board": {"type": "string", "description": "Only on this board (a name from list_boards)"}}, "required": ["tag"]}),
             ),
             ToolSpec::new(
                 "rename_tag",
-                "Rename a tag on every task, e.g. to fix spelling or capitals (\"hubba\" → \"Hubba\"). It keeps its colour, and a board with that name is renamed with it (synced to paired devices). If new_name is already a tag, the two are joined into one. Returns how many tasks had it and whether it was joined (merged).",
+                "Rename a tag, e.g. to fix spelling or capitals (\"bug\" → \"Bug\"). With `board`: only on that board. Without: on every board, and a board with that name is renamed with it. It keeps its colour (synced to paired devices). If new_name is already a tag, the two are joined into one. Returns how many tasks had it and whether it was joined (merged).",
                 json!({"type": "object", "properties": {
-                    "tag": tag, "new_name": {"type": "string", "description": "The tag's new name"}
+                    "tag": tag, "new_name": {"type": "string", "description": "The tag's new name"},
+                    "board": {"type": "string", "description": "Only on this board (a name from list_boards)"}
                 }, "required": ["tag", "new_name"]}),
             ),
             ToolSpec::new(
@@ -659,8 +839,32 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "create_board",
-                "Make a new task board, e.g. for a new project (one board per project is recommended). Its name is also the tag its tasks get. Tell the person you made it.",
-                json!({"type": "object", "properties": {"name": {"type": "string", "description": "Short, e.g. the project's name"}}, "required": ["name"]}),
+                "Make a new task board, e.g. for a new project (one board per project is recommended). Its name is also the tag its tasks get. It can start with tags: from presets (list_tag_presets), copied from another board, or listed. Tell the person you made it.",
+                json!({"type": "object", "properties": {
+                    "name": {"type": "string", "description": "Short, e.g. the project's name"},
+                    "presets": {"type": "array", "items": {"type": "string"}, "description": "Start with the tags of these presets, e.g. [\"Development\"] (see list_tag_presets)"},
+                    "copy_tags_from": {"type": "string", "description": "Start with the tags of this board (a name from list_boards)"},
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "More tags to start with"}
+                }, "required": ["name"]}),
+            ),
+            ToolSpec::new(
+                "list_tag_presets",
+                "Tag presets: ready-made sets of tags to start a new board with (create_board's `presets`), e.g. Development.",
+                json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "save_tag_preset",
+                "Make a tag preset, or change one (its tags, or its name with `old_name`). Boards made from it earlier keep their tags.",
+                json!({"type": "object", "properties": {
+                    "name": {"type": "string", "description": "The preset's name, e.g. \"Development\""},
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "All its tags (replaces the old list)"},
+                    "old_name": {"type": "string", "description": "When renaming: the preset's current name"}
+                }, "required": ["name", "tags"]}),
+            ),
+            ToolSpec::new(
+                "delete_tag_preset",
+                "Delete a tag preset. Boards made from it keep their tags. Only when the person asks.",
+                json!({"type": "object", "properties": {"name": {"type": "string", "description": "The preset's name (see list_tag_presets)"}}, "required": ["name"]}),
             ),
             ToolSpec::new(
                 "rename_board",
@@ -709,6 +913,40 @@ impl Plugin for TasksPlugin {
 
     fn call_tool(&mut self, name: &str, a: Value) -> ToolResult {
         self.store.reload_if_changed();
+        let private = self.store.get().private_keys();
+        if private.is_empty() {
+            return self.run_tool(name, a);
+        }
+        // Private boards (T-144): the agent works on a view without them.
+        self.guard_private(name, &a, &private)?;
+        self.agent_view = Some(self.store.get().without_private());
+        let r = self.run_tool(name, a);
+        self.agent_view = None;
+        r
+    }
+
+    fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
+        ui::show(self, ui);
+        self.sync_soon(ui.ctx());
+    }
+
+    fn has_settings(&self) -> bool {
+        true
+    }
+
+    fn settings_title(&self) -> &'static str {
+        "Tags"
+    }
+
+    fn settings_ui(&mut self, ui: &mut hubba_core::egui::Ui) {
+        settings_ui::show(self, ui);
+        self.sync_soon(ui.ctx());
+    }
+}
+
+impl TasksPlugin {
+    /// One agent tool (see [`Plugin::call_tool`]).
+    fn run_tool(&mut self, name: &str, a: Value) -> ToolResult {
         match name {
             "list_tasks" => {
                 let status = match args::str(&a, "status") {
@@ -830,11 +1068,11 @@ impl Plugin for TasksPlugin {
                 apply_fields(Board::default().create("probe"), &a)?;
                 let asked = args::str(&a, "board").map(str::to_owned);
                 let tags = args::string_list(&a, "tags").unwrap_or_default();
+                // Never the board that happens to be open in the window: that is only
+                // what the person is looking at (an agent's task once landed on another
+                // project's board that way). Chosen among the boards the agent can see.
+                let home = new_task_board(self.board(), asked.as_deref(), &tags)?;
                 self.store.update(|b| {
-                    // Never the board that happens to be open in the window: that is
-                    // only what the person is looking at (an agent's task once landed
-                    // on another project's board that way).
-                    let home = new_task_board(b, asked.as_deref(), &tags)?;
                     let id = b.create(&title).id;
                     apply_fields(b.get_mut(id).expect("just made"), &a)?;
                     let t = b.get_mut(id).expect("just made");
@@ -955,9 +1193,17 @@ impl Plugin for TasksPlugin {
                     .map(|msg| json!({ "result": msg }))
             }
             "list_tags" => {
-                let tags: Vec<Value> = self
-                    .board()
-                    .tags()
+                let b = self.board();
+                let tags = match args::str(&a, "board") {
+                    Some(name) => {
+                        let d = b
+                            .find_board(name)
+                            .ok_or_else(|| format!("no board called `{name}` (see list_boards)"))?;
+                        b.board_tags(&d.name)
+                    }
+                    None => b.tags(),
+                };
+                let tags: Vec<Value> = tags
                     .into_iter()
                     .map(|t| {
                         json!({
@@ -991,14 +1237,95 @@ impl Plugin for TasksPlugin {
                         "`{tag}` is a board: rename it with rename_board, or delete the board and its tasks with delete_board"
                     ));
                 }
-                let n = self.delete_tag(&tag);
+                let n = match args::str(&a, "board") {
+                    Some(board) => {
+                        let board = board.to_owned();
+                        self.store.update(|b| b.delete_board_tag(&board, &tag))?
+                    }
+                    // With private boards, "every board" means the ones the agent sees.
+                    None if self.agent_view.is_some() => {
+                        let boards = self.visible_board_names();
+                        self.store.update(|b| {
+                            boards
+                                .iter()
+                                .map(|d| b.delete_board_tag(d, &tag).unwrap_or(0))
+                                .sum()
+                        })
+                    }
+                    None => self.delete_tag(&tag),
+                };
                 Ok(json!({ "tag": tag, "removed_from_tasks": n }))
             }
             "rename_tag" => {
                 let tag = args::required_str(&a, "tag")?.to_owned();
                 let new = args::required_str(&a, "new_name")?.to_owned();
-                let r = self.rename_tag(&tag, &new)?;
+                let r = match args::str(&a, "board") {
+                    Some(board) => {
+                        let board = board.to_owned();
+                        self.store
+                            .update(|b| b.rename_board_tag(&board, &tag, &new))?
+                    }
+                    None if self.agent_view.is_some() => {
+                        if self.board().is_board(&tag) {
+                            return Err(format!("`{tag}` is a board: rename it with rename_board"));
+                        }
+                        let boards = self.visible_board_names();
+                        let mut done: Option<model::RenamedTag> = None;
+                        for d in boards {
+                            let has = self
+                                .board()
+                                .board_tags(&d)
+                                .iter()
+                                .any(|t| model::tag_key(&t.name) == model::tag_key(&tag));
+                            if has {
+                                let r =
+                                    self.store.update(|b| b.rename_board_tag(&d, &tag, &new))?;
+                                done = Some(match done {
+                                    Some(x) => model::RenamedTag {
+                                        tasks: x.tasks + r.tasks,
+                                        merged: x.merged || r.merged,
+                                        name: r.name,
+                                    },
+                                    None => r,
+                                });
+                            }
+                        }
+                        done.ok_or_else(|| format!("no tag called “{}”", tag.trim()))?
+                    }
+                    None => self.rename_tag(&tag, &new)?,
+                };
                 Ok(json!({ "tag": r.name, "tasks": r.tasks, "merged": r.merged }))
+            }
+            "add_board_tag" => {
+                let board = args::required_str(&a, "board")?.to_owned();
+                let tag = args::required_str(&a, "tag")?.to_owned();
+                let t = self.store.update(|b| b.add_board_tag(&board, &tag))?;
+                Ok(json!({ "board": board, "tag": t }))
+            }
+            "list_tag_presets" => {
+                let list: Vec<Value> = self
+                    .board()
+                    .presets()
+                    .into_iter()
+                    .map(|p| json!({"name": p.name, "tags": p.tags}))
+                    .collect();
+                Ok(json!({ "presets": list }))
+            }
+            "save_tag_preset" => {
+                let name = args::required_str(&a, "name")?.to_owned();
+                let tags = args::string_list(&a, "tags").ok_or("`tags` must be a list of tags")?;
+                let old = args::str(&a, "old_name").map(str::to_owned);
+                let n = self
+                    .store
+                    .update(|b| b.save_preset(old.as_deref(), &name, &tags))?;
+                Ok(json!({ "preset": n, "tags": tags }))
+            }
+            "delete_tag_preset" => {
+                let name = args::required_str(&a, "name")?.to_owned();
+                if !self.store.update(|b| b.delete_preset(&name)) {
+                    return Err(format!("no preset called `{name}` (see list_tag_presets)"));
+                }
+                Ok(json!({ "deleted": name }))
             }
             "list_boards" => {
                 let b = self.board();
@@ -1014,12 +1341,35 @@ impl Plugin for TasksPlugin {
                         json!({"name": d.name, "tasks": n})
                     })
                     .collect();
-                Ok(json!({ "boards": list, "open": self.view.get().board }))
+                Ok(json!({ "boards": list, "open": self.open_board_for_agent() }))
             }
             "create_board" => {
                 let name = args::required_str(&a, "name")?.to_owned();
-                let n = self.store.update(|b| b.create_board(&name))?;
-                Ok(json!({ "board": n }))
+                let b = self.board();
+                let mut tags = Vec::new();
+                for p in args::string_list(&a, "presets").unwrap_or_default() {
+                    let preset = b
+                        .find_preset(&p)
+                        .ok_or_else(|| format!("no preset called `{p}` (see list_tag_presets)"))?;
+                    tags.extend(preset.tags);
+                }
+                if let Some(from) = args::str(&a, "copy_tags_from") {
+                    let d = b
+                        .find_board(from)
+                        .ok_or_else(|| format!("no board called `{from}` (see list_boards)"))?;
+                    tags.extend(b.board_tags(&d.name).into_iter().map(|t| t.name));
+                }
+                tags.extend(args::string_list(&a, "tags").unwrap_or_default());
+                let n = self
+                    .store
+                    .update(|b| b.create_board_with(&name, &tags, false))?;
+                let tags: Vec<String> = self
+                    .board()
+                    .board_tags(&n)
+                    .into_iter()
+                    .map(|t| t.name)
+                    .collect();
+                Ok(json!({ "board": n, "tags": tags }))
             }
             "rename_board" => {
                 let old = args::required_str(&a, "name")?.to_owned();
@@ -1052,7 +1402,11 @@ impl Plugin for TasksPlugin {
                     .map(|(h, t)| json!({"part": h, "means": t}))
                     .collect::<Vec<_>>()
             })),
-            "get_board_view" => Ok(view_json(self.view.get())),
+            "get_board_view" => {
+                let mut v = view_json(self.view.get());
+                v["board"] = json!(self.open_board_for_agent());
+                Ok(v)
+            }
             "set_board_view" => {
                 let filter = match a.get("filter") {
                     None | Some(Value::Null) => None,
@@ -1105,7 +1459,9 @@ impl Plugin for TasksPlugin {
                     }
                     v.clone()
                 });
-                Ok(view_json(&v))
+                let mut v = view_json(&v);
+                v["board"] = json!(self.open_board_for_agent());
+                Ok(v)
             }
             "copy_for_claude" => {
                 let board = self.board();
@@ -1185,24 +1541,6 @@ impl Plugin for TasksPlugin {
             }
             _ => Err(format!("unknown tool: {name}")),
         }
-    }
-
-    fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
-        ui::show(self, ui);
-        self.sync_soon(ui.ctx());
-    }
-
-    fn has_settings(&self) -> bool {
-        true
-    }
-
-    fn settings_title(&self) -> &'static str {
-        "Tag colours"
-    }
-
-    fn settings_ui(&mut self, ui: &mut hubba_core::egui::Ui) {
-        settings_ui::show(self, ui);
-        self.sync_soon(ui.ctx());
     }
 }
 
@@ -1288,6 +1626,166 @@ mod tests {
             .call_tool("resolve_conflict", json!({"id": "T-2", "keep": "current"}))
             .unwrap_err();
         assert!(e.contains("hasn't arrived"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_boards_are_invisible_to_agents() {
+        let dir = std::env::temp_dir().join(format!("hubba-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        p.call_tool("create_board", json!({"name": "work"}))
+            .unwrap();
+        p.call_tool("create_board", json!({"name": "diary"}))
+            .unwrap();
+        p.call_tool(
+            "create_task",
+            json!({"title": "Ship it", "board": "work", "tags": ["shared"]}),
+        )
+        .unwrap();
+        p.call_tool(
+            "create_task",
+            json!({"title": "Dear diary", "board": "diary", "tags": ["shared", "secret-tag"]}),
+        )
+        .unwrap();
+        p.call_tool(
+            "create_task",
+            json!({"title": "Old entry", "board": "diary"}),
+        )
+        .unwrap();
+        p.call_tool("delete_task", json!({"id": 3})).unwrap();
+        // Only the person can do this, in the app.
+        p.store.update(|b| b.set_board_private("diary", true));
+        p.view.update(|v| v.board = Some("diary".into()));
+        let text = |v: &Value| v.to_string();
+        let all = [
+            p.call_tool("list_tasks", json!({})).unwrap(),
+            p.call_tool("list_boards", json!({})).unwrap(),
+            p.call_tool("list_tags", json!({})).unwrap(),
+            p.call_tool("list_trash", json!({})).unwrap(),
+            p.call_tool("get_board_view", json!({})).unwrap(),
+            p.call_tool("list_conflicts", json!({})).unwrap(),
+        ];
+        for v in &all {
+            let t = text(v);
+            assert!(
+                !t.contains("diary")
+                    && !t.contains("Dear")
+                    && !t.contains("Old entry")
+                    && !t.contains("secret-tag"),
+                "{t}"
+            );
+        }
+        assert!(text(&all[0]).contains("Ship it"));
+        let hits: Vec<String> = p.search_items().into_iter().map(|i| i.title).collect();
+        assert_eq!(hits, ["Ship it"]);
+        // Named directly, it is as if it didn't exist.
+        for (tool, args) in [
+            ("get_task", json!({"id": 2})),
+            ("update_task", json!({"id": 2, "title": "x"})),
+            ("add_note", json!({"id": 2, "text": "x"})),
+            ("delete_task", json!({"id": 2})),
+            ("restore_task", json!({"id": 3})),
+            ("copy_for_claude", json!({"ids": [2]})),
+            ("create_task", json!({"title": "x", "board": "diary"})),
+            ("update_task", json!({"id": 1, "tags": ["work", "Diary"]})),
+            ("list_tags", json!({"board": "diary"})),
+            ("rename_board", json!({"name": "diary", "new_name": "x"})),
+            ("rename_board", json!({"name": "work", "new_name": "diary"})),
+            ("delete_board", json!({"name": "diary"})),
+            ("create_board", json!({"name": "Diary"})),
+            ("set_board_view", json!({"board": "diary"})),
+            ("set_tag_color", json!({"tag": "diary", "color": "red"})),
+            ("empty_trash", json!({})),
+        ] {
+            let e = p.call_tool(tool, args.clone()).unwrap_err();
+            assert!(!e.contains("Dear"), "{tool}: {e}");
+        }
+        // With only one board it can see, an agent's task goes there.
+        p.call_tool("create_task", json!({"title": "Next"}))
+            .unwrap();
+        assert!(p.board().get(4).unwrap().tags.contains(&"work".to_owned()));
+        // Changing a tag "everywhere" leaves the private board alone.
+        p.call_tool("rename_tag", json!({"tag": "shared", "new_name": "common"}))
+            .unwrap();
+        p.call_tool("delete_tag", json!({"tag": "common"})).unwrap();
+        assert_eq!(
+            p.board().get(2).unwrap().tags,
+            ["diary", "shared", "secret-tag"]
+        );
+        // The person makes it visible again: the agent sees it.
+        p.store.update(|b| b.set_board_private("diary", false));
+        assert!(p.call_tool("get_task", json!({"id": 2})).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn board_tags_and_presets_through_agent_tools() {
+        let dir = std::env::temp_dir().join(format!("hubba-board-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        let presets = p.call_tool("list_tag_presets", json!({})).unwrap();
+        assert_eq!(presets["presets"][0]["name"], "Development");
+        p.call_tool(
+            "save_tag_preset",
+            json!({"name": "Games", "tags": ["co-op", "boss"]}),
+        )
+        .unwrap();
+        let r = p
+            .call_tool(
+                "create_board",
+                json!({"name": "app", "presets": ["games"], "tags": ["urgent"]}),
+            )
+            .unwrap();
+        assert_eq!(r["tags"], json!(["boss", "co-op", "urgent"]));
+        assert!(p
+            .call_tool("create_board", json!({"name": "x", "presets": ["nope"]}))
+            .is_err());
+        let r = p
+            .call_tool(
+                "create_board",
+                json!({"name": "web", "copy_tags_from": "app"}),
+            )
+            .unwrap();
+        assert_eq!(r["tags"], json!(["boss", "co-op", "urgent"]));
+        p.call_tool(
+            "create_task",
+            json!({"title": "A", "board": "app", "tags": ["boss"]}),
+        )
+        .unwrap();
+        p.call_tool(
+            "create_task",
+            json!({"title": "B", "board": "web", "tags": ["boss"]}),
+        )
+        .unwrap();
+        let t = p.call_tool("list_tags", json!({"board": "app"})).unwrap();
+        assert_eq!(t["tags"][0]["tag"], "boss");
+        assert_eq!(t["tags"][0]["tasks"], 1);
+        // Renaming or deleting with `board` touches only that board.
+        p.call_tool(
+            "rename_tag",
+            json!({"tag": "boss", "new_name": "Boss", "board": "app"}),
+        )
+        .unwrap();
+        assert_eq!(p.board().get(2).unwrap().tags, ["web", "boss"]);
+        let r = p
+            .call_tool("delete_tag", json!({"tag": "boss", "board": "web"}))
+            .unwrap();
+        assert_eq!(r["removed_from_tasks"], 1);
+        assert_eq!(p.board().get(1).unwrap().tags, ["app", "Boss"]);
+        p.call_tool("add_board_tag", json!({"board": "web", "tag": "seo"}))
+            .unwrap();
+        let t = p.call_tool("list_tags", json!({"board": "web"})).unwrap();
+        assert!(t["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["tag"] == "seo"));
+        p.call_tool("delete_tag_preset", json!({"name": "Games"}))
+            .unwrap();
+        assert!(p
+            .call_tool("delete_tag_preset", json!({"name": "Games"}))
+            .is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
