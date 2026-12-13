@@ -1502,47 +1502,16 @@ fn arrange_dialog(
         );
         ui.label(
             RichText::new(
-                "Drag a device next to one of your screens, like in Windows display settings. \
-                 Screens are numbered left to right.",
+                "Drag a device to where it sits on your desk. It's the same on all your \
+                 devices.",
             )
             .size(12.5)
             .color(p.muted),
         );
         ui.add_space(10.0);
-        if let Some(why) = crate::input::send_blocked() {
-            ui.label(RichText::new(why).color(p.warning));
-            ui.add_space(6.0);
-        }
-        if st.monitors.is_empty() {
-            ui.label("This computer's screens can't be read here.");
-        } else if st.screens.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No device to place right now. A device shows up here when it's connected \
-                     and lets this computer control its mouse and keyboard.",
-                )
-                .color(p.muted),
-            );
-            // Connected devices that haven't said they can be controlled: say where the
-            // switch is, so the empty list isn't a dead end.
-            for d in st
-                .devices
-                .iter()
-                .filter(|d| d.paired && d.connected && d.screen.is_none())
-            {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{} is connected but doesn't let this computer control it. On {}, \
-                         turn on \"Let my devices control the mouse and keyboard here\".",
-                        d.name, d.name
-                    ))
-                    .color(p.muted),
-                );
-            }
-        } else {
-            screens_canvas(ui, p, st, st_ui, send);
-        }
+        desk_canvas(ui, p, st, st_ui, send, 250.0);
+        ui.add_space(10.0);
+        desk_list(ui, p, st);
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let done =
@@ -1557,51 +1526,78 @@ fn arrange_dialog(
     }
 }
 
-fn screens_canvas(
+/// One device as drawn on the desk.
+struct DeskBlock {
+    id: String,
+    name: String,
+    /// Its monitors on the desk (desk pixels), left to right.
+    monitors: Vec<crate::input::layout::Rect>,
+    /// Its desktop's top-left corner on the desk.
+    pos: (i32, i32),
+    me: bool,
+    connected: bool,
+}
+
+/// The devices to draw: this computer and the devices paired with it, where hubba knows
+/// their screens. A screen being dragged or just dropped is drawn there.
+fn desk_blocks(st: &Status, st_ui: &mut UiState) -> Vec<DeskBlock> {
+    // A drop is shown until the service has it (or a moment has passed).
+    if st_ui.arrange_dropped.as_ref().is_some_and(|(id, at, t)| {
+        t.elapsed() > Duration::from_secs(2) || st.desk.get(id).and_then(|d| d.pos) == Some(*at)
+    }) {
+        st_ui.arrange_dropped = None;
+    }
+    let mut out = Vec::new();
+    for d in &st.desk.devices {
+        let me = d.id == st.my_id;
+        let Some(view) = st.devices.iter().find(|v| v.id == d.id && v.paired) else {
+            if !me {
+                continue;
+            }
+            out.push(block(d, None, st_ui));
+            continue;
+        };
+        out.push(block(d, Some(view), st_ui));
+    }
+    // This computer first, then by name: the same order as the list under it.
+    out.sort_by(|a, b| b.me.cmp(&a.me).then_with(|| a.name.cmp(&b.name)));
+    out.retain(|b| !b.monitors.is_empty());
+    out
+}
+
+fn block(d: &crate::desk::DeskDevice, view: Option<&DeviceView>, st_ui: &UiState) -> DeskBlock {
+    let mut d = d.clone();
+    if let Some((_, at, _)) = st_ui.arrange_dropped.as_ref().filter(|x| x.0 == d.id) {
+        d.pos = Some(*at);
+    }
+    if let Some((_, at, _)) = st_ui.arrange_drag.as_ref().filter(|x| x.0 == d.id) {
+        d.pos = Some((at.x.round() as i32, at.y.round() as i32));
+    }
+    DeskBlock {
+        name: view.map_or_else(|| d.name.clone(), |v| v.name.clone()),
+        monitors: d.placed_monitors(),
+        pos: d.pos.unwrap_or_default(),
+        me: view.is_none(),
+        connected: view.is_none_or(|v| v.connected),
+        id: d.id,
+    }
+}
+
+/// The desk: every device's screens where they sit, the same on all devices. Drag a
+/// device (any of its screens) to move all of it; it snaps against the nearest screen
+/// of another device (see `Desk::snap`). Arranging is only setup, so devices that don't
+/// let this one control them, and devices that are offline, can be moved too.
+fn desk_canvas(
     ui: &mut egui::Ui,
     p: &Palette,
     st: &Status,
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
+    height: f32,
 ) {
-    use crate::input::layout::{self, Rect as R};
-    // Where each device's screen is drawn: being dragged, just dropped, or saved.
-    if st_ui.arrange_dropped.as_ref().is_some_and(|(id, at, t)| {
-        t.elapsed() > Duration::from_secs(2)
-            || st
-                .screens
-                .iter()
-                .any(|s| &s.id == id && (s.rect.x, s.rect.y) == *at)
-    }) {
-        st_ui.arrange_dropped = None;
-    }
-    let screens: Vec<(String, R)> = st
-        .screens
-        .iter()
-        .map(|s| {
-            let mut r = s.rect;
-            if let Some((_, (x, y), _)) = st_ui.arrange_dropped.as_ref().filter(|d| d.0 == s.id) {
-                (r.x, r.y) = (*x, *y);
-            }
-            if let Some((_, at, _)) = st_ui.arrange_drag.as_ref().filter(|d| d.0 == s.id) {
-                (r.x, r.y) = (at.x.round() as i32, at.y.round() as i32);
-            }
-            (s.id.clone(), r)
-        })
-        .collect();
-
-    // Fit everything, with room around it to drag a screen to any side.
-    let all = st.monitors.iter().chain(screens.iter().map(|(_, r)| r));
-    let pad = screens.iter().map(|(_, r)| r.w.max(r.h)).max().unwrap_or(0) as f32 * 0.6;
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for r in all {
-        x0 = x0.min(r.x as f32);
-        y0 = y0.min(r.y as f32);
-        x1 = x1.max((r.x + r.w) as f32);
-        y1 = y1.max((r.y + r.h) as f32);
-    }
-    let (x0, y0, x1, y1) = (x0 - pad, y0 - pad, x1 + pad, y1 + pad);
-    let size = egui::vec2(ui.available_width(), 240.0);
+    use crate::input::layout::Rect as R;
+    let blocks = desk_blocks(st, st_ui);
+    let size = egui::vec2(ui.available_width(), height);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(area, CornerRadius::same(8), p.bg);
     ui.painter().rect_stroke(
@@ -1610,6 +1606,27 @@ fn screens_canvas(
         Stroke::new(1.0, p.line),
         egui::StrokeKind::Inside,
     );
+    let all: Vec<R> = blocks.iter().flat_map(|b| b.monitors.clone()).collect();
+    let Some(fit) = crate::desk::bounds(&all) else {
+        ui.painter().text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            "This computer's screens can't be read here.",
+            egui::FontId::proportional(13.0),
+            p.muted,
+        );
+        return;
+    };
+    // Fit everything, with room around it to drag a device to any side.
+    let pad = blocks
+        .iter()
+        .filter_map(|b| crate::desk::bounds(&b.monitors))
+        .map(|r| r.w.max(r.h))
+        .min()
+        .unwrap_or(0) as f32
+        * 0.7;
+    let (x0, y0) = (fit.x as f32 - pad, fit.y as f32 - pad);
+    let (x1, y1) = ((fit.x + fit.w) as f32 + pad, (fit.y + fit.h) as f32 + pad);
     let (scale, origin) = st_ui.arrange_view.unwrap_or_else(|| {
         let scale = (size.x / (x1 - x0)).min(size.y / (y1 - y0));
         let origin = area.center()
@@ -1623,84 +1640,169 @@ fn screens_canvas(
         )
     };
     let painter = ui.painter_at(area);
-    for (i, m) in st.monitors.iter().enumerate() {
-        let r = to_screen(m).shrink(1.0);
-        painter.rect_filled(r, CornerRadius::same(4), p.chip);
-        painter.rect_stroke(
-            r,
-            CornerRadius::same(4),
-            Stroke::new(1.0, p.line),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            r.center(),
-            egui::Align2::CENTER_CENTER,
-            (i + 1).to_string(),
-            egui::FontId::proportional(18.0),
-            p.text,
-        );
-    }
-    for (id, s) in &screens {
-        let r = to_screen(s).shrink(1.0);
-        let resp = ui
-            .interact(r, egui::Id::unique(("hubba-arrange", id)), Sense::drag())
-            .on_hover_cursor(egui::CursorIcon::Grab);
-        let dragging = resp.dragged();
-        if dragging {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            st_ui.arrange_view.get_or_insert((scale, origin));
-            if let Some(pointer) = resp.interact_pointer_pos() {
-                // Follow the pointer itself (adding up deltas drifts, and the first one
-                // can include a jump from before the press).
-                let grab = st_ui
-                    .arrange_drag
-                    .as_ref()
-                    .filter(|d| &d.0 == id)
-                    .map_or(pointer - r.min, |d| d.2);
-                let corner = (pointer - grab - origin) / scale;
-                st_ui.arrange_drag = Some((id.clone(), corner.to_pos2(), grab));
+    for b in &blocks {
+        let corner = origin + egui::vec2(b.pos.0 as f32, b.pos.1 as f32) * scale;
+        // One drag area per screen; any of them moves the whole device.
+        let mut hot = false;
+        let mut stopped = false;
+        for (i, m) in b.monitors.iter().enumerate() {
+            let r = to_screen(m).shrink(1.0);
+            let resp = ui
+                .interact(r, egui::Id::unique(("hubba-desk", &b.id, i)), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::Grab);
+            hot |= resp.hovered() || resp.dragged();
+            if resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                st_ui.arrange_view.get_or_insert((scale, origin));
+                if let Some(pointer) = resp.interact_pointer_pos() {
+                    // Follow the pointer itself (adding up deltas drifts, and the first
+                    // one can include a jump from before the press).
+                    let grab = st_ui
+                        .arrange_drag
+                        .as_ref()
+                        .filter(|d| d.0 == b.id)
+                        .map_or(pointer - corner, |d| d.2);
+                    let at = (pointer - grab - origin) / scale;
+                    st_ui.arrange_drag = Some((b.id.clone(), at.to_pos2(), grab));
+                }
             }
+            stopped |= resp.drag_stopped();
         }
-        if resp.drag_stopped() {
+        if stopped {
             st_ui.arrange_view = None;
             if let Some((_, at, _)) = st_ui.arrange_drag.take() {
                 let want = (at.x.round() as i32, at.y.round() as i32);
-                let (x, y) = layout::snap(&st.monitors, (s.w, s.h), want);
-                send(Command::PlaceScreen(id.clone(), x, y));
-                st_ui.arrange_dropped = Some((id.clone(), (x, y), Instant::now()));
+                let mut desk = st.desk.clone();
+                if let Some(d) = desk.devices.iter_mut().find(|d| d.id == b.id) {
+                    d.pos = d.pos.or(Some(want));
+                }
+                let (x, y) = desk.snap(&b.id, want);
+                send(Command::PlaceOnDesk(b.id.clone(), x, y));
+                st_ui.arrange_dropped = Some((b.id.clone(), (x, y), Instant::now()));
             }
         }
-        let hot = dragging || resp.hovered();
-        painter.rect_filled(
-            r,
-            CornerRadius::same(4),
-            p.accent.gamma_multiply(if hot { 0.38 } else { 0.24 }),
-        );
-        painter.rect_stroke(
-            r,
-            CornerRadius::same(4),
-            Stroke::new(if hot { 2.5 } else { 2.0 }, p.accent),
-            egui::StrokeKind::Inside,
-        );
-        let name = st
-            .devices
-            .iter()
-            .find(|d| &d.id == id)
-            .map_or("Device", |d| d.name.as_str());
-        painter.text(
-            r.center() - egui::vec2(0.0, 7.0),
-            egui::Align2::CENTER_CENTER,
-            name,
-            egui::FontId::proportional(13.0),
-            p.text,
-        );
-        painter.text(
-            r.center() + egui::vec2(0.0, 9.0),
-            egui::Align2::CENTER_CENTER,
-            format!("{}×{}", s.w, s.h),
-            egui::FontId::proportional(11.0),
-            p.muted,
-        );
+        for (i, m) in b.monitors.iter().enumerate() {
+            let r = to_screen(m).shrink(1.0);
+            let (fill, stroke) = if b.me {
+                (
+                    p.accent.gamma_multiply(if hot { 0.5 } else { 0.38 }),
+                    p.accent,
+                )
+            } else if b.connected {
+                (
+                    p.accent.gamma_multiply(if hot { 0.32 } else { 0.2 }),
+                    p.accent,
+                )
+            } else {
+                (if hot { p.chip } else { p.panel }, p.muted)
+            };
+            painter.rect_filled(r, CornerRadius::same(4), fill);
+            if b.connected {
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(4),
+                    Stroke::new(if hot { 2.5 } else { 2.0 }, stroke),
+                    egui::StrokeKind::Inside,
+                );
+            } else {
+                // Offline: a dashed outline, like a screen that isn't there right now.
+                let c = [
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                ];
+                for k in 0..4 {
+                    painter.extend(egui::Shape::dashed_line(
+                        &[c[k], c[(k + 1) % 4]],
+                        Stroke::new(1.5, stroke),
+                        6.0,
+                        4.0,
+                    ));
+                }
+            }
+            let title = if b.monitors.len() > 1 {
+                format!("{} · {}", b.name, i + 1)
+            } else {
+                b.name.clone()
+            };
+            let sub = if b.me {
+                "this computer".to_owned()
+            } else if !b.connected {
+                "offline".to_owned()
+            } else {
+                format!("{}×{}", m.w, m.h)
+            };
+            let font = (r.height() / 6.0).clamp(9.0, 13.0);
+            painter.text(
+                r.center() - egui::vec2(0.0, font * 0.55),
+                egui::Align2::CENTER_CENTER,
+                title,
+                egui::FontId::proportional(font),
+                if b.connected { p.text } else { p.muted },
+            );
+            painter.text(
+                r.center() + egui::vec2(0.0, font * 0.75),
+                egui::Align2::CENTER_CENTER,
+                sub,
+                egui::FontId::proportional(font - 2.0),
+                p.muted,
+            );
+        }
+    }
+}
+
+/// "Your devices" under the desk: each device, whether it's connected, and whether the
+/// mouse can go there from here (or, for this computer, whether it can send it).
+fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
+    theme::section_label(ui, p, "YOUR DEVICES");
+    let dot = |ui: &mut egui::Ui, on: bool| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+        ui.painter()
+            .circle_filled(r.center(), 4.0, if on { p.success } else { p.muted });
+    };
+    let row = |ui: &mut egui::Ui, on: bool, name: &str, state: &str, tag: &str, good: bool| {
+        ui.horizontal(|ui| {
+            dot(ui, on);
+            ui.add_sized(
+                egui::vec2(150.0, 20.0),
+                egui::Label::new(RichText::new(name).strong()).truncate(),
+            );
+            ui.label(RichText::new(state).color(p.muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (fill, text) = if good {
+                    (p.success.gamma_multiply(0.18), p.success)
+                } else {
+                    (p.chip, p.muted)
+                };
+                Frame::new()
+                    .fill(fill)
+                    .corner_radius(CornerRadius::same(99))
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| ui.label(RichText::new(tag).size(11.0).color(text)));
+            });
+        });
+    };
+    let (tag, good) = match crate::input::send_blocked() {
+        None => ("mouse can go to your devices", true),
+        Some(_) => ("only receives the mouse", false),
+    };
+    row(ui, true, &st.my_name, "this computer", tag, good);
+    let mut paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
+    paired.sort_by(|a, b| a.name.cmp(&b.name));
+    for d in paired {
+        let known = st.desk.get(&d.id).is_some_and(|x| !x.monitors.is_empty());
+        let state = match (d.connected, known) {
+            (_, false) => "screens not known yet: connect it once",
+            (true, true) => "connected",
+            (false, true) => "offline · stays where you put it",
+        };
+        let (tag, good) = match (d.connected, d.screen.is_some()) {
+            (true, true) => ("mouse can go there", true),
+            (true, false) => ("doesn't allow control", false),
+            (false, _) => ("offline", false),
+        };
+        row(ui, d.connected, &d.name, state, tag, good);
     }
 }
 

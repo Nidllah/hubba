@@ -437,10 +437,6 @@ pub struct Status {
     pub allow_commands: bool,
     /// Paired devices may control the mouse and keyboard here.
     pub allow_input: bool,
-    /// This computer's monitors, left to right (empty where they can't be read yet).
-    pub monitors: Vec<Rect>,
-    /// Devices the mouse can go to, and where their screens sit.
-    pub screens: Vec<input::layout::Target>,
     /// Where all the devices' screens sit (the same on every paired device).
     pub desk: Desk,
     pub scripts: Vec<Script>,
@@ -2979,8 +2975,6 @@ impl Core {
             allow_commands: self.settings.get().allow_commands,
             allow_links: self.settings.get().allow_links,
             allow_input: self.settings.get().allow_input,
-            monitors: self.monitors.clone(),
-            screens: self.routes.read().map_or_default(|r| r.targets.clone()),
             desk: self.settings.get().desk.clone(),
             scripts: self.settings.get().scripts.clone(),
             battery: self.battery,

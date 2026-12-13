@@ -285,16 +285,11 @@ impl Desk {
         desk
     }
 
-    /// A point on this computer's desktop (its pixels, `monitors` as read) on the desk,
-    /// or the other way round. `None` while this computer isn't on the desk.
+    /// A point on this computer's desktop (its pixels, `monitors` as read) on the desk.
+    /// `None` while this computer isn't on the desk.
     pub fn local_to_desk(&self, me: &str, monitors: &[Rect], p: (i32, i32)) -> Option<(i32, i32)> {
         let (dx, dy) = self.shift(me, monitors)?;
         Some((p.0 - dx, p.1 - dy))
-    }
-
-    pub fn desk_to_local(&self, me: &str, monitors: &[Rect], p: (i32, i32)) -> Option<(i32, i32)> {
-        let (dx, dy) = self.shift(me, monitors)?;
-        Some((p.0 + dx, p.1 + dy))
     }
 
     /// What to add to a desk point to get this computer's desktop pixels.
@@ -537,13 +532,12 @@ mod tests {
     }
 
     #[test]
-    fn dragging_snaps_against_other_devices_and_back_and_forth_converts() {
+    fn dragging_snaps_against_other_devices() {
         let d = desk();
         // The Deck dropped a little off the PC's right side snaps against it.
         assert_eq!(d.snap("deck", (4600, 20)), (4480, 0));
         let lap = [r(0, 0, 1440, 900)];
         assert_eq!(d.local_to_desk("lap", &lap, (10, 10)), Some((-1430, 110)));
-        assert_eq!(d.desk_to_local("lap", &lap, (-1430, 110)), Some((10, 10)));
     }
 
     #[test]
