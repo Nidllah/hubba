@@ -590,7 +590,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "delete_tag",
-                "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it. A board's tag can't be deleted (use remove_board).",
+                "Delete a tag from hubba: it is removed from every task (synced to paired devices) and its colour is forgotten. Returns how many tasks had it. A board's tag can't be deleted (see rename_board, delete_board).",
                 json!({"type": "object", "properties": {"tag": tag}, "required": ["tag"]}),
             ),
             ToolSpec::new(
@@ -670,9 +670,14 @@ impl Plugin for TasksPlugin {
                 }, "required": ["name", "new_name"]}),
             ),
             ToolSpec::new(
-                "remove_board",
-                "Remove a task board. Nothing is lost: its tasks move to the board that is open (they keep the old tag too). The last board can't be removed. Only do this when the person asks.",
+                "delete_board",
+                "Delete a task board AND all its tasks: they go to the trash together, and restore_board brings them all back for 30 days. A big step: only do this when the person asks for this board to be deleted. The last board can't be deleted.",
                 json!({"type": "object", "properties": {"name": board}, "required": ["name"]}),
+            ),
+            ToolSpec::new(
+                "restore_board",
+                "Bring a deleted board back from the trash with all the tasks that were deleted with it (see list_trash's `boards`).",
+                json!({"type": "object", "properties": {"name": {"type": "string", "description": "The deleted board's name, from list_trash's `boards`"}}, "required": ["name"]}),
             ),
             ToolSpec::new(
                 "help",
@@ -686,7 +691,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_trash",
-                "Deleted tasks that can still be restored (deleted in the last 30 days), newest first, with when they were deleted (unix seconds).",
+                "What can still be restored (deleted in the last 30 days), newest first, with when it was deleted (unix seconds): `trash` = deleted tasks (restore_task), `boards` = deleted boards with the tasks that went with them (restore_board brings a board back with its tasks).",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -696,7 +701,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "empty_trash",
-                "Empty the trash so its tasks can no longer be restored. Only do this when the person asks for it.",
+                "Empty the trash so its tasks and boards can no longer be restored. Only do this when the person asks for it.",
                 json!({"type": "object", "properties": {}}),
             ),
         ]
@@ -983,7 +988,7 @@ impl Plugin for TasksPlugin {
                 }
                 if self.board().is_board(&tag) {
                     return Err(format!(
-                        "`{tag}` is a board: remove it with remove_board instead"
+                        "`{tag}` is a board: rename it with rename_board, or delete the board and its tasks with delete_board"
                     ));
                 }
                 let n = self.delete_tag(&tag);
@@ -1031,15 +1036,15 @@ impl Plugin for TasksPlugin {
                 }
                 Ok(json!({ "board": n }))
             }
-            "remove_board" => {
+            "delete_board" => {
                 let name = args::required_str(&a, "name")?.to_owned();
-                if self.board().find_board(&name).is_some() && self.board().board_list().len() < 2 {
-                    return Err("the last board can't be removed (make another one first)".into());
-                }
-                if !self.store.update(|b| b.remove_board(&name)) {
-                    return Err(format!("no board called `{name}`"));
-                }
-                Ok(json!({ "removed": name }))
+                let n = self.store.update(|b| b.delete_board(&name))?;
+                Ok(json!({ "deleted": name, "tasks_to_trash": n, "restore_with": "restore_board" }))
+            }
+            "restore_board" => {
+                let name = args::required_str(&a, "name")?.to_owned();
+                let (name, n) = self.store.update(|b| b.restore_deleted_board(&name))?;
+                Ok(json!({ "restored": name, "tasks": n }))
             }
             "help" => Ok(json!({
                 "help": model::TASK_HELP
@@ -1146,10 +1151,29 @@ impl Plugin for TasksPlugin {
                         })
                     })
                     .collect();
-                Ok(json!({ "trash": list, "days_kept": model::TRASH_DAYS }))
+                let boards: Vec<Value> = self
+                    .board()
+                    .deleted_boards(now)
+                    .into_iter()
+                    .map(|d| {
+                        json!({
+                            "name": d.name,
+                            "tasks": d.tasks.iter().map(|t| json!({"id": t.key(), "title": t.title})).collect::<Vec<_>>(),
+                            "deleted_at": d.at,
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "trash": list, "boards": boards, "days_kept": model::TRASH_DAYS }))
             }
             "restore_task" => {
                 let id = id_arg(&a)?;
+                if let Some(t) = self.board().deleted.iter().find(|t| t.id == id) {
+                    if let Some(board) = self.board().deleted_with_board(t) {
+                        return Err(format!(
+                            "T-{id} was deleted with the board “{board}”: it comes back with the board (restore_board)"
+                        ));
+                    }
+                }
                 self.store
                     .update(|b| b.restore(id).map(model::Task::key))
                     .map(|k| json!({ "restored": k }))
@@ -1356,16 +1380,26 @@ mod tests {
             .unwrap();
         assert_eq!(r, json!({"tag": "App", "tasks": 2, "merged": false}));
         assert_eq!(p.view.get().board.as_deref(), Some("App"));
-        // Removing the open board: its tasks move to the other board, nothing is lost,
-        // and that board opens. The last board can't go.
-        p.call_tool("remove_board", json!({"name": "app"})).unwrap();
+        // Deleting the open board: it and its tasks go to the trash together, the other
+        // board opens, and restore_board brings it all back. The last board can't go.
+        let r = p.call_tool("delete_board", json!({"name": "app"})).unwrap();
+        assert_eq!(r["tasks_to_trash"], 2);
         p.refresh();
         assert_eq!(p.view.get().board.as_deref(), Some("hubba"));
-        assert_eq!(p.board().get(3).unwrap().tags, ["App", "hubba"]);
-        assert_eq!(p.board().tasks.len(), 3);
+        assert_eq!(p.board().tasks.len(), 1);
+        let trash = p.call_tool("list_trash", json!({})).unwrap();
+        assert_eq!(trash["boards"][0]["name"], "App");
+        assert_eq!(trash["boards"][0]["tasks"].as_array().unwrap().len(), 2);
+        assert!(trash["trash"].as_array().unwrap().is_empty());
+        let e = p.call_tool("restore_task", json!({"id": 3})).unwrap_err();
+        assert!(e.contains("restore_board"), "{e}");
         assert!(p
-            .call_tool("remove_board", json!({"name": "hubba"}))
+            .call_tool("delete_board", json!({"name": "hubba"}))
             .is_err());
+        p.call_tool("restore_board", json!({"name": "app"}))
+            .unwrap();
+        assert_eq!(p.board().tasks.len(), 3);
+        assert_eq!(p.board().get(3).unwrap().tags, ["App"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

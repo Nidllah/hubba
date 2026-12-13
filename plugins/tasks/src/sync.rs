@@ -701,6 +701,54 @@ mod tests {
     }
 
     #[test]
+    fn deleted_board_and_its_restore_reach_other_device() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.create_board("keep").unwrap();
+        a.create_board("old").unwrap();
+        a.get_mut(1).unwrap().tags = vec!["old".into()];
+        a.create("Kept").tags = vec!["keep".into()];
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.delete_board("old"), Ok(1));
+        sync(&mut a, &ma, &mut b, &mb);
+        let now = hubba_core::time::now_unix();
+        assert!(b.find_board("old").is_none());
+        assert_eq!(
+            b.deleted_boards(now)[0].tasks.len(),
+            1,
+            "in B's trash as a board"
+        );
+        assert!(b.trash(now).is_empty());
+        // B restores the board; A gets the board and its task back.
+        b.restore_deleted_board("old").unwrap();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(a.find_board("old").is_some());
+        assert_eq!(a.tasks.len(), 2);
+        assert!(a.deleted_boards(now).is_empty());
+    }
+
+    #[test]
+    fn an_older_hubba_keeps_a_deleted_board_in_the_trash() {
+        let (mut a, ma, _, _) = setup();
+        a.create_board("keep").unwrap();
+        a.create_board("old").unwrap();
+        a.get_mut(1).unwrap().tags = vec!["old".into()];
+        stamp(&mut a, &ma);
+        a.delete_board("old").unwrap();
+        stamp(&mut a, &ma);
+        // An older hubba doesn't know `trashed`: it drops it when it saves and sends
+        // its copy back. That must not take the board out of the trash here.
+        let mut old: Value = serde_json::to_value(&a).unwrap();
+        old["boards"]["old"]
+            .as_object_mut()
+            .unwrap()
+            .remove("trashed");
+        let old: Board = serde_json::from_value(old).unwrap();
+        merge(&mut a, old);
+        let now = hubba_core::time::now_unix();
+        assert_eq!(a.deleted_boards(now).len(), 1);
+    }
+
+    #[test]
     fn delete_versus_edit_keeps_the_task() {
         let (mut a, ma, mut b, mb) = setup();
         a.remove(1);
