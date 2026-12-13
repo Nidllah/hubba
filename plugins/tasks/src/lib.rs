@@ -10,6 +10,7 @@
 mod board_ui;
 mod conflict_ui;
 mod images;
+mod keys;
 mod model;
 mod pictures_ui;
 mod safety_ui;
@@ -54,6 +55,8 @@ pub struct TasksPlugin {
     agent_view: Option<Board>,
     /// Not the window (the MCP server): search leaves out private boards.
     for_agents: bool,
+    /// Store generation whose task keys were last checked (T-158).
+    keys_checked: Option<u64>,
 }
 
 struct SyncState {
@@ -88,6 +91,7 @@ impl TasksPlugin {
             sync,
             search: hubba_core::search::SearchIndex::default(),
             agent_view: None,
+            keys_checked: None,
         }
     }
 
@@ -156,26 +160,8 @@ impl TasksPlugin {
                 });
             }
         }
-        let mut ids = Vec::new();
-        if name != "resolve_conflict" || a.get("id").is_some() {
-            if let Ok(id) = id_arg(a) {
-                ids.push(id);
-            }
-        }
-        if let Some(list) = a.get("ids").and_then(Value::as_array) {
-            ids.extend(list.iter().filter_map(|v| id_arg(&json!({ "id": v })).ok()));
-        }
-        for id in ids {
-            let on_private = b
-                .tasks
-                .iter()
-                .chain(&b.deleted)
-                .filter(|t| t.id == id)
-                .any(|t| b.is_private(t));
-            if on_private {
-                return Err(no_task(id));
-            }
-        }
+        // Task keys need no check: they are looked up in the agent's view, which has
+        // no private tasks, so one there answers "no task" like any missing one.
         if name == "empty_trash" {
             let now = hubba_core::time::now_unix();
             let full = b.trash_len(now);
@@ -327,6 +313,52 @@ impl TasksPlugin {
         n
     }
 
+    /// Data from before boards had their own task numbers (T-158), not yet moved over:
+    /// a board without a prefix, or a task on a board without a key. Cheap.
+    fn has_old_keys(&self) -> bool {
+        let b = self.store.get();
+        b.boards.values().any(|d| d.prefix.is_empty())
+            || (!b.boards.is_empty()
+                && b.tasks
+                    .iter()
+                    .any(|t| t.key.is_empty() && !t.tags.is_empty()))
+    }
+
+    /// Before task keys are moved over to one prefix per board (T-158), keep a copy of
+    /// tasks.json as it was, next to it, once. Nothing is lost by the move, but this way
+    /// the old file can always be looked at or put back.
+    fn backup_before_keys(&self) {
+        let from = self.store.path();
+        let to = from.with_file_name(KEYS_BACKUP);
+        if to.exists() || !from.exists() {
+            return;
+        }
+        if let Err(e) = std::fs::copy(from, &to) {
+            eprintln!("hubba: could not keep a copy of {}: {e}", from.display());
+        }
+    }
+
+    /// Make every task key follow the board rules (see `keys.rs`), once per change of
+    /// the data: old data is moved over (after a backup), moved tasks get a key on
+    /// their new board, keys made twice are told apart.
+    pub(crate) fn settle_keys(&mut self) {
+        let gen = self.store.generation();
+        if self.keys_checked == Some(gen) {
+            return;
+        }
+        if self.has_old_keys() {
+            self.backup_before_keys();
+            self.store.update(Board::settle_keys);
+        } else if !self.store.get().boards.is_empty() {
+            // Try on a copy first, so the file is only written when something changed.
+            let mut probe = self.store.get().clone();
+            if probe.settle_keys() {
+                self.store.update(Board::settle_keys);
+            }
+        }
+        self.keys_checked = Some(self.store.generation());
+    }
+
     /// T-59: there is no "all tasks" view. One board is always open (the last one used
     /// on this computer, else the first), and every task is on a board: a task without
     /// one (old data, a removed board, an older version on another device) gets the open
@@ -341,6 +373,7 @@ impl TasksPlugin {
         if b.tasks.iter().any(|t| b.boards_of(t).next().is_none()) {
             self.store.update(|b| b.home_tasks(valid.as_deref()));
         }
+        self.settle_keys();
         let first = || self.board().board_list().first().map(|d| d.name.clone());
         let want = valid.or_else(first);
         if want != open {
@@ -441,15 +474,23 @@ impl TasksPlugin {
     }
 }
 
-/// How a task looks to an agent: the stored fields plus its human key ("T-12").
+/// The copy of tasks.json kept before task keys got one prefix per board (T-158).
+pub const KEYS_BACKUP: &str = "tasks.before-board-keys.json";
+
+/// How a task looks to an agent: the stored fields with its key ("T-12", "TFM-3")
+/// instead of hubba's inside number, which would only be confused with it (T-158).
 fn task_json(t: &Task) -> Value {
     let mut v = hubba_core::serde_json::to_value(t).unwrap_or_default();
     v["key"] = json!(t.key());
     // Sync bookkeeping is noise for agents.
     if let Some(o) = v.as_object_mut() {
+        o.remove("id");
         o.remove("clocks");
         o.remove("uid");
         o.remove("images");
+        if let Some(was) = o.remove("was") {
+            o.insert("old_keys".into(), was);
+        }
     }
     let pics: Vec<Value> = t
         .images()
@@ -495,8 +536,8 @@ fn view_json(v: &View) -> Value {
 /// How many settled conflicts `list_conflicts` shows.
 const RECENTLY_SETTLED: usize = 10;
 
-/// resolve_conflict's `id`: a task ("T-12", 12) or a conflict's own id from
-/// list_conflicts (`conflict_id`), either works.
+/// resolve_conflict's `id`: a task's key ("T-12") or a conflict's own id from
+/// list_conflicts (`conflict_id`), either works. Returns the task's inside number.
 fn conflict_task_arg(b: &Board, a: &Value) -> Result<u64, String> {
     if let Some(Value::String(s)) = a.get("id") {
         let s = s.trim();
@@ -507,21 +548,133 @@ fn conflict_task_arg(b: &Board, a: &Value) -> Result<u64, String> {
                 .ok_or_else(|| format!("the task of conflict `{s}` was deleted"));
         }
     }
-    id_arg(a)
+    task_arg(b, a, "id", false).map(|t| t.id)
 }
 
-/// A task id that isn't there: say where to look, so the agent can fix its call.
-fn no_task(id: u64) -> String {
-    format!("no task T-{id} (list_tasks shows the tasks, list_trash the deleted ones)")
+/// The boards' names, for errors: "\"hubba\", \"shop\"".
+fn board_names(b: &Board) -> String {
+    let v: Vec<String> = b
+        .board_list()
+        .iter()
+        .map(|d| format!("\"{}\"", d.name))
+        .collect();
+    v.join(", ")
 }
 
-fn id_arg(a: &Value) -> Result<u64, String> {
-    match a.get("id") {
-        Some(Value::Number(n)) => n
-            .as_u64()
-            .ok_or_else(|| "`id` must be a positive number".into()),
-        Some(Value::String(s)) => model::parse_id(s).ok_or_else(|| format!("bad task id `{s}`")),
-        _ => Err("missing `id` (e.g. \"T-12\" or 12)".into()),
+/// The board an agent's call is about (T-158): every task tool works on one board.
+/// `board` names it; else the start of a task key (`prefix`, "TFM" in "TFM-4"), since
+/// each board has its own; else the only board. Several boards and none named is an
+/// error listing them, never the board open in the window (that is only what the person
+/// is looking at). `None`: there are no boards yet.
+fn scope_board(b: &Board, a: &Value, prefix: &str) -> Result<Option<String>, String> {
+    if let Some(name) = args::str(a, "board") {
+        let d = b.find_board(name).ok_or_else(|| {
+            format!(
+                "there is no board called “{name}”. The boards: {}.",
+                board_names(b)
+            )
+        })?;
+        if !prefix.is_empty() && !d.prefix.eq_ignore_ascii_case(prefix) {
+            return Err(match b.board_by_prefix(prefix) {
+                Some(o) => format!(
+                    "{prefix}-… keys belong to the board “{}”, not “{}”: pass `board` \"{}\" (or leave `board` out)",
+                    o.name, d.name, o.name
+                ),
+                None => format!(
+                    "the board “{}” numbers its tasks {}-1, {}-2 …; no board uses {prefix}-",
+                    d.name, d.prefix, d.prefix
+                ),
+            });
+        }
+        return Ok(Some(d.name.clone()));
+    }
+    if !prefix.is_empty() {
+        return match b.board_by_prefix(prefix) {
+            Some(d) => Ok(Some(d.name.clone())),
+            // Before any board exists, tasks are T-1, T-2 …
+            None if b.board_list().is_empty() && prefix == keys::FIRST_PREFIX => Ok(None),
+            None if b.deleted_boards(hubba_core::time::now_unix()).iter().any(|d| {
+                b.boards
+                    .get(&model::tag_key(d.name))
+                    .is_some_and(|x| x.prefix.eq_ignore_ascii_case(prefix))
+            }) =>
+            {
+                Err(format!(
+                    "{prefix}-… keys belong to a board in the trash: list_trash shows it, and restore_board brings it back with its tasks"
+                ))
+            }
+            None => Err(format!(
+                "no board numbers its tasks {prefix}-… (list_boards shows each board's key_prefix)"
+            )),
+        };
+    }
+    match b.board_list().as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(only.name.clone())),
+        _ => Err(format!(
+            "say which board: pass `board`, one of {} (see list_boards). Every board has its own tasks and numbers; the board open in the window is only what the person is looking at.",
+            board_names(b)
+        )),
+    }
+}
+
+/// The board in scope for tools that list (`list_tasks`, `list_trash`…): `board`, or
+/// (as agents learned before T-158) `tag` when it names a board.
+fn list_scope(b: &Board, a: &Value) -> Result<Option<String>, String> {
+    if a.get("board").is_none() {
+        if let Some(d) = args::str(a, "tag").and_then(|t| b.find_board(t)) {
+            return Ok(Some(d.name.clone()));
+        }
+    }
+    scope_board(b, a, "")
+}
+
+/// The task an agent named in `field` (T-158): its key ("TFM-4"), or a number on the
+/// board in scope (`board`, or the only one). `trash`: among deleted tasks.
+fn task_arg<'a>(b: &'a Board, a: &Value, field: &str, trash: bool) -> Result<&'a Task, String> {
+    let raw = match a.get(field) {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s.trim().to_owned(),
+        _ => return Err(format!("missing `{field}`: the task's key, e.g. \"T-12\"")),
+    };
+    let (prefix, n) = keys::split_key(&raw).ok_or_else(|| {
+        format!("bad task key `{raw}`: use a key list_tasks shows, e.g. \"T-12\"")
+    })?;
+    let board = scope_board(b, a, &prefix)?;
+    let start = board
+        .as_deref()
+        .and_then(|name| b.prefix_of(name))
+        .unwrap_or(keys::FIRST_PREFIX);
+    let key = format!("{start}-{n}");
+    let on = |t: &Task| {
+        board
+            .as_deref()
+            .is_none_or(|name| b.on_board(t, &model::tag_key(name)))
+    };
+    let list = if trash { &b.deleted } else { &b.tasks };
+    if let Some(t) = list.iter().find(|t| t.has_key(&key) && on(t)) {
+        return Ok(t);
+    }
+    // A key the task had before (its board got its own numbers, or it moved): say where
+    // it is now rather than guess.
+    let old = |t: &&Task| t.was.iter().any(|w| w.eq_ignore_ascii_case(&key));
+    if let Some(t) = b.tasks.iter().find(old) {
+        let on = b
+            .boards_of(t)
+            .next()
+            .map_or_default(|x| format!(" on the board “{x}”"));
+        return Err(format!("{key} is now {}{on}: use that key", t.key()));
+    }
+    Err(no_task(&key, board.as_deref(), trash))
+}
+
+/// A task key that isn't there: say where to look, so the agent can fix its call.
+fn no_task(key: &str, board: Option<&str>, trash: bool) -> String {
+    let on = board.map_or_default(|x| format!(" on the board “{x}”"));
+    if trash {
+        format!("{key}{on} is not in the trash (list_trash shows what is)")
+    } else {
+        format!("no task {key}{on} (list_tasks shows the tasks, list_trash the deleted ones)")
     }
 }
 
@@ -622,6 +775,10 @@ impl Plugin for TasksPlugin {
         if self.store.reload_if_changed() {
             self.ui.external_change = true;
         }
+        // Before sync can move old data over (T-158).
+        if self.has_old_keys() {
+            self.backup_before_keys();
+        }
         self.sync_tick();
         self.image_sync_tick();
         self.settle_boards();
@@ -642,30 +799,40 @@ impl Plugin for TasksPlugin {
             b.tasks
                 .iter()
                 .filter(|t| !(hide && b.is_private(t)))
-                .map(|t| SearchItem {
-                    id: t.id.to_string(),
-                    title: t.title.clone(),
-                    subtitle: format!("{} · {}", t.key(), t.status.label()),
-                    keywords: format!(
-                        "{} {} {}",
-                        t.tags.join(" "),
-                        t.description,
-                        t.notes
-                            .iter()
-                            .map(|n| n.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    ),
+                .map(|t| {
+                    let key = t.key();
                     // "@hubba" in the search finds only tasks on that board.
-                    scopes: self.board().boards_of(t).cloned().collect(),
+                    let scopes: Vec<String> = b.boards_of(t).cloned().collect();
+                    let subtitle = match scopes.first() {
+                        Some(board) => format!("{key} · {} · {board}", t.status.label()),
+                        None => format!("{key} · {}", t.status.label()),
+                    };
+                    SearchItem {
+                        // The key, not hubba's inside number: an agent can pass it on
+                        // (T-158).
+                        id: key,
+                        title: t.title.clone(),
+                        subtitle,
+                        keywords: format!(
+                            "{} {} {}",
+                            t.tags.join(" "),
+                            t.description,
+                            t.notes
+                                .iter()
+                                .map(|n| n.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ),
+                        scopes,
+                    }
                 }),
         );
         items
     }
 
     fn open_item(&mut self, item_id: &str) {
-        if let Ok(id) = item_id.parse() {
-            self.ui.selected = Some(id);
+        if let Some(t) = self.board().find_key(item_id) {
+            self.ui.selected = Some(t.id);
         }
     }
 
@@ -674,7 +841,10 @@ impl Plugin for TasksPlugin {
     }
 
     fn location(&self) -> String {
-        self.ui.selected.map_or_default(|id| id.to_string())
+        self.ui
+            .selected
+            .and_then(|id| self.board().get(id))
+            .map_or_default(Task::key)
     }
 
     fn agent_guide(&self) -> &'static str {
@@ -686,8 +856,9 @@ impl Plugin for TasksPlugin {
             "description": "The column: todo (To do), in_progress (In progress) or done (Done)"});
         let priority = json!({"type": "string", "enum": ["low", "medium", "high"],
             "description": "high comes first in its column; default medium"});
-        let id =
-            json!({"type": ["string", "integer"], "description": "Task id, e.g. \"T-12\" or 12"});
+        let id = json!({"type": ["string", "integer"], "description": "The task's key, e.g. \"T-12\" or \"WEB-3\" (every board numbers its own tasks). A bare number like 12 means that number on `board`"});
+        // Every task tool works on one board (T-158).
+        let scope = json!({"type": "string", "description": "The board (a name from list_boards). Needed when there is more than one board, unless the task key already says it (\"WEB-3\")"});
         let tags = json!({"type": "array", "items": {"type": "string"},
             "description": "All the task's tags: its board's name (see list_boards) plus any others, e.g. [\"myproject\", \"bug\"]"});
         let title =
@@ -700,9 +871,9 @@ impl Plugin for TasksPlugin {
         vec![
             ToolSpec::new(
                 "list_tasks",
-                "List tasks (without notes) from all boards. Pass `tag` with a board's name to see one board. Optionally filter by status, more tags, or a fuzzy text query.",
+                "List the tasks (without notes) of one board: pass `board` (needed when there is more than one board, see list_boards). Never shows another board's tasks. Optionally filter by status, tags, or a fuzzy text query.",
                 json!({"type": "object", "properties": {
-                    "status": status, "tag": {"type": "string", "description": "Only tasks with this tag, e.g. a board's name"},
+                    "board": scope, "status": status, "tag": {"type": "string", "description": "Only tasks with this tag"},
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "Only tasks that have all of these tags"},
                     "query": {"type": "string", "description": "Fuzzy search, word order doesn't matter"}
                 }}),
@@ -710,7 +881,7 @@ impl Plugin for TasksPlugin {
             ToolSpec::new(
                 "get_task",
                 "Get one task with its full description and note log. Read it before you start on a task: the notes may hold the person's comments.",
-                json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+                json!({"type": "object", "properties": {"id": id, "board": scope}, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "create_task",
@@ -723,9 +894,10 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "update_task",
-                "Change fields of a task. Only the fields you pass are changed. Move it between columns with `status`: \"in_progress\" when you start, \"done\" when it is finished. `tags` replaces all its tags, so send the full list. Board tags are locked: a new board tag moves the task to that board, and its last board tag stays even if left out of `tags`.",
+                "Change fields of a task. Only the fields you pass are changed. Move it between columns with `status`: \"in_progress\" when you start, \"done\" when it is finished. `tags` replaces all its tags, so send the full list. Board tags are locked: a new board tag moves the task to that board (it gets a new key there), and its last board tag stays even if left out of `tags`.",
                 json!({"type": "object", "properties": {
-                    "id": id, "title": title, "description": description,
+                    "id": id, "board": {"type": "string", "description": "The board the task is on now (a name from list_boards), to find it by a bare number. To move it, change its tags"},
+                    "title": title, "description": description,
                     "status": status, "priority": priority, "tags": tags
                 }, "required": ["id"]}),
             ),
@@ -733,20 +905,20 @@ impl Plugin for TasksPlugin {
                 "add_note",
                 "Add a note to a task's log, so the person can follow your work: what you did, what you found, what is left. Write one at each meaningful step, not for every small change. If you need the person, start it with \"Waiting for you:\". Notes are shown with author and time and can't be edited later.",
                 json!({"type": "object", "properties": {
-                    "id": id, "text": {"type": "string", "description": "One or two short sentences, e.g. \"Done: login works. Left: tests.\""},
+                    "id": id, "board": scope, "text": {"type": "string", "description": "One or two short sentences, e.g. \"Done: login works. Left: tests.\""},
                     "author": {"type": "string", "description": "Your name as the person should see it, e.g. \"Claude\". Default: \"agent\""}
                 }, "required": ["id", "text"]}),
             ),
             ToolSpec::new(
                 "list_conflicts",
-                "Tasks that were changed on two devices before they could sync. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict. Also lists recently_settled ones (when, on which device, what was kept), so an empty list can be told apart from \"already settled\".",
-                json!({"type": "object", "properties": {}}),
+                "Tasks that were changed on two devices before they could sync. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict. Also lists recently_settled ones (when, on which device, what was kept), so an empty list can be told apart from \"already settled\". For one board: pass `board` when there is more than one.",
+                json!({"type": "object", "properties": {"board": scope}}),
             ),
             ToolSpec::new(
                 "resolve_conflict",
                 "Settle all open conflicts of a task. id: the task key (\"T-12\"), or a conflict_id from list_conflicts. If it was already settled (e.g. by the person) the result says so with already_settled: true. keep: \"current\" (the version in use; for a delete conflict, keep the task), \"other\" (switch to the other version; for a delete conflict, delete the task), or \"both\" (the other version becomes a new task). To merge the two by hand, call update_task with the merged text first, then resolve with \"current\".",
                 json!({"type": "object", "properties": {
-                    "id": id,
+                    "id": id, "board": scope,
                     "keep": {"type": "string", "enum": ["current", "other", "both"]}
                 }, "required": ["id", "keep"]}),
             ),
@@ -804,24 +976,24 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "copy_for_claude",
-                "The text the board's \"Copy for Claude\" buttons put on the clipboard: a ready prompt asking Claude to work on the task(s), with key, title and description, and to keep the board updated (In progress, short notes with add_note, \"Waiting for you:\" when blocked, Done). Pass ids for specific tasks, or status for a whole column (shown in the board's order and tag filter). Returns the text; it does not touch the clipboard.",
+                "The text the board's \"Copy for Claude\" buttons put on the clipboard: a ready prompt asking Claude to work on the task(s), with key, title and description, and to keep the board updated (In progress, short notes with add_note, \"Waiting for you:\" when blocked, Done). Pass ids for specific tasks, or status for a whole column of one board (`board`, in the order the board shows). Returns the text; it does not touch the clipboard.",
                 json!({"type": "object", "properties": {
-                    "ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "Task ids, e.g. [\"T-12\", 13]"},
-                    "status": status
+                    "ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "Task keys, e.g. [\"T-12\", \"T-13\"]"},
+                    "status": status, "board": scope
                 }}),
             ),
             ToolSpec::new(
                 "get_image",
                 "See the pictures on a task (e.g. screenshots of a bug the person pasted in). Returns the pictures themselves. Pass `image` (an id from get_task's `images`) for one picture; without it you get all of the task's pictures.",
                 json!({"type": "object", "properties": {
-                    "id": id, "image": image
+                    "id": id, "board": scope, "image": image
                 }, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "add_image",
                 "Attach a picture (PNG or JPEG) to a task, like pasting a screenshot into it. Give either `path` (a file on this computer) or `data_base64`. Very big pictures are made smaller.",
                 json!({"type": "object", "properties": {
-                    "id": id, "path": {"type": "string", "description": "Full path of a PNG or JPEG file on this computer"},
+                    "id": id, "board": scope, "path": {"type": "string", "description": "Full path of a PNG or JPEG file on this computer"},
                     "data_base64": {"type": "string", "description": "The picture itself, base64 (instead of path)"}
                 }, "required": ["id"]}),
             ),
@@ -829,12 +1001,12 @@ impl Plugin for TasksPlugin {
                 "remove_image",
                 "Remove a picture from a task (`image` is an id from get_task's `images`).",
                 json!({"type": "object", "properties": {
-                    "id": id, "image": image
+                    "id": id, "board": scope, "image": image
                 }, "required": ["id", "image"]}),
             ),
             ToolSpec::new(
                 "list_boards",
-                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. To move a task, give it the other board's tag (its old board tag goes by itself); a task's last board tag can't be taken away.",
+                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. Each board numbers its own tasks: key_prefix \"WEB\" means WEB-1, WEB-2 … A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. To move a task, give it the other board's tag (its old board tag goes by itself); a task's last board tag can't be taken away.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -844,7 +1016,8 @@ impl Plugin for TasksPlugin {
                     "name": {"type": "string", "description": "Short, e.g. the project's name"},
                     "presets": {"type": "array", "items": {"type": "string"}, "description": "Start with the tags of these presets, e.g. [\"Development\"] (see list_tag_presets)"},
                     "copy_tags_from": {"type": "string", "description": "Start with the tags of this board (a name from list_boards)"},
-                    "tags": {"type": "array", "items": {"type": "string"}, "description": "More tags to start with"}
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "More tags to start with"},
+                    "key_prefix": {"type": "string", "description": "How its tasks are numbered: \"WEB\" gives WEB-1, WEB-2 … (A-Z and digits, up to 8, unique). Default: made from the name"}
                 }, "required": ["name"]}),
             ),
             ToolSpec::new(
@@ -891,17 +1064,17 @@ impl Plugin for TasksPlugin {
             ToolSpec::new(
                 "delete_task",
                 "Delete a task: it moves to the trash, where it can be restored for 30 days (restore_task). Prefer setting status to `done` unless asked to delete.",
-                json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+                json!({"type": "object", "properties": {"id": id, "board": scope}, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "list_trash",
-                "What can still be restored (deleted in the last 30 days), newest first, with when it was deleted (unix seconds): `trash` = deleted tasks (restore_task), `boards` = deleted boards with the tasks that went with them (restore_board brings a board back with its tasks).",
-                json!({"type": "object", "properties": {}}),
+                "What can still be restored (deleted in the last 30 days), newest first, with when it was deleted (unix seconds): `trash` = one board's deleted tasks (restore_task; pass `board` when there is more than one), `boards` = deleted boards with how many tasks went with them (restore_board brings a board back with its tasks).",
+                json!({"type": "object", "properties": {"board": scope}}),
             ),
             ToolSpec::new(
                 "restore_task",
-                "Bring a task back from the trash, exactly as it was (same number, tags, notes and pictures).",
-                json!({"type": "object", "properties": {"id": id}, "required": ["id"]}),
+                "Bring a task back from the trash, exactly as it was (same key, tags, notes and pictures).",
+                json!({"type": "object", "properties": {"id": id, "board": scope}, "required": ["id"]}),
             ),
             ToolSpec::new(
                 "empty_trash",
@@ -913,6 +1086,12 @@ impl Plugin for TasksPlugin {
 
     fn call_tool(&mut self, name: &str, a: Value) -> ToolResult {
         self.store.reload_if_changed();
+        // Old data that the window hasn't moved over yet (T-158): keys first, so the
+        // agent never sees a number that is about to change.
+        if self.has_old_keys() {
+            self.backup_before_keys();
+            self.store.update(Board::settle_keys);
+        }
         let private = self.store.get().private_keys();
         if private.is_empty() {
             return self.run_tool(name, a);
@@ -955,6 +1134,8 @@ impl TasksPlugin {
                     }
                     None => None,
                 };
+                let scope = list_scope(self.board(), &a)?;
+                let on = scope.as_deref().map(model::tag_key);
                 let tag = args::str(&a, "tag").map(hubba_core::search::normalize);
                 let all_tags = args::string_list(&a, "tags").unwrap_or_default();
                 let matcher = args::str(&a, "query")
@@ -976,6 +1157,7 @@ impl TasksPlugin {
                     .iter()
                     .zip(scores)
                     .filter(|(_, score)| score.is_some())
+                    .filter(|(t, _)| on.as_ref().is_none_or(|k| self.board().on_board(t, k)))
                     .filter(|(t, _)| status.is_none_or(|s| t.status == s))
                     .filter(|(t, _)| {
                         tag.as_ref().is_none_or(|g| {
@@ -987,24 +1169,17 @@ impl TasksPlugin {
                     .filter(|(t, _)| t.has_tags(&all_tags))
                     .map(|(t, _)| {
                         json!({
-                            "key": t.key(), "id": t.id, "title": t.title,
+                            "key": t.key(), "title": t.title,
                             "status": t.status.as_str(), "priority": t.priority.as_str(),
                             "tags": t.tags, "notes": t.notes.len(), "updated_at": t.updated_at
                         })
                     })
                     .collect();
-                Ok(json!({ "tasks": list }))
+                Ok(json!({ "board": scope, "tasks": list }))
             }
-            "get_task" => {
-                let id = id_arg(&a)?;
-                self.board()
-                    .get(id)
-                    .map(task_json)
-                    .ok_or_else(|| no_task(id))
-            }
+            "get_task" => task_arg(self.board(), &a, "id", false).map(task_json),
             "get_image" => {
-                let id = id_arg(&a)?;
-                let t = self.board().get(id).ok_or_else(|| no_task(id))?;
+                let t = task_arg(self.board(), &a, "id", false)?;
                 let one = args::str(&a, "image");
                 let pics: Vec<&model::Image> = t
                     .images()
@@ -1027,10 +1202,7 @@ impl TasksPlugin {
                 Ok(json!({"key": t.key(), "images": list, "mcp_images": data}))
             }
             "add_image" => {
-                let id = id_arg(&a)?;
-                if self.board().get(id).is_none() {
-                    return Err(no_task(id));
-                }
+                let id = task_arg(self.board(), &a, "id", false)?.id;
                 let bytes = match (args::str(&a, "path"), args::str(&a, "data_base64")) {
                     (Some(p), _) => std::fs::read(p).map_err(|e| format!("can't read {p}: {e}"))?,
                     (None, Some(b)) => {
@@ -1043,16 +1215,16 @@ impl TasksPlugin {
                 };
                 let img = self.images.save_encoded(&bytes)?;
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
+                    let t = b.get_mut(id).ok_or("the task is gone")?;
                     t.add_image(img);
                     Ok(task_json(t))
                 })
             }
             "remove_image" => {
-                let id = id_arg(&a)?;
+                let id = task_arg(self.board(), &a, "id", false)?.id;
                 let image = args::required_str(&a, "image")?.to_owned();
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
+                    let t = b.get_mut(id).ok_or("the task is gone")?;
                     if !t.remove_image(&image) {
                         return Err(format!("{} has no picture `{image}`", t.key()));
                     }
@@ -1081,29 +1253,43 @@ impl TasksPlugin {
                             .retain(|x| model::tag_key(x) != model::tag_key(&home));
                         t.tags.insert(0, home);
                     }
-                    Ok(task_json(t))
+                    // Its number on its board (T-158).
+                    b.give_key(id);
+                    Ok(task_json(b.get(id).expect("just made")))
                 })
             }
             "update_task" => {
-                let id = id_arg(&a)?;
+                let id = task_arg(self.board(), &a, "id", false)?.id;
+                // Checked before anything is saved: `board` only says where to find it.
+                apply_fields(&mut self.board().get(id).expect("found").clone(), &a)?;
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
+                    let t = b.get_mut(id).ok_or("the task is gone")?;
                     let old = t.tags.clone();
+                    let before = t.key();
                     apply_fields(t, &a)?;
                     // The board tag is locked to the board (T-59): see board_locked_tags.
                     let new = std::mem::take(&mut b.get_mut(id).expect("found").tags);
                     let tags = b.board_locked_tags(&old, new);
-                    let t = b.get_mut(id).expect("found");
-                    t.tags = tags;
-                    Ok(task_json(t))
+                    b.get_mut(id).expect("found").tags = tags;
+                    // Moved to another board: it gets a key there (T-158).
+                    b.give_key(id);
+                    let t = b.get(id).expect("found");
+                    let mut v = task_json(t);
+                    if t.key() != before {
+                        v["note"] = json!(format!(
+                            "{before} moved to another board and is now {}: use the new key",
+                            t.key()
+                        ));
+                    }
+                    Ok(v)
                 })
             }
             "add_note" => {
-                let id = id_arg(&a)?;
+                let id = task_arg(self.board(), &a, "id", false)?.id;
                 let text = args::required_str(&a, "text")?.trim().to_owned();
                 let author = args::str(&a, "author").unwrap_or("agent").to_owned();
                 self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or_else(|| no_task(id))?;
+                    let t = b.get_mut(id).ok_or("the task is gone")?;
                     t.notes.push(Note {
                         at: hubba_core::time::now_unix(),
                         author,
@@ -1115,12 +1301,19 @@ impl TasksPlugin {
             }
             "list_conflicts" => {
                 let b = self.board();
+                let on = list_scope(b, &a)?.map(|x| model::tag_key(&x));
+                let here = |uid: &str| {
+                    let t = b.tasks.iter().chain(&b.deleted).find(|t| t.uid == uid);
+                    on.as_ref()
+                        .is_none_or(|k| t.is_some_and(|t| b.on_board(t, k)))
+                };
                 let list: Vec<Value> = b
                     .open_conflicts(None)
+                    .filter(|c| here(&c.task))
                     .filter_map(|c| {
                         let t = b.by_uid(&c.task)?;
                         Some(json!({
-                            "key": t.key(), "id": t.id, "conflict_id": c.id, "title": t.title,
+                            "key": t.key(), "conflict_id": c.id, "title": t.title,
                             "field": c.field, "current": c.versions[0], "other": c.versions[1],
                         }))
                     })
@@ -1131,7 +1324,7 @@ impl TasksPlugin {
                     .conflicts
                     .iter()
                     .rev()
-                    .filter(|c| c.resolved)
+                    .filter(|c| c.resolved && here(&c.task))
                     .take(RECENTLY_SETTLED)
                     .map(|c| {
                         let t = b.by_uid(&c.task);
@@ -1338,7 +1531,7 @@ impl TasksPlugin {
                             .iter()
                             .filter(|t| t.has_tags(std::slice::from_ref(&d.name)))
                             .count();
-                        json!({"name": d.name, "tasks": n})
+                        json!({"name": d.name, "key_prefix": d.prefix, "tasks": n})
                     })
                     .collect();
                 Ok(json!({ "boards": list, "open": self.open_board_for_agent() }))
@@ -1360,16 +1553,20 @@ impl TasksPlugin {
                     tags.extend(b.board_tags(&d.name).into_iter().map(|t| t.name));
                 }
                 tags.extend(args::string_list(&a, "tags").unwrap_or_default());
+                let prefix = args::str(&a, "key_prefix").map(str::to_owned);
                 let n = self
                     .store
-                    .update(|b| b.create_board_with(&name, &tags, false))?;
+                    .update(|b| b.create_board_with(&name, &tags, false, prefix.as_deref()))?;
                 let tags: Vec<String> = self
                     .board()
                     .board_tags(&n)
                     .into_iter()
                     .map(|t| t.name)
                     .collect();
-                Ok(json!({ "board": n, "tags": tags }))
+                let prefix = self.board().prefix_of(&n).unwrap_or_default().to_owned();
+                Ok(
+                    json!({ "board": n, "key_prefix": prefix, "first_task": format!("{prefix}-1"), "tags": tags }),
+                )
             }
             "rename_board" => {
                 let old = args::required_str(&a, "name")?.to_owned();
@@ -1468,14 +1665,17 @@ impl TasksPlugin {
                 let tasks: Vec<&Task> = if let Some(ids) = a.get("ids").and_then(Value::as_array) {
                     ids.iter()
                         .map(|v| {
-                            let id = id_arg(&json!({ "id": v }))?;
-                            board.get(id).ok_or_else(|| no_task(id))
+                            let mut one = a.clone();
+                            one["id"] = v.clone();
+                            task_arg(board, &one, "id", false)
                         })
                         .collect::<Result<_, String>>()?
                 } else if let Some(s) = args::str(&a, "status") {
                     let s = Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?;
-                    let v = self.view.get();
-                    board.column(s, v.sort(s), &v.shown_tags())
+                    // The column of the board named (or the only one), in this
+                    // computer's order; never the board open in the window (T-158).
+                    let on: Vec<String> = list_scope(board, &a)?.into_iter().collect();
+                    board.column(s, self.view.get().sort(s), &on)
                 } else {
                     return Err("pass `ids` or `status`".into());
                 };
@@ -1485,18 +1685,21 @@ impl TasksPlugin {
                 Ok(json!({ "text": model::claude_prompt(&tasks), "tasks": tasks.len() }))
             }
             "delete_task" => {
-                let id = id_arg(&a)?;
+                let id = task_arg(self.board(), &a, "id", false)?.id;
                 self.store
                     .update(|b| b.remove(id))
                     .map(|t| json!({ "deleted": t.key(), "restore_with": "restore_task" }))
-                    .ok_or_else(|| no_task(id))
+                    .ok_or_else(|| "the task is gone".into())
             }
             "list_trash" => {
                 let now = hubba_core::time::now_unix();
+                let scope = list_scope(self.board(), &a)?;
+                let on = scope.as_deref().map(model::tag_key);
                 let list: Vec<Value> = self
                     .board()
                     .trash(now)
                     .into_iter()
+                    .filter(|t| on.as_ref().is_none_or(|k| self.board().on_board(t, k)))
                     .map(|t| {
                         json!({
                             "id": t.key(),
@@ -1512,28 +1715,31 @@ impl TasksPlugin {
                     .deleted_boards(now)
                     .into_iter()
                     .map(|d| {
-                        json!({
-                            "name": d.name,
-                            "tasks": d.tasks.iter().map(|t| json!({"id": t.key(), "title": t.title})).collect::<Vec<_>>(),
-                            "deleted_at": d.at,
-                        })
+                        // Only how many: their tasks belong to that board, not this one.
+                        json!({ "name": d.name, "tasks": d.tasks.len(), "deleted_at": d.at })
                     })
                     .collect();
-                Ok(json!({ "trash": list, "boards": boards, "days_kept": model::TRASH_DAYS }))
+                Ok(
+                    json!({ "board": scope, "trash": list, "boards": boards, "days_kept": model::TRASH_DAYS }),
+                )
             }
             "restore_task" => {
-                let id = id_arg(&a)?;
-                if let Some(t) = self.board().deleted.iter().find(|t| t.id == id) {
-                    if let Some(board) = self.board().deleted_with_board(t) {
-                        return Err(format!(
-                            "T-{id} was deleted with the board “{board}”: it comes back with the board (restore_board)"
-                        ));
-                    }
+                let t = task_arg(self.board(), &a, "id", true)?;
+                if let Some(board) = self.board().deleted_with_board(t) {
+                    return Err(format!(
+                        "{} was deleted with the board “{board}”: it comes back with the board (restore_board)",
+                        t.key()
+                    ));
                 }
+                let id = t.id;
                 self.store
-                    .update(|b| b.restore(id).map(model::Task::key))
+                    .update(|b| {
+                        b.restore(id)?;
+                        b.give_key(id);
+                        b.get(id).map(model::Task::key)
+                    })
                     .map(|k| json!({ "restored": k }))
-                    .ok_or_else(|| format!("T-{id} is not in the trash"))
+                    .ok_or_else(|| "it is not in the trash any more".into())
             }
             "empty_trash" => {
                 let n = self.store.update(model::Board::empty_trash);
@@ -1653,7 +1859,7 @@ mod tests {
             json!({"title": "Old entry", "board": "diary"}),
         )
         .unwrap();
-        p.call_tool("delete_task", json!({"id": 3})).unwrap();
+        p.call_tool("delete_task", json!({"id": "DIAR-2"})).unwrap();
         // Only the person can do this, in the app.
         p.store.update(|b| b.set_board_private("diary", true));
         p.view.update(|v| v.board = Some("diary".into()));
@@ -1681,12 +1887,15 @@ mod tests {
         assert_eq!(hits, ["Ship it"]);
         // Named directly, it is as if it didn't exist.
         for (tool, args) in [
-            ("get_task", json!({"id": 2})),
-            ("update_task", json!({"id": 2, "title": "x"})),
-            ("add_note", json!({"id": 2, "text": "x"})),
-            ("delete_task", json!({"id": 2})),
-            ("restore_task", json!({"id": 3})),
-            ("copy_for_claude", json!({"ids": [2]})),
+            ("get_task", json!({"id": "DIAR-1"})),
+            ("get_task", json!({"id": 1, "board": "diary"})),
+            ("update_task", json!({"id": "DIAR-1", "title": "x"})),
+            ("add_note", json!({"id": "DIAR-1", "text": "x"})),
+            ("delete_task", json!({"id": "DIAR-1"})),
+            ("restore_task", json!({"id": "DIAR-2"})),
+            ("copy_for_claude", json!({"ids": ["DIAR-1"]})),
+            ("list_tasks", json!({"board": "diary"})),
+            ("list_trash", json!({"board": "diary"})),
             ("create_task", json!({"title": "x", "board": "diary"})),
             ("update_task", json!({"id": 1, "tags": ["work", "Diary"]})),
             ("list_tags", json!({"board": "diary"})),
@@ -1715,7 +1924,7 @@ mod tests {
         );
         // The person makes it visible again: the agent sees it.
         p.store.update(|b| b.set_board_private("diary", false));
-        assert!(p.call_tool("get_task", json!({"id": 2})).is_ok());
+        assert!(p.call_tool("get_task", json!({"id": "DIAR-1"})).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1789,6 +1998,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// T-158: data from before (one "T-" counter for all boards) is moved over the
+    /// first time hubba or an agent touches it, after a copy of the file is kept.
+    #[test]
+    fn old_data_is_backed_up_then_moved_over() {
+        let dir = std::env::temp_dir().join(format!("hubba-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = TasksPlugin::new(&PluginContext::new(&dir))
+            .store
+            .path()
+            .to_owned();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = r#"{"next_id": 3, "tasks": [
+            {"id": 1, "title": "App", "tags": ["hubba"], "created_at": 1, "updated_at": 1},
+            {"id": 2, "title": "Scores", "description": "After T-1? No: hubba's.", "tags": ["TFM Leaderboard"], "created_at": 2, "updated_at": 2},
+            {"id": 3, "title": "Ranks", "description": "After T-2", "tags": ["TFM Leaderboard"], "created_at": 3, "updated_at": 3}],
+            "boards": {"hubba": {"name": "hubba", "at": 1}, "tfm leaderboard": {"name": "TFM Leaderboard", "at": 1}}}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        let l = p.call_tool("list_boards", json!({})).unwrap();
+        assert_eq!(l["boards"][1]["key_prefix"], "TFM");
+        let backup = path.with_file_name(KEYS_BACKUP);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
+        let t = p.call_tool("get_task", json!({"id": "TFM-2"})).unwrap();
+        assert_eq!(
+            (t["title"].as_str(), t["description"].as_str()),
+            (Some("Ranks"), Some("After TFM-1"))
+        );
+        assert_eq!(t["old_keys"], json!(["T-3"]));
+        let e = p.call_tool("get_task", json!({"id": "T-2"})).unwrap_err();
+        assert!(e.contains("T-2 is now TFM-1"), "{e}");
+        let t = p.call_tool("get_task", json!({"id": "T-1"})).unwrap();
+        assert_eq!(t["title"], "App");
+        // The copy is made once: later changes don't touch it.
+        p.call_tool("create_task", json!({"title": "More", "board": "hubba"}))
+            .unwrap();
+        p.refresh();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
+        let r = p
+            .call_tool(
+                "create_task",
+                json!({"title": "Even more", "board": "TFM Leaderboard"}),
+            )
+            .unwrap();
+        assert_eq!(r["key"], "TFM-3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn boards_through_agent_tools() {
         let dir = std::env::temp_dir().join(format!("hubba-boards-{}", std::process::id()));
@@ -1839,15 +2095,50 @@ mod tests {
         let l = p.call_tool("list_boards", json!({})).unwrap();
         assert_eq!(
             l["boards"],
-            json!([{"name": "home", "tasks": 1}, {"name": "hubba", "tasks": 2}])
+            json!([{"name": "home", "key_prefix": "HOME", "tasks": 1}, {"name": "hubba", "key_prefix": "T", "tasks": 2}])
         );
-        // A new board tag moves a task; its last board tag can't be taken away.
-        p.call_tool("update_task", json!({"id": 2, "tags": ["hubba", "home"]}))
+        // Every board numbers its own tasks (T-158).
+        assert_eq!(p.board().get(1).unwrap().key(), "T-1");
+        assert_eq!(p.board().get(2).unwrap().key(), "T-2");
+        assert_eq!(p.board().get(3).unwrap().key(), "HOME-1");
+        // A bare number needs its board when there are several.
+        let e = p.call_tool("get_task", json!({"id": 1})).unwrap_err();
+        assert!(e.contains("say which board"), "{e}");
+        let r = p
+            .call_tool("get_task", json!({"id": 1, "board": "home"}))
+            .unwrap();
+        assert_eq!(r["title"], "C");
+        assert!(r.get("id").is_none(), "no inside number to mix up: {r}");
+        let e = p
+            .call_tool("get_task", json!({"id": "HOME-1", "board": "hubba"}))
+            .unwrap_err();
+        assert!(e.contains("belong to the board “home”"), "{e}");
+        // A new board tag moves a task, and it is numbered on its new board; its last
+        // board tag can't be taken away.
+        let r = p
+            .call_tool(
+                "update_task",
+                json!({"id": "T-2", "tags": ["hubba", "home"]}),
+            )
+            .unwrap();
+        assert_eq!(r["key"], "HOME-2");
+        assert!(r["note"].as_str().unwrap().contains("is now HOME-2"), "{r}");
+        assert_eq!(p.board().get(2).unwrap().tags, ["home"]);
+        let e = p.call_tool("get_task", json!({"id": "T-2"})).unwrap_err();
+        assert!(e.contains("T-2 is now HOME-2"), "{e}");
+        p.call_tool("update_task", json!({"id": "HOME-2", "tags": []}))
             .unwrap();
         assert_eq!(p.board().get(2).unwrap().tags, ["home"]);
-        p.call_tool("update_task", json!({"id": 2, "tags": []}))
+        // Listing needs its board too, and shows only that board's tasks.
+        let e = p.call_tool("list_tasks", json!({})).unwrap_err();
+        assert!(e.contains("\"home\", \"hubba\""), "{e}");
+        let l = p
+            .call_tool("list_tasks", json!({"board": "hubba"}))
             .unwrap();
-        assert_eq!(p.board().get(2).unwrap().tags, ["home"]);
+        assert_eq!(l["tasks"].as_array().unwrap().len(), 1);
+        let l = p.call_tool("list_tasks", json!({"tag": "home"})).unwrap();
+        assert_eq!(l["board"], "home");
+        assert_eq!(l["tasks"].as_array().unwrap().len(), 2);
         // "@home" in the search keeps only that board's tasks.
         let m = hubba_core::search::Matcher::new("@home");
         let hits: Vec<String> = p
@@ -1856,14 +2147,20 @@ mod tests {
             .filter(|i| m.score_item(i).is_some())
             .map(|i| i.id)
             .collect();
-        assert_eq!(hits, ["2", "3"]);
+        assert_eq!(hits, ["HOME-2", "HOME-1"]);
         p.call_tool("set_board_view", json!({"board": "HOME"}))
             .unwrap();
-        let c = p
+        assert!(p
             .call_tool("copy_for_claude", json!({"status": "todo"}))
+            .is_err());
+        let c = p
+            .call_tool(
+                "copy_for_claude",
+                json!({"status": "todo", "board": "home"}),
+            )
             .unwrap();
         let text = c.to_string();
-        assert!(text.contains("T-3") && !text.contains("T-1"), "{text}");
+        assert!(text.contains("HOME-1") && !text.contains("T-1"), "{text}");
         assert!(p
             .call_tool("set_board_view", json!({"board": "nope"}))
             .is_err());
@@ -1887,9 +2184,11 @@ mod tests {
         assert_eq!(p.board().tasks.len(), 1);
         let trash = p.call_tool("list_trash", json!({})).unwrap();
         assert_eq!(trash["boards"][0]["name"], "App");
-        assert_eq!(trash["boards"][0]["tasks"].as_array().unwrap().len(), 2);
+        assert_eq!(trash["boards"][0]["tasks"], 2);
         assert!(trash["trash"].as_array().unwrap().is_empty());
-        let e = p.call_tool("restore_task", json!({"id": 3})).unwrap_err();
+        let e = p
+            .call_tool("restore_task", json!({"id": "HOME-1"}))
+            .unwrap_err();
         assert!(e.contains("restore_board"), "{e}");
         assert!(p
             .call_tool("delete_board", json!({"name": "hubba"}))
@@ -1898,6 +2197,11 @@ mod tests {
             .unwrap();
         assert_eq!(p.board().tasks.len(), 3);
         assert_eq!(p.board().get(3).unwrap().tags, ["App"]);
+        assert_eq!(
+            p.board().get(3).unwrap().key(),
+            "HOME-1",
+            "renamed, same keys"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

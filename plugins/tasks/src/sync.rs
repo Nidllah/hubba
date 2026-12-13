@@ -31,8 +31,26 @@ use crate::model::{Board, Conflict, Note, Task, Version};
 
 /// Name of the synced document.
 pub const DOC: &str = "tasks";
-/// Fields with their own clock. "id" is the task number ("T-5").
-pub const FIELDS: [&str; 6] = ["title", "description", "status", "priority", "tags", "id"];
+/// Fields with their own clock. "id" is the task's number inside hubba, "key" its key on
+/// its board ("TFM-5", see `keys.rs`).
+pub const FIELDS: [&str; 7] = [
+    "title",
+    "description",
+    "status",
+    "priority",
+    "tags",
+    "id",
+    KEY,
+];
+/// The field with the task's key on its board. An older hubba doesn't know it: it drops
+/// the value but keeps its clock (see [`crate::keys`]).
+pub const KEY: &str = "key";
+
+/// Fields that only number the task: two devices numbering it differently is not worth
+/// asking about (the newest wins), and renumbering is not an edit.
+fn is_number(field: &str) -> bool {
+    field == "id" || field == KEY
+}
 /// Pseudo-field for "this task is deleted".
 pub const DELETED: &str = "deleted";
 
@@ -51,6 +69,7 @@ pub fn get(t: &Task, field: &str) -> Value {
         "priority" => json!(t.priority),
         "tags" => json!(t.tags),
         "id" => json!(t.id),
+        KEY => json!(t.key),
         _ => Value::Null,
     }
 }
@@ -87,11 +106,16 @@ pub fn set(t: &mut Task, field: &str, v: &Value) {
                 t.id = n;
             }
         }
+        KEY => {
+            if let Some(s) = v.as_str() {
+                s.clone_into(&mut t.key);
+            }
+        }
         _ => {}
     }
 }
 
-fn value_hash(v: &Value) -> u64 {
+pub(crate) fn value_hash(v: &Value) -> u64 {
     hash64(v.to_string().as_bytes())
 }
 
@@ -274,7 +298,10 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
     for (key, rb) in remote.boards {
         let newer = match local.boards.get(&key) {
             None => true,
-            Some(lb) => (rb.at, rb.removed) > (lb.at, lb.removed),
+            // Same time on two devices (both gave an old board its prefix): pick the
+            // same one everywhere. A board from an older hubba has no prefix: never
+            // newer at the same time.
+            Some(lb) => (rb.at, rb.removed, &rb.prefix) > (lb.at, lb.removed, &lb.prefix),
         };
         if newer {
             local.boards.insert(key, rb);
@@ -290,6 +317,9 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
         }
     }
     local.next_id = local.next_id.max(local.max_id());
+    // Keys made on two devices at once, keys an older hubba dropped, boards without a
+    // prefix: see `keys.rs`.
+    changed |= local.settle_keys();
     changed
 }
 
@@ -323,7 +353,7 @@ fn merge_task(
                 if l.h != r.h {
                     let (lv, rv) = (get(lt, f), get(rt, f));
                     // Two different numbers are not worth asking about: the newest wins.
-                    if f != "id" {
+                    if !is_number(f) {
                         let ((wv, wc), (ov, oc)) = if remote_wins {
                             ((rv.clone(), r), (lv, &l))
                         } else {
@@ -362,6 +392,14 @@ fn merge_task(
                     changed = true;
                 }
             }
+        }
+    }
+
+    // Old keys are only ever added.
+    for w in &rt.was {
+        if !lt.was.contains(w) {
+            lt.was.push(w.clone());
+            changed = true;
         }
     }
 
@@ -412,7 +450,7 @@ fn merge_task(
         let d = deleted_clock(lt);
         let unseen = FIELDS
             .iter()
-            .filter(|f| **f != "id")
+            .filter(|f| !is_number(f))
             .filter_map(|f| lt.clocks.get(*f))
             .filter(|c| !covers(&d.vv, &c.vv))
             .max_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)))
@@ -504,7 +542,7 @@ impl Keep {
 /// Settle every open conflict of the task with this number. Returns a short summary.
 /// `by`: who settled it, shown later (a device name, or "an agent").
 pub fn resolve(b: &mut Board, id: u64, keep: Keep, by: &str) -> Result<String, String> {
-    let t = b.get(id).ok_or_else(|| format!("no task T-{id}"))?.clone();
+    let t = b.get(id).ok_or("no such task")?.clone();
     let open: Vec<Conflict> = b.open_conflicts(Some(&t.uid)).cloned().collect();
     if open.is_empty() {
         return Err(format!("{} has no conflicts", t.key()));
@@ -544,7 +582,10 @@ pub fn resolve(b: &mut Board, id: u64, keep: Keep, by: &str) -> Result<String, S
                     t.key()
                 ),
             });
-            format!("Kept both: the other version is now {}", new.key())
+            let id = new.id;
+            b.give_key(id);
+            let key = b.get(id).map_or_default(Task::key);
+            format!("Kept both: the other version is now {key}")
         }
     };
     let outcome = crate::model::Outcome {

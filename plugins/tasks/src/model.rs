@@ -138,12 +138,37 @@ pub struct Task {
     /// When and where each field was last changed (see `sync.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clocks: BTreeMap<String, Clock>,
+    /// The task's key on its board (T-158), e.g. "T-12" on hubba or "TFM-3": every
+    /// board has its own prefix and numbers ([`BoardDef::prefix`]). Empty in data from
+    /// before boards had their own numbers, until [`Board::settle_keys`] gives it one.
+    /// `id` stays the same on every board and is only used inside hubba.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// Keys the task had before (T-158): its old "T-" key when its board got its own
+    /// numbers, or its key on a board it was moved away from. Mentions of these in the
+    /// board's descriptions and notes are changed to the new key. Never reused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub was: Vec<String>,
 }
 
 impl Task {
-    /// Human-friendly id, e.g. "T-12".
+    /// Human-friendly key, e.g. "T-12" or "TFM-3" (see [`Task::key`] the field).
     pub fn key(&self) -> String {
-        format!("T-{}", self.id)
+        if self.key.is_empty() {
+            format!("T-{}", self.id)
+        } else {
+            self.key.clone()
+        }
+    }
+
+    /// Is its key `key` (any case)? Like `key() == key`, without making a string.
+    pub fn has_key(&self, key: &str) -> bool {
+        if self.key.is_empty() {
+            key.rsplit_once('-')
+                .is_some_and(|(p, n)| p.eq_ignore_ascii_case("T") && n.parse() == Ok(self.id))
+        } else {
+            self.key.eq_ignore_ascii_case(key)
+        }
     }
 
     pub fn touch(&mut self) {
@@ -368,10 +393,15 @@ pub struct BoardDef {
     /// tags. Only the person can change this, in the app.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
+    /// The start of its tasks' keys (T-158), e.g. "TFM" for "TFM-1", "TFM-2"…: every
+    /// board numbers its own tasks. Chosen when the board is made; hubba's first board
+    /// keeps "T". Empty in older data until [`Board::settle_keys`] picks one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
 }
 
 impl BoardDef {
-    fn new(name: String, at: i64) -> Self {
+    pub(crate) fn new(name: String, at: i64) -> Self {
         Self {
             name,
             at,
@@ -379,6 +409,7 @@ impl BoardDef {
             trashed: None,
             tags: Vec::new(),
             private: false,
+            prefix: String::new(),
         }
     }
 }
@@ -558,15 +589,6 @@ pub struct Outcome {
     pub how: String,
 }
 
-/// Parse "T-12", "t12", "#12" or "12".
-pub fn parse_id(s: &str) -> Option<u64> {
-    s.trim()
-        .trim_start_matches(['T', 't', '#'])
-        .trim_start_matches('-')
-        .parse()
-        .ok()
-}
-
 impl Board {
     pub fn create(&mut self, title: &str) -> &mut Task {
         self.next_id = self.next_id.max(self.max_id()) + 1;
@@ -584,6 +606,8 @@ impl Board {
             updated_at: now,
             uid: String::new(),
             clocks: BTreeMap::new(),
+            key: String::new(),
+            was: Vec::new(),
         });
         self.tasks.last_mut().expect("just pushed")
     }
@@ -957,7 +981,13 @@ impl Board {
             return Err(format!("there is already a board called “{name}”"));
         }
         let at = self.next_board_at(&key);
-        self.boards.insert(key, BoardDef::new(name.clone(), at));
+        self.boards
+            .insert(key.clone(), BoardDef::new(name.clone(), at));
+        // Its own task keys (T-158). Picked here so they are the same on every device.
+        let prefix = self.pick_prefix(&key);
+        if let Some(d) = self.boards.get_mut(&key) {
+            d.prefix = prefix;
+        }
         Ok(name)
     }
 
@@ -1069,6 +1099,7 @@ impl Board {
             if let Some(t) = &target {
                 d.tags.clone_from(&t.tags);
                 d.private = t.private;
+                d.prefix.clone_from(&t.prefix);
             }
             if let Some(o) = &old_def {
                 for tag in &o.tags {
@@ -1078,6 +1109,8 @@ impl Board {
                 }
                 if target.is_none() {
                     d.private = o.private;
+                    // Renamed, not joined: its tasks keep their keys.
+                    d.prefix.clone_from(&o.prefix);
                 }
             }
             self.boards.insert(nk, d);
@@ -1450,13 +1483,27 @@ impl Board {
 
     /// Make a board that starts with these tags (T-144: from presets, another board, or
     /// picked one by one) and is private or not. Returns its name as stored.
+    /// `prefix`: its tasks' keys (T-158), e.g. "WEB" for "WEB-1"; `None` = one made from
+    /// its name. A prefix that isn't allowed or is taken makes no board.
     pub fn create_board_with(
         &mut self,
         name: &str,
         tags: &[String],
         private: bool,
+        prefix: Option<&str>,
     ) -> Result<String, String> {
+        if let Some(p) = prefix {
+            let p = crate::keys::clean_prefix(p)?;
+            if self.prefix_taken(&p, name) {
+                return Err(format!(
+                    "another board already uses the task key “{p}”: pick another one"
+                ));
+            }
+        }
         let name = self.create_board(name)?;
+        if let Some(p) = prefix {
+            self.set_new_board_prefix(&name, p)?;
+        }
         let key = tag_key(&name);
         let mut list: Vec<String> = Vec::new();
         for t in tags.iter().map(|t| clean_tag(t)) {
@@ -1712,9 +1759,14 @@ mod tests {
         assert_eq!(b.create("b").key(), "T-2");
         b.remove(2);
         assert_eq!(b.create("c").id, 3, "ids are never reused");
-        assert_eq!(parse_id("T-3"), Some(3));
-        assert_eq!(parse_id("#3"), Some(3));
-        assert_eq!(parse_id("3"), Some(3));
+        let split = |s: &str| crate::keys::split_key(s);
+        assert_eq!(split("T-3"), Some(("T".into(), 3)));
+        assert_eq!(split("tfm-12"), Some(("TFM".into(), 12)));
+        assert_eq!(split("TFM12"), Some(("TFM".into(), 12)));
+        assert_eq!(split("#3"), Some((String::new(), 3)));
+        assert_eq!(split("3"), Some((String::new(), 3)));
+        assert_eq!(split("T-"), None);
+        assert_eq!(split("Ä-3"), None);
     }
 
     #[test]
@@ -1927,7 +1979,7 @@ mod tests {
     #[test]
     fn each_board_has_its_own_tags_most_used_first() {
         let mut b = Board::default();
-        b.create_board_with("hubba", &["docs".into(), "Issue".into()], false)
+        b.create_board_with("hubba", &["docs".into(), "Issue".into()], false, None)
             .unwrap();
         b.create_board("TFM").unwrap();
         let tags = |b: &Board, board: &str| -> Vec<(String, usize)> {

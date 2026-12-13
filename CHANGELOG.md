@@ -20,6 +20,20 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.24 (2026-12-14)
+
+### Improvements
+
+- **Every board has its own task numbers.** Each board numbers its tasks with its own prefix, like TFM-1, TFM-2, while hubba keeps T-1, T-2.
+  - Pick the prefix when you make a board, in the new Task key field next to its name. A good one is suggested from the name.
+  - Boards you already have were moved over by themselves: the hubba board keeps its numbers, other boards start from 1 in the order their tasks were made.
+  - Mentions of a task's old number in its board's descriptions and notes now show its new number.
+  - Before moving over, hubba keeps a copy of your tasks as they were (tasks.before-board-keys.json next to tasks.json).
+  - Moving a task to another board gives it a number on that board.
+- **Your AI stays on one board.** AI tools now always work within one board and never show tasks from another board.
+  - With more than one board, your AI has to say which board it means, or use a full task number like TFM-3.
+  - An old number answers with the task's new number, so nothing gets mixed up.
+
 ## 0.2.23 (2026-12-13)
 
 ### Features
