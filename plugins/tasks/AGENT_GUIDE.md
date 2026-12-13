@@ -38,6 +38,7 @@ Pass your name as `author` (e.g. "Claude"), so the person sees who wrote it.
 
 - tasks_update_task's `tags` replaces all tags. Send the full list (the board tag stays anyway).
 - Don't delete tasks unless the person asks: set them to "done". A deleted task waits 30 days in the trash (tasks_list_trash, tasks_restore_task). Never empty the trash unless the person asks.
+- tasks_delete_board deletes a board AND all its tasks (they wait in the trash together; tasks_restore_board brings them back). Only when the person asks for that board to go.
 - Conflicts: when a task was changed on two computers before they could sync, both versions are kept (tasks_list_conflicts). Ask the person which one to keep unless it is obvious, then call tasks_resolve_conflict.
 - tasks_get_board_view and tasks_set_board_view only change how the board looks on this computer (filter, sort, folded columns). Leave them alone unless the person asks.
 - tasks_add_image attaches a picture to a task, e.g. a screenshot of your result.

@@ -325,6 +325,12 @@ pub const DEFAULT_BOARD: &str = "hubba";
 /// Days a deleted task stays in the trash.
 pub const TRASH_DAYS: i64 = 30;
 
+/// Did deleted task `t` go to the trash with the board `key`, deleted at `at`? It has
+/// the board's tag and was deleted then or later (sync may stamp it a little later).
+fn went_with_board(t: &Task, key: &str, at: i64) -> bool {
+    deleted_at(t) >= at && t.tags.iter().any(|x| tag_key(x) == key)
+}
+
 /// When a deleted task was deleted (unix seconds).
 pub fn deleted_at(t: &Task) -> i64 {
     t.clocks
@@ -333,8 +339,7 @@ pub fn deleted_at(t: &Task) -> i64 {
         .max(t.updated_at)
 }
 
-/// A task board. Removing one keeps it here (`removed`) so the removal syncs; the
-/// tasks and their tags stay.
+/// A task board. A removed one stays here (`removed`) so the removal syncs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct BoardDef {
     /// As the person wrote it, e.g. "hubba".
@@ -343,6 +348,34 @@ pub struct BoardDef {
     pub at: i64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// Deleted together with its tasks ([`Board::delete_board`]): when its tasks went to
+    /// the trash. The board and those tasks are restored together
+    /// ([`Board::restore_deleted_board`]). `None` for a board that is in use, and for
+    /// one removed the old way (by renaming it, or by a hubba before 0.2.23), whose
+    /// tasks moved to another board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed: Option<i64>,
+}
+
+impl BoardDef {
+    fn new(name: String, at: i64) -> Self {
+        Self {
+            name,
+            at,
+            removed: false,
+            trashed: None,
+        }
+    }
+}
+
+/// A board in the trash ([`Board::deleted_boards`]): deleted with its tasks.
+#[derive(Debug)]
+pub struct DeletedBoard<'a> {
+    pub name: &'a str,
+    /// When it was deleted (unix seconds).
+    pub at: i64,
+    /// Its tasks, which come back with it.
+    pub tasks: Vec<&'a Task>,
 }
 
 /// A colour picked for a tag. `color: None` means "back to automatic" (kept so the
@@ -571,20 +604,78 @@ impl Board {
         Some(t)
     }
 
-    /// Deleted tasks that can still be restored, newest first: deleted in the last
-    /// [`TRASH_DAYS`] days and after the trash was last emptied.
+    /// What is older than this is no longer in the trash: [`TRASH_DAYS`] days ago, or
+    /// when the trash was last emptied.
+    fn trash_since(&self, now: i64) -> i64 {
+        (now - TRASH_DAYS * 86_400).max(self.trash_emptied)
+    }
+
+    /// Deleted tasks that can still be restored one by one, newest first: deleted in
+    /// the last [`TRASH_DAYS`] days and after the trash was last emptied. Tasks deleted
+    /// together with their board are not in here: they come back with the board
+    /// ([`Board::deleted_boards`]).
     pub fn trash(&self, now: i64) -> Vec<&Task> {
-        let since = (now - TRASH_DAYS * 86_400).max(self.trash_emptied);
+        let since = self.trash_since(now);
+        let boards = self.deleted_board_keys(now);
         let mut list: Vec<&Task> = self
             .deleted
             .iter()
             .filter(|t| deleted_at(t) > since)
+            .filter(|t| !boards.iter().any(|(k, at)| went_with_board(t, k, *at)))
             .collect();
         list.sort_by_key(|t| std::cmp::Reverse((deleted_at(t), t.id)));
         list
     }
 
-    /// Bring a deleted task back, as it was. `None` if it isn't in the trash.
+    /// Boards deleted with their tasks that can still be restored, newest first.
+    pub fn deleted_boards(&self, now: i64) -> Vec<DeletedBoard<'_>> {
+        let since = self.trash_since(now);
+        let mut list: Vec<DeletedBoard<'_>> = self
+            .boards
+            .iter()
+            .filter_map(|(key, b)| {
+                let at = b.trashed.filter(|&at| b.removed && at > since)?;
+                let mut tasks: Vec<&Task> = self
+                    .deleted
+                    .iter()
+                    .filter(|t| went_with_board(t, key, at))
+                    .collect();
+                tasks.sort_by_key(|t| t.id);
+                Some(DeletedBoard {
+                    name: &b.name,
+                    at,
+                    tasks,
+                })
+            })
+            .collect();
+        list.sort_by_key(|b| std::cmp::Reverse(b.at));
+        list
+    }
+
+    /// [`Board::deleted_boards`] as (key, when deleted), for filtering.
+    fn deleted_board_keys(&self, now: i64) -> Vec<(&str, i64)> {
+        let since = self.trash_since(now);
+        self.boards
+            .iter()
+            .filter_map(|(k, b)| {
+                let at = b.trashed.filter(|&at| b.removed && at > since)?;
+                Some((k.as_str(), at))
+            })
+            .collect()
+    }
+
+    /// Everything in the trash: loose tasks plus the tasks of deleted boards.
+    pub fn trash_len(&self, now: i64) -> usize {
+        self.trash(now).len()
+            + self
+                .deleted_boards(now)
+                .iter()
+                .map(|b| b.tasks.len())
+                .sum::<usize>()
+    }
+
+    /// Bring a deleted task back, as it was. `None` if it isn't in the trash (a task
+    /// deleted with its board comes back only with the board).
     pub fn restore(&mut self, id: u64) -> Option<&Task> {
         let now = now_unix();
         let uid = self
@@ -603,12 +694,89 @@ impl Board {
         self.tasks.last()
     }
 
+    /// The board a deleted task went to the trash with, if it did.
+    pub fn deleted_with_board(&self, t: &Task) -> Option<&str> {
+        self.deleted_board_keys(now_unix())
+            .into_iter()
+            .find(|(k, at)| went_with_board(t, k, *at))
+            .and_then(|(k, _)| self.boards.get(k))
+            .map(|b| b.name.as_str())
+    }
+
     /// Empty the trash. Returns how many tasks it held.
     pub fn empty_trash(&mut self) -> usize {
         let now = now_unix();
-        let n = self.trash(now).len();
+        let n = self.trash_len(now);
         self.trash_emptied = now;
         n
+    }
+
+    /// Delete a board and every task on it (T-142): they all go to the trash, and
+    /// [`Board::restore_deleted_board`] brings them back together for [`TRASH_DAYS`]
+    /// days. A task that is also on another board stays there. The last board can't be
+    /// deleted (one board is always open). Returns how many tasks went to the trash.
+    pub fn delete_board(&mut self, name: &str) -> Result<usize, String> {
+        let key = tag_key(name);
+        if self.find_board(&key).is_none() {
+            return Err(format!("no board called “{}”", name.trim()));
+        }
+        if self.board_list().len() < 2 {
+            return Err("the last board can't be deleted (make another one first)".into());
+        }
+        let now = now_unix();
+        let at = self.next_board_at(&key);
+        // A task goes when this board is its only board.
+        let gone: Vec<usize> = (0..self.tasks.len())
+            .filter(|&i| {
+                let t = &self.tasks[i];
+                let mut boards = t.tags.iter().filter(|x| self.is_board(x));
+                boards.clone().any(|x| tag_key(x) == key) && boards.all(|x| tag_key(x) == key)
+            })
+            .collect();
+        for &i in gone.iter().rev() {
+            let mut t = self.tasks.remove(i);
+            t.updated_at = now;
+            self.deleted.push(t);
+        }
+        let b = self.boards.get_mut(&key).expect("found above");
+        b.removed = true;
+        b.at = at;
+        // Its tasks were deleted at `now` (or later, once sync stamps them).
+        b.trashed = Some(now);
+        Ok(gone.len())
+    }
+
+    /// Undo [`Board::delete_board`]: the board and the tasks that went with it come
+    /// back. Returns the board's name and how many tasks came back.
+    pub fn restore_deleted_board(&mut self, name: &str) -> Result<(String, usize), String> {
+        let now = now_unix();
+        let key = tag_key(name);
+        let Some(at) = self
+            .deleted_board_keys(now)
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, at)| at)
+        else {
+            return Err(format!("there is no board “{}” in the trash", name.trim()));
+        };
+        let mut n = 0;
+        let mut i = 0;
+        while i < self.deleted.len() {
+            if went_with_board(&self.deleted[i], &key, at) {
+                let mut t = self.deleted.remove(i);
+                t.touch();
+                self.tasks.push(t);
+                n += 1;
+            } else {
+                i += 1;
+            }
+        }
+        let at = self.next_board_at(&key);
+        let b = self.boards.get_mut(&key).expect("in deleted_board_keys");
+        b.removed = false;
+        b.trashed = None;
+        b.at = at;
+        Ok((b.name.clone(), n))
     }
 
     pub fn by_uid(&self, uid: &str) -> Option<&Task> {
@@ -731,14 +899,7 @@ impl Board {
             return Err(format!("there is already a board called “{name}”"));
         }
         let at = self.next_board_at(&key);
-        self.boards.insert(
-            key,
-            BoardDef {
-                name: name.clone(),
-                at,
-                removed: false,
-            },
-        );
+        self.boards.insert(key, BoardDef::new(name.clone(), at));
         Ok(name)
     }
 
@@ -835,14 +996,7 @@ impl Board {
         let new_board = self.find_board(&nk).map(|b| b.name.clone());
         if old_board || new_board.as_deref().is_some_and(|b| b != new) {
             let at = self.next_board_at(&nk);
-            self.boards.insert(
-                nk,
-                BoardDef {
-                    name: new.clone(),
-                    at,
-                    removed: false,
-                },
-            );
+            self.boards.insert(nk, BoardDef::new(new.clone(), at));
         }
         Ok(RenamedTag {
             name: new,
@@ -873,6 +1027,7 @@ impl Board {
         match self.boards.get_mut(&key) {
             Some(b) if b.removed => {
                 b.removed = false;
+                b.trashed = None;
                 b.at = at;
                 true
             }
@@ -1251,6 +1406,66 @@ mod tests {
         assert_eq!(b.board_list().len(), 1);
         b.create_board("ideas").unwrap();
         assert_eq!(b.board_list().len(), 2, "a removed board can be made again");
+    }
+
+    #[test]
+    fn deleting_a_board_sends_it_and_its_tasks_to_the_trash_together() {
+        let mut b = Board::default();
+        b.create_board("hubba").unwrap();
+        b.create_board("TFM").unwrap();
+        b.create("Stays").tags = vec!["hubba".into()];
+        b.create("Goes").tags = vec!["TFM".into(), "issue".into()];
+        b.create("Goes too").tags = vec!["tfm".into()];
+        b.create("Deleted before").tags = vec!["TFM".into()];
+        b.remove(4);
+        b.deleted[0].updated_at -= 100;
+        assert!(b.delete_board("nope").is_err());
+        assert_eq!(b.delete_board("tfm"), Ok(2));
+        assert!(b.find_board("TFM").is_none());
+        assert_eq!(b.tasks.len(), 1);
+        assert!(
+            b.delete_board("hubba").is_err(),
+            "the last board can't be deleted"
+        );
+        let now = now_unix();
+        // The board is one entry in the trash with its tasks; the task deleted before
+        // it stays a loose one.
+        let boards = b.deleted_boards(now);
+        assert_eq!(boards.len(), 1);
+        assert_eq!(boards[0].name, "TFM");
+        let ids: Vec<u64> = boards[0].tasks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [2, 3]);
+        let loose: Vec<u64> = b.trash(now).iter().map(|t| t.id).collect();
+        assert_eq!(loose, [4]);
+        assert_eq!(b.trash_len(now), 3);
+        assert_eq!(b.deleted_with_board(b.deleted.last().unwrap()), Some("TFM"));
+        // Its tasks come back only with the board.
+        assert!(b.restore(2).is_none());
+        assert!(b.restore_deleted_board("hubba").is_err());
+        assert_eq!(b.restore_deleted_board("tfm"), Ok(("TFM".into(), 2)));
+        assert!(b.find_board("TFM").is_some());
+        assert_eq!(b.get(2).unwrap().tags, ["TFM", "issue"], "as it was");
+        assert!(b.deleted_boards(now).is_empty());
+        assert_eq!(
+            b.trash(now).len(),
+            1,
+            "the loose task is still in the trash"
+        );
+        assert!(b.restore_deleted_board("tfm").is_err());
+        // Emptying the trash takes deleted boards too.
+        b.delete_board("TFM").unwrap();
+        assert_eq!(b.empty_trash(), 3);
+        assert!(b.deleted_boards(now_unix() + 1).is_empty());
+    }
+
+    #[test]
+    fn a_task_on_two_boards_stays_on_the_other() {
+        let mut b = Board::default();
+        b.create_board("a").unwrap();
+        b.create_board("b").unwrap();
+        b.create("Both").tags = vec!["a".into(), "b".into()];
+        assert_eq!(b.delete_board("a"), Ok(0));
+        assert_eq!(b.tasks.len(), 1);
     }
 
     #[test]

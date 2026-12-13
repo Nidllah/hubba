@@ -67,6 +67,8 @@ pub struct Safety {
     asking: Option<Removal>,
     /// The "Don't ask again for Done tasks" box in that dialog.
     dont_ask: bool,
+    /// What was typed in "Type the board's name to confirm" (T-142).
+    typed: String,
     toast: Option<Toast>,
     /// Asked for while drawing; taken up by [`show`].
     pending: Option<Removal>,
@@ -108,6 +110,7 @@ fn ask(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
     }
     plugin.ui.safety.asking = Some(r);
     plugin.ui.safety.dont_ask = false;
+    plugin.ui.safety.typed.clear();
 }
 
 /// Remove for real and show the "Undo" notice.
@@ -126,15 +129,22 @@ fn run(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
                 .board
                 .as_deref()
                 .is_some_and(|b| tag_key(b) == tag_key(&name));
-            plugin.store.update(|b| b.remove_board(&name)).then(|| {
-                if open {
-                    plugin.view.update(|v| v.board = None);
+            match plugin.store.update(|b| b.delete_board(&name)) {
+                Ok(n) => {
+                    if open {
+                        plugin.view.update(|v| v.board = None);
+                    }
+                    plugin.ui.selected = None;
+                    Some((
+                        format!("Board \"{name}\" and {} moved to trash", tasks_word(n)),
+                        Undo::Board(name.clone(), open),
+                    ))
                 }
-                (
-                    format!("Board \"{name}\" removed"),
-                    Undo::Board(name.clone(), open),
-                )
-            })
+                Err(e) => {
+                    show_toast(plugin, ctx, e, None);
+                    None
+                }
+            }
         }
         Removal::Picture(task, pic) => plugin
             .store
@@ -212,9 +222,10 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
             plugin.store.update(|b| b.restore(id).map(|_| ()));
         }
         Undo::Board(name, open) => {
-            plugin.store.update(|b| b.restore_board(&name));
-            if open {
-                plugin.view.update(|v| v.board = Some(name));
+            if let Ok((name, _)) = plugin.store.update(|b| b.restore_deleted_board(&name)) {
+                if open {
+                    plugin.view.update(|v| v.board = Some(name));
+                }
             }
         }
         Undo::Tag { tag, tasks, color } => {
@@ -262,12 +273,10 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 return;
             }
         },
-        Removal::Board(name) => (
-            format!("Remove board \"{name}\"?"),
-            format!("The tasks stay. They keep the \"{name}\" tag."),
-            "Remove",
-            false,
-        ),
+        Removal::Board(name) => {
+            board_dialog(plugin, ui, p, name.clone());
+            return;
+        }
         Removal::Picture(..) => (
             "Remove this picture?".to_owned(),
             "You can undo it right after.".to_owned(),
@@ -275,7 +284,7 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             false,
         ),
         Removal::EmptyTrash => {
-            let n = plugin.board().trash(now_unix()).len();
+            let n = plugin.board().trash_len(now_unix());
             (
                 "Empty the trash?".to_owned(),
                 match n {
@@ -336,6 +345,170 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             run(plugin, ui.ctx(), r);
         }
         Some(false) => plugin.ui.safety.asking = None,
+        None => {}
+    }
+}
+
+/// "1 task", "23 tasks".
+fn tasks_word(n: usize) -> String {
+    if n == 1 {
+        "1 task".to_owned()
+    } else {
+        format!("{n} tasks")
+    }
+}
+
+/// What deleting a board takes with it, for its warning: "5 To do · 2 In progress ·
+/// 16 Done · 41 notes · 6 pictures". Empty parts are left out.
+fn board_contents(plugin: &TasksPlugin, name: &str) -> (usize, String) {
+    let b = plugin.board();
+    let tasks: Vec<&crate::model::Task> = b
+        .tasks
+        .iter()
+        .filter(|t| {
+            let mut on = t.tags.iter().filter(|x| b.is_board(x));
+            on.clone().any(|x| tag_key(x) == tag_key(name))
+                && on.all(|x| tag_key(x) == tag_key(name))
+        })
+        .collect();
+    let mut parts: Vec<String> = Status::ALL
+        .iter()
+        .map(|s| (s, tasks.iter().filter(|t| t.status == *s).count()))
+        .filter(|(_, n)| *n > 0)
+        .map(|(s, n)| format!("{n} {}", s.label()))
+        .collect();
+    let notes: usize = tasks.iter().map(|t| t.notes.len()).sum();
+    let pics: usize = tasks.iter().map(|t| t.images().count()).sum();
+    match notes {
+        0 => {}
+        1 => parts.push("1 note".into()),
+        n => parts.push(format!("{n} notes")),
+    }
+    match pics {
+        0 => {}
+        1 => parts.push("1 picture".into()),
+        n => parts.push(format!("{n} pictures")),
+    }
+    (tasks.len(), parts.join(" · "))
+}
+
+/// Deleting a board (T-142): a red warning that says what goes with it, and the
+/// board's name must be typed before the button works. No "don't ask again".
+fn board_dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, name: String) {
+    let (n, parts) = board_contents(plugin, &name);
+    let red = theme::DANGER;
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-delete-board"))
+        .frame(
+            Frame::new()
+                .fill(p.panel)
+                .stroke(Stroke::new(1.5, red.gamma_multiply(0.6)))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(20)),
+        )
+        .show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("⚠").size(22.0).color(red));
+                ui.label(
+                    RichText::new(format!("Delete the board \"{name}\"?"))
+                        .size(16.0)
+                        .strong()
+                        .color(p.text),
+                );
+            });
+            ui.add_space(6.0);
+            if n == 0 {
+                ui.label(RichText::new("The board is empty.").color(p.text));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new("This deletes the board ").color(p.text));
+                    ui.label(
+                        RichText::new(if n == 1 {
+                            "and its task".to_owned()
+                        } else {
+                            format!("and all {n} of its tasks")
+                        })
+                        .strong()
+                        .color(red),
+                    );
+                    ui.label(RichText::new(":").color(p.text));
+                });
+                ui.label(RichText::new(parts).size(12.5).color(p.muted));
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Everything goes to the trash. Restore it there within {TRASH_DAYS} days."
+                ))
+                .size(12.5)
+                .color(p.muted),
+            );
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(RichText::new("Type ").color(p.text));
+                ui.label(RichText::new(&name).strong().color(p.text));
+                ui.label(RichText::new(" to confirm:").color(p.text));
+            });
+            let e = ui.add(
+                egui::TextEdit::singleline(&mut plugin.ui.safety.typed)
+                    .background_color(p.column)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::vec2(8.0, 5.0)),
+            );
+            if !e.has_focus() && !e.lost_focus() && plugin.ui.safety.typed.is_empty() {
+                e.request_focus();
+            }
+            let ok = plugin.ui.safety.typed.trim() == name.trim();
+            if ok && e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                answer = Some(true);
+            }
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if n == 0 {
+                    "Delete board".to_owned()
+                } else {
+                    format!("Delete board and {}", tasks_word(n))
+                };
+                let yes = egui::Button::new(RichText::new(label).color(if ok {
+                    Color32::WHITE
+                } else {
+                    p.muted
+                }))
+                .fill(if ok { red } else { red.gamma_multiply(0.25) })
+                .corner_radius(CornerRadius::same(8));
+                if ui
+                    .add_enabled(ok, yes)
+                    .on_disabled_hover_text("Type the board's name first")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui
+                    .add(egui::Button::new("Cancel").corner_radius(CornerRadius::same(8)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
+    if modal.should_close() {
+        answer.get_or_insert(false);
+    }
+    match answer {
+        Some(true) => {
+            plugin.ui.safety.asking = None;
+            plugin.ui.safety.typed.clear();
+            run(plugin, ui.ctx(), Removal::Board(name));
+        }
+        Some(false) => {
+            plugin.ui.safety.asking = None;
+            plugin.ui.safety.typed.clear();
+        }
         None => {}
     }
 }
@@ -421,9 +594,54 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-/// The trash: deleted tasks from the last [`TRASH_DAYS`] days, newest first.
+/// A row in the trash: what it is, when it was deleted and "Restore".
+fn trash_item(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    add: impl FnOnce(&mut egui::Ui),
+    at: i64,
+    restore: &str,
+    hint: &str,
+) -> bool {
+    let mut clicked = false;
+    Frame::new()
+        .fill(p.column)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                add(ui);
+                ui.label(RichText::new(relative(at)).size(12.0).color(p.muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    clicked = theme::text_button(ui, restore, 13.0, theme::Tone::Link)
+                        .on_hover_text(hint)
+                        .clicked();
+                });
+            });
+        });
+    ui.add_space(6.0);
+    clicked
+}
+
+/// The trash: deleted boards (with their tasks) and deleted tasks from the last
+/// [`TRASH_DAYS`] days, newest first.
 pub fn trash(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let now = now_unix();
+    let boards: Vec<(String, Vec<String>, i64)> = plugin
+        .board()
+        .deleted_boards(now)
+        .into_iter()
+        .map(|b| {
+            let titles = b
+                .tasks
+                .iter()
+                .map(|t| format!("{}  {}", t.key(), t.title))
+                .collect();
+            (b.name.to_owned(), titles, b.at)
+        })
+        .collect();
     let list: Vec<(u64, String, String, i64)> = plugin
         .board()
         .trash(now)
@@ -432,55 +650,74 @@ pub fn trash(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .collect();
     ui.label(
         RichText::new(format!(
-            "Deleted tasks stay here for {TRASH_DAYS} days, then they are removed for good."
+            "Deleted tasks and boards stay here for {TRASH_DAYS} days, then they are removed for good."
         ))
         .size(12.5)
         .color(p.muted),
     );
     ui.add_space(10.0);
-    if list.is_empty() {
+    if list.is_empty() && boards.is_empty() {
         ui.label(RichText::new("The trash is empty.").color(p.muted));
         return;
     }
     let mut restore = None;
+    let mut restore_board = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
+        for (name, titles, at) in &boards {
+            let shown = titles
+                .iter()
+                .take(12)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            let more = titles.len().saturating_sub(12);
+            let hover = if more > 0 {
+                format!("{shown}\n… and {more} more")
+            } else {
+                shown
+            };
+            let add = |ui: &mut egui::Ui| {
+                ui.label(RichText::new("Board").size(11.0).color(p.muted));
+                ui.label(RichText::new(name).strong().color(p.text));
+                let r = ui.label(
+                    RichText::new(format!("with {}", tasks_word(titles.len()))).color(p.muted),
+                );
+                if !titles.is_empty() {
+                    r.on_hover_text(hover);
+                }
+            };
+            if trash_item(
+                ui,
+                p,
+                add,
+                *at,
+                "Restore board",
+                "Bring the board back with all its tasks",
+            ) {
+                restore_board = Some(name.clone());
+            }
+        }
         for (id, key, title, at) in &list {
-            Frame::new()
-                .fill(p.column)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(key).monospace().size(11.0).color(p.muted));
-                        ui.label(RichText::new(title).color(p.text));
-                        ui.label(RichText::new(relative(*at)).size(12.0).color(p.muted));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("Restore").color(p.accent))
-                                        .frame_when_inactive(false),
-                                )
-                                .on_hover_text("Put it back where it was")
-                                .clicked()
-                            {
-                                restore = Some(*id);
-                            }
-                        });
-                    });
-                });
-            ui.add_space(6.0);
+            let add = |ui: &mut egui::Ui| {
+                ui.label(RichText::new(key).monospace().size(11.0).color(p.muted));
+                ui.label(RichText::new(title).color(p.text));
+            };
+            if trash_item(ui, p, add, *at, "Restore", "Put it back where it was") {
+                restore = Some(*id);
+            }
         }
     });
     if let Some(id) = restore {
         plugin.store.update(|b| b.restore(id).map(|_| ()));
     }
+    if let Some(name) = restore_board {
+        let _ = plugin.store.update(|b| b.restore_deleted_board(&name));
+    }
 }
 
 /// "Empty trash" in the header while the trash is open.
 pub fn empty_button(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    let empty = plugin.board().trash(now_unix()).is_empty();
+    let empty = plugin.board().trash_len(now_unix()) == 0;
     let b =
         egui::Button::new(RichText::new("Empty trash").color(if empty { p.muted } else { p.text }))
             .corner_radius(CornerRadius::same(8));

@@ -260,7 +260,14 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
 
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal(|ui| {
-        board_picker(plugin, ui, p);
+        if plugin.ui.renaming.is_some() {
+            rename_field(plugin, ui, p);
+        } else {
+            board_picker(plugin, ui, p);
+            if !plugin.ui.safety.trash_open {
+                board_menu(plugin, ui, p);
+            }
+        }
         let first = plugin
             .board()
             .tasks
@@ -325,7 +332,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 }
 
 /// The page title, "Tasks: hubba ▾": click to switch board (each board is its own
-/// workspace), make a new one, or rename/remove one (right-click).
+/// workspace) or make a new one. Renaming and deleting are in the "···" next to it.
 fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let current = plugin.view.get().board.clone();
     let title = match &current {
@@ -344,8 +351,6 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let mut open: Option<Option<String>> = None;
     let mut create = None;
-    let mut rename = None;
-    let mut remove = None;
     let mut open_trash = false;
     egui::Popup::menu(&btn)
         .id(egui::Id::unique("hubba-tasks-board-picker"))
@@ -384,54 +389,16 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 );
                 r
             };
-            let last = boards.len() < 2;
             for b in boards {
                 if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
                     continue;
                 }
-                if let Some((old, new)) = &mut st.renaming {
-                    if tag_key(old) == tag_key(&b.name) {
-                        let e = ui.add(
-                            TextEdit::singleline(new)
-                                .margin(egui::vec2(PICKER_PAD, 5.0))
-                                .desired_width(f32::INFINITY),
-                        );
-                        e.request_focus();
-                        if e.lost_focus() {
-                            if ui.input(|i| i.key_pressed(Key::Enter)) {
-                                rename = Some((old.clone(), new.clone()));
-                            }
-                            st.renaming = None;
-                        }
-                        continue;
-                    }
-                }
                 let on = current
                     .as_deref()
                     .is_some_and(|c| tag_key(c) == tag_key(&b.name));
-                let r = row(ui, &b.name, count(&b.name), on)
-                    .on_hover_text("Right-click to rename or remove");
-                if r.clicked() {
+                if row(ui, &b.name, count(&b.name), on).clicked() {
                     open = Some(Some(b.name.clone()));
                 }
-                r.context_menu(|ui| {
-                    if ui.button("Rename…").clicked() {
-                        st.renaming = Some((b.name.clone(), b.name.clone()));
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(
-                            !last,
-                            egui::Button::new(RichText::new("Remove board").color(p.warning)),
-                        )
-                        .on_hover_text("Its tasks move to the open board, nothing is lost")
-                        .on_disabled_hover_text("The last board can't be removed")
-                        .clicked()
-                    {
-                        remove = Some(b.name.clone());
-                        ui.close();
-                    }
-                });
             }
             ui.separator();
             ui.horizontal(|ui| {
@@ -460,7 +427,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 ui.label(RichText::new(err).size(12.0).color(p.warning));
             }
             if q.is_empty() {
-                let n = plugin.store.get().trash(now_unix()).len();
+                let n = plugin.store.get().trash_len(now_unix());
                 if crate::safety_ui::trash_row(ui, p, n, st.safety.trash_open)
                     .on_hover_text("Deleted tasks, kept for 30 days")
                     .clicked()
@@ -476,26 +443,6 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Err(e) => plugin.ui.board_error = Some(e),
         }
     }
-    if let Some((old, new)) = rename {
-        match plugin.store.update(|b| b.rename_board(&old, &new)) {
-            Ok(n) => {
-                if current
-                    .as_deref()
-                    .is_some_and(|c| tag_key(c) == tag_key(&old))
-                {
-                    open = Some(Some(n));
-                }
-            }
-            Err(e) => plugin.ui.board_error = Some(e),
-        }
-    }
-    if let Some(name) = remove {
-        plugin
-            .ui
-            .safety
-            .request(crate::safety_ui::Removal::Board(name));
-        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
-    }
     if open_trash {
         plugin.ui.safety.trash_open = true;
         plugin.ui.selected = None;
@@ -508,6 +455,116 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.board_search.clear();
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
     }
+}
+
+/// "···" next to the board's name (T-142): rename or delete the open board.
+fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let Some(name) = plugin.view.get().board.clone() else {
+        return;
+    };
+    let id = ui.next_auto_id();
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let b = ui
+        .add(
+            egui::Button::new(RichText::new("···").size(18.0).strong().color(if hovered {
+                p.text
+            } else {
+                p.muted
+            }))
+            .frame_when_inactive(false)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(30.0, 30.0)),
+        )
+        .on_hover_text("Rename or delete this board")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let last = plugin.board().board_list().len() < 2;
+    egui::Popup::menu(&b).show(|ui| {
+        ui.set_min_width(190.0);
+        ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
+        if ui
+            .button("✎  Rename board")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            plugin.ui.renaming = Some((name.clone(), name.clone()));
+            plugin.ui.board_error = None;
+            ui.close();
+        }
+        ui.separator();
+        let id = ui.next_auto_id();
+        let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+        let red = theme::DANGER;
+        let del = ui
+            .add_enabled(
+                !last,
+                egui::Button::new(RichText::new("🗑  Delete board…").color(if hovered {
+                    red
+                } else {
+                    red.gamma_multiply(0.8)
+                })),
+            )
+            .on_hover_text("The board and all its tasks go to the trash")
+            .on_disabled_hover_text("The last board can't be deleted (make another one first)")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if del.clicked() {
+            plugin
+                .ui
+                .safety
+                .request(crate::safety_ui::Removal::Board(name.clone()));
+            ui.close();
+        }
+    });
+}
+
+/// The board's name as a text field while it is renamed (from the "···" menu): Enter
+/// saves, Esc or clicking elsewhere cancels.
+fn rename_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let Some((old, mut new)) = plugin.ui.renaming.take() else {
+        return;
+    };
+    let e = ui.add(
+        TextEdit::singleline(&mut new)
+            .font(egui::FontId::proportional(20.0))
+            .margin(egui::vec2(8.0, 3.0))
+            .desired_width(260.0),
+    );
+    if !e.has_focus() && !e.lost_focus() {
+        e.request_focus();
+    }
+    if e.changed() {
+        plugin.ui.board_error = None;
+    }
+    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let esc = ui.input(|i| i.key_pressed(Key::Escape));
+    if let Some(err) = &plugin.ui.board_error {
+        ui.label(RichText::new(err).size(12.0).color(p.warning));
+    } else {
+        ui.label(
+            RichText::new("Enter to save, Esc to cancel")
+                .size(12.0)
+                .color(p.muted),
+        );
+    }
+    if esc {
+        plugin.ui.board_error = None;
+        return;
+    }
+    if e.lost_focus() && enter {
+        if tag_key(&new) == tag_key(&old) && new.trim() == old {
+            return;
+        }
+        match plugin.store.update(|b| b.rename_board(&old, &new)) {
+            Ok(n) => {
+                plugin.view.update(|v| v.board = Some(n));
+                return;
+            }
+            Err(err) => plugin.ui.board_error = Some(err),
+        }
+    } else if e.lost_focus() {
+        plugin.ui.board_error = None;
+        return;
+    }
+    plugin.ui.renaming = Some((old, new));
 }
 
 /// Side padding of rows in the board picker (T-67).
