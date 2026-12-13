@@ -1117,6 +1117,78 @@ impl Link {
 mod tests {
     use super::*;
 
+    const MOVE: InputEv = InputEv::Move { x: 5, y: 5 };
+
+    #[test]
+    fn a_device_that_never_had_the_mouse_cant_take_the_clipboard() {
+        // T-146: "I give the mouse back" from a device that never had it sends nothing.
+        let mut m = MouseState::default();
+        let r = m.received(&[InputEv::Leave]);
+        assert_eq!(
+            r,
+            Received {
+                changed: None,
+                gave_back: false
+            }
+        );
+        // Nor can it put things on our clipboard by claiming its mouse came along.
+        assert!(!m.clipboard_may_follow());
+    }
+
+    #[test]
+    fn the_clipboard_follows_a_real_crossing_both_ways() {
+        let mut m = MouseState::default();
+        // Its mouse comes here: control starts, its clipboard may come along.
+        let r = m.received(&[MOVE, MOVE]);
+        assert_eq!(r.changed, Some(true));
+        assert!(!r.gave_back && m.clipboard_may_follow());
+        // Moving to another of its monitors lets go and takes it again at once: still
+        // here, nothing changes and no clipboard goes.
+        let r = m.received(&[InputEv::Leave, MOVE]);
+        assert_eq!(
+            r,
+            Received {
+                changed: None,
+                gave_back: false
+            }
+        );
+        // It gives the mouse back: control ends and our clipboard goes to it.
+        let r = m.received(&[MOVE, InputEv::Leave]);
+        assert_eq!(
+            r,
+            Received {
+                changed: Some(false),
+                gave_back: true
+            }
+        );
+        assert!(!m.clipboard_may_follow());
+        // In and straight out again in one message still counts as having had it.
+        let r = m.received(&[MOVE, InputEv::Leave]);
+        assert_eq!(
+            r,
+            Received {
+                changed: None,
+                gave_back: true
+            }
+        );
+
+        // Our mouse goes there: its clipboard may come back to us while it's there and
+        // just after it comes home, not any time later.
+        let mut ours = MouseState::default();
+        ours.sending(&[MOVE]);
+        assert!(ours.clipboard_may_follow());
+        ours.sending(&[InputEv::Leave]);
+        assert!(ours.clipboard_may_follow());
+        if let Some(then) = Instant::now().checked_sub(FOLLOW_GRACE) {
+            ours.ours_back = Some(then);
+            assert!(!ours.clipboard_may_follow());
+        }
+        // A Leave without having been there doesn't open the window either.
+        let mut never = MouseState::default();
+        never.sending(&[InputEv::Leave]);
+        assert!(!never.clipboard_may_follow());
+    }
+
     #[test]
     fn coalesce_keeps_the_last_of_each_run_of_moves() {
         let m = |x| InputEv::Move { x, y: 0 };

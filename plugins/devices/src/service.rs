@@ -37,8 +37,8 @@ use crate::input::{self, InputIn};
 use crate::link::{self, LinkCmd, LinkTx};
 use crate::links;
 use crate::model::{
-    now_ms, Access, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice, Script,
-    Settings, Snapshot, SnapshotDevice, SnapshotTransfer,
+    now_ms, Access, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice,
+    Script, Settings, Snapshot, SnapshotDevice, SnapshotTransfer,
 };
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
 
@@ -208,7 +208,13 @@ pub enum Event {
     MouseCrossed(String),
     /// A paired device started (`true`) or stopped controlling this computer's mouse
     /// and keyboard.
-    Controlled { peer: String, on: bool },
+    Controlled {
+        peer: String,
+        on: bool,
+    },
+    /// "Stop" was pressed on the bar: the device controlling this computer may not
+    /// anymore.
+    StopControl,
     /// The local clipboard, read because the mouse crossed to or from this device.
     ClipboardFollows(String, String),
     Problem(String),
@@ -687,6 +693,8 @@ impl Service {
             remote_links: HashMap::new(),
             remote_sends_input: HashMap::new(),
             controlled_by: None,
+            bar: None,
+            bar_shows: None,
             remote_screens: HashMap::new(),
             desk_peers: HashSet::new(),
             screen: None,
@@ -1095,6 +1103,10 @@ struct Core {
     remote_sends_input: HashMap<String, bool>,
     /// The device controlling this computer's mouse and keyboard right now.
     controlled_by: Option<String>,
+    /// "… is controlling this computer [Stop]" (started the first time it's needed).
+    bar: Option<crate::bar::Bar>,
+    /// The device name the bar shows (None: hidden).
+    bar_shows: Option<String>,
     /// Connected devices whose mouse and keyboard we may control: their screen.
     remote_screens: HashMap<String, Screen>,
     /// Connected devices that sent us their desk on this link (newer versions, which
@@ -1616,6 +1628,16 @@ impl Core {
                     self.controlled_by = None;
                 }
                 if self.controlled_by != was {
+                    self.publish();
+                }
+            }
+            Event::StopControl => {
+                if let Some(id) = self.controlled_by.clone() {
+                    self.set_access(&id, Access::Control, false);
+                    self.notice(format!(
+                        "Stopped {} from controlling this computer. To allow it again, tick it under This computer.",
+                        self.name_of(&id)
+                    ));
                     self.publish();
                 }
             }
@@ -2780,7 +2802,10 @@ impl Core {
         let reply = |ok: bool, message: String| Msg::CommandResult { id, ok, message };
         let settings = self.settings.get();
         if !settings.may(&peer, Access::Commands) {
-            let msg = reply(false, "that computer doesn't let this one run commands".into());
+            let msg = reply(
+                false,
+                "that computer doesn't let this one run commands".into(),
+            );
             self.send_to(&peer, msg);
             return;
         }
@@ -2848,7 +2873,10 @@ impl Core {
     fn open_for(&mut self, peer: String, id: u64, url: &str) {
         let reply = |ok: bool, message: String| Msg::CommandResult { id, ok, message };
         if !self.settings.get().may(&peer, Access::Links) {
-            let msg = reply(false, "that computer doesn't let this one open links".into());
+            let msg = reply(
+                false,
+                "that computer doesn't let this one open links".into(),
+            );
             self.send_to(&peer, msg);
             return;
         }
@@ -3023,8 +3051,27 @@ impl Core {
         out
     }
 
+    /// Show or hide the bar to match who controls this computer.
+    fn update_bar(&mut self) {
+        let shows = self.controlled_by.as_ref().map(|id| self.name_of(id));
+        if shows == self.bar_shows {
+            return;
+        }
+        if self.bar.is_none() && shows.is_some() {
+            let events = self.shared.events.clone();
+            self.bar = crate::bar::Bar::start(Box::new(move || {
+                let _ = events.send(Event::StopControl);
+            }));
+        }
+        if let Some(bar) = &self.bar {
+            bar.show(shows.as_deref());
+        }
+        self.bar_shows = shows;
+    }
+
     /// Copy the state to the UI and to `status.json` (for agents).
     fn publish(&mut self) {
+        self.update_bar();
         let devices = self.devices();
         let snapshot = Snapshot {
             running: true,

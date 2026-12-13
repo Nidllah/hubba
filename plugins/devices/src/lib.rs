@@ -11,6 +11,7 @@
 //! The network service only runs inside the window (`hubba`), never inside `hubba mcp`.
 //! Agent tools talk to it through `outbox.json` and read `status.json`.
 
+mod bar;
 mod battery;
 mod browse;
 mod commands;
@@ -1294,8 +1295,14 @@ mod end_to_end {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use super::service::{Command, Pairing, Service, Status, TransferState};
+    use super::model::Access;
+    use super::service::{Command, DeviceView, Pairing, Service, Status, TransferState};
     use hubba_core::PluginContext;
+
+    /// What `on` shows about device `id`, checked by `ok`.
+    fn sb_view(on: &Service, id: &str, ok: impl Fn(&DeviceView) -> bool) -> bool {
+        on.status().devices.iter().any(|d| d.id == id && ok(d))
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hubba-e2e-{name}-{}", std::process::id()));
@@ -1394,16 +1401,33 @@ mod end_to_end {
                 && sb.devices.iter().any(|d| d.id == a_id && d.paired)
         });
         // Both learn right away what the other allows (commands, links, its screen),
-        // without waiting for a reconnect.
+        // without waiting for a reconnect. A new device may do nothing (T-145).
         wait_for(&a, &b, "allowed after pairing", |sa, sb| {
+            let nothing = |d: &DeviceView| {
+                d.commands_allowed == Some(false)
+                    && d.links_allowed == Some(false)
+                    && d.screen.is_none()
+                    && d.scripts.is_empty()
+            };
+            sa.devices.iter().any(|d| d.id == b_id && nothing(d))
+                && sb.devices.iter().any(|d| d.id == a_id && nothing(d))
+        });
+        assert!(sb_view(&b, &a_id, |d| !d.controls_mine
+            && !d.runs_mine
+            && !d.opens_mine));
+        // B lets A run commands: A learns it at once. (B can't let A have what it
+        // doesn't have: allowing is per device, and only for B's own computer.)
+        b.send(Command::SetAccess(a_id.clone(), Access::Commands, true));
+        wait_for(&a, &b, "commands allowed", |sa, sb| {
             sa.devices
                 .iter()
                 .any(|d| d.id == b_id && d.commands_allowed == Some(true))
-                && sb
-                    .devices
-                    .iter()
-                    .any(|d| d.id == a_id && d.commands_allowed == Some(true))
+                && sb.devices.iter().any(|d| d.id == a_id && d.runs_mine)
         });
+        assert!(
+            sb_view(&a, &b_id, |d| !d.runs_mine),
+            "A's own access to itself is unchanged"
+        );
 
         // ... and each other's battery.
         wait_for(&a, &b, "battery after pairing", |sa, sb| {
@@ -1418,7 +1442,6 @@ mod end_to_end {
 
         // Arranging screens on one device shows on the other, also when that one
         // doesn't let its mouse and keyboard be controlled (arranging is only setup).
-        b.send(Command::SetAllowInput(false));
         a.send(Command::PlaceOnDesk(b_id.clone(), -1440, 100));
         wait_for(&a, &b, "desk synced", |_, sb| {
             sb.desk.get(&b_id).and_then(|d| d.pos) == Some((-1440, 100))
@@ -1489,7 +1512,7 @@ mod end_to_end {
         });
         assert!(marker.exists());
         // Turned off on B: A is told no, and nothing runs.
-        b.send(Command::SetAllowCommands(false));
+        b.send(Command::SetAccess(a_id.clone(), Access::Commands, false));
         wait_for(&a, &b, "commands off", |sa, _| {
             sa.devices
                 .iter()
@@ -1501,12 +1524,16 @@ mod end_to_end {
             crate::commands::Run::Script("s1".into()),
         ));
         wait_for(&a, &b, "refused", |sa, _| {
-            sa.notices.iter().any(|(_, n)| n.contains("turned off"))
+            sa.notices
+                .iter()
+                .any(|(_, n)| n.contains("doesn't let this one run commands"))
         });
         assert!(!marker.exists());
-        b.send(Command::SetAllowCommands(true));
+        b.send(Command::SetAccess(a_id.clone(), Access::Commands, true));
 
-        // A opens a link on B. Turned off on B: A is told no, and nothing opens.
+        // A opens a link on B, once B allows it. Turned off on B: A is told no, and
+        // nothing opens.
+        b.send(Command::SetAccess(a_id.clone(), Access::Links, true));
         wait_for(&a, &b, "links offered", |sa, _| {
             sa.devices
                 .iter()
@@ -1523,7 +1550,7 @@ mod end_to_end {
         });
         let opened = || crate::links::OPENED.lock().unwrap().clone();
         assert!(opened().contains(&"https://example.com/hej?a=1&b=2".to_string()));
-        b.send(Command::SetAllowLinks(false));
+        b.send(Command::SetAccess(a_id.clone(), Access::Links, false));
         wait_for(&a, &b, "links off", |sa, _| {
             sa.devices
                 .iter()
@@ -1536,7 +1563,7 @@ mod end_to_end {
         wait_for(&a, &b, "link refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("opening links is turned off"))
+                .any(|(_, n)| n.contains("doesn't let this one open links"))
         });
         assert!(!opened().iter().any(|u| u.contains("example.org")));
 

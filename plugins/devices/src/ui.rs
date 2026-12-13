@@ -343,6 +343,20 @@ fn list(
             }
         },
     );
+    if let Some((id, name)) = &st.controlled_by {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("●").color(p.accent));
+            ui.label(format!("{name} is controlling this computer"));
+            let stop = ui
+                .button("Stop")
+                .on_hover_text(format!("{name} may not control this computer anymore (you can tick it again under This computer)"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if stop.clicked() {
+                send(Command::SetAccess(id.clone(), Access::Control, false));
+            }
+        });
+    }
     notices(ui, p, st);
 
     ui.add_space(14.0);
@@ -1232,6 +1246,8 @@ fn this_computer_page(
 /// "Who may do what on this computer": one row per paired device, a box per thing it
 /// may do here. New devices start with every box empty (T-145).
 fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
+    // Fixed columns, so the boxes line up under their titles whatever the names.
+    const COL: f32 = 78.0;
     theme::section_label(ui, p, "Who may do what on this computer");
     let paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
     if paired.is_empty() {
@@ -1247,54 +1263,68 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
         (Access::Commands, "Commands", "Lock, sleep, restart, shut down, and your own commands"),
         (Access::Links, "Links", "Open web pages in this computer's browser"),
     ];
+    let name_w = (ui.available_width() - 3.0 * COL).max(90.0);
+    let cell =
+        |ui: &mut egui::Ui, w: f32, h: f32, align: Align, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.allocate_ui_with_layout(egui::vec2(w, h), Layout::top_down(align), |ui| {
+                ui.set_width(w);
+                add(ui);
+            });
+        };
     ui.add_space(4.0);
-    egui::Grid::new("access_table")
-        .num_columns(4)
-        .spacing([18.0, 10.0])
-        .min_col_width(60.0)
-        .show(ui, |ui| {
-            ui.label("");
-            for (_, title, help) in columns {
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(title).size(12.0).color(p.muted))
-                        .on_hover_text(help);
-                });
-            }
-            ui.end_row();
-            for d in paired {
-                // A Steam Deck (or Wayland) can never send its mouse anywhere.
-                let receive_only = d.sends_input == Some(false);
-                ui.vertical(|ui| {
-                    ui.label(&d.name);
-                    if receive_only {
-                        ui.label(RichText::new("can't control others").size(11.5).color(p.muted));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        cell(ui, name_w, 30.0, Align::Min, &mut |_| {});
+        for (_, title, help) in columns {
+            cell(ui, COL, 30.0, Align::Center, &mut |ui| {
+                ui.label(RichText::new(title).size(12.0).color(p.muted))
+                    .on_hover_text(help);
+            });
+        }
+    });
+    for d in paired {
+        // A Steam Deck (or Wayland) can never send its mouse anywhere.
+        let receive_only = d.sends_input == Some(false);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            cell(ui, name_w, 22.0, Align::Min, &mut |ui| {
+                ui.add(egui::Label::new(&d.name).truncate());
+                if receive_only {
+                    ui.label(
+                        RichText::new("can't control others")
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                }
+            });
+            for (what, title, help) in columns {
+                let on = match what {
+                    Access::Control => d.controls_mine,
+                    Access::Commands => d.runs_mine,
+                    Access::Links => d.opens_mine,
+                };
+                let usable = !(receive_only && what == Access::Control);
+                cell(ui, COL, 22.0, Align::Center, &mut |ui| {
+                    let r = tick_box(ui, p, on, usable);
+                    let title = title.replace('\n', " ");
+                    let r = if usable {
+                        let verb = if on { "Allowed" } else { "Not allowed" };
+                        r.on_hover_text(format!("{verb}: {}. {help}.", title.to_lowercase()))
+                    } else {
+                        r.on_hover_text(format!(
+                            "{} only receives: it can't control other devices.",
+                            d.name
+                        ))
+                    };
+                    if usable && r.clicked() {
+                        send(Command::SetAccess(d.id.clone(), what, !on));
                     }
                 });
-                for (what, title, help) in columns {
-                    let on = match what {
-                        Access::Control => d.controls_mine,
-                        Access::Commands => d.runs_mine,
-                        Access::Links => d.opens_mine,
-                    };
-                    let usable = !(receive_only && what == Access::Control);
-                    ui.vertical_centered(|ui| {
-                        let r = tick_box(ui, p, on, usable);
-                        let title = title.replace('\n', " ");
-                        let r = if usable {
-                            let verb = if on { "Allowed" } else { "Not allowed" };
-                            r.on_hover_text(format!("{verb}: {}. {help}.", title.to_lowercase()))
-                        } else {
-                            r.on_hover_text(format!("{} only receives: it can't control other devices.", d.name))
-                        };
-                        if usable && r.clicked() {
-                            send(Command::SetAccess(d.id.clone(), what, !on));
-                        }
-                    });
-                }
-                ui.end_row();
             }
         });
-    ui.add_space(4.0);
+    }
+    ui.add_space(8.0);
     ui.label(
         RichText::new("New devices start with everything off.")
             .size(12.0)
@@ -1304,17 +1334,17 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
 
 /// A square tick box for the access table: hover shows it can be clicked.
 fn tick_box(ui: &mut egui::Ui, p: &Palette, on: bool, usable: bool) -> egui::Response {
-    let sense = if usable { Sense::click() } else { Sense::hover() };
+    let sense = if usable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), sense);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, on, ""));
     if ui.is_rect_visible(rect) {
         let hover = usable && r.hovered();
         let fill = if on { p.accent } else { p.column };
-        let border = match (on, hover) {
-            (true, _) => p.accent,
-            (false, true) => p.accent,
-            (false, false) => p.line,
-        };
+        let border = if on || hover { p.accent } else { p.line };
         let fade = if usable { 1.0 } else { 0.35 };
         let painter = ui.painter();
         painter.rect(
@@ -1331,7 +1361,10 @@ fn tick_box(ui: &mut egui::Ui, p: &Palette, on: bool, usable: bool) -> egui::Res
                 c + egui::vec2(-1.5, 3.5),
                 c + egui::vec2(4.5, -3.5),
             ];
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, Color32::WHITE)));
+            painter.add(egui::Shape::line(
+                pts,
+                egui::Stroke::new(2.0, Color32::WHITE),
+            ));
         }
     }
     if usable {
