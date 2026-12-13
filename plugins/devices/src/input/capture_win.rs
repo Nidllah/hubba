@@ -372,7 +372,7 @@ impl State {
             r.links[i].send_input([InputEv::Move { x: on.0, y: on.1 }]);
             let away = Away {
                 id: t.id.clone(),
-                at: (t.rect.x + on.0, t.rect.y + on.1),
+                at: (t.origin.0 + on.0, t.origin.1 + on.1),
                 parked,
             };
             drop(r);

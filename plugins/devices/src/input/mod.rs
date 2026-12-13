@@ -127,20 +127,26 @@ fn move_away(
     let Ok(r) = routes.read() else {
         return Moved::Gone;
     };
-    let Some(i) = r.targets.iter().position(|t| t.id == away.id) else {
+    // The monitor of that device the pointer is on.
+    let Some(i) = r
+        .targets
+        .iter()
+        .position(|t| t.id == away.id && t.rect.contains(away.at))
+        .or_else(|| r.targets.iter().position(|t| t.id == away.id))
+    else {
         return Moved::Gone;
     };
     match layout::step(&r.monitors, &r.targets, i, to) {
-        layout::Step::Stay(on) => {
-            r.links[i].send_input([InputEv::Move { x: on.0, y: on.1 }]);
-            let rect = r.targets[i].rect;
-            away.at = (rect.x + on.0, rect.y + on.1);
+        layout::Step::Stay(j, on) => {
+            r.links[j].send_input([InputEv::Move { x: on.0, y: on.1 }]);
+            let o = r.targets[j].origin;
+            away.at = (o.0 + on.0, o.1 + on.1);
         }
         layout::Step::Switch(j, on) => {
             r.links[i].send_input([InputEv::Leave]);
             r.links[j].send_input([InputEv::Move { x: on.0, y: on.1 }]);
-            let rect = r.targets[j].rect;
-            away.at = (rect.x + on.0, rect.y + on.1);
+            let o = r.targets[j].origin;
+            away.at = (o.0 + on.0, o.1 + on.1);
             away.id.clone_from(&r.targets[j].id);
             drop(r);
             crossed(&away.id);

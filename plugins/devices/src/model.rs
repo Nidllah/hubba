@@ -27,10 +27,13 @@ pub struct Settings {
     /// Paired devices may move this computer's mouse and type on it, when their mouse
     /// crosses the screen edge onto this one.
     pub allow_input: bool,
-    /// Where other devices' screens sit next to this computer's monitors (the mouse
-    /// goes over to them across that edge). Devices not listed sit right of the
-    /// rightmost monitor.
+    /// Older versions' layout: where other devices' screens sat next to this
+    /// computer's monitors. Only read once, to start the desk from it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub screen_layout: Vec<crate::input::layout::Placement>,
+    /// Where all the devices' screens sit, the same on every paired device (see
+    /// `desk`). The mouse goes over to a device across the edges that touch.
+    pub desk: crate::desk::Desk,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -57,6 +60,7 @@ impl Default for Settings {
             allow_links: true,
             allow_input: true,
             screen_layout: Vec::new(),
+            desk: crate::desk::Desk::default(),
         }
     }
 }
@@ -226,7 +230,8 @@ pub enum Action {
         file: String,
         folder: String,
     },
-    /// Put a device's screen here (top-left corner, this computer's desktop pixels).
+    /// Put a device's screen here (top-left corner of its desktop, this computer's
+    /// desktop pixels).
     PlaceScreen {
         device_id: String,
         x: i32,

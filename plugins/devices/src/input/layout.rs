@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A rectangle in desktop pixels; `x + w` and `y + h` are just outside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -34,7 +34,8 @@ impl Rect {
     }
 }
 
-/// Where the user put another device's screen (its top-left corner).
+/// Where the user put another device's screen (its top-left corner), in older
+/// versions' layout of one computer (now only read to start the shared desk).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Placement {
     pub device_id: String,
@@ -42,11 +43,22 @@ pub struct Placement {
     pub y: i32,
 }
 
-/// A device the mouse can go to, and where its screen is.
+/// One screen of a device the mouse can go to, and where it sits. A device with
+/// several monitors is one target per monitor, all with the same `id` and `origin`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub id: String,
     pub rect: Rect,
+    /// Where the top-left corner of that device's whole desktop is: a point at `p` is
+    /// at `p - origin` in the device's own pixels.
+    pub origin: (i32, i32),
+}
+
+impl Target {
+    /// `p` (this computer's desktop pixels) in the device's own pixels.
+    pub fn on(&self, p: (i32, i32)) -> (i32, i32) {
+        (p.0 - self.origin.0, p.1 - self.origin.1)
+    }
 }
 
 /// Which side of a monitor.
@@ -68,51 +80,6 @@ pub fn beside(monitor: Rect, side: Side, offset: i32, (w, h): (i32, i32)) -> (i3
         Side::Bottom => (monitor.x + offset, monitor.y + monitor.h),
         Side::Top => (monitor.x + offset, monitor.y - h),
     }
-}
-
-/// The devices the mouse can go to. A device without a saved place goes to the right
-/// of the rightmost monitor (then of the previous one, and so on), top-aligned.
-pub fn targets(
-    monitors: &[Rect],
-    placements: &[Placement],
-    screens: &[(String, (i32, i32))],
-) -> Vec<Target> {
-    let mut out: Vec<Target> = Vec::new();
-    for (id, (w, h)) in screens {
-        if let Some(p) = placements.iter().find(|p| &p.device_id == id) {
-            out.push(Target {
-                id: id.clone(),
-                rect: Rect {
-                    x: p.x,
-                    y: p.y,
-                    w: *w,
-                    h: *h,
-                },
-            });
-        }
-    }
-    for (id, (w, h)) in screens {
-        if out.iter().any(|t| &t.id == id) {
-            continue;
-        }
-        let right = monitors
-            .iter()
-            .map(|m| m.x + m.w)
-            .chain(out.iter().map(|t| t.rect.x + t.rect.w))
-            .max()
-            .unwrap_or(0);
-        let top = monitors.iter().max_by_key(|m| m.x + m.w).map_or(0, |m| m.y);
-        out.push(Target {
-            id: id.clone(),
-            rect: Rect {
-                x: right,
-                y: top,
-                w: *w,
-                h: *h,
-            },
-        });
-    }
-    out
 }
 
 /// The local pointer moved from `prev` to `pt` (which may be past the edge, or held
@@ -140,8 +107,7 @@ pub fn exit(
     }
     for p in candidates {
         if let Some(i) = targets.iter().position(|t| t.rect.contains(p)) {
-            let r = targets[i].rect;
-            return Some((i, (p.0 - r.x, p.1 - r.y)));
+            return Some((i, targets[i].on(p)));
         }
     }
     None
@@ -150,28 +116,32 @@ pub fn exit(
 /// Where the pointer goes after moving to `to` (desktop pixels) while on target `on`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Still on the same device, at this point of its screen.
-    Stay((i32, i32)),
-    /// Onto another device, at this point of its screen.
+    /// Still on the same device, now on its target (monitor) `.0`, at this point of
+    /// its screen.
+    Stay(usize, (i32, i32)),
+    /// Onto another device, on its target `.0`, at this point of its screen.
     Switch(usize, (i32, i32)),
     /// Back on this computer, here.
     Home((i32, i32)),
 }
 
 pub fn step(monitors: &[Rect], targets: &[Target], on: usize, to: (i32, i32)) -> Step {
-    let r = targets[on].rect;
-    if r.contains(to) {
-        return Step::Stay((to.0 - r.x, to.1 - r.y));
+    let id = &targets[on].id;
+    if let Some(i) = targets
+        .iter()
+        .position(|t| &t.id == id && t.rect.contains(to))
+    {
+        return Step::Stay(i, targets[i].on(to));
     }
     if monitors.iter().any(|m| m.contains(to)) {
         return Step::Home(to);
     }
     if let Some(i) = targets.iter().position(|t| t.rect.contains(to)) {
-        let t = targets[i].rect;
-        return Step::Switch(i, (to.0 - t.x, to.1 - t.y));
+        return Step::Switch(i, targets[i].on(to));
     }
-    let c = r.clamp(to);
-    Step::Stay((c.0 - r.x, c.1 - r.y))
+    // Nothing there (past the device's outer edge, or a gap between its monitors):
+    // held at the edge of the monitor it's on, like a real one.
+    Step::Stay(on, targets[on].on(targets[on].rect.clamp(to)))
 }
 
 /// How much of a screen's edge must touch a monitor's edge, at least (in pixels), so
@@ -242,35 +212,16 @@ mod tests {
                 h: 1440,
             },
         ];
-        let t = targets(&monitors, &[], &[("deck".into(), (1280, 800))]);
+        let t = vec![target("deck", 4480, 0, 1280, 800)];
         (monitors, t)
     }
 
-    #[test]
-    fn default_place_is_right_of_the_rightmost_monitor() {
-        let (_, t) = desk();
-        assert_eq!(
-            t[0].rect,
-            Rect {
-                x: 4480,
-                y: 0,
-                w: 1280,
-                h: 800
-            }
-        );
-        // A saved place wins; a second unplaced device goes right of everything.
-        let t = targets(
-            &desk().0,
-            &[Placement {
-                device_id: "lap".into(),
-                x: -1366,
-                y: 100,
-            }],
-            &[("deck".into(), (1280, 800)), ("lap".into(), (1366, 768))],
-        );
-        assert_eq!(t[0].id, "lap");
-        assert_eq!(t[0].rect.x, -1366);
-        assert_eq!(t[1].rect.x, 4480);
+    fn target(id: &str, x: i32, y: i32, w: i32, h: i32) -> Target {
+        Target {
+            id: id.into(),
+            rect: Rect { x, y, w, h },
+            origin: (x, y),
+        }
     }
 
     #[test]
@@ -294,9 +245,9 @@ mod tests {
     #[test]
     fn moving_on_the_deck_and_back() {
         let (m, t) = desk();
-        assert_eq!(step(&m, &t, 0, (5000, 400)), Step::Stay((520, 400)));
+        assert_eq!(step(&m, &t, 0, (5000, 400)), Step::Stay(0, (520, 400)));
         // Past its right or bottom edge: stays at the edge.
-        assert_eq!(step(&m, &t, 0, (9000, 900)), Step::Stay((1279, 799)));
+        assert_eq!(step(&m, &t, 0, (9000, 900)), Step::Stay(0, (1279, 799)));
         // Back over the left edge onto the big monitor.
         assert_eq!(step(&m, &t, 0, (4479, 400)), Step::Home((4479, 400)));
     }
@@ -343,11 +294,10 @@ mod tests {
             w: 1920,
             h: 1080,
         }];
-        let t = targets(
-            &m,
-            &[],
-            &[("deck".into(), (1280, 800)), ("lap".into(), (1366, 768))],
-        );
+        let t = vec![
+            target("deck", 1920, 0, 1280, 800),
+            target("lap", 3200, 0, 1366, 768),
+        ];
         assert_eq!(t[1].rect.x, 1920 + 1280);
         assert_eq!(step(&m, &t, 0, (3200, 10)), Step::Switch(1, (0, 10)));
     }

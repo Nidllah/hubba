@@ -16,6 +16,7 @@ mod browse;
 mod commands;
 mod crypto;
 mod cursor;
+mod desk;
 mod files_ui;
 mod input;
 mod link;
@@ -538,7 +539,7 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "place_screen",
-                "Put a paired device's screen next to one of THIS computer's monitors, like arranging monitors in Windows display settings. Moving the mouse over that edge then moves it on the device, and the keyboard types there; moving back over the same edge returns. Monitors are numbered left to right (list_devices: this_computer.monitors). The device must be connected and allow it (list_devices: can_be_controlled). Devices never placed sit right of the rightmost monitor. The mouse only crosses where list_devices shows this_computer.can_send_mouse (Windows, and Linux on X11; a Steam Deck only receives).",
+                "Put a paired device's screen next to one of THIS computer's monitors, like arranging monitors in Windows display settings. Moving the mouse over that edge then moves it on the device, and the keyboard types there; moving back over the same edge returns. Monitors are numbered left to right (list_devices: this_computer.monitors). The arrangement is the same on all paired devices (list_devices: this_computer.desk), and placing works whether or not the device lets others control it (can_be_controlled) and while it's offline, once hubba has seen its screens. Devices never placed sit right of everything placed. The mouse only crosses where list_devices shows this_computer.can_send_mouse (Windows, and Linux on X11; a Steam Deck only receives).",
                 json!({"type": "object", "properties": {
                     "device": {"type": "string", "description": "Device name (or part of it) or id"},
                     "side": {"type": "string", "enum": ["left", "right", "top", "bottom"]},
@@ -607,7 +608,7 @@ impl Plugin for DevicesPlugin {
                         "can_send_mouse": input::send_blocked().is_none(),
                         "can_send_mouse_why_not": input::send_blocked().unwrap_or_default(),
                         "monitors": input::monitors().iter().enumerate().map(|(i, m)| json!({"number": i + 1, "x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
-                        "screen_layout": s.screen_layout.iter().map(|p| json!({"device_id": p.device_id, "x": p.x, "y": p.y})).collect::<Vec<_>>(),
+                        "desk": desk_json(&s.desk),
                         "scripts": s.scripts.iter().map(|x| json!({"name": x.name, "command": x.command})).collect::<Vec<_>>(),
                         "shared_with_allowed_devices": browse::shared_roots().iter().map(|r| json!({"name": r.name, "folder": r.root})).collect::<Vec<_>>(),
                         "download_folder": s.download_dir(),
@@ -886,13 +887,16 @@ impl Plugin for DevicesPlugin {
                 let side: input::layout::Side =
                     hubba_core::serde_json::from_value(a.get("side").cloned().unwrap_or_default())
                         .map_err(|_| "`side` must be left, right, top or bottom")?;
-                let snap = self.snapshot.get();
-                let screen = snap
-                    .devices
-                    .iter()
-                    .find(|d| d.id == id && d.connected)
-                    .and_then(|d| d.screen)
-                    .ok_or("that device isn't connected, or doesn't allow being controlled")?;
+                self.settings.reload_if_changed();
+                // Arranging is only setup: it works whether or not that device lets this
+                // one control it, and while it's offline (its last known screens).
+                let block = self
+                    .settings
+                    .get()
+                    .desk
+                    .get(&id)
+                    .and_then(|d| desk::bounds(&d.monitors))
+                    .ok_or("hubba doesn't know that device's screens yet: connect it once")?;
                 let monitors = input::monitors();
                 if monitors.is_empty() {
                     return Err("this computer's monitors can't be read here (yet)".into());
@@ -916,28 +920,19 @@ impl Plugin for DevicesPlugin {
                 // the screen arithmetic below (no screen layout is 100 000 px wide).
                 let offset = a.get("offset").and_then(Value::as_i64).unwrap_or(0);
                 let offset = offset.clamp(-100_000, 100_000) as i32;
-                let (x, y) = input::layout::beside(
-                    monitor,
-                    side,
-                    offset,
-                    (screen.w as i32, screen.h as i32),
-                );
-                let mut r = self.set(
-                    Action::PlaceScreen {
-                        device_id: id.clone(),
-                        x,
-                        y,
-                    },
-                    |s| {
-                        s.screen_layout.retain(|p| p.device_id != id);
-                        s.screen_layout.push(input::layout::Placement {
-                            device_id: id.clone(),
-                            x,
-                            y,
-                        });
-                    },
-                );
-                r["placed_at"] = json!({"x": x, "y": y, "width": screen.w, "height": screen.h});
+                let (x, y) = input::layout::beside(monitor, side, offset, (block.w, block.h));
+                // `beside` gives where its screens' outer box goes; the device is placed
+                // by its desktop's corner.
+                let (x, y) = (x - block.x, y - block.y);
+                // The window works out where that is on the shared desk.
+                self.needs_window()?;
+                self.act(Action::PlaceScreen {
+                    device_id: id.clone(),
+                    x,
+                    y,
+                });
+                let mut r = json!({"ok": true, "applied": "by the open hubba window, within a second, and on all your devices"});
+                r["placed_at"] = json!({"x": x, "y": y, "width": block.w, "height": block.h});
                 Ok(r)
             }
             "set_allow_input" => {
@@ -1006,6 +1001,22 @@ impl Plugin for DevicesPlugin {
             None => ui::not_running(ui, self.start_error.as_ref().map(|(e, _)| e.as_str())),
         }
     }
+}
+
+/// The desk for agents: each device's screens where they sit, in desk pixels.
+fn desk_json(d: &desk::Desk) -> Value {
+    d.devices
+        .iter()
+        .filter(|x| !x.monitors.is_empty())
+        .map(|x| {
+            json!({
+                "device_id": x.id,
+                "name": x.name,
+                "placed": x.pos.is_some(),
+                "screens": x.placed_monitors().iter().map(|m| json!({"x": m.x, "y": m.y, "width": m.w, "height": m.h})).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1447,6 +1458,14 @@ mod end_to_end {
                     .devices
                     .iter()
                     .any(|d| d.id == a_id && d.battery == Some(battery))
+        });
+
+        // Arranging screens on one device shows on the other, also when that one
+        // doesn't let its mouse and keyboard be controlled (arranging is only setup).
+        b.send(Command::SetAllowInput(false));
+        a.send(Command::PlaceOnDesk(b_id.clone(), -1440, 100));
+        wait_for(&a, &b, "desk synced", |_, sb| {
+            sb.desk.get(&b_id).and_then(|d| d.pos) == Some((-1440, 100))
         });
 
         // Synced data reaches the other device once paired, with the sender's name.

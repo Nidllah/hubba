@@ -243,6 +243,12 @@ pub enum Msg {
         id: u64,
         path: String,
     },
+    /// Where all the devices' screens sit (see `desk`): the sender's whole desk, sent
+    /// to paired devices when a link comes up (before [`Msg::Commands`]), at pairing,
+    /// and whenever it changes. The receiver merges it and passes on what was new.
+    Desk {
+        desk: crate::desk::Desk,
+    },
     /// "Please send me your synced documents again" (sent when sync with a device is
     /// switched back on, since what it sent while sync was off was ignored).
     SyncRequest,
