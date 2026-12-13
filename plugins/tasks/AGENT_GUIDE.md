@@ -21,7 +21,9 @@ The task boards are where the person keeps track of work. hubba's developer reco
 
 - A board is a separate workspace, usually one per project. It shows every task tagged with the board's name.
 - Every task is on exactly one board. To move a task to another board, put that board's name in its tags.
-- tasks_list_boards lists the boards. tasks_create_board makes one.
+- tasks_list_boards lists the boards. tasks_create_board makes one; it can start with tags from presets (tasks_list_tag_presets, e.g. "Development") or copied from another board.
+- Each board has its own tag list, most used first: tasks_list_tags with `board`. Add one with tasks_add_board_tag. Use the board's existing tags before inventing new ones.
+- The person can make a board private. Private boards are hidden from you completely; that is on purpose, so don't look for them.
 - tasks_list_tasks shows the tasks of all boards. Pass `tag` with a board's name to see only that board.
 - The board open in the window is only what the person is looking at, and says nothing about your project. When you create a task, always pass its board as `board` (with more than one board it is required).
 

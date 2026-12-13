@@ -49,6 +49,9 @@ enum Undo {
         tag: String,
         tasks: Vec<u64>,
         color: Option<u32>,
+        /// The board it was taken off, and whether the board had it in its own list
+        /// (T-143).
+        board: (String, bool),
     },
     Picture(u64, String),
 }
@@ -187,26 +190,32 @@ fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
     show_toast(plugin, ctx, text, None);
 }
 
-/// A tag was removed (Settings asks first); offer to undo it.
-pub fn tag_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, tag: &str) {
+/// A tag was taken off one board (Settings asks first); offer to undo it.
+pub fn board_tag_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, board: &str, tag: &str) {
     let key = tag_key(tag);
-    let tasks: Vec<u64> = plugin
-        .board()
+    let b = plugin.board();
+    let bk = tag_key(board);
+    let tasks: Vec<u64> = b
         .tasks
         .iter()
-        .filter(|t| t.tags.iter().any(|x| tag_key(x) == key))
+        .filter(|t| b.on_board(t, &bk) && t.tags.iter().any(|x| tag_key(x) == key))
         .map(|t| t.id)
         .collect();
-    let color = plugin.board().tag_colors.get(&key).and_then(|c| c.color);
-    let n = plugin.delete_tag(tag);
+    let listed = b
+        .boards
+        .get(&bk)
+        .is_some_and(|d| d.tags.iter().any(|x| tag_key(x) == key));
+    let n = plugin.delete_board_tag(board, tag);
     let text = match n {
+        0 => format!("Tag \"{tag}\" taken off \"{board}\""),
         1 => format!("Tag \"{tag}\" removed from 1 task"),
         n => format!("Tag \"{tag}\" removed from {n} tasks"),
     };
     let undo = Undo::Tag {
         tag: tag.to_owned(),
         tasks,
-        color,
+        color: None,
+        board: (board.to_owned(), listed),
     };
     show_toast(plugin, ctx, text, Some(undo));
 }
@@ -228,8 +237,18 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
                 }
             }
         }
-        Undo::Tag { tag, tasks, color } => {
-            plugin.store.update(|b| b.restore_tag(&tag, &tasks, color));
+        Undo::Tag {
+            tag,
+            tasks,
+            color,
+            board,
+        } => {
+            plugin.store.update(|b| {
+                b.restore_tag(&tag, &tasks, color);
+                if let (board, true) = &board {
+                    let _ = b.add_board_tag(board, &tag);
+                }
+            });
         }
         Undo::Picture(task, pic) => {
             plugin

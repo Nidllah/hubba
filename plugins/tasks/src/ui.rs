@@ -28,16 +28,30 @@ pub struct UiState {
     pictures: crate::pictures_ui::Pictures,
     /// The task panel's "?" box is open.
     help_open: bool,
-    /// Board picker: search text, name for a new board, and a board being renamed
-    /// (old name, new name).
+    /// Board picker: search text, and a board being renamed (old name, new name).
     board_search: String,
-    new_board: String,
     renaming: Option<(String, String)>,
     board_error: Option<String>,
     /// Settings: the tag whose ✕ was pressed ("Remove from N tasks?").
     pub confirm_tag_delete: Option<String>,
     /// Settings: a tag being renamed (✎).
     pub tag_rename: Option<TagRename>,
+    /// The "New board" and "Board settings" windows (T-144), when open.
+    pub new_board: Option<crate::board_ui::NewBoard>,
+    pub board_settings: Option<crate::board_ui::BoardSettings>,
+    /// Settings: the board whose tags are shown (T-143); `None` = the open board.
+    pub settings_board: Option<String>,
+    /// Settings: "+ Add tag" under a board's tags, and why it failed.
+    pub new_board_tag: String,
+    pub board_tag_error: Option<String>,
+    /// Settings, tag presets: the one unfolded, the one being renamed (old, new), the
+    /// one whose ✕ was pressed, the "+ Add" and "+ New preset" fields, and an error.
+    pub preset_open: Option<String>,
+    pub preset_rename: Option<(String, String)>,
+    pub confirm_preset_delete: Option<String>,
+    pub preset_new_tag: String,
+    pub new_preset: String,
+    pub preset_error: Option<String>,
     /// Narrow window: the board shows one column at a time (T-57), this one.
     one_column: bool,
     column: Status,
@@ -255,6 +269,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             None => {}
         }
     }
+    crate::board_ui::show(plugin, ui, &p);
     crate::safety_ui::show(plugin, ui, &p);
 }
 
@@ -350,7 +365,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .on_hover_text("Switch board")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let mut open: Option<Option<String>> = None;
-    let mut create = None;
+    let mut create = false;
     let mut open_trash = false;
     egui::Popup::menu(&btn)
         .id(egui::Id::unique("hubba-tasks-board-picker"))
@@ -382,7 +397,13 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
             let q = st.board_search.trim().to_lowercase();
             let row = |ui: &mut egui::Ui, name: &str, n: usize, on: bool| {
-                let text = RichText::new(format!("{name}   ")).strong();
+                let private = plugin
+                    .store
+                    .get()
+                    .find_board(name)
+                    .is_some_and(|b| b.private);
+                let lock = if private { "  🔒" } else { "" };
+                let text = RichText::new(format!("{name}{lock}   ")).strong();
                 let r = ui.add(
                     egui::Button::selectable(on, text)
                         .right_text(RichText::new(n.to_string()).color(p.muted)),
@@ -401,28 +422,12 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
             }
             ui.separator();
-            ui.horizontal(|ui| {
-                let e = ui.add(
-                    TextEdit::singleline(&mut st.new_board)
-                        .hint_text("New board…")
-                        .margin(egui::vec2(PICKER_PAD, 5.0))
-                        .background_color(p.column)
-                        .align(egui::Align2::LEFT_CENTER)
-                        .desired_width(150.0),
-                );
-                let enter = e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                // Same height as the field so the two sit on one line (T-67).
-                let add = ui
-                    .add(
-                        egui::Button::new("+ Add")
-                            .fill(p.chip)
-                            .min_size(egui::vec2(0.0, e.rect.height())),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if (add.clicked() || enter) && !st.new_board.trim().is_empty() {
-                    create = Some(std::mem::take(&mut st.new_board));
-                }
-            });
+            if theme::text_button(ui, "+  New board…", 13.0, theme::Tone::Link)
+                .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
+                .clicked()
+            {
+                create = true;
+            }
             if let Some(err) = &st.board_error {
                 ui.label(RichText::new(err).size(12.0).color(p.warning));
             }
@@ -437,11 +442,10 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
         });
     plugin.ui.board_error = None;
-    if let Some(name) = create {
-        match plugin.store.update(|b| b.create_board(&name)) {
-            Ok(n) => open = Some(Some(n)),
-            Err(e) => plugin.ui.board_error = Some(e),
-        }
+    if create {
+        let first = plugin.board().presets().first().map(|p| p.name.clone());
+        plugin.ui.new_board = Some(crate::board_ui::NewBoard::new(first));
+        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
     }
     if open_trash {
         plugin.ui.safety.trash_open = true;
@@ -475,7 +479,7 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .corner_radius(CornerRadius::same(8))
             .min_size(egui::vec2(30.0, 30.0)),
         )
-        .on_hover_text("Rename or delete this board")
+        .on_hover_text("Rename the board, its settings, or delete it")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let last = plugin.board().board_list().len() < 2;
     egui::Popup::menu(&b).show(|ui| {
@@ -488,6 +492,15 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         {
             plugin.ui.renaming = Some((name.clone(), name.clone()));
             plugin.ui.board_error = None;
+            ui.close();
+        }
+        if ui
+            .button("⚙  Board settings…")
+            .on_hover_text("Its name, its tags, and whether your AI can see it")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(&name));
             ui.close();
         }
         ui.separator();
@@ -1708,6 +1721,35 @@ fn card(
 /// list of the board's other tags (click adds, the list stays open) and a field for a new
 /// tag. Then a small ⚙ that jumps to the tag settings (Settings → Appearance → Tag colors,
 /// T-46). Returns the task's new tag list when it changed.
+/// The tags "+ Add" offers on a task (T-143): its board's own tags, most used first,
+/// then the other boards' names (adding one moves the task there).
+fn offered_tags(b: &Board, task: &Task, on_boards: &[String]) -> Vec<TagInfo> {
+    let mut v = match on_boards.first() {
+        Some(board) => b.board_tags(board),
+        None => b.tags(),
+    };
+    // Its own tags from elsewhere (e.g. copied in by an agent) keep their colour.
+    for t in &task.tags {
+        if !b.is_board(t) && !v.iter().any(|x| tag_key(&x.name) == tag_key(t)) {
+            v.push(TagInfo {
+                name: t.clone(),
+                count: 0,
+                color: b.tag_color(t),
+                custom: false,
+            });
+        }
+    }
+    for d in b.board_list() {
+        v.push(TagInfo {
+            name: d.name.clone(),
+            count: 0,
+            color: b.tag_color(&d.name),
+            custom: false,
+        });
+    }
+    v
+}
+
 fn tag_picker(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1809,7 +1851,7 @@ fn tag_picker(
 /// Paints the "✕" at the end of a removable tag chip red, on top of the chip's own
 /// one, so it's clear clicking removes the tag (T-69). Skipped if the chip was cut
 /// short with "…".
-fn red_cross(ui: &egui::Ui, chip: &egui::Response, text: &str) {
+pub(crate) fn red_cross(ui: &egui::Ui, chip: &egui::Response, text: &str) {
     let font = egui::FontId::proportional(12.0);
     let full = ui.fonts_mut(|f| {
         f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
@@ -1829,7 +1871,7 @@ fn red_cross(ui: &egui::Ui, chip: &egui::Response, text: &str) {
         .text(pos, egui::Align2::LEFT_TOP, "✕", font, theme::DANGER);
 }
 
-fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32) -> egui::Response {
+pub(crate) fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32) -> egui::Response {
     let c = rgb(color);
     let id = ui.make_persistent_id(("tag-button", text));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
@@ -1872,8 +1914,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.external_change = false;
     }
     let conflict = plugin.board().has_conflict(&task);
-    let all_tags = plugin.board().tags();
     let on_boards: Vec<String> = plugin.board().boards_of(&task).cloned().collect();
+    let all_tags = offered_tags(plugin.board(), &task, &on_boards);
     let draft = &mut plugin.ui.draft;
     let pictures = &mut plugin.ui.pictures;
     let safety = &mut plugin.ui.safety;

@@ -308,6 +308,10 @@ pub struct Board {
     /// syncs). Synced: the latest wins.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub trash_emptied: i64,
+    /// Tag presets the person made or changed, by [`tag_key`] of their name (see
+    /// [`Board::presets`]). Synced: the newest change wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tag_presets: BTreeMap<String, TagPreset>,
 }
 
 #[expect(
@@ -355,6 +359,15 @@ pub struct BoardDef {
     /// tasks moved to another board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed: Option<i64>,
+    /// The board's own tags besides the ones on its tasks (T-143): picked when it was
+    /// made (presets) or added in its settings, so they are offered before any task
+    /// has them. See [`Board::board_tags`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Hidden from AI agents (T-144): the agent tools don't show it, its tasks or its
+    /// tags. Only the person can change this, in the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl BoardDef {
@@ -364,9 +377,32 @@ impl BoardDef {
             at,
             removed: false,
             trashed: None,
+            tags: Vec::new(),
+            private: false,
         }
     }
 }
+
+/// A ready-made set of tags to start a new board with (T-144), e.g. "Development".
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TagPreset {
+    pub name: String,
+    pub tags: Vec<String>,
+    /// Unix seconds of the last change (synced: the newest wins).
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+}
+
+/// The presets hubba comes with. Changing or deleting one stores the person's version
+/// in [`Board::tag_presets`] under the same key.
+pub const BUILT_IN_PRESETS: [(&str, &[&str]); 2] = [
+    (
+        "Development",
+        &["issue", "feature", "QOL", "perf", "UI", "docs"],
+    ),
+    ("Everyday", &["home", "idea", "errands", "someday"]),
+];
 
 /// A board in the trash ([`Board::deleted_boards`]): deleted with its tasks.
 #[derive(Debug)]
@@ -873,7 +909,29 @@ impl Board {
         if self.tag_colors.contains_key(&key) {
             self.set_tag_color(tag, None);
         }
+        self.retag_board_lists(&key, None);
         n
+    }
+
+    /// Take tag `key` out of every board's own tag list, or rename it there to `new`.
+    fn retag_board_lists(&mut self, key: &str, new: Option<&str>) {
+        let keys: Vec<String> = self
+            .boards
+            .iter()
+            .filter(|(_, b)| b.tags.iter().any(|x| tag_key(x) == key))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            let at = self.next_board_at(&k);
+            let b = self.boards.get_mut(&k).expect("listed above");
+            b.tags.retain(|x| tag_key(x) != key);
+            if let Some(n) = new {
+                if !b.tags.iter().any(|x| tag_key(x) == tag_key(n)) {
+                    b.tags.push(n.to_owned());
+                }
+            }
+            b.at = at;
+        }
     }
 
     /// The boards, sorted by name.
@@ -943,8 +1001,14 @@ impl Board {
         if nk.is_empty() {
             return Err("a tag needs a name".into());
         }
-        let old_board = self.find_board(&fk).is_some();
+        let old_def = self.find_board(&fk).cloned();
+        let old_board = old_def.is_some();
+        let in_lists = self
+            .boards
+            .values()
+            .any(|b| b.tags.iter().any(|x| tag_key(x) == fk));
         if !old_board
+            && !in_lists
             && !self
                 .tasks
                 .iter()
@@ -980,6 +1044,9 @@ impl Board {
             t.touch();
             n += usize::from(had_old);
         }
+        if fk != nk || !old_board {
+            self.retag_board_lists(&fk, Some(&new));
+        }
         if fk != nk {
             let old_color = self.tag_colors.get(&fk).and_then(|c| c.color);
             let new_color = self.tag_colors.get(&nk).and_then(|c| c.color);
@@ -993,10 +1060,27 @@ impl Board {
                 self.remove_board(&fk);
             }
         }
-        let new_board = self.find_board(&nk).map(|b| b.name.clone());
-        if old_board || new_board.as_deref().is_some_and(|b| b != new) {
+        let target = self.find_board(&nk).cloned();
+        if old_board || target.as_ref().is_some_and(|b| b.name != new) {
             let at = self.next_board_at(&nk);
-            self.boards.insert(nk, BoardDef::new(new.clone(), at));
+            // The board keeps its settings; joined with another board, it takes that
+            // one's and adds its own tags.
+            let mut d = BoardDef::new(new.clone(), at);
+            if let Some(t) = &target {
+                d.tags.clone_from(&t.tags);
+                d.private = t.private;
+            }
+            if let Some(o) = &old_def {
+                for tag in &o.tags {
+                    if !d.tags.iter().any(|x| tag_key(x) == tag_key(tag)) {
+                        d.tags.push(tag.clone());
+                    }
+                }
+                if target.is_none() {
+                    d.private = o.private;
+                }
+            }
+            self.boards.insert(nk, d);
         }
         Ok(RenamedTag {
             name: new,
@@ -1103,6 +1187,388 @@ impl Board {
             self.tasks[i].tags.push(home.clone());
         }
         lost.len()
+    }
+
+    /// Is task `t` on the board `key` ([`tag_key`] of its name)?
+    pub fn on_board(&self, t: &Task, key: &str) -> bool {
+        t.tags
+            .iter()
+            .any(|x| tag_key(x) == key && self.boards.contains_key(key))
+    }
+
+    /// A board's tags (T-143), most used first: the tags on its tasks (Done included,
+    /// board names left out) and then the ones it has without tasks yet
+    /// ([`BoardDef::tags`]). Ties go by name.
+    pub fn board_tags(&self, board: &str) -> Vec<TagInfo> {
+        let key = tag_key(board);
+        let mut v: Vec<TagInfo> = Vec::new();
+        let info = |b: &Board, tag: &String, count| TagInfo {
+            name: tag.clone(),
+            count,
+            color: b.tag_color(tag),
+            custom: b
+                .tag_colors
+                .get(&tag_key(tag))
+                .is_some_and(|c| c.color.is_some()),
+        };
+        for t in self.tasks.iter().filter(|t| self.on_board(t, &key)) {
+            for tag in t.tags.iter().filter(|x| !self.is_board(x)) {
+                match v.iter_mut().find(|x| tag_key(&x.name) == tag_key(tag)) {
+                    Some(x) => x.count += 1,
+                    None => v.push(info(self, tag, 1)),
+                }
+            }
+        }
+        if let Some(b) = self.boards.get(&key) {
+            for tag in &b.tags {
+                if !self.is_board(tag) && !v.iter().any(|x| tag_key(&x.name) == tag_key(tag)) {
+                    v.push(info(self, tag, 0));
+                }
+            }
+        }
+        v.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        v
+    }
+
+    /// Give board `board` the tag `tag` without putting it on a task (T-143). Adding
+    /// one it has already changes nothing. Returns the tag as stored.
+    pub fn add_board_tag(&mut self, board: &str, tag: &str) -> Result<String, String> {
+        let tag = clean_tag(tag);
+        if tag_key(&tag).is_empty() {
+            return Err("a tag needs a name".into());
+        }
+        if self.is_board(&tag) {
+            return Err(format!("“{tag}” is a board's name"));
+        }
+        let key = tag_key(board);
+        if self.find_board(&key).is_none() {
+            return Err(format!("no board called “{}”", board.trim()));
+        }
+        if let Some(have) = self
+            .board_tags(&key)
+            .into_iter()
+            .find(|x| tag_key(&x.name) == tag_key(&tag))
+        {
+            return Ok(have.name);
+        }
+        let at = self.next_board_at(&key);
+        let b = self.boards.get_mut(&key).expect("found above");
+        b.tags.push(tag.clone());
+        b.at = at;
+        Ok(tag)
+    }
+
+    /// Take a tag off one board (T-143): off its tasks there and out of its list. Other
+    /// boards keep theirs, and the colour stays (it belongs to the tag's name).
+    /// Returns how many tasks had it.
+    pub fn delete_board_tag(&mut self, board: &str, tag: &str) -> Result<usize, String> {
+        let key = tag_key(board);
+        let tk = tag_key(tag);
+        if self.find_board(&key).is_none() {
+            return Err(format!("no board called “{}”", board.trim()));
+        }
+        if self.is_board(&tk) {
+            return Err(format!("“{}” is a board, not a tag", tag.trim()));
+        }
+        let mut n = 0;
+        let on: Vec<usize> = (0..self.tasks.len())
+            .filter(|&i| self.on_board(&self.tasks[i], &key))
+            .collect();
+        for i in on {
+            let t = &mut self.tasks[i];
+            let before = t.tags.len();
+            t.tags.retain(|x| tag_key(x) != tk);
+            if t.tags.len() != before {
+                t.touch();
+                n += 1;
+            }
+        }
+        let at = self.next_board_at(&key);
+        let b = self.boards.get_mut(&key).expect("found above");
+        if b.tags.iter().any(|x| tag_key(x) == tk) {
+            b.tags.retain(|x| tag_key(x) != tk);
+            b.at = at;
+        }
+        Ok(n)
+    }
+
+    /// Rename a tag on one board (T-143): on its tasks there and in its list. Renaming
+    /// onto a tag the board already has joins the two. The new name gets the old one's
+    /// colour if it has none of its own.
+    pub fn rename_board_tag(
+        &mut self,
+        board: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<RenamedTag, String> {
+        let key = tag_key(board);
+        let new = clean_tag(new);
+        let (fk, nk) = (tag_key(old), tag_key(&new));
+        if nk.is_empty() {
+            return Err("a tag needs a name".into());
+        }
+        if self.find_board(&key).is_none() {
+            return Err(format!("no board called “{}”", board.trim()));
+        }
+        if self.is_board(&fk) || self.is_board(&nk) {
+            return Err("a board's name can't be renamed here (rename the board)".into());
+        }
+        let have = self.board_tags(&key);
+        if !have.iter().any(|x| tag_key(&x.name) == fk) {
+            return Err(format!("the board has no tag “{}”", old.trim()));
+        }
+        let merged = fk != nk && have.iter().any(|x| tag_key(&x.name) == nk);
+        let mut n = 0;
+        let on: Vec<usize> = (0..self.tasks.len())
+            .filter(|&i| self.on_board(&self.tasks[i], &key))
+            .collect();
+        for i in on {
+            let t = &mut self.tasks[i];
+            let had_old = t.tags.iter().any(|x| tag_key(x) == fk);
+            let differs = t
+                .tags
+                .iter()
+                .any(|x| (tag_key(x) == fk || tag_key(x) == nk) && *x != new);
+            n += usize::from(had_old);
+            if !had_old || !differs {
+                continue;
+            }
+            let mut seen = false;
+            t.tags.retain_mut(|x| {
+                if tag_key(x) != fk && tag_key(x) != nk {
+                    return true;
+                }
+                if seen {
+                    return false;
+                }
+                seen = true;
+                x.clone_from(&new);
+                true
+            });
+            t.touch();
+        }
+        let at = self.next_board_at(&key);
+        let b = self.boards.get_mut(&key).expect("found above");
+        if b.tags
+            .iter()
+            .any(|x| tag_key(x) == fk || (tag_key(x) == nk && *x != new))
+        {
+            b.tags.retain(|x| tag_key(x) != fk && tag_key(x) != nk);
+            b.tags.push(new.clone());
+            b.at = at;
+        }
+        if fk != nk {
+            let old_color = self.tag_colors.get(&fk).and_then(|c| c.color);
+            let new_color = self.tag_colors.get(&nk).and_then(|c| c.color);
+            if new_color.is_none() && old_color.is_some() {
+                self.set_tag_color(&new, old_color);
+            }
+        }
+        Ok(RenamedTag {
+            name: new,
+            tasks: n,
+            merged,
+        })
+    }
+
+    /// [`tag_key`]s of the private boards (T-144), removed ones included (their tasks
+    /// may be in the trash).
+    pub fn private_keys(&self) -> Vec<String> {
+        self.boards
+            .iter()
+            .filter(|(_, b)| b.private)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// The board as an AI agent may see it (T-144): without private boards, their tasks
+    /// (also in the trash) and those tasks' conflicts.
+    pub fn without_private(&self) -> Board {
+        let private = self.private_keys();
+        if private.is_empty() {
+            return self.clone();
+        }
+        let hidden = |t: &Task| t.tags.iter().any(|x| private.contains(&tag_key(x)));
+        let uids: Vec<&str> = self
+            .tasks
+            .iter()
+            .chain(&self.deleted)
+            .filter(|t| hidden(t) && !t.uid.is_empty())
+            .map(|t| t.uid.as_str())
+            .collect();
+        Board {
+            next_id: self.next_id,
+            tasks: self.tasks.iter().filter(|t| !hidden(t)).cloned().collect(),
+            deleted: self
+                .deleted
+                .iter()
+                .filter(|t| !hidden(t))
+                .cloned()
+                .collect(),
+            conflicts: self
+                .conflicts
+                .iter()
+                .filter(|c| !uids.contains(&c.task.as_str()))
+                .cloned()
+                .collect(),
+            tag_colors: self.tag_colors.clone(),
+            boards: self
+                .boards
+                .iter()
+                .filter(|(_, b)| !b.private)
+                .map(|(k, b)| (k.clone(), b.clone()))
+                .collect(),
+            trash_emptied: self.trash_emptied,
+            tag_presets: self.tag_presets.clone(),
+        }
+    }
+
+    /// Is task `t` on a private board (T-144)?
+    pub fn is_private(&self, t: &Task) -> bool {
+        t.tags
+            .iter()
+            .any(|x| self.boards.get(&tag_key(x)).is_some_and(|b| b.private))
+    }
+
+    /// Make board `key` private or not (T-144). Only the person does this, in the app.
+    pub fn set_board_private(&mut self, key: &str, private: bool) -> bool {
+        let key = tag_key(key);
+        let at = self.next_board_at(&key);
+        match self.boards.get_mut(&key) {
+            Some(b) if !b.removed && b.private != private => {
+                b.private = private;
+                b.at = at;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Make a board that starts with these tags (T-144: from presets, another board, or
+    /// picked one by one) and is private or not. Returns its name as stored.
+    pub fn create_board_with(
+        &mut self,
+        name: &str,
+        tags: &[String],
+        private: bool,
+    ) -> Result<String, String> {
+        let name = self.create_board(name)?;
+        let key = tag_key(&name);
+        let mut list: Vec<String> = Vec::new();
+        for t in tags.iter().map(|t| clean_tag(t)) {
+            let k = tag_key(&t);
+            if !k.is_empty() && !self.is_board(&k) && !list.iter().any(|x| tag_key(x) == k) {
+                list.push(t);
+            }
+        }
+        let b = self.boards.get_mut(&key).expect("just made");
+        b.tags = list;
+        b.private = private;
+        Ok(name)
+    }
+
+    /// The tag presets (T-144): hubba's own ones first (as the person changed them, and
+    /// not the ones they deleted), then their own, by name.
+    pub fn presets(&self) -> Vec<TagPreset> {
+        let mut v: Vec<TagPreset> = BUILT_IN_PRESETS
+            .iter()
+            .map(|(name, tags)| {
+                self.tag_presets
+                    .get(&tag_key(name))
+                    .cloned()
+                    .unwrap_or_else(|| TagPreset {
+                        name: (*name).to_owned(),
+                        tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+                        at: 0,
+                        removed: false,
+                    })
+            })
+            .collect();
+        let mut own: Vec<&TagPreset> = self
+            .tag_presets
+            .iter()
+            .filter(|(k, _)| !BUILT_IN_PRESETS.iter().any(|(n, _)| tag_key(n) == **k))
+            .map(|(_, p)| p)
+            .collect();
+        own.sort_by_key(|p| p.name.to_lowercase());
+        v.extend(own.into_iter().cloned());
+        v.retain(|p| !p.removed);
+        v
+    }
+
+    /// The preset called `name` (any case).
+    pub fn find_preset(&self, name: &str) -> Option<TagPreset> {
+        self.presets()
+            .into_iter()
+            .find(|p| tag_key(&p.name) == tag_key(name))
+    }
+
+    /// Make or change a preset. `old`: the preset being renamed, if it is. Returns the
+    /// name as stored.
+    pub fn save_preset(
+        &mut self,
+        old: Option<&str>,
+        name: &str,
+        tags: &[String],
+    ) -> Result<String, String> {
+        let name = clean_tag(name);
+        let key = tag_key(&name);
+        if key.is_empty() {
+            return Err("a preset needs a name".into());
+        }
+        let renamed = old.is_some_and(|o| tag_key(o) != key);
+        if (old.is_none() || renamed) && self.find_preset(&key).is_some() {
+            return Err(format!("there is already a preset called “{name}”"));
+        }
+        if renamed {
+            self.delete_preset(old.unwrap_or_default());
+        }
+        let mut list: Vec<String> = Vec::new();
+        for t in tags.iter().map(|t| clean_tag(t)) {
+            let k = tag_key(&t);
+            if !k.is_empty() && !list.iter().any(|x| tag_key(x) == k) {
+                list.push(t);
+            }
+        }
+        let at = self.next_preset_at(&key);
+        self.tag_presets.insert(
+            key,
+            TagPreset {
+                name: name.clone(),
+                tags: list,
+                at,
+                removed: false,
+            },
+        );
+        Ok(name)
+    }
+
+    /// Delete a preset (kept as removed so it syncs). Boards made from it keep their tags.
+    pub fn delete_preset(&mut self, name: &str) -> bool {
+        let Some(p) = self.find_preset(name) else {
+            return false;
+        };
+        let key = tag_key(&p.name);
+        let at = self.next_preset_at(&key);
+        self.tag_presets.insert(
+            key,
+            TagPreset {
+                removed: true,
+                at,
+                ..p
+            },
+        );
+        true
+    }
+
+    fn next_preset_at(&self, key: &str) -> i64 {
+        self.tag_presets
+            .get(key)
+            .map_or(now_unix(), |p| now_unix().max(p.at + 1))
     }
 
     fn next_board_at(&self, key: &str) -> i64 {
@@ -1456,6 +1922,78 @@ mod tests {
         b.delete_board("TFM").unwrap();
         assert_eq!(b.empty_trash(), 3);
         assert!(b.deleted_boards(now_unix() + 1).is_empty());
+    }
+
+    #[test]
+    fn each_board_has_its_own_tags_most_used_first() {
+        let mut b = Board::default();
+        b.create_board_with("hubba", &["docs".into(), "Issue".into()], false)
+            .unwrap();
+        b.create_board("TFM").unwrap();
+        let tags = |b: &Board, board: &str| -> Vec<(String, usize)> {
+            b.board_tags(board)
+                .into_iter()
+                .map(|t| (t.name, t.count))
+                .collect()
+        };
+        b.create("a").tags = vec!["hubba".into(), "feature".into()];
+        b.create("b").tags = vec!["hubba".into(), "issue".into(), "feature".into()];
+        b.create("c").tags = vec!["hubba".into(), "issue".into()];
+        b.get_mut(3).unwrap().status = Status::Done;
+        b.create("d").tags = vec!["TFM".into(), "api".into()];
+        // Done counts too; tags with no task yet come last; no board names.
+        assert_eq!(
+            tags(&b, "hubba"),
+            [
+                ("feature".into(), 2),
+                ("issue".into(), 2),
+                ("docs".into(), 0)
+            ]
+        );
+        assert_eq!(tags(&b, "tfm"), [("api".into(), 1)]);
+        // Add, rename (only on that board), delete (only on that board).
+        assert_eq!(b.add_board_tag("TFM", "#UI ").unwrap(), "UI");
+        assert_eq!(b.add_board_tag("TFM", "ui").unwrap(), "UI", "already there");
+        assert!(b.add_board_tag("TFM", "hubba").is_err(), "a board's name");
+        b.create("e").tags = vec!["TFM".into(), "feature".into()];
+        let r = b.rename_board_tag("hubba", "feature", "Feature").unwrap();
+        assert_eq!((r.tasks, r.merged), (2, false));
+        assert_eq!(
+            b.get(5).unwrap().tags,
+            ["TFM", "feature"],
+            "other board untouched"
+        );
+        let r = b.rename_board_tag("hubba", "docs", "issue").unwrap();
+        assert!(r.merged);
+        assert_eq!(b.delete_board_tag("hubba", "issue"), Ok(2));
+        assert_eq!(tags(&b, "hubba"), [("Feature".into(), 2)]);
+        assert!(b.board_tags("tfm").iter().any(|t| t.name == "UI"));
+        // Renaming the board keeps its tags and settings.
+        b.boards.get_mut("tfm").unwrap().private = true;
+        b.rename_board("TFM", "tfm").unwrap();
+        let d = b.find_board("tfm").unwrap();
+        assert!(d.private && d.tags == ["UI"]);
+        b.rename_board("tfm", "Terra").unwrap();
+        let d = b.find_board("terra").unwrap();
+        assert!(d.private && d.tags == ["UI"]);
+    }
+
+    #[test]
+    fn tag_presets() {
+        let mut b = Board::default();
+        let names =
+            |b: &Board| -> Vec<String> { b.presets().into_iter().map(|p| p.name).collect() };
+        assert_eq!(names(&b), ["Development", "Everyday"]);
+        assert!(b.save_preset(None, "everyday", &[]).is_err());
+        b.save_preset(None, "Games", &["co-op".into(), "Co-op".into(), " ".into()])
+            .unwrap();
+        assert_eq!(b.find_preset("games").unwrap().tags, ["co-op"]);
+        b.save_preset(Some("Everyday"), "Home life", &["home".into()])
+            .unwrap();
+        assert_eq!(names(&b), ["Development", "Games", "Home life"]);
+        assert!(b.delete_preset("development"));
+        assert!(!b.delete_preset("development"));
+        assert_eq!(names(&b), ["Games", "Home life"]);
     }
 
     #[test]
