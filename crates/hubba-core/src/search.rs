@@ -636,7 +636,9 @@ mod tests {
             seed ^= seed << 17;
             usize::try_from(seed % n as u64).unwrap()
         };
-        for _ in 0..20_000 {
+        // Miri runs ~1000x slower: a few hundred cases still cover every code path.
+        let cases = if cfg!(miri) { 300 } else { 20_000 };
+        for _ in 0..cases {
             let word: String = (0..=next(10)).map(|_| alphabet[next(6)]).collect();
             let hay: String = (0..next(24)).map(|_| alphabet[next(6)]).collect();
             let token = Token::new(word.clone());
