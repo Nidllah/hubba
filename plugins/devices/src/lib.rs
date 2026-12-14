@@ -1950,7 +1950,13 @@ mod end_to_end {
         let saved = ctx[1].plugin_dir(crate::ID).join("devices.json");
         let text = std::fs::read_to_string(saved).unwrap();
         assert!(text.contains(&l_id), "B remembers it is lost");
-        // It asks B to pair again: B warns that it was lost.
+        // It asks B to pair again: B warns that it was lost. (B cut its connection;
+        // connect by address, since discovery may offer another address on CI.)
+        std::thread::sleep(Duration::from_millis(400));
+        if !linked(&b, &l_id) {
+            l.send(Command::ConnectTo(at(&b)));
+            wait_for(&a, &b, "L reconnects to B", |_, _| linked(&b, &l_id));
+        }
         l.send(Command::Pair(b_id.clone()));
         wait_for(&a, &b, "warning on B", |_, sb| {
             sb.devices.iter().any(|d| {
