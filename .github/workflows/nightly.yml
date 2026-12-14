@@ -54,6 +54,8 @@ jobs:
   miri:
     name: Miri
     runs-on: ubuntu-latest
+    # A normal run takes ~15 min; a test that hangs should fail fast, not run for 6 h.
+    timeout-minutes: 60
     env:
       MIRIFLAGS: -Zmiri-disable-isolation
     steps:

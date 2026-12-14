@@ -541,7 +541,14 @@ mod tests {
                 add: false
             }
         );
-        // A listing that is as big as allowed still fits in one frame.
+    }
+
+    /// A listing that is as big as allowed still fits in one frame. Building and encoding
+    /// 5000 long names takes hours under Miri, so it only runs in normal tests.
+    #[test]
+    #[cfg_attr(miri, ignore)] // far too slow in the interpreter
+    fn biggest_listing_fits_in_one_frame() {
+        use crate::browse::Entry;
         let entries = (0..crate::browse::MAX_ENTRIES)
             .map(|i| Entry {
                 name: format!("{i:0>255}"),
