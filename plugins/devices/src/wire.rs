@@ -44,6 +44,9 @@ pub struct PeerHello {
     pub proto: u32,
     /// Its hubba version, e.g. "0.2.6". Older versions sent "0.1.0" here.
     pub app: String,
+    /// A value both ends of this one encrypted connection get from TLS (and that
+    /// differs on each side of anyone in between): part of the pairing code.
+    pub channel: [u8; 32],
 }
 pub const DISCOVERY_PORT: u16 = 41820;
 /// First port tried for the link listener; the next few are tried if it is taken.
@@ -100,12 +103,32 @@ pub enum Msg {
         proto: u32,
         app: String,
     },
-    /// "Do you want to pair with me?" The other side shows a code and asks its user.
-    PairRequest,
+    /// "Do you want to pair with me?" `commit` is [`crate::crypto::pair_commit`] of the
+    /// sender's random number, which it only sends (as [`Msg::PairNonce`]) after it has
+    /// the other side's. Then both screens show the same code and both users confirm.
+    /// Missing: an older version, which can't pair safely and is told to update (a
+    /// device that is already paired may still ask, to get its pairing back).
+    PairRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
+    /// "My user saw the same code and said yes." Pairing is done when both sides have
+    /// sent it. (Older versions sent it right away to say yes, without the code.)
     PairAccept,
     PairReject,
+    /// A side's random number for the pairing code (hex): first from the side that was
+    /// asked, then from the side that asked, which must match its `commit`.
+    PairNonce {
+        nonce: String,
+    },
     /// "I no longer trust you." Both sides forget each other.
     Unpair,
+    /// Devices the person said are lost or stolen: forget them here too and never let
+    /// them back in without pairing again. Sent to paired devices when a link comes up
+    /// and when the list grows; each passes on what was new to it.
+    Forgotten {
+        devices: Vec<ForgottenDevice>,
+    },
     /// New clipboard text. `at_ms` is when it was copied (ms since 1970). `manual`: the
     /// user pressed "Send clipboard" (or an agent sent it), so it is applied even when
     /// automatic clipboard sharing is off on the receiving side.
@@ -265,6 +288,18 @@ pub enum Msg {
     Unknown,
 }
 
+/// A device the person said is lost or stolen (see [`Msg::Forgotten`]).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ForgottenDevice {
+    /// Its fingerprint.
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// When it was forgotten (seconds since 1970). A pairing made after this wins.
+    #[serde(default)]
+    pub at: i64,
+}
+
 /// A screen that paired devices can move the mouse on: the whole desktop, in pixels.
 /// [`InputEv::Move`] positions are inside it, with (0, 0) the top-left corner.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -422,6 +457,49 @@ mod tests {
             "{}.",
             env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0
         )));
+    }
+
+    #[test]
+    fn pairing_messages_work_with_older_versions() {
+        // How versions before the safer pairing code saw these messages.
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum Old {
+            PairRequest,
+            PairAccept,
+            #[serde(other)]
+            Unknown,
+        }
+        let old = |m: &Msg| -> Old {
+            hubba_core::serde_json::from_slice(&hubba_core::serde_json::to_vec(m).unwrap()).unwrap()
+        };
+        // A new request is still a request to them (they then tell their user, and
+        // we see that they can't do the new pairing)...
+        let req = Msg::PairRequest {
+            commit: Some("ab".repeat(32)),
+        };
+        assert_eq!(old(&req), Old::PairRequest);
+        assert_eq!(old(&Msg::PairAccept), Old::PairAccept);
+        // ...and the new messages are ignored.
+        let nonce = Msg::PairNonce {
+            nonce: "cd".repeat(32),
+        };
+        assert_eq!(old(&nonce), Old::Unknown);
+        let lost = Msg::Forgotten {
+            devices: vec![ForgottenDevice {
+                id: "ef".repeat(32),
+                name: "Laptop".into(),
+                at: 5,
+            }],
+        };
+        assert_eq!(old(&lost), Old::Unknown);
+        // An old request reads as one without a commitment.
+        let back: Msg = hubba_core::serde_json::from_slice(br#"{"t":"pair_request"}"#).unwrap();
+        assert_eq!(back, Msg::PairRequest { commit: None });
+        for m in [req, nonce, lost] {
+            let json = hubba_core::serde_json::to_vec(&m).unwrap();
+            assert_eq!(hubba_core::serde_json::from_slice::<Msg>(&json).unwrap(), m);
+        }
     }
 
     #[test]
