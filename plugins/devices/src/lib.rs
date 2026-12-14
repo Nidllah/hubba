@@ -318,6 +318,11 @@ impl Plugin for DevicesPlugin {
         }
     }
 
+    fn tray_note(&self) -> Option<String> {
+        let name = self.service.as_ref()?.controlled_by()?;
+        Some(format!("{name} is controlling this computer"))
+    }
+
     fn refresh(&mut self) {
         self.ensure_service();
         if let Some(s) = &self.service {

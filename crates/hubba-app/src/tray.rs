@@ -4,6 +4,10 @@
 //! device discovery, clipboard sharing and task sync keep working. The tray offers
 //! "Open hubba" and "Quit hubba"; a left click on the icon opens the window too.
 //!
+//! While a plugin has something to notice ([`hubba_core::Plugin::tray_note`], e.g. another
+//! device controlling this computer), the icon wears a small dot and the note is its
+//! tooltip. Both pictures are made once at start; switching costs nothing per frame.
+//!
 //! Events arrive on other threads (or inside the OS message loop), so they are put in a
 //! channel and the window is woken with `request_repaint`; [`Tray::poll`] reads them in
 //! `App::logic`, which eframe runs even while the window is hidden.
@@ -66,7 +70,11 @@ impl RequestSender {
 
 pub struct Tray {
     // Dropping the icon removes it from the tray.
-    _icon: TrayIcon,
+    icon: TrayIcon,
+    plain: Icon,
+    dotted: Icon,
+    /// The note shown now (`None` = plain icon, tooltip "hubba").
+    note: Option<String>,
 }
 
 impl Tray {
@@ -103,17 +111,23 @@ impl Tray {
             }
         }));
 
+        let (plain, dotted) = tray_icons()?;
         let icon = TrayIconBuilder::new()
             .with_id("hubba")
             .with_tooltip("hubba")
             .with_title("hubba")
-            .with_icon(tray_icon()?)
+            .with_icon(plain.clone())
             .with_menu(Box::new(menu))
             // macOS convention: a click on a menu bar icon opens its menu.
             .with_menu_on_left_click(cfg!(target_os = "macos"))
             .build();
         match icon {
-            Ok(icon) => Some(Tray { _icon: icon }),
+            Ok(icon) => Some(Tray {
+                icon,
+                plain,
+                dotted,
+                note: None,
+            }),
             Err(e) => {
                 eprintln!("hubba: no tray icon: {e}");
                 None
@@ -122,16 +136,82 @@ impl Tray {
     }
 }
 
-/// The icon picture for the tray. Windows draws tray icons at 16 to 32 px, so a 32 px
-/// picture stays sharp there; other desktops scale the 64 px one.
-fn tray_icon() -> Option<Icon> {
+impl Tray {
+    /// Show `note` as a dot on the icon and as its tooltip, or go back to the plain icon.
+    /// Does nothing when the note didn't change, so it can be called on every wake.
+    pub fn set_note(&mut self, note: Option<String>) {
+        if note == self.note {
+            return;
+        }
+        let icon = if note.is_some() {
+            &self.dotted
+        } else {
+            &self.plain
+        };
+        if let Err(e) = self.icon.set_icon(Some(icon.clone())) {
+            eprintln!("hubba: tray icon: {e}");
+        }
+        let tooltip = note
+            .as_ref()
+            .map_or_else(|| "hubba".to_owned(), |n| format!("hubba: {n}"));
+        let _ = self.icon.set_tooltip(Some(tooltip));
+        self.note = note;
+    }
+}
+
+/// The icon pictures for the tray: plain and with the dot. Windows draws tray icons at 16
+/// to 32 px, so a 32 px picture stays sharp there; other desktops scale the 64 px one.
+fn tray_icons() -> Option<(Icon, Icon)> {
     let png: &[u8] = if cfg!(windows) {
         include_bytes!("../assets/icon-32.png")
     } else {
         include_bytes!("../assets/icon-64.png")
     };
     let data = eframe::icon_data::from_png_bytes(png).ok()?;
-    Icon::from_rgba(data.rgba, data.width, data.height).ok()
+    let mut rgba = data.rgba.clone();
+    add_dot(&mut rgba, data.width, data.height);
+    let plain = Icon::from_rgba(data.rgba, data.width, data.height).ok()?;
+    let dotted = Icon::from_rgba(rgba, data.width, data.height).ok()?;
+    Some((plain, dotted))
+}
+
+/// The dot's colour: the same light indigo as the dot on the "… is controlling this
+/// computer" bar, so the two read as one signal.
+const DOT: [u8; 3] = [0x8b, 0x8c, 0xf8];
+
+/// Paint the dot into the top right corner of an RGBA picture, with a transparent ring
+/// around it so it stands apart from the icon on light and dark panels alike.
+fn add_dot(rgba: &mut [u8], width: u32, height: u32) {
+    let size = width.min(height) as f32;
+    let r = size * 0.19; // dot radius
+    let ring = size * 0.07; // gap cut out of the icon around it
+    let (cx, cy) = (width as f32 - r - size * 0.02, r + size * 0.02);
+    for y in 0..height {
+        for x in 0..width {
+            let (px, py) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let d = (px * px + py * py).sqrt();
+            // Coverage with a one-pixel soft edge (anti-aliasing).
+            let dot = (r - d + 0.5).clamp(0.0, 1.0);
+            let hole = (r + ring - d + 0.5).clamp(0.0, 1.0);
+            if hole == 0.0 {
+                continue;
+            }
+            let i = ((y * width + x) * 4) as usize;
+            let px = &mut rgba[i..i + 4];
+            // Cut the ring out of the icon, then lay the dot on top.
+            let under = f32::from(px[3]) * (1.0 - hole);
+            let alpha = dot + under / 255.0 * (1.0 - dot);
+            for (c, d) in px.iter_mut().zip(DOT) {
+                let v = f32::from(d) * dot + f32::from(*c) * under / 255.0 * (1.0 - dot);
+                *c = if alpha > 0.0 {
+                    (v / alpha).round().clamp(0.0, 255.0) as u8
+                } else {
+                    0
+                };
+            }
+            px[3] = (alpha * 255.0).round() as u8;
+        }
+    }
 }
 
 /// Linux: a tray only exists if the panel runs a StatusNotifier host (Cinnamon, KDE, XFCE,
@@ -160,4 +240,43 @@ pub fn wait_for_tray(max: std::time::Duration) {
 #[cfg(not(target_os = "linux"))]
 fn desktop_has_tray() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture() -> (Vec<u8>, u32) {
+        let data =
+            eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-32.png")).unwrap();
+        (data.rgba, data.width)
+    }
+
+    fn at(rgba: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        rgba[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn the_dot_sits_top_right_and_leaves_the_rest_alone() {
+        let (plain, w) = picture();
+        let mut dotted = plain.clone();
+        add_dot(&mut dotted, w, w);
+        let size = w as f32;
+        let r = size * 0.19;
+        let (cx, cy) = (size - r - size * 0.02, r + size * 0.02);
+        // Centre of the dot: solid dot colour.
+        assert_eq!(
+            at(&dotted, w, cx as u32, cy as u32),
+            [DOT[0], DOT[1], DOT[2], 255]
+        );
+        // Left of the dot, in the ring: the icon was opaque there and is cut away now.
+        let x = (cx - r - size * 0.035) as u32;
+        assert_eq!(at(&plain, w, x, cy as u32)[3], 255);
+        assert!(at(&dotted, w, x, cy as u32)[3] < 40);
+        // The middle and the lower left corner are untouched.
+        for (x, y) in [(w / 2, w / 2), (2, w - 3), (w / 4, w / 2)] {
+            assert_eq!(at(&dotted, w, x, y), at(&plain, w, x, y));
+        }
+    }
 }

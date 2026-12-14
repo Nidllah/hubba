@@ -264,6 +264,7 @@ cargo run -- tools        # see its agent tools
 | `id`, `name`, `icon` | always | `id` is permanent (folder name, tool prefix) |
 | `description` | Settings page | one sentence |
 | `nav_status` | every frame | sidebar look: `Idle` grey, `Active(n)` faint green + n dashes, `Attention` "!" (no counts) |
+| `tray_note` | every frame | one short sentence the person must notice even with the window hidden ("Laptop is controlling this computer"): the tray icon gets a dot, the sentence is its tooltip. Read a field, don't compute |
 | `refresh` | ~1×/s and before each tool call | call `store.reload_if_changed()` |
 | `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
 | `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |

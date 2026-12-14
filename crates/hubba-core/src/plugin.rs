@@ -179,6 +179,14 @@ pub trait Plugin {
         NavStatus::Idle
     }
 
+    /// Something the person should notice even while the window is hidden, as one short
+    /// sentence ("Laptop is controlling this computer"). While any plugin returns one, the
+    /// tray icon wears a small dot and the sentence is its tooltip. Asked often (whenever
+    /// the window wakes), so keep it cheap: read a field, don't compute.
+    fn tray_note(&self) -> Option<String> {
+        None
+    }
+
     /// Called before every tool call, and in the window at most once a second while it
     /// redraws. The window only redraws when something happens: a click, a data file
     /// changing on disk, or [`PluginContext::request_repaint`] (plus once a minute as a

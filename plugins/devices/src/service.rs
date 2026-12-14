@@ -731,6 +731,17 @@ impl Service {
         self.status.lock().map_or_default(|s| s.clone())
     }
 
+    /// The name of the device controlling this computer right now (cheap: no full copy
+    /// of the status).
+    pub fn controlled_by(&self) -> Option<String> {
+        self.status
+            .lock()
+            .ok()?
+            .controlled_by
+            .as_ref()
+            .map(|(_, name)| name.clone())
+    }
+
     pub fn heartbeat(&self) {
         self.shared.heartbeat.store(now_unix(), Ordering::Relaxed);
     }

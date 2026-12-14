@@ -219,6 +219,20 @@ impl HubApp {
 
     /// A plugin file in `my-plugins` was added, replaced or removed: load the own plugins
     /// again, keeping the page the user is on (by id) when that plugin is still there.
+    /// Give the tray icon its dot while a plugin has something to notice (T-157).
+    fn update_tray_note(&mut self) {
+        let Some(tray) = &mut self.tray else {
+            return;
+        };
+        let enabled = self.settings.get();
+        let note = self
+            .plugins
+            .iter()
+            .filter(|p| enabled.is_enabled(p.id()) && !self.crashed.contains_key(p.id()))
+            .find_map(|p| p.tray_note());
+        tray.set_note(note);
+    }
+
     fn reload_own_plugins(&mut self) {
         let current = self.plugins.get(self.selected).map(|p| p.id());
         if !crate::plugins::reload_if_changed(&self.ctx, &mut self.plugins, &mut self.own) {
@@ -1185,6 +1199,7 @@ impl eframe::App for HubApp {
             self.last_refresh = Instant::now();
             self.sync_arrivals = arrivals;
         }
+        self.update_tray_note();
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         ctx.request_repaint_after(if self.hidden || minimized {
             REFRESH_EVERY
