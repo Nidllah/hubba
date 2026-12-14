@@ -245,9 +245,12 @@ fn side_panel(
         egui::pos2(x, page_rect.top()),
         egui::vec2(w, page_rect.height()),
     );
+    // While the "Remove …?" dialog is up, Esc and clicks belong to it.
+    let dialog = st_ui.confirm_unpair.is_some();
     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape))
         && st_ui.renaming.is_none()
-        && !st_ui.arrange_open;
+        && !st_ui.arrange_open
+        && !dialog;
     let mut close = false;
     egui::Area::new(egui::Id::unique("devices-panel"))
         .order(egui::Order::Middle)
@@ -289,7 +292,7 @@ fn side_panel(
                 .interact_pos()
                 .is_some_and(|pos| page_rect.contains(pos) && !rect.contains(pos))
     });
-    if open && (close || esc || (clicked_beside && st_ui.view == *before)) {
+    if open && (close || esc || (clicked_beside && !dialog && st_ui.view == *before)) {
         st_ui.view = View::List;
         st_ui.confirm_unpair = None;
         st_ui.renaming = None;
@@ -1018,28 +1021,130 @@ fn device_page(
         }
         ui.label(RichText::new(info).size(12.0).color(p.muted));
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if st_ui.confirm_unpair.as_deref() == Some(d.id.as_str()) {
-                ui.label(RichText::new("Remove this pairing?").color(p.muted));
-                let remove =
-                    Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(p.warning);
-                if ui.add(remove).clicked() {
-                    send(Command::Unpair(d.id.clone()));
-                    st_ui.confirm_unpair = None;
-                    st_ui.view = View::List;
-                }
-                if ui.button("Cancel").clicked() {
-                    st_ui.confirm_unpair = None;
-                }
-            } else if theme::text_button(ui, "Unpair", 14.0, theme::Tone::Danger)
-                .on_hover_text("Stop trusting this device")
-                .clicked()
-            {
-                st_ui.confirm_unpair = Some(d.id.clone());
-            }
-        });
+        if theme::text_button(ui, "Unpair…", 14.0, theme::Tone::Danger)
+            .on_hover_text("Stop trusting this device, or forget it everywhere if it's lost")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            st_ui.confirm_unpair = Some(d.id.clone());
+        }
+        if st_ui.confirm_unpair.as_deref() == Some(d.id.as_str()) {
+            remove_dialog(ui, p, d, st_ui, send);
+        }
     });
     close
+}
+
+/// "Remove …?": just unpair, or (lost or stolen) forget it on all devices (T-148).
+fn remove_dialog(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    d: &DeviceView,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    let red = theme::DANGER;
+    let name = &d.name;
+    let mut chosen = None;
+    let modal = egui::Modal::new(egui::Id::unique(("hubba-remove-device", &d.id)))
+        .frame(
+            Frame::new()
+                .fill(p.panel)
+                .stroke(Stroke::new(1.5, red.gamma_multiply(0.6)))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(20)),
+        )
+        .show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            ui.label(
+                RichText::new(format!("Remove {name}?"))
+                    .size(16.0)
+                    .strong()
+                    .color(p.text),
+            );
+            ui.add_space(10.0);
+            let options = [
+                (
+                    false,
+                    "Just unpair".to_owned(),
+                    format!(
+                        "{name} and this computer stop trusting each other. Your other devices keep it."
+                    ),
+                    "Unpair",
+                ),
+                (
+                    true,
+                    "It's lost or stolen".to_owned(),
+                    format!(
+                        "Forget {name} on ALL your devices, also those that are off now (they get it when they connect). It can only come back by pairing again with the code."
+                    ),
+                    "Forget everywhere",
+                ),
+            ];
+            for (lost, title, sub, label) in options {
+                Frame::new()
+                    .fill(p.column)
+                    .stroke(if lost {
+                        Stroke::new(1.0, red.gamma_multiply(0.5))
+                    } else {
+                        Stroke::NONE
+                    })
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(270.0);
+                                ui.label(RichText::new(title).strong().color(if lost {
+                                    red
+                                } else {
+                                    p.text
+                                }));
+                                ui.label(RichText::new(sub).size(12.5).color(p.muted));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let b = if lost {
+                                    Button::new(RichText::new(label).color(Color32::WHITE))
+                                        .fill(red)
+                                } else {
+                                    Button::new(label)
+                                };
+                                if ui
+                                    .add(b.corner_radius(CornerRadius::same(8)))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    chosen = Some(lost);
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(8.0);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(Button::new("Cancel").corner_radius(CornerRadius::same(8)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    ui.close();
+                }
+            });
+        });
+    match chosen {
+        Some(lost) => {
+            send(if lost {
+                Command::ForgetLost(d.id.clone())
+            } else {
+                Command::Unpair(d.id.clone())
+            });
+            st_ui.confirm_unpair = None;
+            st_ui.view = View::List;
+        }
+        None if modal.should_close() => st_ui.confirm_unpair = None,
+        None => {}
+    }
 }
 
 /// "Browse files…" on that device, and what it may do with this computer's files.
