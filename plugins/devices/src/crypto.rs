@@ -112,20 +112,44 @@ pub fn fingerprint(cert_der: &[u8]) -> String {
     hex(&sha256(cert_der))
 }
 
-/// The code both screens show while pairing, e.g. "4F2A 9C1B".
+/// Length of the random numbers each side adds to a pairing (see [`pairing_code`]).
+pub const PAIR_NONCE: usize = 32;
+
+/// A fresh random number for one pairing.
+pub fn pair_nonce() -> Result<[u8; PAIR_NONCE], String> {
+    let mut n = [0u8; PAIR_NONCE];
+    fill_random(&mut n)?;
+    Ok(n)
+}
+
+/// The "sealed envelope" for a pairing random number: the side that starts a pairing
+/// sends this first and only shows the number itself after it has the other side's.
+pub fn pair_commit(nonce: &[u8]) -> String {
+    let mut data = b"hubba-pair-commit-v2:".to_vec();
+    data.extend_from_slice(nonce);
+    hex(&sha256(&data))
+}
+
+/// The code both screens show while pairing, e.g. "482 913".
 ///
-/// It is made from both devices' fingerprints, so it is the same on both sides, and an
-/// attacker in the middle (who would have to use their own certificate) can't make the
-/// two screens show the same code.
-pub fn pairing_code(fp_a: &str, fp_b: &str) -> String {
-    let (lo, hi) = if fp_a <= fp_b {
-        (fp_a, fp_b)
-    } else {
-        (fp_b, fp_a)
-    };
-    let digest = sha256(format!("hubba-pair-v1:{lo}:{hi}").as_bytes());
-    let h = hex(&digest[..4]).to_uppercase();
-    format!("{} {}", &h[..4], &h[4..])
+/// Made from the encrypted connection itself (`channel`, the same on both ends of one
+/// TLS session and different on each side of someone in the middle), both devices'
+/// ids and a random number from each side. The side that starts commits to its
+/// number ([`pair_commit`]) before it sees the other's, so nobody in between can try
+/// numbers until the two screens happen to agree: one guess per pairing, a one in a
+/// million chance.
+pub fn pairing_code(channel: &[u8], a: (&str, &[u8]), b: (&str, &[u8])) -> String {
+    let (lo, hi) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    let mut data = b"hubba-pair-v2:".to_vec();
+    for part in [channel, lo.0.as_bytes(), lo.1, hi.0.as_bytes(), hi.1] {
+        data.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        data.extend_from_slice(part);
+    }
+    let digest = sha256(&data);
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    let n = u64::from_be_bytes(first) % 1_000_000;
+    format!("{:03} {:03}", n / 1000, n % 1000)
 }
 
 /// A short, readable form of a fingerprint for the UI ("a1b2·c3d4").
@@ -324,10 +348,29 @@ mod tests {
     fn pairing_code_is_symmetric() {
         let a = "aa".repeat(32);
         let b = "bb".repeat(32);
-        let code = pairing_code(&a, &b);
-        assert_eq!(code, pairing_code(&b, &a));
-        assert_eq!(code.len(), 9);
-        assert_ne!(code, pairing_code(&a, &"cc".repeat(32)));
+        let (na, nb) = ([1u8; 32], [2u8; 32]);
+        let ch = [7u8; 32];
+        let code = pairing_code(&ch, (&a, &na), (&b, &nb));
+        assert_eq!(code, pairing_code(&ch, (&b, &nb), (&a, &na)));
+        assert_eq!(code.len(), 7);
+        assert!(code[..3].bytes().all(|c| c.is_ascii_digit()));
+        assert_eq!(&code[3..4], " ");
+        // Every input changes it: another device, another number, another connection.
+        let c = "cc".repeat(32);
+        assert_ne!(code, pairing_code(&ch, (&a, &na), (&c, &nb)));
+        assert_ne!(code, pairing_code(&ch, (&a, &na), (&b, &[3u8; 32])));
+        assert_ne!(code, pairing_code(&[8u8; 32], (&a, &na), (&b, &nb)));
+        // Swapping whose number is whose changes it too.
+        assert_ne!(code, pairing_code(&ch, (&a, &nb), (&b, &na)));
+    }
+
+    #[test]
+    fn commit_hides_and_binds_the_number() {
+        let n = pair_nonce().unwrap();
+        let c = pair_commit(&n);
+        assert_eq!(c.len(), 64);
+        assert_eq!(c, pair_commit(&n));
+        assert_ne!(c, pair_commit(&pair_nonce().unwrap()));
     }
 
     #[test]

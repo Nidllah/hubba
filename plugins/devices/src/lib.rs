@@ -456,6 +456,11 @@ impl Plugin for DevicesPlugin {
                 device.clone(),
             ),
             ToolSpec::new(
+                "forget_lost_device",
+                "The person's device is lost or stolen: unpair it here and make all their other paired devices forget it too, so it can't connect again. Only if the person says so. Pairing it again later needs the code on both screens.",
+                device.clone(),
+            ),
+            ToolSpec::new(
                 "set_computer_name",
                 "Change the name other devices see for this computer. Empty: use the computer's own name.",
                 json!({"type": "object", "properties": {"name": {"type": "string", "description": "The new name; empty uses the computer's own name"}}, "required": ["name"]}),
@@ -690,7 +695,7 @@ impl Plugin for DevicesPlugin {
                 Ok(json!({
                     "requested": true,
                     "device_id": device_id,
-                    "note": "Ask the person to compare the code on both screens and accept on the other computer. get_status shows the code (pairing_code) and when it's paired."
+                    "note": "Ask the person to check that both screens show the same 6-digit code and to confirm on BOTH computers (you can't confirm for them). get_status shows the code (pairing_code, empty for a second until both sides are ready) and when it's paired. The other computer needs a recent hubba."
                 }))
             }
             "reject_pairing" => {
@@ -704,6 +709,20 @@ impl Plugin for DevicesPlugin {
                 let id = device_id.clone();
                 let r = self.set(Action::Unpair { device_id }, |s| {
                     s.paired.retain(|d| d.id != id);
+                });
+                Ok(r)
+            }
+            "forget_lost_device" => {
+                let device_id = self.find_device(args::required_str(&a, "device")?)?;
+                let id = device_id.clone();
+                let r = self.set(Action::ForgetLost { device_id }, |s| {
+                    let name = s.paired(&id).map_or_default(|d| d.name.clone());
+                    s.paired.retain(|d| d.id != id);
+                    s.remember_forgotten(wire::ForgottenDevice {
+                        id,
+                        name,
+                        at: hubba_core::time::now_unix(),
+                    });
                 });
                 Ok(r)
             }
@@ -1332,6 +1351,58 @@ mod end_to_end {
         }
     }
 
+    /// The code `on` shows while pairing with `id` ("" while it isn't known yet).
+    fn code_on(on: &Service, id: &str) -> Option<(String, bool)> {
+        on.status()
+            .devices
+            .into_iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match d.pairing {
+                Pairing::Incoming { code, .. } => Some((code, true)),
+                Pairing::Outgoing { code, .. } => Some((code, false)),
+                Pairing::None => None,
+            })
+    }
+
+    /// A asks to pair, both see the same code, both confirm.
+    fn pair(a: &Service, b: &Service, a_id: &str, b_id: &str) {
+        a.send(Command::Pair(b_id.to_owned()));
+        wait_for(a, b, "both show the code", |_, _| {
+            let ca = code_on(a, b_id);
+            let cb = code_on(b, a_id);
+            ca.is_some_and(|c| !c.0.is_empty()) && cb.is_some_and(|c| !c.0.is_empty())
+        });
+        let (code_a, a_incoming) = code_on(a, b_id).unwrap();
+        let (code_b, b_incoming) = code_on(b, a_id).unwrap();
+        assert_eq!(code_a, code_b);
+        assert_eq!(code_a.len(), 7, "six digits: {code_a}");
+        assert!(!a_incoming && b_incoming);
+        // One side saying yes is not enough.
+        b.send(Command::AcceptPair(a_id.to_owned()));
+        wait_for(a, b, "B confirmed", |_, sb| {
+            sb.devices.iter().any(|d| {
+                d.id == a_id
+                    && matches!(
+                        d.pairing,
+                        Pairing::Incoming {
+                            confirmed: true,
+                            ..
+                        }
+                    )
+            })
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        a.heartbeat();
+        b.heartbeat();
+        assert!(!sb_view(a, b_id, |d| d.paired));
+        assert!(!sb_view(b, a_id, |d| d.paired));
+        a.send(Command::AcceptPair(b_id.to_owned()));
+        wait_for(a, b, "paired", |sa, sb| {
+            sa.devices.iter().any(|d| d.id == b_id && d.paired)
+                && sb.devices.iter().any(|d| d.id == a_id && d.paired)
+        });
+    }
+
     #[test]
     fn pair_and_send_a_file() {
         let (da, db) = (temp("a"), temp("b"));
@@ -1375,36 +1446,7 @@ mod end_to_end {
         assert_eq!(seen.app, crate::wire::app_version());
         assert_eq!(seen.compat, crate::service::Compat::Same);
 
-        // A asks, B sees the same code and accepts.
-        a.send(Command::Pair(b_id.clone()));
-        wait_for(&a, &b, "pair request", |_, sb| {
-            sb.devices
-                .iter()
-                .any(|d| d.id == a_id && matches!(d.pairing, Pairing::Incoming { .. }))
-        });
-        let code_a = a
-            .status()
-            .devices
-            .iter()
-            .find(|d| d.id == b_id)
-            .map(|d| d.pairing.clone());
-        let code_b = b
-            .status()
-            .devices
-            .iter()
-            .find(|d| d.id == a_id)
-            .map(|d| d.pairing.clone());
-        match (code_a, code_b) {
-            (Some(Pairing::Outgoing { code: x }), Some(Pairing::Incoming { code: y })) => {
-                assert_eq!(x, y);
-            }
-            other => panic!("unexpected pairing state {other:?}"),
-        }
-        b.send(Command::AcceptPair(a_id.clone()));
-        wait_for(&a, &b, "paired", |sa, sb| {
-            sa.devices.iter().any(|d| d.id == b_id && d.paired)
-                && sb.devices.iter().any(|d| d.id == a_id && d.paired)
-        });
+        pair(&a, &b, &a_id, &b_id);
         // Both learn right away what the other allows (commands, links, its screen),
         // without waiting for a reconnect. A new device may do nothing (T-145).
         wait_for(&a, &b, "allowed after pairing", |sa, sb| {
@@ -1829,6 +1871,118 @@ mod end_to_end {
         let _ = std::fs::remove_dir_all(&db);
     }
 
+    /// Both people click Pair at the same moment: one pairing, one code.
+    #[test]
+    fn both_click_pair_at_once() {
+        let (da, db) = (temp("both-a"), temp("both-b"));
+        let a = Service::start(&PluginContext::new(da.join("data"))).unwrap();
+        let b = Service::start(&PluginContext::new(db.join("data"))).unwrap();
+        wait_for(&a, &b, "start", |sa, sb| sa.port != 0 && sb.port != 0);
+        b.send(Command::ConnectTo(format!("127.0.0.1:{}", a.status().port)));
+        wait_for(&a, &b, "connection", |sa, sb| {
+            sa.devices.iter().any(|d| d.connected) && sb.devices.iter().any(|d| d.connected)
+        });
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        a.send(Command::Pair(b_id.clone()));
+        b.send(Command::Pair(a_id.clone()));
+        wait_for(&a, &b, "codes", |_, _| {
+            code_on(&a, &b_id).is_some_and(|c| !c.0.is_empty())
+                && code_on(&b, &a_id).is_some_and(|c| !c.0.is_empty())
+        });
+        assert_eq!(code_on(&a, &b_id).unwrap().0, code_on(&b, &a_id).unwrap().0);
+        a.send(Command::AcceptPair(b_id.clone()));
+        b.send(Command::AcceptPair(a_id.clone()));
+        wait_for(&a, &b, "paired", |_, _| {
+            sb_view(&a, &b_id, |d| d.paired) && sb_view(&b, &a_id, |d| d.paired)
+        });
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&da);
+        let _ = std::fs::remove_dir_all(&db);
+    }
+
+    /// T-148: a lost device is forgotten on every paired device, and can only come
+    /// back by pairing again with the code.
+    #[test]
+    fn forget_a_lost_device_everywhere() {
+        let dirs = [temp("lost-a"), temp("lost-b"), temp("lost-l")];
+        let ctx: Vec<_> = dirs
+            .iter()
+            .map(|d| PluginContext::new(d.join("data")))
+            .collect();
+        let a = Service::start(&ctx[0]).unwrap();
+        let b = Service::start(&ctx[1]).unwrap();
+        let l = Service::start(&ctx[2]).unwrap();
+        wait_for(&a, &b, "start", |sa, sb| {
+            l.heartbeat();
+            sa.port != 0 && sb.port != 0 && l.status().port != 0
+        });
+        let (a_id, b_id, l_id) = (a.status().my_id, b.status().my_id, l.status().my_id);
+        let at = |s: &Service| format!("127.0.0.1:{}", s.status().port);
+        let linked = |x: &Service, id: &str| {
+            l.heartbeat();
+            sb_view(x, id, |d| d.connected)
+        };
+        // One at a time: a computer takes one new connection per address at a time.
+        for (from, to, id, to_id) in [
+            (&b, &a, &b_id, &a_id),
+            (&l, &a, &l_id, &a_id),
+            (&l, &b, &l_id, &b_id),
+        ] {
+            from.send(Command::ConnectTo(at(to)));
+            wait_for(&a, &b, "connection", |_, _| {
+                linked(to, id) && linked(from, to_id)
+            });
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        pair(&a, &b, &a_id, &b_id);
+        pair(&a, &l, &a_id, &l_id);
+        pair(&b, &l, &b_id, &l_id);
+        // Pairings are dated in whole seconds, and a tie counts as paired before.
+        std::thread::sleep(Duration::from_millis(1100));
+
+        // The laptop is stolen: forget it on A.
+        a.send(Command::ForgetLost(l_id.clone()));
+        wait_for(&a, &b, "forgotten on A and B", |_, _| {
+            !sb_view(&a, &l_id, |d| d.paired)
+                && !sb_view(&b, &l_id, |d| d.paired)
+                && sb_view(&b, &a_id, |d| d.paired)
+        });
+        let saved = ctx[1].plugin_dir(crate::ID).join("devices.json");
+        let text = std::fs::read_to_string(saved).unwrap();
+        assert!(text.contains(&l_id), "B remembers it is lost");
+        // It asks B to pair again: B warns that it was lost.
+        l.send(Command::Pair(b_id.clone()));
+        wait_for(&a, &b, "warning on B", |_, sb| {
+            sb.devices.iter().any(|d| {
+                d.id == l_id
+                    && d.forgotten_at.is_some()
+                    && matches!(d.pairing, Pairing::Incoming { .. })
+            })
+        });
+        b.send(Command::RejectPair(l_id.clone()));
+
+        // Found again: pairing on A with the code lets it back in there, and B's old
+        // list doesn't throw it out again.
+        std::thread::sleep(Duration::from_millis(1100));
+        if !linked(&a, &l_id) {
+            std::thread::sleep(Duration::from_millis(400));
+            l.send(Command::ConnectTo(at(&a)));
+            wait_for(&a, &b, "reconnect", |_, _| linked(&a, &l_id));
+        }
+        pair(&a, &l, &a_id, &l_id);
+        b.send(Command::ConnectTo(at(&a)));
+        std::thread::sleep(Duration::from_millis(500));
+        wait_for(&a, &b, "A and B linked", |_, _| linked(&a, &b_id));
+        std::thread::sleep(Duration::from_millis(500));
+        a.heartbeat();
+        assert!(sb_view(&a, &l_id, |d| d.paired && d.forgotten_at.is_none()));
+        assert!(!sb_view(&b, &l_id, |d| d.paired));
+        drop((a, b, l));
+        for d in dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     /// Threads, open files and memory of this process (Linux).
     #[cfg(target_os = "linux")]
     fn usage() -> (u64, usize, u64) {
@@ -1874,17 +2028,7 @@ mod end_to_end {
             sa.devices.iter().any(|d| d.connected) && sb.devices.iter().any(|d| d.connected)
         });
         let (a_id, b_id) = (a.status().my_id, b.status().my_id);
-        a.send(Command::Pair(b_id.clone()));
-        wait_for(&a, &b, "pair request", |_, sb| {
-            sb.devices
-                .iter()
-                .any(|d| d.id == a_id && matches!(d.pairing, Pairing::Incoming { .. }))
-        });
-        b.send(Command::AcceptPair(a_id.clone()));
-        wait_for(&a, &b, "paired", |sa, sb| {
-            sa.devices.iter().any(|d| d.id == b_id && d.paired)
-                && sb.devices.iter().any(|d| d.id == a_id && d.paired)
-        });
+        pair(&a, &b, &a_id, &b_id);
 
         // A picture B already has: B never takes it from its inbox, but A offers it on
         // every new connection.

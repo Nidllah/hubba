@@ -2048,9 +2048,9 @@ fn transfer_row(ui: &mut egui::Ui, p: &Palette, t: &TransferView, send: &dyn Fn(
 
 fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
     for d in &st.devices {
-        let (code, incoming) = match &d.pairing {
-            Pairing::Incoming { code } => (code, true),
-            Pairing::Outgoing { code } => (code, false),
+        let (code, confirmed, incoming) = match &d.pairing {
+            Pairing::Incoming { code, confirmed } => (code, *confirmed, true),
+            Pairing::Outgoing { code, confirmed } => (code, *confirmed, false),
             Pairing::None => continue,
         };
         egui::Modal::new(egui::Id::unique(("hubba-pair", &d.id))).show(ui.ctx(), |ui| {
@@ -2062,33 +2062,63 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
             };
             ui.label(RichText::new(title).size(18.0).strong());
             ui.add_space(6.0);
-            let help = if incoming {
-                "Check that the same code is shown on both computers. Then you know nobody is in between."
+            if let Some(at) = d.forgotten_at {
+                ui.label(
+                    RichText::new(format!(
+                        "You said this device was lost or stolen ({}). Only pair it if you have it back.",
+                        relative(at)
+                    ))
+                    .color(p.warning),
+                );
+                ui.add_space(4.0);
+            }
+            let help = if code.is_empty() {
+                "Waiting for the other computer…"
+            } else if confirmed {
+                "Now confirm the same code on the other computer."
+            } else if incoming {
+                "Only say yes if you just clicked Pair on the other computer and it shows the same code. Then you know nobody is in between."
             } else {
-                "Accept on the other computer, and check that it shows the same code."
+                "Check that the other computer shows the same code, then confirm on both."
             };
             ui.label(RichText::new(help).color(p.muted));
             ui.add_space(10.0);
-            Frame::new()
-                .fill(p.column)
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(14))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(code).monospace().size(30.0).strong());
+            if !code.is_empty() {
+                Frame::new()
+                    .fill(p.column)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new(code).monospace().size(30.0).strong());
+                        });
                     });
-                });
-            ui.add_space(12.0);
+                ui.add_space(12.0);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if incoming {
-                    let ok = Button::new(RichText::new("The code matches, pair").color(Color32::WHITE).strong())
-                        .fill(p.accent);
-                    if ui.add(ok).clicked() {
+                if !code.is_empty() && !confirmed {
+                    let ok = Button::new(
+                        RichText::new("The code matches, pair")
+                            .color(Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(p.accent);
+                    if ui
+                        .add(ok)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         send(Command::AcceptPair(d.id.clone()));
                     }
+                } else if code.is_empty() || confirmed {
+                    ui.spinner();
                 }
-                if ui.button("Cancel").clicked() {
+                if ui
+                    .button("Cancel")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     send(Command::RejectPair(d.id.clone()));
                 }
             });

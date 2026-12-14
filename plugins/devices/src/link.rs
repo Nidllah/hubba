@@ -393,6 +393,10 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello,
     if peer_id == shared.identity.fingerprint {
         return None; // We connected to ourselves.
     }
+    let channel = tls
+        .conn
+        .export_keying_material([0u8; 32], b"EXPORTER-hubba-pairing", None)
+        .ok()?;
     let hello = Msg::Hello {
         name: shared.my_name(),
         proto: wire::PROTOCOL,
@@ -409,6 +413,7 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello,
                         name: wire::clean_name(&name),
                         proto,
                         app: wire::clean_name(&app),
+                        channel,
                     };
                     Some((peer_id, hello, inbuf))
                 }

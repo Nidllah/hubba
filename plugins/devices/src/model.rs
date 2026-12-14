@@ -42,6 +42,10 @@ pub struct Settings {
     /// Where all the devices' screens sit, the same on every paired device (see
     /// `desk`). The mouse goes over to a device across the edges that touch.
     pub desk: crate::desk::Desk,
+    /// Devices the person (here or on another paired device) said are lost or
+    /// stolen. They stay unpaired until paired again with the code.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forgotten: Vec<crate::wire::ForgottenDevice>,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -70,6 +74,7 @@ impl Default for Settings {
             old_allow_input: None,
             screen_layout: Vec::new(),
             desk: crate::desk::Desk::default(),
+            forgotten: Vec::new(),
         }
     }
 }
@@ -199,6 +204,26 @@ impl Settings {
         self.paired(id).is_some_and(|d| d.may(what))
     }
 
+    /// Add a lost device to [`Settings::forgotten`] (or keep the later date if it is
+    /// there). Returns true if it wasn't known yet. Keeps the newest 100.
+    pub fn remember_forgotten(&mut self, f: crate::wire::ForgottenDevice) -> bool {
+        if let Some(old) = self.forgotten.iter_mut().find(|o| o.id == f.id) {
+            old.at = old.at.max(f.at);
+            return false;
+        }
+        self.forgotten.push(f);
+        if self.forgotten.len() > 100 {
+            self.forgotten.sort_by_key(|f| std::cmp::Reverse(f.at));
+            self.forgotten.truncate(100);
+        }
+        true
+    }
+
+    /// When the person said this device is lost (None: never, or paired again since).
+    pub fn forgotten_at(&self, id: &str) -> Option<i64> {
+        self.forgotten.iter().find(|f| f.id == id).map(|f| f.at)
+    }
+
     pub fn paired(&self, id: &str) -> Option<&PairedDevice> {
         self.paired.iter().find(|d| d.id == id)
     }
@@ -249,6 +274,9 @@ pub enum Action {
         device_id: String,
     },
     Unpair {
+        device_id: String,
+    },
+    ForgetLost {
         device_id: String,
     },
     SetName {

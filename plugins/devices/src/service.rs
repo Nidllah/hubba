@@ -30,7 +30,9 @@ use hubba_core::{egui, JsonStore, PluginContext};
 use crate::battery::{self, Battery};
 use crate::browse;
 use crate::commands::{self, Run};
-use crate::crypto::{pairing_code, Identity, IdentityFile, TlsConfigs};
+use crate::crypto::{
+    pair_commit, pair_nonce, pairing_code, unhex, Identity, IdentityFile, TlsConfigs,
+};
 use crate::desk::Desk;
 use crate::input::layout::Rect;
 use crate::input::{self, InputIn};
@@ -248,6 +250,9 @@ pub enum Command {
     AcceptPair(String),
     RejectPair(String),
     Unpair(String),
+    /// The device is lost or stolen: unpair it here, tell all other paired devices to
+    /// forget it too, and keep it out until it is paired again with the code.
+    ForgetLost(String),
     SendFiles(String, Vec<PathBuf>),
     SendText(String, String),
     /// Send what's on this computer's clipboard now to one device.
@@ -315,13 +320,16 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pairing {
     None,
-    /// We asked; waiting for the other side to confirm.
+    /// We asked. `code` is empty until both sides' random numbers are in; then both
+    /// users compare it and confirm. `confirmed`: our user already did.
     Outgoing {
         code: String,
+        confirmed: bool,
     },
-    /// They asked; our user must compare the code and accept or reject.
+    /// They asked; our user must compare the code and confirm or cancel.
     Incoming {
         code: String,
+        confirmed: bool,
     },
 }
 
@@ -334,6 +342,8 @@ pub struct DeviceView {
     pub address: String,
     pub last_seen: i64,
     pub pairing: Pairing,
+    /// The person said it is lost or stolen (when), here or on another paired device.
+    pub forgotten_at: Option<i64>,
     /// It lets us run commands on it (None: it hasn't said, e.g. an older version).
     pub commands_allowed: Option<bool>,
     /// Its own scripts we can run there.
@@ -476,6 +486,7 @@ fn action_command(a: Action) -> Command {
         Action::Pair { device_id } => Command::Pair(device_id),
         Action::RejectPair { device_id } => Command::RejectPair(device_id),
         Action::Unpair { device_id } => Command::Unpair(device_id),
+        Action::ForgetLost { device_id } => Command::ForgetLost(device_id),
         Action::SetName { name } => Command::SetName(name),
         Action::SetDownloadDir { dir } => Command::SetDownloadDir(dir),
         Action::SetClipboardSync { on } => Command::SetClipboardSync(on),
@@ -522,8 +533,8 @@ fn action_command(a: Action) -> Command {
 fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
     let (pairing, code) = match &d.pairing {
         Pairing::None => ("", String::new()),
-        Pairing::Outgoing { code } => ("outgoing", code.clone()),
-        Pairing::Incoming { code } => ("incoming", code.clone()),
+        Pairing::Outgoing { code, .. } => ("outgoing", code.clone()),
+        Pairing::Incoming { code, .. } => ("incoming", code.clone()),
     };
     SnapshotDevice {
         id: d.id.clone(),
@@ -1063,6 +1074,45 @@ struct LinkInfo {
     proto: u32,
     app: String,
     since: Instant,
+    /// From TLS, the same on both ends of this connection (see `PeerHello`).
+    channel: [u8; 32],
+}
+
+/// One pairing in progress (see `Msg::PairRequest`).
+struct PairRun {
+    /// They asked (our user didn't click Pair here).
+    incoming: bool,
+    /// We sent the request with our commitment; they send their number first.
+    initiator: bool,
+    started: Instant,
+    /// Our random number.
+    mine: [u8; crate::crypto::PAIR_NONCE],
+    /// Their commitment, when they asked: their number must match it.
+    commit: Option<String>,
+    /// Their random number, once it came.
+    theirs: Option<Vec<u8>>,
+    /// The code both screens show, once both numbers are in.
+    code: Option<String>,
+    /// Our user said the codes match.
+    confirmed: bool,
+    /// Their user did.
+    they_confirmed: bool,
+}
+
+impl PairRun {
+    fn new(incoming: bool, initiator: bool, commit: Option<String>) -> Option<Self> {
+        Some(Self {
+            incoming,
+            initiator,
+            started: Instant::now(),
+            mine: pair_nonce().ok()?,
+            commit,
+            theirs: None,
+            code: None,
+            confirmed: false,
+            they_confirmed: false,
+        })
+    }
 }
 
 struct Discovered {
@@ -1083,8 +1133,8 @@ struct Core {
     snapshot: JsonStore<Snapshot>,
     links: HashMap<String, LinkInfo>,
     discovered: HashMap<String, Discovered>,
-    /// Pairing in progress: peer id -> (incoming?, started).
-    pairing: HashMap<String, (bool, Instant)>,
+    /// Pairing in progress, by peer id.
+    pairing: HashMap<String, PairRun>,
     /// The user clicked "Pair" before the link was up.
     pair_when_up: HashSet<String>,
     /// Connection attempts in flight, by address.
@@ -1218,7 +1268,17 @@ pub const HEARTBEAT_TIMEOUT_SECS: i64 = 180;
 /// Two links to the same device that come up this close together were made at the same
 /// moment by both sides (see [`Core::on_up`]).
 const SIMULTANEOUS: Duration = Duration::from_secs(10);
-const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
+/// Long enough to walk to the other computer and compare the code.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
+/// Most lost devices remembered (and accepted in one message).
+const MAX_FORGOTTEN: usize = 100;
+
+fn too_old_to_pair(name: &str) -> String {
+    format!("{name} has an older hubba. Update hubba there, then pair again.")
+}
+
+/// The first release that pairs with the safer code. Older ones are told to update.
+const SAFE_PAIRING_BUILD: u64 = 25;
 const DISCOVERED_TTL: Duration = Duration::from_secs(100);
 /// How often this computer's battery is read. A percent moves about once a minute on a
 /// busy laptop, and plugging in shows up within this time.
@@ -1325,7 +1385,7 @@ impl Core {
         let expired: Vec<String> = self
             .pairing
             .iter()
-            .filter(|(_, (_, t))| t.elapsed() > PAIR_TIMEOUT)
+            .filter(|(_, r)| r.started.elapsed() > PAIR_TIMEOUT)
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired {
@@ -1696,7 +1756,12 @@ impl Core {
         outgoing: bool,
         tx: LinkTx,
     ) {
-        let wire::PeerHello { name, proto, app } = hello;
+        let wire::PeerHello {
+            name,
+            proto,
+            app,
+            channel,
+        } = hello;
         self.connecting.remove(&addr);
         // Both devices may connect to each other at the same moment. Keep one link, and
         // make both sides pick the same one: the link started by the device with the
@@ -1714,6 +1779,11 @@ impl Core {
             }
             let _ = old.tx.send(LinkCmd::Close);
         }
+        // The pairing code belongs to one connection: on a new one, start over.
+        let repair = self
+            .pairing
+            .remove(&peer)
+            .is_some_and(|r| r.initiator && self.links.contains_key(&peer));
         self.backoff.remove(&peer);
         let paired = self.shared.is_paired(&peer);
         if paired {
@@ -1738,6 +1808,9 @@ impl Core {
             let _ = tx.send(LinkCmd::Send(self.desk_msg()));
             let _ = tx.send(LinkCmd::Send(self.commands_msg(&peer)));
             let _ = tx.send(LinkCmd::Send(self.files_msg(&peer)));
+            if let Some(m) = self.forgotten_msg() {
+                let _ = tx.send(LinkCmd::Send(m));
+            }
             if self.battery.is_some() {
                 let _ = tx.send(LinkCmd::Send(Msg::Battery {
                     battery: self.battery,
@@ -1758,10 +1831,8 @@ impl Core {
                 },
             );
         }
-        if self.pair_when_up.remove(&peer) && !paired {
-            let _ = tx.send(LinkCmd::Send(Msg::PairRequest));
-            self.pairing.insert(peer.clone(), (false, Instant::now()));
-        }
+        let pair_now = (self.pair_when_up.remove(&peer) || repair) && !paired;
+        let peer2 = peer.clone();
         // A new link starts from scratch: send everything again.
         self.sync_sent.remove(&peer);
         self.sync_recv.remove(&peer);
@@ -1776,8 +1847,12 @@ impl Core {
                 proto,
                 app,
                 since: Instant::now(),
+                channel,
             },
         );
+        if pair_now {
+            self.start_pairing(&peer2);
+        }
         self.update_clipboard_active();
         self.push_sync();
     }
@@ -1785,27 +1860,37 @@ impl Core {
     fn on_msg(&mut self, peer: String, msg: Msg) {
         let paired = self.shared.is_paired(&peer);
         match msg {
-            Msg::PairRequest => {
+            Msg::PairRequest { commit: None } => {
                 if paired {
-                    // Same key as before: they lost our pairing (reinstall, unpaired
-                    // while offline). Their identity is proven, so accept again.
+                    // An older version with the same key as before: it lost our pairing
+                    // (unpaired while offline). Its identity is proven, so accept again.
                     self.send_to(&peer, Msg::PairAccept);
                     // They ignored what we allow here while unpaired: say it again.
                     self.send_to(&peer, self.desk_msg());
                     self.send_to(&peer, self.commands_msg(&peer));
                     self.send_to(&peer, self.files_msg(&peer));
                     self.send_battery(&peer);
-                } else if matches!(self.pairing.get(&peer), Some((false, _))) {
-                    // We both clicked "Pair": that's agreement.
-                    self.send_to(&peer, Msg::PairAccept);
-                    self.add_paired(&peer);
                 } else {
-                    self.pairing.insert(peer, (true, Instant::now()));
+                    // Without the safer code anyone in between could pair as it.
+                    self.send_to(&peer, Msg::PairReject);
+                    self.pairing.remove(&peer);
+                    self.notice(too_old_to_pair(&self.name_of(&peer)));
                 }
             }
+            Msg::PairRequest { commit: Some(c) } => self.on_pair_request(&peer, c),
+            Msg::PairNonce { nonce } => self.on_pair_nonce(&peer, &nonce),
             Msg::PairAccept => {
-                if matches!(self.pairing.get(&peer), Some((false, _))) {
-                    self.add_paired(&peer);
+                let Some(run) = self.pairing.get_mut(&peer) else {
+                    return;
+                };
+                if run.code.is_some() {
+                    run.they_confirmed = true;
+                    self.finish_pairing(&peer);
+                } else {
+                    // An older version said yes without the safer code: undo its side.
+                    self.pairing.remove(&peer);
+                    self.send_to(&peer, Msg::Unpair);
+                    self.notice(too_old_to_pair(&self.name_of(&peer)));
                 }
             }
             Msg::PairReject => {
@@ -1816,6 +1901,7 @@ impl Core {
                     ));
                 }
             }
+            Msg::Forgotten { devices } if paired => self.on_forgotten(&peer, devices),
             Msg::Unpair => {
                 if paired {
                     self.remove_paired(&peer);
@@ -2063,17 +2149,20 @@ impl Core {
                     return;
                 }
                 if self.links.contains_key(&id) {
-                    self.send_to(&id, Msg::PairRequest);
-                    self.pairing.insert(id, (false, Instant::now()));
+                    self.start_pairing(&id);
                 } else if let Some(addr) = self.discovered.get(&id).map(|d| d.addr) {
                     self.pair_when_up.insert(id.clone());
                     self.connect(addr, Some(id));
                 }
             }
             Command::AcceptPair(id) => {
-                if matches!(self.pairing.get(&id), Some((true, _))) {
+                let Some(run) = self.pairing.get_mut(&id) else {
+                    return;
+                };
+                if run.code.is_some() && !run.confirmed {
+                    run.confirmed = true;
                     self.send_to(&id, Msg::PairAccept);
-                    self.add_paired(&id);
+                    self.finish_pairing(&id);
                 }
             }
             Command::RejectPair(id) => {
@@ -2086,6 +2175,7 @@ impl Core {
                 self.send_to(&id, Msg::Unpair);
                 self.remove_paired(&id);
             }
+            Command::ForgetLost(id) => self.forget_lost(&id),
             Command::SendFiles(id, paths) => self.send_files(id, paths, None),
             Command::SendFilesTo(id, paths, dest) => {
                 if self.remote_files.get(&id).is_some_and(|f| f.1) {
@@ -2913,6 +3003,9 @@ impl Core {
 
     fn add_paired(&mut self, id: &str) {
         self.pairing.remove(id);
+        let id3 = id.to_owned();
+        self.settings
+            .update(|s| s.forgotten.retain(|f| f.id != id3));
         let name = self.name_of(id);
         let addr = self
             .discovered
@@ -2966,6 +3059,187 @@ impl Core {
         self.update_clipboard_active();
     }
 
+    /// Ask a connected device to pair: send our commitment (see `Msg::PairRequest`).
+    fn start_pairing(&mut self, id: &str) {
+        if self.shared.is_paired(id) || self.pairing.contains_key(id) {
+            return;
+        }
+        let Some(link) = self.links.get(id) else {
+            return;
+        };
+        if wire::build_of(&link.app).is_some_and(|b| b < SAFE_PAIRING_BUILD) {
+            self.notice(too_old_to_pair(&self.name_of(id)));
+            return;
+        }
+        let Some(run) = PairRun::new(false, true, None) else {
+            return;
+        };
+        self.send_to(
+            id,
+            Msg::PairRequest {
+                commit: Some(pair_commit(&run.mine)),
+            },
+        );
+        self.pairing.insert(id.to_owned(), run);
+    }
+
+    /// They asked to pair: answer with our random number. Their own comes after it.
+    fn on_pair_request(&mut self, peer: &str, commit: String) {
+        if commit.len() != 64 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return;
+        }
+        let ours = match self.pairing.get(peer) {
+            // We both clicked Pair at the same moment: the device with the lower id
+            // leads, the other answers it.
+            Some(r) if r.initiator && r.theirs.is_none() => {
+                if self.shared.identity.fingerprint.as_str() < peer {
+                    return;
+                }
+                true
+            }
+            Some(_) => return,
+            None => false,
+        };
+        let Some(run) = PairRun::new(!ours, false, Some(commit.to_ascii_lowercase())) else {
+            return;
+        };
+        self.send_to(
+            peer,
+            Msg::PairNonce {
+                nonce: crate::crypto::hex(&run.mine),
+            },
+        );
+        self.pairing.insert(peer.to_owned(), run);
+    }
+
+    /// Their random number came: now both screens can show the code.
+    fn on_pair_nonce(&mut self, peer: &str, nonce: &str) {
+        let Some(channel) = self.links.get(peer).map(|l| l.channel) else {
+            return;
+        };
+        let me = self.shared.identity.fingerprint.clone();
+        let Some(run) = self.pairing.get_mut(peer) else {
+            return;
+        };
+        if run.theirs.is_some() {
+            return;
+        }
+        let theirs = unhex(nonce).filter(|n| n.len() == crate::crypto::PAIR_NONCE);
+        let ok = theirs.as_ref().is_some_and(|n| {
+            run.initiator || run.commit.as_deref() == Some(pair_commit(n).as_str())
+        });
+        let Some(theirs) = theirs.filter(|_| ok) else {
+            // Not the number they committed to: someone in between, or a broken
+            // version. Never show a code for it.
+            self.pairing.remove(peer);
+            self.send_to(peer, Msg::PairReject);
+            self.notice(format!(
+                "Pairing with {} stopped: its code check didn't add up. Try again.",
+                self.name_of(peer)
+            ));
+            return;
+        };
+        run.code = Some(pairing_code(&channel, (&me, &run.mine), (peer, &theirs)));
+        run.theirs = Some(theirs);
+        if run.initiator {
+            let nonce = crate::crypto::hex(&run.mine);
+            self.send_to(peer, Msg::PairNonce { nonce });
+        }
+    }
+
+    /// Paired once both users said the code matches.
+    fn finish_pairing(&mut self, peer: &str) {
+        if self
+            .pairing
+            .get(peer)
+            .is_some_and(|r| r.confirmed && r.they_confirmed)
+        {
+            self.add_paired(peer);
+        }
+    }
+
+    /// The person says this device is lost or stolen.
+    fn forget_lost(&mut self, id: &str) {
+        if id == self.shared.identity.fingerprint || id.len() != 64 {
+            return;
+        }
+        let name = self.name_of(id);
+        self.drop_device(id);
+        let entry = wire::ForgottenDevice {
+            id: id.to_owned(),
+            name: name.clone(),
+            at: now_unix(),
+        };
+        self.settings.update(|s| s.remember_forgotten(entry));
+        self.notice(format!(
+            "Forgot {name}. Your other devices forget it too as soon as they're connected."
+        ));
+        self.send_forgotten(None);
+    }
+
+    /// Unpair a device and cut its connection now.
+    fn drop_device(&mut self, id: &str) {
+        self.send_to(id, Msg::Unpair);
+        self.remove_paired(id);
+        if let Some(l) = self.links.remove(id) {
+            let _ = l.tx.send(LinkCmd::Close);
+        }
+        self.pair_when_up.remove(id);
+    }
+
+    /// A paired device passed on its list of lost devices.
+    fn on_forgotten(&mut self, peer: &str, devices: Vec<wire::ForgottenDevice>) {
+        let me = self.shared.identity.fingerprint.clone();
+        let from = self.name_of(peer);
+        let mut grew = false;
+        for f in devices.into_iter().take(MAX_FORGOTTEN) {
+            let id_ok = f.id.len() == 64 && f.id.bytes().all(|b| b.is_ascii_hexdigit());
+            if !id_ok || f.id == me || f.id == peer {
+                continue;
+            }
+            if let Some(p) = self.settings.get().paired(&f.id) {
+                // Paired again here after it was found: that wins.
+                if p.paired_at > f.at {
+                    continue;
+                }
+                let name = p.name.clone();
+                self.drop_device(&f.id);
+                self.notice(format!(
+                    "{from} said {name} is lost or stolen, so it was forgotten here too."
+                ));
+            }
+            let entry = wire::ForgottenDevice {
+                name: wire::clean_name(&f.name),
+                ..f
+            };
+            let mut added = false;
+            self.settings
+                .update(|s| added = s.remember_forgotten(entry));
+            grew |= added;
+        }
+        if grew {
+            self.send_forgotten(Some(peer));
+        }
+    }
+
+    /// Our list of lost devices, for paired devices (None: there are none).
+    fn forgotten_msg(&self) -> Option<Msg> {
+        let devices = self.settings.get().forgotten.clone();
+        (!devices.is_empty()).then_some(Msg::Forgotten { devices })
+    }
+
+    /// Pass the list of lost devices to every connected paired device but `except`.
+    fn send_forgotten(&self, except: Option<&str>) {
+        let Some(msg) = self.forgotten_msg() else {
+            return;
+        };
+        for id in self.links.keys() {
+            if Some(id.as_str()) != except && self.shared.is_paired(id) {
+                self.send_to(id, msg.clone());
+            }
+        }
+    }
+
     fn send_to(&self, id: &str, msg: Msg) {
         if let Some(l) = self.links.get(id) {
             let _ = l.tx.send(LinkCmd::Send(msg));
@@ -2996,7 +3270,6 @@ impl Core {
 
     fn devices(&self) -> Vec<DeviceView> {
         let mut out = Vec::new();
-        let my_id = &self.shared.identity.fingerprint;
         let mut seen = HashSet::new();
         let paired = self.settings.get().paired.clone();
         let ids = paired
@@ -3011,14 +3284,18 @@ impl Core {
             let p = paired.iter().find(|d| d.id == id);
             let link = self.links.get(&id);
             let pairing = match self.pairing.get(&id) {
-                Some((true, _)) => Pairing::Incoming {
-                    code: pairing_code(my_id, &id),
-                },
-                Some((false, _)) => Pairing::Outgoing {
-                    code: pairing_code(my_id, &id),
-                },
+                Some(r) => {
+                    let code = r.code.clone().unwrap_or_default();
+                    let confirmed = r.confirmed;
+                    if r.incoming {
+                        Pairing::Incoming { code, confirmed }
+                    } else {
+                        Pairing::Outgoing { code, confirmed }
+                    }
+                }
                 None if self.pair_when_up.contains(&id) => Pairing::Outgoing {
-                    code: pairing_code(my_id, &id),
+                    code: String::new(),
+                    confirmed: false,
                 },
                 None => Pairing::None,
             };
@@ -3036,6 +3313,11 @@ impl Core {
                     p.map_or(0, |d| d.last_seen)
                 },
                 pairing,
+                forgotten_at: if p.is_some() {
+                    None
+                } else {
+                    self.settings.get().forgotten_at(&id)
+                },
                 commands_allowed: self.remote_commands.get(&id).map(|r| r.0),
                 links_allowed: self.remote_links.get(&id).copied(),
                 screen: self.remote_screens.get(&id).copied(),
