@@ -32,7 +32,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_search",
-            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine. Start a word with @ to search only one task board: \"@hubba login\" finds login only among hubba's tasks; \"@hubba\" alone lists them.",
+            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine. Start a word with @ to search only one task board: \"@hubba login\" finds login only among hubba's tasks; \"@hubba\" alone lists them. A task's `id` is its key (\"WEB-3\") and its `subtitle` names its board.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "What to look for, e.g. \"login bug\" or \"@myproject login\""},
                 "limit": {"type": "integer", "description": "Max results, default 20"}

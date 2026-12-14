@@ -15,6 +15,10 @@ use crate::TasksPlugin;
 #[derive(Default)]
 pub struct NewBoard {
     name: String,
+    /// The start of its tasks' keys ("WEB" for WEB-1, WEB-2…). Follows the name until
+    /// the person changes it.
+    prefix: String,
+    prefix_edited: bool,
     /// The presets picked (by name); more than one adds them all.
     presets: Vec<String>,
     /// "Copy a board" is picked, from this board.
@@ -146,9 +150,12 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 }
 
 const WIDTH: f32 = 520.0;
+/// The "Task key" field next to the name in "New board".
+const KEY_W: f32 = 96.0;
 
 fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let presets = plugin.board().presets();
+    let data = plugin.store.get();
     let boards: Vec<String> = plugin
         .board()
         .board_list()
@@ -171,25 +178,80 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .color(p.muted),
             );
             ui.add_space(12.0);
-            label(ui, p, "NAME");
-            let e = ui.add(
-                egui::TextEdit::singleline(&mut st.name)
-                    .hint_text("e.g. the project's name")
-                    .background_color(p.column)
-                    .desired_width(f32::INFINITY)
-                    .margin(egui::vec2(8.0, 6.0)),
-            );
-            if std::mem::take(&mut st.focus) {
-                e.request_focus();
-            }
-            if e.changed() {
-                st.error = None;
-            }
-            if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            // The name, and next to it the start of its tasks' keys (T-158).
+            let mut enter = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.vertical(|ui| {
+                    ui.set_width(WIDTH - KEY_W - 10.0);
+                    label(ui, p, "NAME");
+                    let e = ui.add(
+                        egui::TextEdit::singleline(&mut st.name)
+                            .hint_text("e.g. the project's name")
+                            .background_color(p.column)
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::vec2(8.0, 6.0)),
+                    );
+                    if std::mem::take(&mut st.focus) {
+                        e.request_focus();
+                    }
+                    if e.changed() {
+                        st.error = None;
+                        if !st.prefix_edited {
+                            st.prefix = if st.name.trim().is_empty() {
+                                String::new()
+                            } else {
+                                data.suggest_prefix(&st.name)
+                            };
+                        }
+                    }
+                    enter |= e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(KEY_W);
+                    label(ui, p, "TASK KEY");
+                    let e = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut st.prefix)
+                                .hint_text("WEB")
+                                .char_limit(crate::keys::MAX_PREFIX)
+                                .font(egui::TextStyle::Monospace)
+                                .background_color(p.column)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::vec2(8.0, 6.0)),
+                        )
+                        .on_hover_text(
+                            "Tasks on this board are numbered with it, e.g. WEB-1, WEB-2",
+                        );
+                    if e.changed() {
+                        st.prefix = st.prefix.to_ascii_uppercase();
+                        st.prefix_edited = true;
+                        st.error = None;
+                    }
+                    enter |= e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                });
+            });
+            if enter {
                 create = true;
             }
-            if let Some(err) = &st.error {
+            let key_problem = (!st.prefix.trim().is_empty())
+                .then(|| match crate::keys::clean_prefix(&st.prefix) {
+                    Err(e) => Some(e),
+                    Ok(x) if data.prefix_taken(&x, &st.name) => {
+                        Some(format!("another board already uses {x}: pick another one"))
+                    }
+                    Ok(_) => None,
+                })
+                .flatten();
+            if let Some(err) = st.error.as_ref().or(key_problem.as_ref()) {
                 ui.label(RichText::new(err).size(12.0).color(p.warning));
+            } else if !st.prefix.trim().is_empty() {
+                let x = st.prefix.trim();
+                ui.label(
+                    RichText::new(format!("Tasks here are numbered {x}-1, {x}-2, {x}-3 …"))
+                        .size(12.0)
+                        .color(p.muted),
+                );
             }
             ui.add_space(12.0);
             label(ui, p, "START WITH TAGS · PICK ONE OR MORE");
@@ -286,7 +348,7 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             );
             ui.add_space(14.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = !st.name.trim().is_empty();
+                let ok = !st.name.trim().is_empty() && key_problem.is_none();
                 let b = egui::Button::new(RichText::new("Create board").color(Color32::WHITE))
                     .fill(if ok {
                         p.accent
@@ -296,7 +358,11 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .corner_radius(CornerRadius::same(8));
                 if ui
                     .add_enabled(ok, b)
-                    .on_disabled_hover_text("Give it a name first")
+                    .on_disabled_hover_text(if st.name.trim().is_empty() {
+                        "Give it a name first"
+                    } else {
+                        "Pick another task key first"
+                    })
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -327,9 +393,10 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             tags.extend(b.board_tags(from).into_iter().map(|t| t.name));
         }
         let (name, private) = (st.name.clone(), st.private);
+        let prefix = Some(st.prefix.clone()).filter(|x| !x.trim().is_empty());
         match plugin
             .store
-            .update(|b| b.create_board_with(&name, &tags, private))
+            .update(|b| b.create_board_with(&name, &tags, private, prefix.as_deref()))
         {
             Ok(n) => {
                 plugin.ui.new_board = None;

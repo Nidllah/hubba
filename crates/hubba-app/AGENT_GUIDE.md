@@ -10,7 +10,7 @@ hubba is made for a person and an AI working side by side. The person keeps the 
 
 ## The app (hubba_* tools)
 
-- hubba_search: one fuzzy search over everything. Word order doesn't matter and small typos are fine. Start a word with @ to search one board only: "@shop login".
+- hubba_search: one fuzzy search over everything. Word order doesn't matter and small typos are fine. Start a word with @ to search one board only: "@shop login". A task found shows its key and its board ("WEB-3 · To do · shop"); to work through one board's tasks use tasks_list_tasks with `board`.
 - hubba_list_plugins: which features exist and which are switched on. A switched-off plugin's tools are hidden. hubba_set_plugin_enabled switches one on or off; only do that when the person wants it.
 - hubba_get_settings and hubba_update_settings: theme, accent colour, update checks, tray, start at login, version, data folder.
 - hubba_window: show, hide or quit the hubba window.

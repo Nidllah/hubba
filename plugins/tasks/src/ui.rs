@@ -334,9 +334,12 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 let board = plugin.view.get().board.clone();
                 let id = plugin.store.update(|b| {
                     let t = b.create(&title);
-                    // A task made in a board belongs to it (gets its tag).
+                    // A task made in a board belongs to it (gets its tag) and is
+                    // numbered on it (T-158).
                     t.tags.extend(board);
-                    t.id
+                    let id = t.id;
+                    b.give_key(id);
+                    id
                 });
                 plugin.ui.selected = Some(id);
             } else if add.clicked() {
