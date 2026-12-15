@@ -20,6 +20,30 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.25 (2026-12-15)
+
+### Features
+
+- **Forget a lost or stolen device.** "Unpair…" now asks whether to just unpair or to forget a lost device on all your devices.
+  - Pick "It's lost or stolen" and every one of your devices forgets it, even ones that are off right now. They hear about it when they connect.
+  - The device can only come back if you pair it again with the code.
+
+### Improvements
+
+- **Update every computer before pairing.** Older versions of hubba can't pair with this one, so update all your computers first.
+  - If one of them is still on an older version, hubba tells you instead of pairing.
+  - Devices you already paired keep working as before.
+- **Safer pairing.** The pairing code is now 6 digits, and nobody else on your wifi can fake a code that matches.
+  - You now confirm on both computers. Before, a yes on one of them was enough.
+  - You have two minutes to compare the codes and confirm.
+- **A tray dot while you're being controlled.** The hubba icon gets a small purple dot while another device controls this computer.
+  - Hover the icon to see which device it is. The dot goes away when control stops.
+
+### Bug fixes
+
+- **Unpairing always reaches the other device.** The other device sometimes missed it and stayed paired, but now it always hears.
+  - The same could happen to the last thing a device sent right before its connection closed.
+
 ## 0.2.24 (2026-12-14)
 
 ### Improvements
