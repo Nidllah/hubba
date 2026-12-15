@@ -39,6 +39,11 @@ everything KDE Connect can (that will be 1.0).
 - **A tray dot while you're being controlled.** The hubba icon gets a small purple dot while another device controls this computer.
   - Hover the icon to see which device it is. The dot goes away when control stops.
 
+### Bug fixes
+
+- **Unpairing always reaches the other device.** The other device sometimes missed it and stayed paired, but now it always hears.
+  - The same could happen to the last thing a device sent right before its connection closed.
+
 ## 0.2.24 (2026-12-14)
 
 ### Improvements

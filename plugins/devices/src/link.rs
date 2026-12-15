@@ -571,13 +571,20 @@ impl Link {
             }
             // 2. Files going out.
             let busy = self.pump_out(tls)?;
-            // 3. What came in.
-            if !tls.read_some(inbuf, busy)? {
-                return Ok(());
-            }
+            // 3. What came in. The last messages can arrive in the same read as the
+            // other side's goodbye (e.g. an Unpair right before it closes): handle
+            // them before ending the link, or they're lost.
+            let open = tls.read_some(inbuf, busy)?;
             while let Some(frame) = wire::next_frame(inbuf).map_err(io::Error::other)? {
                 self.last_recv = Instant::now();
-                self.handle(tls, frame)?;
+                let handled = self.handle(tls, frame);
+                // After the goodbye, an answer may not get out; keep handling the rest.
+                if open {
+                    handled?;
+                }
+            }
+            if !open {
+                return Ok(());
             }
             // 4. Keep the connection alive, and notice when it isn't.
             if self.last_recv.elapsed() > DEAD_AFTER {
