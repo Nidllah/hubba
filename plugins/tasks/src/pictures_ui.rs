@@ -9,6 +9,7 @@
 //! everything is let go when no task is open.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -116,20 +117,19 @@ impl Pictures {
         }
     }
 
-    /// Save a pasted picture in the background; [`Self::poll`] hands it back.
-    fn add(&mut self, ctx: &egui::Context, store: &Images, task: u64, img: Arc<egui::ColorImage>) {
+    /// Save a picture in the background; [`Self::poll`] hands it back.
+    fn add(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Images,
+        task: u64,
+        save: impl FnOnce(&Images) -> Result<Image, String> + Send + 'static,
+    ) {
         self.adding += 1;
         self.error = None;
         let (tx, store, ctx) = (self.tx.clone(), store.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let [w, h] = img.resolution();
-            let rgba: Vec<u8> = img
-                .pixels()
-                .iter()
-                .flat_map(hubba_core::egui::Color32::to_array)
-                .collect();
-            let r = store.save_rgba(w as u32, h as u32, rgba);
-            let _ = tx.send(Done::Saved(task, r));
+            let _ = tx.send(Done::Saved(task, save(&store)));
             ctx.request_repaint();
         });
     }
@@ -191,7 +191,11 @@ impl Pictures {
                 .collect()
         });
         for img in pasted {
-            self.add(&ctx, store, task.id, img);
+            self.add(&ctx, store, task.id, move |store| save_pasted(store, &img));
+        }
+        // Picture files dropped anywhere on the page while this task is open.
+        for path in dropped(&ctx) {
+            self.add(&ctx, store, task.id, move |store| save_file(store, &path));
         }
 
         let mut change = None;
@@ -226,7 +230,7 @@ impl Pictures {
             let hint = if self.adding > 0 {
                 "Adding picture…"
             } else {
-                "or press Ctrl+V"
+                "or press Ctrl+V, or drop a picture here"
             };
             ui.label(RichText::new(hint).size(12.0).color(p.muted));
         });
@@ -346,6 +350,68 @@ impl Pictures {
     }
 }
 
+/// Files dropped on the window in this frame.
+fn dropped(ctx: &egui::Context) -> Vec<PathBuf> {
+    ctx.input(|i| {
+        let files = i.raw.dropped_files.iter();
+        files.map(|f| f.path().to_path_buf()).collect()
+    })
+}
+
+/// Is a picture being pasted, or a file dropped, in this frame?
+pub fn picture_arrives(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        !i.raw.dropped_files.is_empty()
+            || i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PasteImage(_)))
+    })
+}
+
+fn save_pasted(store: &Images, img: &egui::ColorImage) -> Result<Image, String> {
+    let [w, h] = img.resolution();
+    let rgba: Vec<u8> = img.pixels().iter().flat_map(Color32::to_array).collect();
+    store.save_rgba(w as u32, h as u32, rgba)
+}
+
+/// Biggest picture file read: far above any photo, so a dropped film is refused at once.
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+
+fn save_file(store: &Images, path: &Path) -> Result<Image, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let unknown = || format!("{name} isn't a PNG or JPEG picture");
+    let meta = std::fs::metadata(path).map_err(|e| format!("Can't read {name}: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return Err(unknown());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Can't read {name}: {e}"))?;
+    store.save_encoded(&bytes).map_err(|_| unknown())
+}
+
+/// While files are dragged over the window: `panel` (the open task) shows that they can
+/// be dropped, like a card on the Devices page.
+pub fn drop_hint(ui: &egui::Ui, p: &Palette, panel: egui::Rect) {
+    if ui.input(|i| i.raw.hovered_files.is_empty()) {
+        return;
+    }
+    let painter = ui.painter();
+    let radius = CornerRadius::same(10);
+    painter.rect(
+        panel,
+        radius,
+        p.bg.lerp_to_gamma(p.accent, 0.25).gamma_multiply(0.93),
+        Stroke::new(2.0, p.accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        panel.center(),
+        egui::Align2::CENTER_CENTER,
+        "⬇  Drop to add the picture",
+        egui::FontId::proportional(15.0),
+        p.text,
+    );
+}
+
 /// `size` scaled down (keeping its shape) to fit inside `room`.
 fn fit(size: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
     if size.x <= 0.0 || size.y <= 0.0 {
@@ -357,6 +423,21 @@ fn fit(size: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dropped_files_must_be_pictures() {
+        let dir = std::env::temp_dir().join(format!("hubba-drop-{}", std::process::id()));
+        let store = crate::images::Images::new(dir.join("images"));
+        let png = store.save_rgba(3, 2, vec![200; 24]).unwrap();
+        let from = store.path(&png.id).unwrap();
+        assert_eq!(super::save_file(&store, &from).unwrap().id, png.id);
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, "hello").unwrap();
+        let e = super::save_file(&store, &text).unwrap_err();
+        assert_eq!(e, "notes.txt isn't a PNG or JPEG picture");
+        assert!(super::save_file(&store, &dir).is_err(), "a folder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn fit_keeps_the_shape() {
         let f = super::fit(egui_vec(1920.0, 1080.0), egui_vec(120.0, 80.0));

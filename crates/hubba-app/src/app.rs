@@ -151,6 +151,7 @@ pub fn run(
         options,
         Box::new(move |cc| {
             hubba_core::fonts::install(&cc.egui_ctx);
+            hubba_core::edit::install(&cc.egui_ctx);
             let mut app = HubApp::new(ctx, cc.egui_ctx.clone());
             app.can_hide = backend.can_hide();
             // eframe shows the window after its first frame whatever the builder says,
@@ -909,7 +910,8 @@ impl HubApp {
                             hubba_core::theme::fade_fold(
                                 ui,
                                 egui::Id::unique(("plugin_settings", plugin.id())),
-                                96.0,
+                                // Tall enough that the first rows stand clear of the fade.
+                                PLUGIN_SETTINGS_FOLDED,
                                 set_open,
                                 |ui| plugin.settings_ui(ui),
                             );
@@ -1036,10 +1038,17 @@ impl HubApp {
     }
 
     fn window_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        // Without a tray, or where windows can't be hidden, closing always quits: no
+        // checkbox that does nothing (T-172).
+        let stays = self.tray.is_some() && self.can_hide;
         let mut on = *self.autostart.get_or_insert_with(crate::autostart::is_on);
         if ui
             .checkbox(&mut on, "Start hubba when I log in")
-            .on_hover_text("Starts hidden in the tray, so devices and sync are ready")
+            .on_hover_text(if stays {
+                "Starts hidden in the tray, so devices and sync are ready"
+            } else {
+                "Starts minimized, so devices and sync are ready"
+            })
             .changed()
         {
             self.autostart_error = crate::autostart::set(on, &self.data_dir).err();
@@ -1049,12 +1058,13 @@ impl HubApp {
             ui.label(RichText::new(e).size(12.5).color(p.warning));
         }
         let mut v = self.settings.get().close_to_tray;
-        if ui
-            .checkbox(
-                &mut v,
-                "Keep hubba running in the tray when the window is closed",
-            )
-            .changed()
+        if stays
+            && ui
+                .checkbox(
+                    &mut v,
+                    "Keep hubba running in the tray when the window is closed",
+                )
+                .changed()
         {
             self.settings.update(|s| s.close_to_tray = v);
         }
@@ -1442,6 +1452,7 @@ impl eframe::App for HubApp {
         if let Some(place) = self.place() {
             self.history.visit(place);
         }
+        hubba_core::edit::end_frame(ui.ctx());
         report_first_frame();
     }
 }
@@ -1696,6 +1707,9 @@ const SIDEBAR_ICONS: f32 = 64.0;
 /// it jumped back and forth while resizing. Now the sidebar shrinks first and the
 /// board goes to one column later, so making the window smaller only ever narrows.
 const COMPACT_BELOW: f32 = 1100.0;
+
+/// How much of a plugin's settings shows before it is unfolded.
+const PLUGIN_SETTINGS_FOLDED: f32 = 140.0;
 // Checked when building, so changing either width can't bring the jumping back.
 const _: () = assert!(COMPACT_BELOW - SIDEBAR_FULL >= hubba_tasks::ONE_COLUMN_BELOW);
 

@@ -13,9 +13,9 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - Description: what needs to be done. Change it only when the goal itself changes.
 - Status is the column: "todo" (To do), "in_progress" (In progress) or "done" (Done).
 - Priority: "low", "medium" (the default) or "high". High comes first in its column.
-- Tags: free words, e.g. "bug" or "ui". "issue" and "bug" show red, "feature" blue.
+- Tags: free words, e.g. "bug" or "ui". "issue" and "bug" show red, also as a red edge on the card; "feature" is blue.
 - Notes: the task's log, oldest first, with author and time. Notes can't be edited later.
-- Pictures: screenshots the person pasted in. See them with tasks_get_image.
+- Pictures: screenshots the person pasted or dropped in. See them with tasks_get_image.
 
 ### The archive
 

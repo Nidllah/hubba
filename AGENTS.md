@@ -24,6 +24,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme.rs           Palette + small widgets (card, chip, section_label, group)
+  src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
   src/fonts.rs           Bundled symbol font (icons look the same on every OS)
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
@@ -114,6 +115,10 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    human-only (no agent tool). Turning browsing off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
+   Editing works the same everywhere: no Save buttons. A field is saved when it is left
+   (Enter or a click elsewhere), Esc puts the old value back, an empty name changes
+   nothing; use `edit::left(&response)`. What Esc closes asks `edit::esc_closes(ctx)`.
+   Ask "are you sure?" only about what can't be undone; otherwise do it and offer *Undo*.
 7. **Every pull request starts with a release-notes section** in its description:
    `## Release notes` (or `## Nytt för dig`, the same in Swedish; the PR template has it
    ready). Short, plain-language bullets about what's new or fixed for the person using

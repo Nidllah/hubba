@@ -25,9 +25,6 @@ pub struct View {
     /// one is always open (T-59, there is no "all tasks").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
-    /// "Don't ask again for Done tasks": deleting a Done task needs no "Are you sure?".
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub no_confirm_done: bool,
     /// Folded columns (T-60): show a few cards that fade out. None = the default
     /// (only Done is folded).
     #[serde(default, skip_serializing_if = "Option::is_none")]

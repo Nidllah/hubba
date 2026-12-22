@@ -1,5 +1,6 @@
 //! The board: three columns of cards and a detail panel for the selected task.
 
+use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
     self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, ScrollArea, Sense,
     Stroke, TextEdit,
@@ -10,7 +11,7 @@ use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
 use crate::model::{
-    claude_prompt, parse_tags, tag_key, Board, Note, Priority, Sort, Status, TagInfo, Task,
+    claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
     TAG_COLORS,
 };
 use crate::view::View;
@@ -85,6 +86,8 @@ pub struct TagRename {
 struct Draft {
     id: Option<u64>,
     title: String,
+    /// The title before it was edited: Esc and an empty title go back to it.
+    title_before: String,
     description: String,
     /// The "new tag" field in the tag picker's "+ Add" list.
     new_tag: String,
@@ -103,6 +106,7 @@ impl Draft {
         *self = Draft {
             id: Some(t.id),
             title: t.title.clone(),
+            title_before: t.title.clone(),
             description: t.description.clone(),
             new_tag: String::new(),
             new_note: keep_note,
@@ -112,9 +116,22 @@ impl Draft {
 
 /// Unfinished notes of tasks that are no longer open become real notes (T-92): when the
 /// panel is closed, another task is opened, or at start after hubba was closed (or
-/// crashed) mid-note. Nothing typed is ever lost.
-fn flush_note_drafts(plugin: &mut TasksPlugin) {
-    let open = plugin.ui.selected;
+/// crashed) mid-note. Nothing typed is ever lost. A short notice says so, with "Undo".
+fn flush_note_drafts(plugin: &mut TasksPlugin, ctx: &egui::Context) {
+    let mut added = add_note_drafts(plugin, plugin.ui.selected);
+    added.retain(|(id, _)| plugin.board().get(*id).is_some());
+    match added.len() {
+        0 => {}
+        1 => {
+            let (id, note) = added.remove(0);
+            crate::safety_ui::note_added(plugin, ctx, id, note);
+        }
+        n => crate::safety_ui::notice(plugin, ctx, format!("{n} notes added")),
+    }
+}
+
+/// Make real notes of the unfinished ones, except the one on task `open`. Returns them.
+pub(crate) fn add_note_drafts(plugin: &mut TasksPlugin, open: Option<u64>) -> Vec<(u64, Note)> {
     let left: Vec<(u64, String)> = plugin
         .view
         .get()
@@ -124,13 +141,13 @@ fn flush_note_drafts(plugin: &mut TasksPlugin) {
         .map(|(id, text)| (*id, text.clone()))
         .collect();
     if left.is_empty() {
-        return;
+        return Vec::new();
     }
     let at = now_unix();
-    plugin.store.update(|b| {
-        for (id, text) in &left {
-            b.add_my_note(*id, text, at);
-        }
+    let added = plugin.store.update(|b| {
+        left.iter()
+            .filter_map(|(id, text)| Some((*id, b.add_my_note(*id, text, at)?)))
+            .collect()
     });
     plugin.view.update(|v| {
         for (id, _) in &left {
@@ -141,6 +158,22 @@ fn flush_note_drafts(plugin: &mut TasksPlugin) {
     if left.iter().any(|(id, _)| draft.id == Some(*id)) {
         draft.new_note.clear();
     }
+    added
+}
+
+/// "Undo" on "Note added": open the task with the text back in its note field, before
+/// anything typed there since.
+pub(crate) fn reopen_with_note(plugin: &mut TasksPlugin, id: u64, text: &str) {
+    plugin.view.update(|v| {
+        let draft = v.note_drafts.entry(id).or_default();
+        *draft = if draft.trim().is_empty() {
+            text.to_owned()
+        } else {
+            format!("{text}\n{draft}")
+        };
+    });
+    plugin.ui.draft.id = None;
+    plugin.ui.selected = Some(id);
 }
 
 fn status_color(p: &Palette, s: Status) -> Color32 {
@@ -171,6 +204,16 @@ fn priority_color(p: &Palette, pr: Priority) -> Color32 {
 pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
 
+    // Esc closes what is on top of the board, like everywhere else (T-172).
+    if !plugin.ui.help_open && edit::esc_closes(ui.ctx()) {
+        if plugin.ui.selected.is_some() {
+            plugin.ui.selected = None;
+        } else {
+            plugin.ui.safety.trash_open = false;
+            plugin.ui.archive_open = false;
+        }
+    }
+
     // Pictures saved in the background: attach them to their task.
     for (task, img) in plugin.ui.pictures.poll(ui.ctx()) {
         plugin
@@ -190,7 +233,10 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             plugin.ui.selected = None;
         }
     }
-    flush_note_drafts(plugin);
+    flush_note_drafts(plugin, ui.ctx());
+    if plugin.ui.selected.is_none() && crate::pictures_ui::picture_arrives(ui.ctx()) {
+        crate::safety_ui::notice(plugin, ui.ctx(), "Open a task first to add a picture to it");
+    }
 
     // Narrow page: one column at a time, and the task panel slides in over the board
     // instead of taking room from it (T-57). Decided from the whole page width, so
@@ -362,7 +408,11 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .desired_width(260.0)
                     .margin(Margin::symmetric(10, 6)),
             );
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let left = edit::left(&edit);
+            if left == Some(Left::Esc) {
+                plugin.ui.new_title.clear();
+            }
+            let enter = left == Some(Left::Enter);
             if (add.clicked() || enter) && !plugin.ui.new_title.trim().is_empty() {
                 let title = std::mem::take(&mut plugin.ui.new_title);
                 let board = plugin.view.get().board.clone();
@@ -561,8 +611,8 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     });
 }
 
-/// The board's name as a text field while it is renamed (from the "···" menu): Enter
-/// saves, Esc or clicking elsewhere cancels.
+/// The board's name as a text field while it is renamed (from the "···" menu): saved on
+/// Enter or a click elsewhere, Esc or an empty name keeps the old one.
 fn rename_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let Some((old, mut new)) = plugin.ui.renaming.take() else {
         return;
@@ -573,43 +623,35 @@ fn rename_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .margin(egui::vec2(8.0, 3.0))
             .desired_width(260.0),
     );
-    if !e.has_focus() && !e.lost_focus() {
-        e.request_focus();
-    }
     if e.changed() {
         plugin.ui.board_error = None;
     }
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
-    let esc = ui.input(|i| i.key_pressed(Key::Escape));
     if let Some(err) = &plugin.ui.board_error {
         ui.label(RichText::new(err).size(12.0).color(p.warning));
     } else {
-        ui.label(
-            RichText::new("Enter to save, Esc to cancel")
-                .size(12.0)
-                .color(p.muted),
-        );
+        ui.label(RichText::new("Esc to undo").size(12.0).color(p.muted));
     }
-    if esc {
-        plugin.ui.board_error = None;
-        return;
-    }
-    if e.lost_focus() && enter {
-        if tag_key(&new) == tag_key(&old) && new.trim() == old {
-            return;
-        }
-        match plugin.store.update(|b| b.rename_board(&old, &new)) {
-            Ok(n) => {
-                plugin.view.update(|v| v.board = Some(n));
-                return;
+    match edit::left(&e) {
+        None => {
+            if !e.has_focus() {
+                e.request_focus();
             }
-            Err(err) => plugin.ui.board_error = Some(err),
+            plugin.ui.renaming = Some((old, new));
         }
-    } else if e.lost_focus() {
-        plugin.ui.board_error = None;
-        return;
+        Some(Left::Esc) => plugin.ui.board_error = None,
+        Some(how) => match crate::board_ui::rename_board(plugin, &old, &new) {
+            Ok(_) => plugin.ui.board_error = None,
+            Err(err) if how == Left::Enter => {
+                plugin.ui.board_error = Some(err);
+                plugin.ui.renaming = Some((old, new));
+                e.request_focus();
+            }
+            Err(err) => {
+                plugin.ui.board_error = None;
+                crate::safety_ui::notice(plugin, ui.ctx(), format!("Not renamed: {err}"));
+            }
+        },
     }
-    plugin.ui.renaming = Some((old, new));
 }
 
 /// Side padding of rows in the board picker (T-67).
@@ -1567,19 +1609,26 @@ fn card_body(
         }
         ui.add(egui::Label::new(title).wrap());
     });
-    if !t.tags.is_empty() {
+    // Not the open board's own tag: every card here has it (T-172).
+    let own = view.board.as_deref().map(tag_key);
+    let tags: Vec<&String> = t
+        .tags
+        .iter()
+        .filter(|tag| own.as_ref().is_none_or(|b| tag_key(tag) != *b))
+        .collect();
+    if !tags.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = TAG_GAP;
             // At most two rows of tags; the rest become a "+N" chip (T-57).
-            let widths: Vec<f32> = t.tags.iter().map(|tag| tag_chip_width(ui, tag)).collect();
-            let plus = tag_chip_width(ui, &format!("+{}", t.tags.len()));
+            let widths: Vec<f32> = tags.iter().map(|tag| tag_chip_width(ui, tag)).collect();
+            let plus = tag_chip_width(ui, &format!("+{}", tags.len()));
             let shown = tags_that_fit(&widths, ui.available_width(), TAG_GAP, TAG_ROWS, plus);
-            for tag in &t.tags[..shown] {
+            for tag in &tags[..shown] {
                 let r = tag_chip(ui, p, tag, board.tag_color(tag), view.is_filtered_by(tag));
-                chips.push((r, tag.clone()));
+                chips.push((r, (*tag).clone()));
             }
-            if shown < t.tags.len() {
-                let hidden = &t.tags[shown..];
+            if shown < tags.len() {
+                let hidden: Vec<&str> = tags[shown..].iter().map(|x| x.as_str()).collect();
                 let r = pill(
                     ui,
                     &format!("+{}", hidden.len()),
@@ -1637,8 +1686,8 @@ fn column_switch(ui: &mut egui::Ui, p: &Palette, column: &mut Status, counts: [u
     });
 }
 
-/// The card's frame: lighter than the column, with an edge, a shadow and (for issues
-/// and features) a coloured stripe on the left.
+/// The card's frame: lighter than the column, with an edge, a shadow and (only for
+/// issues) a red stripe on the left.
 fn card_frame(
     p: &Palette,
     lk: &Look,
@@ -1678,7 +1727,7 @@ fn card_frame(
 }
 
 fn paint_stripe(ui: &egui::Ui, board: &Board, t: &Task, rect: egui::Rect) {
-    if let Some(kind) = t.kind() {
+    if let Some(kind @ Kind::Issue) = t.kind() {
         let stripe = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 4.0, rect.max.y));
         let r = CornerRadius {
             nw: 10,
@@ -1930,7 +1979,10 @@ fn tag_picker(
                         .hint_text("New tag, Enter to add")
                         .desired_width(210.0),
                 );
-                if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                let left = edit::left(&field);
+                if left == Some(Left::Esc) {
+                    new_tag.clear();
+                } else if left.is_some() {
                     let mut v = task.tags.clone();
                     for t in parse_tags(new_tag) {
                         if !v.iter().any(|x| tag_key(x) == tag_key(&t)) {
@@ -1941,7 +1993,9 @@ fn tag_picker(
                         out = Some(v);
                     }
                     new_tag.clear();
-                    field.request_focus();
+                    if left == Some(Left::Enter) {
+                        field.request_focus();
+                    }
                 }
             });
         if !all.is_empty()
@@ -2015,7 +2069,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         return;
     };
 
-    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    let typing = edit::typing(ui.ctx());
     if plugin.ui.draft.id != Some(id) || (plugin.ui.external_change && !typing) {
         let saved_note = plugin.view.get().note_drafts.get(&id);
         plugin.ui.draft.load(&task, saved_note);
@@ -2035,7 +2089,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(task.key()).monospace().color(p.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("✕").on_hover_text("Close").clicked() {
+            if ui.button("✕").on_hover_text("Close (Esc)").clicked() {
                 plugin.ui.selected = None;
             }
             let key = egui::Id::unique(("tasks-copy", id));
@@ -2051,14 +2105,24 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     });
     let title = ui.add(
         // Multiline so long titles wrap; Enter doesn't add a line break.
+        // Its own id per task, so Ctrl+Z never brings in another task's text.
         TextEdit::multiline(&mut draft.title)
+            .id_salt(("task-title", id))
             .desired_rows(1)
             .return_key(None)
             .font(egui::FontId::proportional(19.0))
             .frame(Frame::NONE)
             .desired_width(f32::INFINITY),
     );
-    if title.changed() && !draft.title.trim().is_empty() {
+    if title.gained_focus() {
+        draft.title_before.clone_from(&draft.title);
+    }
+    let left = edit::left(&title);
+    let back = left == Some(Left::Esc) || (left.is_some() && draft.title.trim().is_empty());
+    if back {
+        draft.title.clone_from(&draft.title_before);
+    }
+    if (title.changed() || back && draft.title != task.title) && !draft.title.trim().is_empty() {
         let v = draft.title.replace('\n', " ").trim().to_owned();
         store.update(|b| {
             b.get_mut(id).map(|t| {
@@ -2190,6 +2254,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             theme::section_label(ui, p, "Description");
             let desc = ui.add(
                 TextEdit::multiline(&mut draft.description)
+                    .id_salt(("task-description", id))
                     .hint_text("What needs to be done? Links, acceptance criteria…")
                     .desired_rows(5)
                     .desired_width(f32::INFINITY),
@@ -2279,6 +2344,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
         });
+    crate::pictures_ui::drop_hint(ui, p, ui.max_rect().expand(8.0));
     let now = out.state.clamped_offset().y > 0.5;
     if now != scrolled {
         ui.data_mut(|d| d.insert_temp(body, now));

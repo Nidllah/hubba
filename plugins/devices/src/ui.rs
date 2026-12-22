@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
     self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, ProgressBar, Rect, RichText,
     ScrollArea, Sense, Stroke, TextEdit, UiBuilder,
@@ -46,6 +47,8 @@ pub struct UiState {
     show_address: bool,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
+    /// "Restart …?": the device and the command waiting for an answer.
+    confirm_run: Option<(String, Run)>,
     /// "Are you sure?" about a network: its id, and whether to trust it or stop.
     pub trust: Option<(String, bool)>,
     /// "Open link there" field: (device id, what is typed).
@@ -201,6 +204,11 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
             st_ui.view = View::List;
         }
     }
+    // Asked before drawing: what closes on Esc is up to what was open.
+    let esc = edit::esc_closes(ui.ctx());
+    if st_ui.view == View::Networks && esc {
+        st_ui.view = View::List;
+    }
     if st_ui.view == View::Networks {
         pairing_dialogs(ui, &p, &st, &send);
         page(ui, |ui| crate::networks_ui::show(ui, &p, &st, st_ui));
@@ -218,10 +226,31 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
     pairing_dialogs(ui, &p, &st, &send);
     drop_chooser(ui, &st, st_ui, &send);
     arrange_dialog(ui, &p, &st, st_ui, &send);
+    let asking = st_ui.confirm_run.is_some();
+    run_dialog(ui, &p, &st, st_ui, &send);
 
     let before = st_ui.view.clone();
     page(ui, |ui| list(ui, &p, &st, st_ui, drag, &send));
-    side_panel(ui, &p, &st, st_ui, page_rect, &before, &send);
+    let panel = Panel {
+        page: page_rect,
+        before,
+        esc,
+        // Clicks belong to the question, also the one that answered it.
+        asking: asking || st_ui.confirm_run.is_some(),
+    };
+    side_panel(ui, &p, &st, st_ui, &panel, &send);
+}
+
+/// What the side panel needs to know from before the page was drawn.
+struct Panel {
+    /// Where the page is.
+    page: Rect,
+    /// What was open.
+    before: View,
+    /// Esc was pressed, and is the panel's to act on.
+    esc: bool,
+    /// "Restart …?" is showing.
+    asking: bool,
 }
 
 /// This computer's or a paired device's settings, in a panel sliding in from the right
@@ -231,10 +260,10 @@ fn side_panel(
     p: &Palette,
     st: &Status,
     st_ui: &mut UiState,
-    page_rect: Rect,
-    before: &View,
+    panel: &Panel,
     send: &dyn Fn(Command),
 ) {
+    let page_rect = panel.page;
     let open = st_ui.view != View::List;
     if open {
         st_ui.panel_last = st_ui.view.clone();
@@ -256,12 +285,8 @@ fn side_panel(
         egui::pos2(x, page_rect.top()),
         egui::vec2(w, page_rect.height()),
     );
-    // While the "Remove …?" dialog is up, Esc and clicks belong to it.
-    let dialog = st_ui.confirm_unpair.is_some();
-    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape))
-        && st_ui.renaming.is_none()
-        && !st_ui.arrange_open
-        && !dialog;
+    // While a question is up, clicks belong to it.
+    let dialog = st_ui.confirm_unpair.is_some() || panel.asking;
     let mut close = false;
     egui::Area::new(egui::Id::unique("devices-panel"))
         .order(egui::Order::Middle)
@@ -303,7 +328,7 @@ fn side_panel(
                 .interact_pos()
                 .is_some_and(|pos| page_rect.contains(pos) && !rect.contains(pos))
     });
-    if open && (close || esc || (clicked_beside && !dialog && st_ui.view == *before)) {
+    if open && (close || panel.esc || (clicked_beside && !dialog && st_ui.view == panel.before)) {
         st_ui.view = View::List;
         st_ui.confirm_unpair = None;
         st_ui.renaming = None;
@@ -435,11 +460,12 @@ fn list(
                     .hint_text("192.168.1.20")
                     .desired_width(140.0),
             );
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let left = edit::left(&field);
+            let entered = left == Some(Left::Enter);
             if (ui.button("Connect").clicked() || entered) && !st_ui.address.trim().is_empty() {
                 send(Command::ConnectTo(std::mem::take(&mut st_ui.address)));
             }
-            if ui.small_button("Cancel").clicked() {
+            if ui.small_button("Cancel").clicked() || left == Some(Left::Esc) {
                 st_ui.show_address = false;
             }
         } else if theme::text_button(
@@ -587,7 +613,7 @@ fn paired_card(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(a) = more_menu(ui, d) {
                     match a {
-                        More::Run(run) => send(Command::RunOn(d.id.clone(), run)),
+                        More::Run(run) => run_or_ask(d, run, st_ui, send),
                         More::OpenPanel => open = true,
                         More::Browse => st_ui.open_folder(&d.id, String::new()),
                     }
@@ -734,22 +760,25 @@ fn battery_text(b: Battery) -> String {
     format!("Battery {} %, {state}", b.percent)
 }
 
-/// "Connected · hubba 0.2.6" or "Not reachable · last seen 2 h ago".
+/// "Connected" (and the version when it isn't this computer's: "Connected · hubba 0.2.6 ·
+/// older…"), or "Not reachable · last seen 2 h ago".
 fn status_line(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) {
     if d.connected {
         let font = egui::FontId::proportional(12.5);
         let fmt = |color| egui::TextFormat::simple(font.clone(), color);
         let mut job = egui::text::LayoutJob::default();
         job.append("Connected", 0.0, fmt(p.success));
-        if !d.app.is_empty() {
+        if !d.app.is_empty() && d.compat != Compat::Same {
             let (text, warn) = version_text(d);
             job.append(" · ", 0.0, fmt(p.muted));
             job.append(&text, 0.0, fmt(if warn { p.warning } else { p.muted }));
+            ui.label(job).on_hover_text(
+                "Computers with different hubba versions still share what both know \
+                 (clipboard, files, tasks). Update to get new features on both.",
+            );
+        } else {
+            ui.label(job);
         }
-        ui.label(job).on_hover_text(
-            "Computers with different hubba versions still share what both know \
-             (clipboard, files, tasks). Update to get new features on both.",
-        );
     } else {
         let text = if d.last_seen > 0 {
             format!("Not reachable · last seen {}", relative(d.last_seen))
@@ -838,18 +867,41 @@ enum More {
     Browse,
 }
 
-/// "⋯": lock, sleep, restart, shut down, that computer's own commands, open a link.
+/// "⋯": the device's name, browse its files, open a link there, then lock, sleep, restart,
+/// shut down and that computer's own commands.
 fn more_menu(ui: &mut egui::Ui, d: &DeviceView) -> Option<More> {
     let b = ui
         .add_enabled(d.connected, Button::new(RichText::new("···").strong()))
-        .on_hover_text("Lock, sleep, restart, shut down, run a command or open a link there");
+        .on_hover_text("Browse its files, open a link there, lock, sleep, restart, shut down");
     let mut picked = None;
     egui::Popup::menu(&b).show(|ui| {
+        ui.set_min_width(190.0);
+        // Which device this is about: its card may be hidden behind the menu.
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(ui.spacing().button_padding.x);
+            ui.label(RichText::new(&d.name).strong());
+        });
+        ui.separator();
+        let browse = ui.add_enabled(
+            d.files_browsable == Some(true),
+            Button::new("📂  Browse files"),
+        );
+        if browse.clicked() {
+            picked = Some(More::Browse);
+        }
+        if let Some(why) = browse_off_reason(d) {
+            browse.on_disabled_hover_text(why);
+        }
+        if ui.button("🔗  Open link there…").clicked() {
+            picked = Some(More::OpenPanel);
+        }
+        ui.separator();
         let (built_in, scripts) = menu_actions(&d.scripts);
         let allowed = d.commands_allowed == Some(true);
         let why = commands_off_reason(d);
         for a in built_in {
-            let r = ui.add_enabled(allowed, Button::new(format!("{}  {}", a.icon(), a.label())));
+            let r = ui.add_enabled(allowed, Button::new(a.button_text()));
             if r.clicked() {
                 picked = Some(More::Run(a));
             }
@@ -865,22 +917,73 @@ fn more_menu(ui: &mut egui::Ui, d: &DeviceView) -> Option<More> {
                 }
             }
         }
-        ui.separator();
-        let browse = ui.add_enabled(
-            d.files_browsable == Some(true),
-            Button::new("📂  Browse files"),
-        );
-        if browse.clicked() {
-            picked = Some(More::Browse);
-        }
-        if let Some(why) = browse_off_reason(d) {
-            browse.on_disabled_hover_text(why);
-        }
-        if ui.button("🔗  Open link there…").clicked() {
-            picked = Some(More::OpenPanel);
-        }
     });
     picked
+}
+
+/// Run a command there; restart and shut down ask first (see [`run_dialog`]).
+fn run_or_ask(d: &DeviceView, run: Run, st_ui: &mut UiState, send: &dyn Fn(Command)) {
+    if run.asks_first() {
+        st_ui.confirm_run = Some((d.id.clone(), run));
+    } else {
+        send(Command::RunOn(d.id.clone(), run));
+    }
+}
+
+/// "Restart Travel laptop?" (T-172): hubba only asks about what can't be undone.
+fn run_dialog(
+    ui: &egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    let Some((id, run)) = st_ui.confirm_run.clone() else {
+        return;
+    };
+    let device = st.devices.iter().find(|d| d.id == id);
+    // It disconnected meanwhile: nothing left to ask.
+    let Some(d) = device.filter(|d| d.paired && d.connected) else {
+        st_ui.confirm_run = None;
+        return;
+    };
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::unique("hubba-run-there"))
+        .frame(
+            Frame::new()
+                .fill(p.panel)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(20)),
+        )
+        .show(ui.ctx(), |ui| {
+            ui.set_width(340.0);
+            let title = format!("{} {}?", run.label(), d.name);
+            ui.label(RichText::new(title).size(16.0).strong().color(p.text));
+            ui.label(RichText::new("Unsaved work on it may be lost.").color(p.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let yes = Button::new(RichText::new(run.label()).color(Color32::WHITE))
+                    .fill(p.accent)
+                    .corner_radius(CornerRadius::same(8));
+                if ui.add(yes).clicked() {
+                    answer = Some(true);
+                }
+                let no = Button::new("Cancel").corner_radius(CornerRadius::same(8));
+                if ui.add(no).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    if modal.should_close() {
+        answer.get_or_insert(false);
+    }
+    if let Some(yes) = answer {
+        st_ui.confirm_run = None;
+        if yes {
+            send(Command::RunOn(id, run));
+        }
+    }
 }
 
 /// Why that device's files can't be browsed from here, if they can't.
@@ -1010,7 +1113,7 @@ fn device_page(
             let mut all: Vec<(Run, String)> = built_in
                 .into_iter()
                 .map(|a| {
-                    let label = format!("{}  {}", a.icon(), a.label());
+                    let label = a.button_text();
                     (a, label)
                 })
                 .collect();
@@ -1022,7 +1125,7 @@ fn device_page(
             for (a, label) in all {
                 let r = ui.add_enabled(why.is_none(), Button::new(RichText::new(label).size(13.0)));
                 if r.clicked() {
-                    send(Command::RunOn(d.id.clone(), a));
+                    run_or_ask(d, a, st_ui, send);
                 }
                 if let Some(why) = why {
                     r.on_disabled_hover_text(why);
@@ -1250,7 +1353,11 @@ fn link_row(ui: &mut egui::Ui, d: &DeviceView, st_ui: &mut UiState, send: &dyn F
         if field.changed() {
             st_ui.link = (d.id.clone(), text.clone());
         }
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let left = edit::left(&field);
+        if left == Some(Left::Esc) {
+            st_ui.link = Default::default();
+        }
+        let entered = left == Some(Left::Enter);
         let valid = crate::links::normalize(&text).is_ok();
         let mut b = ui.add_enabled(enabled && valid, Button::new("🔗  Open"));
         if let Some(h) = hover {
@@ -1275,21 +1382,27 @@ fn this_computer_page(
     let addrs = st_ui.addresses();
     let close = panel_title(ui, |ui| {
         if let Some(mut name) = st_ui.renaming.take() {
-            let mut keep = true;
-            ui.horizontal(|ui| {
-                let r = ui.add(TextEdit::singleline(&mut name).desired_width(180.0));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Save").clicked() || enter {
-                    send(Command::SetName(name.clone()));
-                    keep = false;
-                } else if ui.button("Cancel").clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
-                    keep = false;
+            // Saved on Enter or a click elsewhere; Esc or an empty name keeps the old one.
+            let r = ui
+                .horizontal(|ui| {
+                    let r = ui.add(TextEdit::singleline(&mut name).desired_width(180.0));
+                    ui.label(RichText::new("Esc to undo").size(12.0).color(p.muted));
+                    r
+                })
+                .inner;
+            match edit::left(&r) {
+                None => {
+                    if !r.has_focus() {
+                        r.request_focus();
+                    }
+                    st_ui.renaming = Some(name);
                 }
-            });
-            if keep {
-                st_ui.renaming = Some(name);
+                Some(Left::Esc) => {}
+                Some(_) => {
+                    if !name.trim().is_empty() && name.trim() != st.my_name {
+                        send(Command::SetName(name));
+                    }
+                }
             }
         } else {
             ui.horizontal(|ui| {

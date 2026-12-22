@@ -62,6 +62,17 @@ impl Run {
         }
     }
 
+    /// Can what is open there be lost? Then the person is asked first (T-172).
+    pub fn asks_first(&self) -> bool {
+        matches!(self, Run::Restart | Run::Shutdown)
+    }
+
+    /// For buttons and menus: "🔒  Lock", "↻  Restart…" (… = asks first).
+    pub fn button_text(&self) -> String {
+        let dots = if self.asks_first() { "…" } else { "" };
+        format!("{}  {}{dots}", self.icon(), self.label())
+    }
+
     pub fn icon(&self) -> &'static str {
         match self {
             Run::Lock => "🔒",
