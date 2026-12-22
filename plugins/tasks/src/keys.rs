@@ -646,6 +646,7 @@ mod tests {
             at,
             author: "me".into(),
             text: text.into(),
+            from_device: None,
         }
     }
 

@@ -108,6 +108,9 @@ pub fn load_all(ctx: &PluginContext, taken: &[&str]) -> (Vec<WasmPlugin>, Vec<Lo
     (plugins, errors)
 }
 
+/// Shown when a plugin wants to reach a host over `http://` (T-153).
+const HTTP_WARNING: &str = "Not encrypted (http://). Anyone on the same network can read and change what is sent, also passwords and keys. Only allow it on a network you trust.";
+
 /// What the plugin says about itself (`info`, see ABI.md).
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -250,7 +253,8 @@ impl WasmPlugin {
         self.tool_fuel = fuel;
     }
 
-    /// Hosts the plugin tried to reach that the user hasn't allowed or refused yet.
+    /// What the plugin tried to reach that the user hasn't allowed or refused yet:
+    /// hosts, or "http://<host>" for one it wants to reach without encryption.
     pub fn asked_hosts(&self) -> Vec<String> {
         self.reported(|h| h.asked.iter().cloned().collect())
     }
@@ -266,29 +270,32 @@ impl WasmPlugin {
     }
 
     /// Declared hosts the user hasn't allowed or refused yet: the page asks about them.
+    /// "http://<host>" when the plugin wants to reach it without encryption.
     pub fn undecided_hosts(&self) -> Vec<String> {
         if self.net.is_empty() {
             return Vec::new();
         }
-        self.with_permissions(|p| {
-            self.net
-                .iter()
-                .filter(|h| p.net(self.id, h) == permissions::Verdict::Ask)
-                .cloned()
-                .collect()
-        })
+        let decided = self.network_decisions();
+        self.net
+            .iter()
+            .filter_map(|h| decided.question(h))
+            .collect()
     }
 
-    /// The user's answer: may this plugin reach `host`? Only hosts it declared count.
-    /// The plugin gets a `refresh` afterwards, so it can try again right away.
+    /// The user's answer: may this plugin reach `host` ("http://<host>": also without
+    /// encryption)? Only hosts it declared count. The plugin gets a `refresh` afterwards,
+    /// so it can try again right away.
     pub fn allow_host(&self, host: &str, allow: bool) {
         let host = host.trim().to_ascii_lowercase();
-        if !self.net.contains(&host) {
+        let bare = host.strip_prefix("http://").unwrap_or(&host);
+        if !self.net.iter().any(|h| h == bare) {
             return;
         }
-        self.with_permissions(|p| p.decide_net(self.id, &host, allow));
+        self.with_permissions(|p| p.decide(self.id, &host, allow));
         if let Some(i) = self.state.borrow_mut().instance.as_mut() {
-            i.store.data_mut().asked.remove(&host);
+            let asked = &mut i.store.data_mut().asked;
+            asked.remove(&host);
+            asked.remove(bare);
         }
         self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
         self.ctx.request_repaint();
@@ -436,6 +443,9 @@ impl WasmPlugin {
                         .size(15.0)
                         .strong(),
                 );
+                if host.starts_with("http://") {
+                    ui.label(RichText::new(HTTP_WARNING).color(p.warning));
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(
@@ -476,13 +486,24 @@ impl WasmPlugin {
         let p = theme::palette(ui.ctx());
         let decided = self.network_decisions();
         theme::section_label(ui, &p, "Network");
-        for host in &self.net {
-            let mut on = decided.allowed_hosts.contains(host);
+        let http = decided.wants_http.iter().filter(|h| self.net.contains(h));
+        let entries = self.net.iter().cloned();
+        for host in &entries
+            .chain(http.map(|h| permissions::plain(h)))
+            .collect::<Vec<_>>()
+        {
+            let plain = host.strip_prefix("http://");
+            let mut on = decided.allowed_hosts.contains(host)
+                && plain.is_none_or(|h| decided.allowed_hosts.iter().any(|a| a == h));
             ui.horizontal(|ui| {
                 if theme::toggle(ui, &mut on).changed() {
                     self.allow_host(host, on);
                 }
                 ui.label(RichText::new(host).monospace());
+                if plain.is_some() {
+                    ui.label(RichText::new("not encrypted").small().color(p.warning))
+                        .on_hover_text(HTTP_WARNING);
+                }
                 if !on && !decided.refused_hosts.contains(host) {
                     ui.label(RichText::new("not answered yet").small().color(p.muted));
                 }
