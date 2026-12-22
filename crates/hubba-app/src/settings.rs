@@ -29,9 +29,42 @@ pub const FORWARD: Shortcut = Shortcut {
     while_typing: false,
 };
 
+pub const NEW_TASK: Shortcut = Shortcut {
+    id: "hubba.new_task",
+    name: "New task",
+    defaults: &[],
+    while_typing: false,
+};
+pub const GO_TASKS: Shortcut = Shortcut {
+    id: "hubba.go_tasks",
+    name: "Go to Tasks",
+    defaults: &[],
+    while_typing: false,
+};
+pub const GO_DEVICES: Shortcut = Shortcut {
+    id: "hubba.go_devices",
+    name: "Go to Devices",
+    defaults: &[],
+    while_typing: false,
+};
+pub const GO_SETTINGS: Shortcut = Shortcut {
+    id: "hubba.go_settings",
+    name: "Go to Settings",
+    defaults: &[],
+    while_typing: false,
+};
+
 /// Every keyboard shortcut there is: the app's own, then each plugin's.
 pub fn all_shortcuts(plugins: &[Box<dyn Plugin>]) -> Vec<Shortcut> {
-    let mut all = vec![SEARCH, BACK, FORWARD];
+    let mut all = vec![
+        SEARCH,
+        BACK,
+        FORWARD,
+        NEW_TASK,
+        GO_TASKS,
+        GO_DEVICES,
+        GO_SETTINGS,
+    ];
     for p in plugins {
         all.extend_from_slice(p.shortcuts());
     }

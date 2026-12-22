@@ -37,6 +37,7 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits

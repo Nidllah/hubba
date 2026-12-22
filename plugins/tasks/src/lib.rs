@@ -21,8 +21,7 @@ mod view;
 
 use std::sync::Arc;
 
-pub use safety_ui::UNDO;
-pub use ui::ADD_NOTE;
+pub use ui::start_new_task;
 
 use hubba_core::shortcuts::Shortcut;
 use hubba_core::sync::SyncHub;
@@ -856,7 +855,7 @@ impl Plugin for TasksPlugin {
     }
 
     fn shortcuts(&self) -> &'static [Shortcut] {
-        &[UNDO, ADD_NOTE]
+        &[safety_ui::UNDO, ui::ADD_NOTE]
     }
 
     fn tools(&self) -> Vec<ToolSpec> {

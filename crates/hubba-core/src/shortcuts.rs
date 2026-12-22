@@ -326,7 +326,12 @@ pub fn pressed(ctx: &Context, s: &Shortcut) -> bool {
             !matches!(e, Event::Key { key, pressed: true, modifiers, .. }
                 if keys.contains(&Keys::new(*modifiers, *key)))
         });
-        i.events.len() < before
+        let hit = i.events.len() < before;
+        if hit {
+            // "N" also arrives as text: it must not land in a field that gets the focus now.
+            i.events.retain(|e| !matches!(e, Event::Text(_)));
+        }
+        hit
     })
 }
 
@@ -550,6 +555,15 @@ mod tests {
         Bindings::new(ALL, &saved).install(&ctx);
         press(&ctx, "Ctrl+K", |c| assert!(!pressed(c, &SEARCH)));
         press(&ctx, "Ctrl+Shift+K", |c| assert!(pressed(c, &SEARCH)));
+
+        // A plain letter also comes as text, which is used up with it.
+        set(ALL, &mut saved, &UNDO, Some(k("N")));
+        Bindings::new(ALL, &saved).install(&ctx);
+        press(&ctx, "N", |c| {
+            c.input_mut(|i| i.events.push(Event::Text("n".into())));
+            assert!(pressed(c, &UNDO));
+            assert!(c.input(|i| i.events.is_empty()));
+        });
 
         press(&ctx, "F9", |c| {
             assert_eq!(capture(c), Some(Captured::Keys(k("F9"))));

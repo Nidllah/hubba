@@ -18,7 +18,7 @@ use crate::TasksPlugin;
 
 pub const ADD_NOTE: Shortcut = Shortcut {
     id: "tasks.add_note",
-    name: "Add the note you are writing",
+    name: "Tasks: add the note you are writing",
     defaults: &["Ctrl+Enter"],
     while_typing: true,
 };
@@ -281,7 +281,22 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     crate::safety_ui::show(plugin, ui, &p);
 }
 
+fn new_task_id() -> egui::Id {
+    egui::Id::unique("hubba-tasks-start-new")
+}
+
+/// Show the board with the cursor in the "New task" field, next time it is drawn.
+pub fn start_new_task(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(new_task_id(), true));
+}
+
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let start_new = ui.data_mut(|d| d.remove_temp::<bool>(new_task_id())) == Some(true);
+    if start_new {
+        // The task panel or the trash may cover the field.
+        plugin.ui.selected = None;
+        plugin.ui.safety.trash_open = false;
+    }
     ui.horizontal(|ui| {
         if plugin.ui.renaming.is_some() {
             rename_field(plugin, ui, p);
@@ -350,7 +365,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     id
                 });
                 plugin.ui.selected = Some(id);
-            } else if add.clicked() {
+            } else if add.clicked() || start_new {
                 edit.request_focus();
             }
         });

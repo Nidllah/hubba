@@ -18,7 +18,7 @@ use crate::TasksPlugin;
 
 pub const UNDO: Shortcut = Shortcut {
     id: "tasks.undo",
-    name: "Undo the last card move or delete",
+    name: "Tasks: undo the last card move or delete",
     defaults: &["Ctrl+Z"],
     while_typing: false,
 };
