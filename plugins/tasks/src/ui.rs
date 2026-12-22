@@ -28,6 +28,10 @@ pub struct UiState {
     pictures: crate::pictures_ui::Pictures,
     /// The task panel's "?" box is open.
     help_open: bool,
+    /// The open board's archive is shown instead of its columns (T-159), with the text
+    /// in its search field.
+    pub archive_open: bool,
+    pub archive_search: String,
     /// Board picker: search text, and a board being renamed (old name, new name).
     board_search: String,
     renaming: Option<(String, String)>,
@@ -210,6 +214,8 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             ui.add_space(12.0);
             if plugin.ui.safety.trash_open {
                 crate::safety_ui::trash(plugin, ui, &p);
+            } else if plugin.ui.archive_open {
+                crate::archive_ui::page(plugin, ui, &p);
             } else {
                 board(plugin, ui, &p);
             }
@@ -313,6 +319,10 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             });
             return;
         }
+        if plugin.ui.archive_open {
+            crate::archive_ui::header(plugin, ui);
+            return;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = ui.add(
                 egui::Button::new(RichText::new("+ New task").strong().color(Color32::WHITE))
@@ -355,6 +365,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let current = plugin.view.get().board.clone();
     let title = match &current {
         _ if plugin.ui.safety.trash_open => "Tasks: Trash ⏷".to_owned(),
+        Some(b) if plugin.ui.archive_open => format!("Tasks: {b} · Archive ⏷"),
         Some(b) => format!("Tasks: {b} ⏷"),
         // No board yet (no tasks either): the first task makes one.
         None => "Tasks ⏷".to_owned(),
@@ -381,15 +392,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
             let st = &mut plugin.ui;
             let boards = plugin.store.get().board_list();
-            let count = |tag: &str| {
-                plugin
-                    .store
-                    .get()
-                    .tasks
-                    .iter()
-                    .filter(|t| t.has_tags(&[tag.to_owned()]))
-                    .count()
-            };
+            let count = |name: &str| plugin.store.get().board_counts(name).0;
             if boards.len() > 5 {
                 ui.add(
                     TextEdit::singleline(&mut st.board_search)
@@ -452,12 +455,14 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     if open_trash {
         plugin.ui.safety.trash_open = true;
+        plugin.ui.archive_open = false;
         plugin.ui.selected = None;
         plugin.ui.board_search.clear();
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
     }
     if let Some(b) = open {
         plugin.ui.safety.trash_open = false;
+        plugin.ui.archive_open = false;
         plugin.view.update(|v| v.board = b);
         plugin.ui.board_search.clear();
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
@@ -598,6 +603,10 @@ enum Action {
     Fold(Status, bool),
     /// A column was set aside as a slim strip (`true`) or brought back.
     Aside(Status, bool),
+    /// Put these Done tasks in the archive (T-159).
+    Archive(Vec<u64>),
+    /// Show the open board's archive.
+    OpenArchive,
     ClearFilter,
 }
 
@@ -866,6 +875,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let view = plugin.view.get();
     let shown = view.shown_tags();
     let lk = look(p);
+    let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
     let mut column = plugin.ui.column;
 
     if !view.filter.is_empty() {
@@ -972,7 +982,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                     actions.push(Action::Fold(status, !folded));
                                 }
                                 // A small text button, so it fits narrow columns too.
-                                let text = if ui.available_width() < 120.0 {
+                                // Done has one more button (archive), so it runs out sooner.
+                                let can_archive = status == Status::Done && !cards.is_empty();
+                                let room = if can_archive { 172.0 } else { 120.0 };
+                                let text = if ui.available_width() < room {
                                     "⇅".to_owned()
                                 } else {
                                     format!("{} ⏷", sort.label(status))
@@ -998,11 +1011,35 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                     if b.clicked() {
                                         copy(ui, key, claude_prompt(&cards));
                                     }
+                                    if can_archive {
+                                        // Closer to its neighbour, away from the count.
+                                        ui.add_space(-6.0);
+                                        let b = painted_button(ui, p, |painter, c, color| {
+                                            crate::archive_ui::box_icon(painter, c, 13.0, color);
+                                        })
+                                        .on_hover_text(format!(
+                                            "Archive all {} cards in this column",
+                                            cards.len()
+                                        ));
+                                        if b.clicked() {
+                                            let ids = cards.iter().map(|t| t.id).collect();
+                                            actions.push(Action::Archive(ids));
+                                        }
+                                    }
                                 }
                             });
                         });
                         ui.add_space(2.0);
+                        // "142 archived" in Done's bottom right corner (T-159).
+                        let archived = if status == Status::Done { archived } else { 0 };
                         if folded {
+                            if cards.is_empty() && archived > 0 {
+                                let row = egui::vec2(ui.available_width(), ARCHIVED_H);
+                                let (row, _) = ui.allocate_exact_size(row, Sense::hover());
+                                if crate::archive_ui::link(ui, p, row, archived) {
+                                    actions.push(Action::OpenArchive);
+                                }
+                            }
                             if !cards.is_empty() {
                                 let peek = cards.iter().take(FOLD_CARDS);
                                 let out = ScrollArea::vertical()
@@ -1022,13 +1059,22 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                             card(ui, p, &lk, board, view, t, c, &mut actions);
                                         }
                                     });
-                                if fold_footer(ui, p, &lk, status, &out) {
+                                let (row, open) = fold_footer(ui, p, &lk, status, &out);
+                                if open {
                                     actions.push(Action::Fold(status, false));
+                                }
+                                if archived > 0 && crate::archive_ui::link(ui, p, row, archived) {
+                                    actions.push(Action::OpenArchive);
                                 }
                             }
                         } else {
+                            let mut room = ui.available_height();
+                            if archived > 0 {
+                                room -= ARCHIVED_H + ui.spacing().item_spacing.y;
+                            }
                             ScrollArea::vertical()
                                 .id_salt(("tasks-col", status))
+                                .max_height(room)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     let empty = cards.is_empty();
@@ -1046,6 +1092,13 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         );
                                     }
                                 });
+                            if archived > 0 {
+                                let row = egui::vec2(ui.available_width(), ARCHIVED_H);
+                                let (row, _) = ui.allocate_exact_size(row, Sense::hover());
+                                if crate::archive_ui::link(ui, p, row, archived) {
+                                    actions.push(Action::OpenArchive);
+                                }
+                            }
                         }
                     }
                     let response = prepared.allocate_space(col);
@@ -1075,7 +1128,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     if let Some(t) = b.get_mut(id) {
                         from = t.status;
                         if t.status != status {
-                            t.status = status;
+                            t.set_status(status);
                             t.touch();
                         }
                     }
@@ -1093,6 +1146,11 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::Sort(s, sort) => plugin.view.update(|v| v.set_sort(s, sort)),
             Action::Fold(s, c) => plugin.view.update(|v| v.set_collapsed(s, c)),
             Action::Aside(s, c) => plugin.view.update(|v| v.set_aside(s, c)),
+            Action::OpenArchive => {
+                plugin.ui.archive_open = true;
+                plugin.ui.archive_search.clear();
+            }
+            Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
         }
     }
@@ -1107,6 +1165,8 @@ struct CardInfo {
 /// A folded column (T-60) shows at most this many cards, cut at this height.
 const FOLD_CARDS: usize = 3;
 const FOLD_HEIGHT: f32 = 200.0;
+/// Height of the row with "142 archived" under Done's cards.
+const ARCHIVED_H: f32 = 16.0;
 
 /// Width of a column set aside as a slim strip.
 const STRIP_W: f32 = 40.0;
@@ -1135,6 +1195,17 @@ fn chevron(painter: &egui::Painter, c: egui::Pos2, dir: Dir, s: f32, color: Colo
 
 /// A small chevron button for column headers, plain until hovered.
 fn icon_button(ui: &mut egui::Ui, p: &Palette, dir: Dir) -> egui::Response {
+    painted_button(ui, p, |painter, c, color| {
+        chevron(painter, c, dir, 3.5, color);
+    })
+}
+
+/// A small button with a painted icon, plain until hovered.
+fn painted_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    paint: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.hovered() {
@@ -1145,7 +1216,7 @@ fn icon_button(ui: &mut egui::Ui, p: &Palette, dir: Dir) -> egui::Response {
         );
     }
     let c = if resp.hovered() { p.text } else { p.muted };
-    chevron(ui.painter(), r.center(), dir, 3.5, c);
+    paint(ui.painter(), r.center(), c);
     resp
 }
 
@@ -1211,14 +1282,15 @@ fn strip(
 }
 
 /// Under a folded column's cards: the cards fade into the column, then a small ⌄.
-/// Clicking the faded part or the arrow opens the column. Returns true on a click.
+/// Clicking the faded part or the arrow opens the column. Returns the arrow's row and
+/// true on a click.
 fn fold_footer(
     ui: &mut egui::Ui,
     p: &Palette,
     lk: &Look,
     status: Status,
     out: &egui::scroll_area::ScrollAreaOutput<()>,
-) -> bool {
+) -> (egui::Rect, bool) {
     let shown = out.inner_rect;
     let cut = out.content_size.y > shown.height() + 1.0;
     let mut clicked = false;
@@ -1251,7 +1323,7 @@ fn fold_footer(
         .on_hover_text("Show all cards in this column");
     let c = if resp.hovered() { p.text } else { p.muted };
     chevron(ui.painter(), r.center(), Dir::Down, 5.0, c);
-    clicked || resp.clicked()
+    (r, clicked || resp.clicked())
 }
 
 /// The narrowest a board column should get.
@@ -1690,6 +1762,15 @@ fn card(
             copy(ui, copy_key(t), claude_prompt(&[t]));
             ui.close();
         }
+        if t.status == Status::Done
+            && ui
+                .button("Archive")
+                .on_hover_text("Put it away from the Done column. Nothing is deleted")
+                .clicked()
+        {
+            actions.push(Action::Archive(vec![t.id]));
+            ui.close();
+        }
     });
 
     // Tags sit on top of the card: click filters, right-click picks a colour.
@@ -2020,7 +2101,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     if ui.add(btn).clicked() && !on {
                         store.update(|b| {
                             b.get_mut(id).map(|t| {
-                                t.status = s;
+                                t.set_status(s);
                                 t.touch();
                             })
                         });
@@ -2028,6 +2109,19 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     }
                 }
             });
+
+            if task.is_archived() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("In the archive").size(12.5).color(p.muted));
+                    if theme::text_button(ui, "Put back", 12.5, theme::Tone::Link)
+                        .on_hover_text("Back to the Done column")
+                        .clicked()
+                    {
+                        store.update(|b| b.set_archived(&[id], false));
+                    }
+                });
+            }
 
             ui.add_space(8.0);
             egui::Grid::new("task-fields")

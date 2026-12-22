@@ -153,9 +153,47 @@ pub struct Task {
     /// board's descriptions and notes are changed to the new key. Never reused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub was: Vec<String>,
+    /// Put away in the archive (T-159), or taken back out (`false`). Only counts while
+    /// the task is Done: ask [`Task::is_archived`]. `None`: never archived, or an older
+    /// hubba dropped the value (`sync.rs` gets it back from its clock).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 impl Task {
+    /// Is it in the archive instead of the Done column?
+    pub fn is_archived(&self) -> bool {
+        self.status == Status::Done && self.archived == Some(true)
+    }
+
+    /// Move it to another column. A task moved out of the archive is out for good:
+    /// finished again, it shows in Done like any other.
+    pub fn set_status(&mut self, status: Status) {
+        if self.status != status {
+            self.status = status;
+            if self.archived == Some(true) {
+                self.archived = Some(false);
+            }
+        }
+    }
+
+    /// Put it in the archive or take it back out. Only a Done task can be archived.
+    /// Not an edit of the task: `updated_at` stays. Returns whether anything changed.
+    pub fn set_archived(&mut self, on: bool) -> bool {
+        if self.status != Status::Done || self.is_archived() == on {
+            return false;
+        }
+        self.archived = Some(on);
+        true
+    }
+
+    /// Since when it has been lying in Done: when it was finished, or taken back out of
+    /// the archive if that was later (so it isn't put away again right after).
+    pub fn in_done_since(&self) -> i64 {
+        let back = self.clocks.get(crate::sync::ARCHIVED).map_or(0, |c| c.at);
+        self.status_changed_at().max(back)
+    }
+
     /// Human-friendly key, e.g. "T-12" or "TFM-3" (see [`Task::key`] the field).
     pub fn key(&self) -> String {
         if self.key.is_empty() {
@@ -355,6 +393,9 @@ fn is_zero(n: &i64) -> bool {
 /// to hubba). Two devices making it at once agree, since boards are keyed by name.
 pub const DEFAULT_BOARD: &str = "hubba";
 
+/// Days a task stays in Done before it is archived, unless its board says otherwise.
+pub const ARCHIVE_DAYS: u32 = 14;
+
 /// Days a deleted task stays in the trash.
 pub const TRASH_DAYS: i64 = 30;
 
@@ -402,6 +443,10 @@ pub struct BoardDef {
     /// keeps "T". Empty in older data until [`Board::settle_keys`] picks one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefix: String,
+    /// Days a task stays in Done before it is archived by itself (T-159). `None` =
+    /// [`ARCHIVE_DAYS`], 0 = never. See [`Board::archive_days`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_days: Option<u32>,
 }
 
 impl BoardDef {
@@ -414,6 +459,7 @@ impl BoardDef {
             tags: Vec::new(),
             private: false,
             prefix: String::new(),
+            archive_days: None,
         }
     }
 }
@@ -612,6 +658,7 @@ impl Board {
             clocks: BTreeMap::new(),
             key: String::new(),
             was: Vec::new(),
+            archived: None,
         });
         self.tasks.last_mut().expect("just pushed")
     }
@@ -862,12 +909,94 @@ impl Board {
         !t.uid.is_empty() && self.open_conflicts(Some(&t.uid)).next().is_some()
     }
 
+    /// The tasks on `board` that have been Done for at least `days` days (0 = all of
+    /// them) and aren't archived yet, by inside number.
+    pub fn done_for(&self, board: &str, days: u32, now: i64) -> Vec<u64> {
+        let key = tag_key(board);
+        let until = now - i64::from(days) * 86_400;
+        self.tasks
+            .iter()
+            .filter(|t| {
+                t.status == Status::Done
+                    && !t.is_archived()
+                    && (days == 0 || t.in_done_since() <= until)
+                    && self.on_board(t, &key)
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The tasks to archive now, on every board that archives by itself.
+    pub fn to_archive(&self, now: i64) -> Vec<u64> {
+        self.boards
+            .values()
+            .filter(|b| !b.removed)
+            .map(|b| (b, b.archive_days.unwrap_or(ARCHIVE_DAYS)))
+            .filter(|(_, days)| *days > 0)
+            .flat_map(|(b, days)| self.done_for(&b.name, days, now))
+            .collect()
+    }
+
+    /// Put these tasks in the archive, or take them back out.
+    pub fn set_archived(&mut self, ids: &[u64], on: bool) {
+        for t in self.tasks.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.set_archived(on);
+        }
+    }
+
+    /// Days a task stays in Done on `board` before it is archived by itself; 0 = never.
+    pub fn archive_days(&self, board: &str) -> u32 {
+        self.find_board(board)
+            .and_then(|b| b.archive_days)
+            .unwrap_or(ARCHIVE_DAYS)
+    }
+
+    /// Change [`Board::archive_days`]. Returns false if there is no such board.
+    pub fn set_archive_days(&mut self, board: &str, days: u32) -> bool {
+        let key = tag_key(board);
+        let at = self.next_board_at(&key);
+        match self.boards.get_mut(&key) {
+            Some(b) if !b.removed => {
+                b.archive_days = Some(days);
+                b.at = at;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The archived tasks on `board`, most recently finished first.
+    pub fn archive(&self, board: &str) -> Vec<&Task> {
+        let key = tag_key(board);
+        let mut v: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| t.is_archived() && self.on_board(t, &key))
+            .collect();
+        v.sort_by_key(|t| std::cmp::Reverse((t.status_changed_at(), t.id)));
+        v
+    }
+
+    /// How many tasks `board` has on its columns, and in its archive.
+    pub fn board_counts(&self, board: &str) -> (usize, usize) {
+        let key = tag_key(board);
+        let on = self.tasks.iter().filter(|t| self.on_board(t, &key));
+        on.fold((0, 0), |(shown, archived), t| {
+            if t.is_archived() {
+                (shown, archived + 1)
+            } else {
+                (shown + 1, archived)
+            }
+        })
+    }
+
     /// Tasks in one column, in the given order, that have every tag in `filter`.
+    /// Archived tasks are in no column.
     pub fn column(&self, status: Status, sort: Sort, filter: &[String]) -> Vec<&Task> {
         let mut v: Vec<&Task> = self
             .tasks
             .iter()
-            .filter(|t| t.status == status && t.has_tags(filter))
+            .filter(|t| t.status == status && !t.is_archived() && t.has_tags(filter))
             .collect();
         let recent = |a: &&Task, b: &&Task| b.updated_at.cmp(&a.updated_at);
         match sort {
@@ -1104,6 +1233,7 @@ impl Board {
             if let Some(t) = &target {
                 d.tags.clone_from(&t.tags);
                 d.private = t.private;
+                d.archive_days = t.archive_days;
                 d.prefix.clone_from(&t.prefix);
             }
             if let Some(o) = &old_def {
@@ -1114,6 +1244,7 @@ impl Board {
                 }
                 if target.is_none() {
                     d.private = o.private;
+                    d.archive_days = o.archive_days;
                     // Renamed, not joined: its tasks keep their keys.
                     d.prefix.clone_from(&o.prefix);
                 }
@@ -1651,7 +1782,10 @@ impl Board {
     }
 
     pub fn count(&self, status: Status) -> usize {
-        self.tasks.iter().filter(|t| t.status == status).count()
+        self.tasks
+            .iter()
+            .filter(|t| t.status == status && !t.is_archived())
+            .count()
     }
 }
 
@@ -2161,5 +2295,50 @@ mod claude_prompt_tests {
             b.board_locked_tags(&old, v(&["hubba", "x"])),
             v(&["hubba", "x"])
         );
+    }
+
+    #[test]
+    fn archiving_done_tasks() {
+        let day = 86_400;
+        let mut b = Board::default();
+        b.create_board("one").unwrap();
+        b.create_board("two").unwrap();
+        for (board, status, at) in [
+            ("one", Status::Done, 0),
+            ("one", Status::Done, 9 * day),
+            ("one", Status::InProgress, 0),
+            ("two", Status::Done, 0),
+        ] {
+            let t = b.create("x");
+            t.tags = vec![board.into()];
+            t.status = status;
+            t.updated_at = at;
+        }
+        let one = ["one".to_owned()];
+        assert_eq!(b.done_for("One", 0, 10 * day), [1, 2]);
+        assert_eq!(b.done_for("one", 5, 10 * day), [1]);
+        // By themselves: after 14 days, or what the board says.
+        assert_eq!(b.to_archive(10 * day), [0; 0]);
+        assert_eq!(b.to_archive(14 * day), [1, 4]);
+        assert!(b.set_archive_days("two", 0));
+        assert_eq!(b.to_archive(14 * day), [1]);
+        b.rename_board("two", "three").unwrap();
+        assert_eq!((b.archive_days("three"), b.archive_days("one")), (0, 14));
+        b.rename_board("three", "two").unwrap();
+        b.set_archived(&[1], true);
+        assert_eq!(b.column(Status::Done, Sort::Finished, &one).len(), 1);
+        b.set_archived(&[2], true);
+        assert_eq!(b.done_for("one", 0, 10 * day), [0; 0]);
+        assert_eq!(b.board_counts("one"), (1, 2));
+        assert_eq!(b.board_counts("two"), (1, 0));
+        let ids: Vec<u64> = b.archive("one").iter().map(|t| t.id).collect();
+        assert_eq!(ids, [2, 1]);
+        assert_eq!(b.get(1).unwrap().updated_at, 0, "not an edit");
+        // Only Done tasks; and one taken up again is out of the archive for good.
+        assert!(!b.get_mut(3).unwrap().set_archived(true));
+        let t = b.get_mut(1).unwrap();
+        t.set_status(Status::Todo);
+        t.set_status(Status::Done);
+        assert!(!t.is_archived());
     }
 }
