@@ -983,8 +983,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 }
                                 // A small text button, so it fits narrow columns too.
                                 // Done has one more button (archive), so it runs out sooner.
-                                let archives = status == Status::Done && !cards.is_empty();
-                                let room = if archives { 172.0 } else { 120.0 };
+                                let can_archive = status == Status::Done && !cards.is_empty();
+                                let room = if can_archive { 172.0 } else { 120.0 };
                                 let text = if ui.available_width() < room {
                                     "⇅".to_owned()
                                 } else {
@@ -1011,7 +1011,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                     if b.clicked() {
                                         copy(ui, key, claude_prompt(&cards));
                                     }
-                                    if archives {
+                                    if can_archive {
                                         // Closer to its neighbour, away from the count.
                                         ui.add_space(-6.0);
                                         let b = painted_button(ui, p, |painter, c, color| {
