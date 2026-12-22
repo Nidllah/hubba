@@ -20,7 +20,9 @@ mod sync;
 mod ui;
 mod view;
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub use ui::start_new_task;
 
@@ -39,14 +41,17 @@ pub use view::View;
 pub const ID: &str = "tasks";
 /// How often an edit being typed is shared with other devices (see
 /// [`TasksPlugin::sync_soon`]).
-const SYNC_SOON: std::time::Duration = std::time::Duration::from_millis(250);
+const SYNC_SOON: Duration = Duration::from_millis(250);
 
 /// How often Done tasks are looked through for ones to archive.
-const ARCHIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+const ARCHIVE_EVERY: Duration = Duration::from_secs(60);
 
 /// Synced documents for pictures (see [`TasksPlugin::image_sync_tick`]).
 const WANTED_DOC: &str = "tasks.images.wanted";
 const IMAGE_DOC: &str = "tasks.image.";
+/// See [`to_offer`].
+const OFFER_AT_ONCE: usize = 4;
+const OFFER_FOR: Duration = Duration::from_secs(30);
 
 pub struct TasksPlugin {
     store: JsonStore<Board>,
@@ -67,7 +72,7 @@ pub struct TasksPlugin {
     /// Store generation whose task keys were last checked (T-158).
     keys_checked: Option<u64>,
     /// When Done tasks were last looked through for ones to archive (T-159).
-    archive_checked: Option<std::time::Instant>,
+    archive_checked: Option<Instant>,
 }
 
 struct SyncState {
@@ -76,9 +81,39 @@ struct SyncState {
     /// Store generation we last stamped and published.
     done: Option<u64>,
     /// When [`TasksPlugin::sync_tick`] last ran.
-    last: std::time::Instant,
+    last: Instant,
     /// Pictures each other device asked for (by device name).
-    wanted_by: std::collections::HashMap<String, Vec<String>>,
+    wanted_by: HashMap<String, Vec<String>>,
+    /// Pictures other devices still want, and when they were last put on offer.
+    offered: HashMap<String, Instant>,
+    /// What [`TasksPlugin::image_sync_tick`] last looked at, and when.
+    images_seen: Option<(u64, u64, Instant)>,
+}
+
+/// Which of the pictures other devices want to offer now, a few at a time: each one on
+/// offer is a whole file in memory (more than once while it is being sent), and a newly
+/// paired device wants them all. The ones on offer stay until they arrived, or make way
+/// for the others after [`OFFER_FOR`].
+fn to_offer(
+    wanted: &BTreeSet<String>,
+    offered: &mut HashMap<String, Instant>,
+    now: Instant,
+) -> Vec<String> {
+    offered.retain(|id, _| wanted.contains(id));
+    let on_offer = |t: Option<&Instant>| t.is_some_and(|t| now.duration_since(*t) < OFFER_FOR);
+    let mut ids: Vec<&String> = wanted.iter().collect();
+    // On offer now, then never offered, then the one offered longest ago.
+    ids.sort_by_key(|id| {
+        let t = offered.get(*id);
+        (!on_offer(t), t.copied())
+    });
+    let ids: Vec<String> = ids.into_iter().take(OFFER_AT_ONCE).cloned().collect();
+    for id in &ids {
+        if !on_offer(offered.get(id)) {
+            offered.insert(id.clone(), now);
+        }
+    }
+    ids
 }
 
 impl TasksPlugin {
@@ -88,8 +123,10 @@ impl TasksPlugin {
             replica: hub.replica_id(),
             hub: hub.clone(),
             done: None,
-            last: std::time::Instant::now(),
-            wanted_by: std::collections::HashMap::new(),
+            last: Instant::now(),
+            wanted_by: HashMap::new(),
+            offered: HashMap::new(),
+            images_seen: None,
         });
         Self {
             store: ctx.store(ID, "tasks.json"),
@@ -192,6 +229,15 @@ impl TasksPlugin {
     /// has one offers it as `tasks.image.<id>` (base64 PNG) until nobody wants it any more.
     fn image_sync_tick(&mut self) {
         let Some(s) = &mut self.sync else { return };
+        // Looking whether every picture is there takes the disk: only when the board
+        // changed, something arrived, or now and then.
+        let (board, arrivals) = (self.store.generation(), s.hub.arrivals());
+        if s.images_seen
+            .is_some_and(|(b, a, t)| (b, a) == (board, arrivals) && t.elapsed() < OFFER_FOR)
+        {
+            return;
+        }
+        s.images_seen = Some((board, arrivals, Instant::now()));
         let missing: Vec<String> = self
             .store
             .get()
@@ -223,19 +269,23 @@ impl TasksPlugin {
             let list: Vec<String> = hubba_core::serde_json::from_str(&inc.data).unwrap_or_default();
             s.wanted_by.insert(inc.from, list);
         }
-        let wanted: std::collections::HashSet<&String> = s.wanted_by.values().flatten().collect();
-        for doc in s.hub.published(IMAGE_DOC) {
-            if !wanted.contains(&doc[IMAGE_DOC.len()..].to_owned()) {
-                s.hub.unpublish(&doc);
+        let wanted: BTreeSet<String> = s.wanted_by.values().flatten().cloned().collect();
+        let wanted = wanted
+            .into_iter()
+            .filter(|id| self.images.has(id))
+            .collect();
+        let offer = to_offer(&wanted, &mut s.offered, Instant::now());
+        let published = s.hub.published(IMAGE_DOC);
+        for doc in &published {
+            if !offer.iter().any(|id| *id == doc[IMAGE_DOC.len()..]) {
+                s.hub.unpublish(doc);
             }
         }
-        for id in wanted {
-            if self.images.has(id) {
-                let doc = format!("{IMAGE_DOC}{id}");
-                if !s.hub.published(&doc).contains(&doc) {
-                    if let Ok(b64) = self.images.base64(id) {
-                        s.hub.publish(&doc, b64);
-                    }
+        for id in offer {
+            let doc = format!("{IMAGE_DOC}{id}");
+            if !published.contains(&doc) {
+                if let Ok(b64) = self.images.base64(&id) {
+                    s.hub.publish(&doc, b64);
                 }
             }
         }
@@ -261,7 +311,7 @@ impl TasksPlugin {
     /// Cheap when nothing changed (called about once a second).
     fn sync_tick(&mut self) {
         let Some(s) = &mut self.sync else { return };
-        s.last = std::time::Instant::now();
+        s.last = Instant::now();
         let remotes: Vec<Board> = s
             .hub
             .take_inbox(sync::DOC)
@@ -316,7 +366,7 @@ impl TasksPlugin {
         if self.sync.is_none() || !due {
             return;
         }
-        self.archive_checked = Some(std::time::Instant::now());
+        self.archive_checked = Some(Instant::now());
         let ids = self.store.get().to_archive(hubba_core::time::now_unix());
         if !ids.is_empty() {
             self.store.update(|b| b.set_archived(&ids, true));
@@ -2520,6 +2570,30 @@ mod tests {
             "nobody wants it any more"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A device that wants many pictures gets a few at a time, and one that never
+    /// arrives doesn't hold up the others.
+    #[test]
+    fn pictures_are_offered_a_few_at_a_time() {
+        let mut wanted: BTreeSet<String> = (0..10).map(|n| format!("p{n}")).collect();
+        let mut offered = HashMap::new();
+        let start = Instant::now();
+        let first = to_offer(&wanted, &mut offered, start);
+        assert_eq!(first, ["p0", "p1", "p2", "p3"]);
+        assert_eq!(to_offer(&wanted, &mut offered, start), first, "they stay");
+        // Two arrived: two others take their place.
+        wanted.remove("p0");
+        wanted.remove("p1");
+        let next = to_offer(&wanted, &mut offered, start);
+        assert_eq!(BTreeSet::from_iter(next), {
+            BTreeSet::from(["p2", "p3", "p4", "p5"].map(String::from))
+        });
+        // None of those arrive: the rest get their turn, then these again.
+        let later = to_offer(&wanted, &mut offered, start + OFFER_FOR);
+        assert_eq!(later[..], ["p6", "p7", "p8", "p9"]);
+        let again = to_offer(&wanted, &mut offered, start + OFFER_FOR * 2);
+        assert_eq!(again[..], ["p2", "p3", "p4", "p5"]);
     }
 
     #[test]

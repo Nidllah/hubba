@@ -248,8 +248,8 @@ pub trait Plugin {
     /// Called before every tool call, and in the window at most once a second while it
     /// redraws. The window only redraws when something happens: a click, a data file
     /// changing on disk, or [`PluginContext::request_repaint`] (plus once a minute as a
-    /// safety net, and every second while hidden in the tray). Reload data that may have
-    /// been changed by another process (see [`JsonStore::reload_if_changed`]).
+    /// safety net), and hidden in the tray it wakes for the same things. Reload data that
+    /// may have been changed by another process (see [`JsonStore::reload_if_changed`]).
     fn refresh(&mut self) {}
 
     /// The user switched this plugin off: stop background work (threads, network).
