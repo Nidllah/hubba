@@ -5,7 +5,7 @@
 //! Agents can do everything the UI can through the MCP tools in [`TasksPlugin::tools`].
 //!
 //! Files: `model.rs` (data + rules, no UI), `images.rs` (picture files), `view.rs` (filter + sort on this computer),
-//! `ui.rs` (the board), `settings_ui.rs` (tag colours in Settings), this file (glue).
+//! `ui.rs` (the board), `board_ui.rs` (Board settings, with its tags), this file (glue).
 
 mod archive_ui;
 mod board_ui;
@@ -14,8 +14,8 @@ mod images;
 mod keys;
 mod model;
 mod pictures_ui;
+mod presets_ui;
 mod safety_ui;
-mod settings_ui;
 mod sync;
 mod ui;
 mod view;
@@ -463,7 +463,7 @@ impl TasksPlugin {
 
     /// Rename a tag everywhere (see [`Board::rename_tag`]) and in this computer's
     /// filter and open board, so the view keeps showing the same tasks.
-    /// Rename a tag on one board (Settings, T-143), and in the filter if that board is
+    /// Rename a tag on one board (Board settings, T-143), and in the filter if that board is
     /// open.
     pub(crate) fn rename_board_tag(
         &mut self,
@@ -505,7 +505,7 @@ impl TasksPlugin {
         });
     }
 
-    /// Take a tag off one board (Settings, T-143), and out of the filter if that board
+    /// Take a tag off one board (Board settings, T-143), and out of the filter if that board
     /// is open.
     pub(crate) fn delete_board_tag(&mut self, board: &str, tag: &str) -> usize {
         let n = self
@@ -1293,19 +1293,6 @@ impl Plugin for TasksPlugin {
 
     fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         ui::show(self, ui);
-        self.sync_soon(ui.ctx());
-    }
-
-    fn has_settings(&self) -> bool {
-        true
-    }
-
-    fn settings_title(&self) -> &'static str {
-        "Tags"
-    }
-
-    fn settings_ui(&mut self, ui: &mut hubba_core::egui::Ui) {
-        settings_ui::show(self, ui);
         self.sync_soon(ui.ctx());
     }
 }

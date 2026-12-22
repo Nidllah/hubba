@@ -213,7 +213,7 @@ fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
     show_toast(plugin, ctx, text, None);
 }
 
-/// A tag was taken off one board (Settings asks first); offer to undo it.
+/// A tag was taken off one board (Board settings); offer to undo it.
 pub fn board_tag_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, board: &str, tag: &str) {
     let key = tag_key(tag);
     let b = plugin.board();

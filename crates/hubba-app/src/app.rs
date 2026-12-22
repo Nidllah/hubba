@@ -892,7 +892,7 @@ impl HubApp {
                     "Light or dark, and the accent colour.",
                     |ui| self.theme_box(ui, p),
                 );
-                // Plugin sections (e.g. Tag colors) start folded every time the section is
+                // Plugin sections start folded every time the section is
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
                 let unfold = self.unfold_plugin_settings.take();

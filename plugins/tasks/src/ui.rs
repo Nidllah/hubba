@@ -45,20 +45,13 @@ pub struct UiState {
     board_search: String,
     renaming: Option<(String, String)>,
     board_error: Option<String>,
-    /// Settings: the tag whose ✕ was pressed ("Remove from N tasks?").
-    pub confirm_tag_delete: Option<String>,
-    /// Settings: a tag being renamed (✎).
-    pub tag_rename: Option<TagRename>,
     /// The "New board" and "Board settings" windows (T-144), when open.
     pub new_board: Option<crate::board_ui::NewBoard>,
     pub board_settings: Option<crate::board_ui::BoardSettings>,
-    /// Settings: the board whose tags are shown (T-143); `None` = the open board.
-    pub settings_board: Option<String>,
-    /// Settings: "+ Add tag" under a board's tags, and why it failed.
-    pub new_board_tag: String,
-    pub board_tag_error: Option<String>,
-    /// Settings, tag presets: the one unfolded, the one being renamed (old, new), the
-    /// one whose ✕ was pressed, the "+ Add" and "+ New preset" fields, and an error.
+    /// The "Tag presets" window is open (T-174). In it: the preset unfolded, the one being
+    /// renamed (old, new), the one whose ✕ was pressed, the "+ Add" and "+ New preset"
+    /// fields, and an error.
+    pub presets_open: bool,
     pub preset_open: Option<String>,
     pub preset_rename: Option<(String, String)>,
     pub confirm_preset_delete: Option<String>,
@@ -79,17 +72,6 @@ enum Resize {
     Widths([f32; 3]),
     /// A folded column's [`View::fold_height`].
     Fold(Status, f32),
-}
-
-/// A tag being renamed in Settings.
-pub struct TagRename {
-    pub old: String,
-    pub new: String,
-    /// The new name is another tag: "Join them?" is showing.
-    pub ask_join: bool,
-    pub error: Option<String>,
-    /// Focus the text field (only on the first frame).
-    pub focus: bool,
 }
 
 /// Text being edited in the detail panel. Saved on every change.
@@ -763,37 +745,6 @@ pub(crate) fn tag_chip(
         Sense::hover(),
     )
     .rect
-}
-
-/// A tag whose name can be clicked to rename it (Settings, T-73): on hover the cursor
-/// becomes a text cursor and the tag gets a ring.
-pub(crate) fn tag_chip_editable(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    text: &str,
-    color: u32,
-) -> egui::Response {
-    let id = ui.next_auto_id();
-    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let c = rgb(color);
-    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), if p.dark { 50 } else { 40 });
-    let fg = tag_text(p, color);
-    let stroke = if hovered {
-        Stroke::new(1.5, p.accent)
-    } else {
-        Stroke::NONE
-    };
-    pill(
-        ui,
-        text,
-        TAG_SIZE,
-        TAG_MARGIN,
-        fill,
-        stroke,
-        fg,
-        Sense::click(),
-    )
-    .on_hover_cursor(egui::CursorIcon::Text)
 }
 
 const TAG_SIZE: f32 = 11.5;
@@ -2134,8 +2085,8 @@ fn card(
 
 /// The task's tags as coloured chips with ✕ (click removes; not on its only board tag), then "+ Add", which opens a
 /// list of the board's other tags (click adds, the list stays open) and a field for a new
-/// tag. Then a small ⚙ that jumps to the tag settings (Settings → Appearance → Tag colors,
-/// T-46). Returns the task's new tag list when it changed.
+/// tag. Then a small ⚙ that opens Board settings, where tags are renamed and coloured
+/// (T-174). Returns the task's new tag list when it changed.
 /// The tags "+ Add" offers on a task (T-143): its board's own tags, most used first,
 /// then the other boards' names (adding one moves the task there).
 fn offered_tags(b: &Board, task: &Task, on_boards: &[String]) -> Vec<TagInfo> {
@@ -2172,6 +2123,7 @@ fn tag_picker(
     all: &[TagInfo],
     on_boards: &[String],
     new_tag: &mut String,
+    open_settings: &mut bool,
 ) -> Option<Vec<String>> {
     let has = |name: &str| task.tags.iter().any(|t| tag_key(t) == tag_key(name));
     let color = |name: &str| {
@@ -2256,12 +2208,12 @@ fn tag_picker(
                     }
                 }
             });
-        if !all.is_empty()
+        if !on_boards.is_empty()
             && theme::text_button(ui, "⚙", 12.0, theme::Tone::Quiet)
-                .on_hover_text("Tag settings: colour, rename, delete")
+                .on_hover_text("Board settings: rename, colour or remove tags")
                 .clicked()
         {
-            hubba_core::plugin::open_settings(ui.ctx(), crate::ID);
+            *open_settings = true;
         }
     });
     out
@@ -2496,8 +2448,20 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(8.0);
             ui.label(RichText::new("Tags").color(p.muted));
             ui.add_space(2.0);
-            if let Some(tags) = tag_picker(ui, p, &task, &all_tags, &on_boards, &mut draft.new_tag)
-            {
+            let mut open_settings = false;
+            let picked = tag_picker(
+                ui,
+                p,
+                &task,
+                &all_tags,
+                &on_boards,
+                &mut draft.new_tag,
+                &mut open_settings,
+            );
+            if let Some(board) = on_boards.first().filter(|_| open_settings) {
+                plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(board));
+            }
+            if let Some(tags) = picked {
                 store.update(|b| {
                     // The board tag is locked (T-59): another board's tag moves the task.
                     let tags = b.board_locked_tags(&task.tags, tags);
