@@ -161,8 +161,6 @@ fn priority_color(p: &Palette, pr: Priority) -> Color32 {
 }
 
 pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
-        plugin.ui.archive_open = true;
-    }
     let p = theme::palette(ui.ctx());
 
     // Pictures saved in the background: attach them to their task.
@@ -607,6 +605,8 @@ enum Action {
     Aside(Status, bool),
     /// Put these Done tasks in the archive (T-159).
     Archive(Vec<u64>),
+    /// Show the open board's archive.
+    OpenArchive,
     ClearFilter,
 }
 
@@ -875,6 +875,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let view = plugin.view.get();
     let shown = view.shown_tags();
     let lk = look(p);
+    let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
     let mut column = plugin.ui.column;
 
     if !view.filter.is_empty() {
@@ -1029,7 +1030,16 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             });
                         });
                         ui.add_space(2.0);
+                        // "142 archived" in Done's bottom right corner (T-159).
+                        let archived = if status == Status::Done { archived } else { 0 };
                         if folded {
+                            if cards.is_empty() && archived > 0 {
+                                let row = egui::vec2(ui.available_width(), ARCHIVED_H);
+                                let (row, _) = ui.allocate_exact_size(row, Sense::hover());
+                                if crate::archive_ui::link(ui, p, row, archived) {
+                                    actions.push(Action::OpenArchive);
+                                }
+                            }
                             if !cards.is_empty() {
                                 let peek = cards.iter().take(FOLD_CARDS);
                                 let out = ScrollArea::vertical()
@@ -1049,13 +1059,22 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                             card(ui, p, &lk, board, view, t, c, &mut actions);
                                         }
                                     });
-                                if fold_footer(ui, p, &lk, status, &out) {
+                                let (row, open) = fold_footer(ui, p, &lk, status, &out);
+                                if open {
                                     actions.push(Action::Fold(status, false));
+                                }
+                                if archived > 0 && crate::archive_ui::link(ui, p, row, archived) {
+                                    actions.push(Action::OpenArchive);
                                 }
                             }
                         } else {
+                            let mut room = ui.available_height();
+                            if archived > 0 {
+                                room -= ARCHIVED_H + ui.spacing().item_spacing.y;
+                            }
                             ScrollArea::vertical()
                                 .id_salt(("tasks-col", status))
+                                .max_height(room)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     let empty = cards.is_empty();
@@ -1073,6 +1092,13 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         );
                                     }
                                 });
+                            if archived > 0 {
+                                let row = egui::vec2(ui.available_width(), ARCHIVED_H);
+                                let (row, _) = ui.allocate_exact_size(row, Sense::hover());
+                                if crate::archive_ui::link(ui, p, row, archived) {
+                                    actions.push(Action::OpenArchive);
+                                }
+                            }
                         }
                     }
                     let response = prepared.allocate_space(col);
@@ -1120,6 +1146,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::Sort(s, sort) => plugin.view.update(|v| v.set_sort(s, sort)),
             Action::Fold(s, c) => plugin.view.update(|v| v.set_collapsed(s, c)),
             Action::Aside(s, c) => plugin.view.update(|v| v.set_aside(s, c)),
+            Action::OpenArchive => {
+                plugin.ui.archive_open = true;
+                plugin.ui.archive_search.clear();
+            }
             Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
         }
@@ -1135,6 +1165,8 @@ struct CardInfo {
 /// A folded column (T-60) shows at most this many cards, cut at this height.
 const FOLD_CARDS: usize = 3;
 const FOLD_HEIGHT: f32 = 200.0;
+/// Height of the row with "142 archived" under Done's cards.
+const ARCHIVED_H: f32 = 16.0;
 
 /// Width of a column set aside as a slim strip.
 const STRIP_W: f32 = 40.0;
@@ -1250,14 +1282,15 @@ fn strip(
 }
 
 /// Under a folded column's cards: the cards fade into the column, then a small ⌄.
-/// Clicking the faded part or the arrow opens the column. Returns true on a click.
+/// Clicking the faded part or the arrow opens the column. Returns the arrow's row and
+/// true on a click.
 fn fold_footer(
     ui: &mut egui::Ui,
     p: &Palette,
     lk: &Look,
     status: Status,
     out: &egui::scroll_area::ScrollAreaOutput<()>,
-) -> bool {
+) -> (egui::Rect, bool) {
     let shown = out.inner_rect;
     let cut = out.content_size.y > shown.height() + 1.0;
     let mut clicked = false;
@@ -1290,7 +1323,7 @@ fn fold_footer(
         .on_hover_text("Show all cards in this column");
     let c = if resp.hovered() { p.text } else { p.muted };
     chevron(ui.painter(), r.center(), Dir::Down, 5.0, c);
-    clicked || resp.clicked()
+    (r, clicked || resp.clicked())
 }
 
 /// The narrowest a board column should get.

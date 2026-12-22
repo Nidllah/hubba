@@ -47,6 +47,41 @@ pub fn box_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) 
     painter.line_segment([at(-1.8, 1.0), at(1.8, 1.0)], stroke);
 }
 
+/// "142 archived", small in the right end of `row` (the bottom of the Done column).
+/// Returns true when clicked.
+pub fn link(ui: &egui::Ui, p: &Palette, row: Rect, n: usize) -> bool {
+    let font = egui::FontId::proportional(12.0);
+    let text = ui
+        .painter()
+        .layout_no_wrap(format!("{n} archived"), font, p.muted);
+    let w = text.size().x + 18.0;
+    let rect = Rect::from_min_max(egui::pos2(row.right() - w, row.top()), row.right_bottom());
+    let resp = ui
+        .interact(
+            rect.expand2(egui::vec2(6.0, 3.0)),
+            egui::Id::unique("hubba-tasks-archived-link"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Open this board's archive");
+    let color = if resp.hovered() {
+        ui.painter().rect_filled(
+            resp.rect,
+            CornerRadius::same(6),
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
+        p.text
+    } else {
+        p.muted
+    };
+    let c = rect.left_center();
+    box_icon(ui.painter(), c + egui::vec2(6.0, 0.0), 11.0, color);
+    let at = egui::pos2(c.x + 18.0, c.y - text.size().y / 2.0);
+    ui.painter()
+        .galley_with_override_text_color(at, text, color);
+    resp.clicked()
+}
+
 /// The archive's page header, on the right: search field and the way back.
 pub fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
