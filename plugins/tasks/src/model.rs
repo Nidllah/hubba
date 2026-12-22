@@ -95,6 +95,10 @@ pub struct Note {
     /// "me" for the person, or the agent's name (e.g. "agent", "claude").
     pub author: String,
     pub text: String,
+    /// The device it arrived from, if it wasn't written on this one (T-154). Set by the
+    /// receiver and never shared, so a sender can't claim otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_device: Option<String>,
 }
 
 /// A picture attached to a task (e.g. a pasted screenshot). The PNG itself is a file in
@@ -687,6 +691,7 @@ impl Board {
             at,
             author: "me".into(),
             text: text.to_owned(),
+            from_device: None,
         });
         t.touch();
         true

@@ -83,7 +83,8 @@ pub struct Info {
     pub has_settings: bool,
     /// Host names the plugin wants to reach over the network, e.g.
     /// `&["api.open-meteo.com", "homeassistant.local"]`. Only these, and only after the
-    /// user allowed each one (see [`http`]).
+    /// user allowed each one (see [`http`]). Plain `http://` is asked about separately, with
+    /// a warning: use `https://` where you can.
     pub net: &'static [&'static str],
 }
 

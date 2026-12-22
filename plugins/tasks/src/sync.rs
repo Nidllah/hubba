@@ -267,6 +267,46 @@ pub fn stamp(b: &mut Board, me: &Me) -> bool {
     changed
 }
 
+/// Text in a board that just arrived from `device`: every note is marked with where it
+/// came from (T-154). Fields need no mark, their [`Clock`] says it.
+pub fn mark_arrived(b: &mut Board, device: &str) {
+    for t in b.tasks.iter_mut().chain(&mut b.deleted) {
+        for n in &mut t.notes {
+            n.from_device = Some(device.to_owned());
+        }
+    }
+}
+
+/// The board as it is shared: without the marks from [`mark_arrived`], which are only
+/// true on this device. (Every device has the same data then, and the same hash.)
+pub fn to_share(b: &Board) -> serde_json::Result<String> {
+    let marked = |t: &Task| t.notes.iter().any(|n| n.from_device.is_some());
+    if !b.tasks.iter().chain(&b.deleted).any(marked) {
+        return serde_json::to_string(b);
+    }
+    let mut b = b.clone();
+    for t in b.tasks.iter_mut().chain(&mut b.deleted) {
+        for n in &mut t.notes {
+            n.from_device = None;
+        }
+    }
+    serde_json::to_string(&b)
+}
+
+/// The fields of a task whose value was last changed on another device than `me` (a
+/// replica id), with that device's name. A value changed here since the last [`stamp`]
+/// is ours, whatever its clock says.
+pub fn from_others<'t>(t: &'t Task, me: &str) -> Vec<(&'static str, &'t str)> {
+    FIELDS
+        .into_iter()
+        .filter(|f| !is_quiet(f))
+        .filter_map(|f| {
+            let c = t.clocks.get(f)?;
+            (c.by != me && c.h == value_hash(&get(t, f))).then_some((f, c.name.as_str()))
+        })
+        .collect()
+}
+
 /// Take in another device's board. Returns `true` if `local` changed.
 /// Run [`stamp`] on `local` first, and again afterwards (renumbered tasks).
 pub fn merge(local: &mut Board, remote: Board) -> bool {
@@ -635,6 +675,7 @@ pub fn resolve(b: &mut Board, id: u64, keep: Keep, by: &str) -> Result<String, S
                     "The other version of {} (from {from}), kept when both were edited at the same time.",
                     t.key()
                 ),
+                from_device: None,
             });
             let id = new.id;
             b.give_key(id);
@@ -865,6 +906,7 @@ mod tests {
             at: 1,
             author: "me".into(),
             text: "important".into(),
+            from_device: None,
         });
         sync(&mut a, &ma, &mut b, &mb);
         for x in [&a, &b] {
@@ -912,6 +954,7 @@ mod tests {
             at,
             author: "me".into(),
             text: text.into(),
+            from_device: None,
         };
         a.get_mut(1).unwrap().notes.push(note("from A", 1));
         b.get_mut(1).unwrap().notes.push(note("from B", 2));
