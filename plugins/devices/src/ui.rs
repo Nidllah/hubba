@@ -16,7 +16,7 @@ use crate::battery::Battery;
 use crate::commands::{self, Run};
 use crate::model::{human_size, Access, Script};
 use crate::service::{
-    Command, Compat, DeviceView, Pairing, Service, Status, TransferState, TransferView,
+    Command, Compat, DeviceView, Pairing, Service, Status, TransferState, TransferView, Whereabouts,
 };
 use crate::wire::ScriptInfo;
 
@@ -29,6 +29,8 @@ pub enum View {
     Device(String),
     /// Browsing a paired device's files (the folder is [`UiState::files_path`]).
     Files(String),
+    /// The networks this computer has been on (see `networks_ui`).
+    Networks,
 }
 
 #[derive(Default)]
@@ -44,6 +46,8 @@ pub struct UiState {
     show_address: bool,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
+    /// "Are you sure?" about a network: its id, and whether to trust it or stop.
+    pub trust: Option<(String, bool)>,
     /// "Open link there" field: (device id, what is typed).
     link: (String, String),
     /// "Add a command" form: name and what to run.
@@ -73,7 +77,7 @@ pub struct UiState {
 impl UiState {
     /// Open a paired device's page (from the global search).
     pub fn open_device(&mut self, id: &str) {
-        self.view = View::Device(id.to_owned());
+        self.go_to_location(id);
     }
 
     /// Where the page is, for back/forward (T-71): "" = list, "@this" = this computer.
@@ -81,6 +85,7 @@ impl UiState {
         match &self.view {
             View::List => String::new(),
             View::ThisComputer => "@this".into(),
+            View::Networks => "@networks".into(),
             View::Device(id) => id.clone(),
             View::Files(id) => format!("@files:{id}:{}", self.files.location()),
         }
@@ -104,6 +109,7 @@ impl UiState {
         self.view = match location {
             "" => View::List,
             "@this" => View::ThisComputer,
+            "@networks" => View::Networks,
             id => View::Device(id.to_owned()),
         };
     }
@@ -195,6 +201,11 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
             st_ui.view = View::List;
         }
     }
+    if st_ui.view == View::Networks {
+        pairing_dialogs(ui, &p, &st, &send);
+        page(ui, |ui| crate::networks_ui::show(ui, &p, &st, st_ui));
+        return;
+    }
     let drag = drag_state(ui.ctx());
     handle_drops(ui, &st, st_ui, &send);
     if let View::Files(id) = st_ui.view.clone() {
@@ -280,7 +291,7 @@ fn side_panel(
                                     close = device_page(ui, p, d, st_ui, send);
                                 }
                             }
-                            View::List | View::Files(_) => {}
+                            View::List | View::Files(_) | View::Networks => {}
                         }
                     });
                 });
@@ -344,6 +355,13 @@ fn list(
             if b.clicked() {
                 st_ui.arrange_open = true;
             }
+            let n = ui
+                .button(RichText::new("Networks").size(13.5))
+                .on_hover_text("Which networks hubba may use")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if n.clicked() {
+                st_ui.view = View::Networks;
+            }
         },
     );
     if let Some((id, name)) = &st.controlled_by {
@@ -393,7 +411,12 @@ fn list(
     ui.add_space(4.0);
     let found: Vec<&DeviceView> = st.devices.iter().filter(|d| !d.paired).collect();
     if found.is_empty() {
-        ui.label(RichText::new("Looking for other computers running hubba…").color(p.muted));
+        let text = match st.whereabouts() {
+            Some((Whereabouts::Trusted, _)) => "Looking for other computers running hubba…",
+            None => "This computer isn't on a network.",
+            _ => "hubba is hiding, so it doesn't look for other computers here.",
+        };
+        ui.label(RichText::new(text).color(p.muted));
     }
     for d in found {
         found_row(ui, p, d, send);
@@ -1640,7 +1663,7 @@ fn handle_drops(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
                 .find(|(_, r)| r.contains(pos))
                 .map(|(id, _)| id.clone())
         }),
-        View::ThisComputer => None,
+        View::ThisComputer | View::Networks => None,
     };
     if let Some(id) = target.filter(|id| connected(id)) {
         send(Command::SendFiles(id, files));
@@ -2177,12 +2200,36 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 );
                 ui.add_space(4.0);
             }
+            if incoming && !confirmed {
+                // Anyone on the network can ask, under any name (T-149).
+                ui.label(
+                    RichText::new(format!(
+                        "Did you just click Pair on another computer? If not, say no: someone else on this network ({}) is asking.",
+                        d.address
+                    ))
+                    .color(p.warning),
+                );
+                ui.add_space(4.0);
+            }
+            let same = |o: &DeviceView| {
+                o.paired && o.id != d.id && o.name.trim().to_lowercase() == d.name.trim().to_lowercase()
+            };
+            if st.devices.iter().any(same) {
+                ui.label(
+                    RichText::new(format!(
+                        "This is not the {} you already paired. It only has the same name.",
+                        d.name
+                    ))
+                    .color(p.warning),
+                );
+                ui.add_space(4.0);
+            }
             let help = if code.is_empty() {
                 "Waiting for the other computer…"
             } else if confirmed {
                 "Now confirm the same code on the other computer."
             } else if incoming {
-                "Only say yes if you just clicked Pair on the other computer and it shows the same code. Then you know nobody is in between."
+                "Only say yes if the other computer shows this same code. Then you know nobody is in between."
             } else {
                 "Check that the other computer shows the same code, then confirm on both."
             };
@@ -2219,8 +2266,9 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 } else if code.is_empty() || confirmed {
                     ui.spinner();
                 }
+                let no = if incoming { "No" } else { "Cancel" };
                 if ui
-                    .button("Cancel")
+                    .button(no)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {

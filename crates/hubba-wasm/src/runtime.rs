@@ -55,7 +55,8 @@ pub struct Host {
     pub frame: crate::ui::FrameState,
     /// Hosts the plugin said it wants to reach (`info.net`).
     pub net: Vec<String>,
-    /// Hosts it tried to reach that the user hasn't decided on yet.
+    /// What it tried to reach that the user hasn't decided on yet: hosts, or
+    /// "http://<host>" for one it wants without encryption.
     pub asked: std::collections::BTreeSet<String>,
     permissions: Option<crate::permissions::Permissions>,
     requests: crate::http::Requests,
@@ -91,10 +92,11 @@ impl Host {
         use crate::permissions::{Permissions, Verdict};
         use hubba_core::serde_json::json;
         let request = crate::http::parse(bytes)?;
-        let Some(host) = crate::http::host_of(request.url()) else {
+        let Some(target) = crate::http::Target::of(request.url()) else {
             return Err(json!({"error": "only http:// and https:// URLs can be reached"}));
         };
-        if !self.net.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+        let host = target.host.clone();
+        if !self.net.contains(&host) {
             return Err(json!({
                 "error": format!("{host} is not in this plugin's `net` list (in `info`)"),
             }));
@@ -103,28 +105,44 @@ impl Host {
         let permissions = self
             .permissions
             .get_or_insert_with(|| Permissions::open(&data_dir));
-        match permissions.net(&self.id, &host) {
+        let (place, entry) = if target.plain {
+            (
+                format!("{host} over http:// (not encrypted)"),
+                crate::permissions::plain(&host),
+            )
+        } else {
+            (host.clone(), host)
+        };
+        match permissions.check(&self.id, &target) {
             Verdict::Allowed => {
-                self.asked.remove(&host);
+                self.asked.remove(&entry);
                 Ok(request)
             }
             Verdict::Refused => Err(json!({
-                "error": format!("the user did not allow this plugin to reach {host}"),
+                "error": format!("the user did not allow this plugin to reach {place}"),
                 "permission": "refused",
             })),
             Verdict::Ask => {
-                if self.asked.insert(host.clone()) {
+                if self.asked.insert(entry) {
                     self.ctx.request_repaint();
                 }
                 Err(json!({
                     "error": format!(
-                        "waiting for the user to allow this plugin to reach {host}: \
+                        "waiting for the user to allow this plugin to reach {place}: \
                          they can allow it on the plugin's page in the hubba window"
                     ),
                     "permission": "ask",
                 }))
             }
         }
+    }
+
+    /// Where a redirect may take a request: declared, and allowed when it started.
+    fn may_reach(&mut self) -> impl Fn(&crate::http::Target) -> bool + Send + 'static {
+        use crate::permissions::Verdict;
+        let allowed = self.permissions.as_mut().map_or_default(|p| p.of(&self.id));
+        let net = self.net.clone();
+        move |t| net.contains(&t.host) && allowed.reach(t) == Verdict::Allowed
     }
 
     fn store(&mut self, name: &str) -> Result<&mut JsonStore<Value>, wasmi::Error> {
@@ -487,7 +505,8 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let host = c.data_mut();
             let request = host.check_request(&bytes);
             let ctx = host.ctx.clone();
-            Ok(host.requests.start(&ctx, request))
+            let may = host.may_reach();
+            Ok(host.requests.start(&ctx, request, may))
         },
     )?;
     l.func_wrap(

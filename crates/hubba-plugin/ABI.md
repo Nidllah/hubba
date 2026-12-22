@@ -79,6 +79,13 @@ under Settings (a switch per host in the plugin's section). The answers live in
 `<data>/my-plugins/permissions.json`, outside the plugin's folder. Requests run in the
 background and never block the window.
 
+`http://` to another computer isn't encrypted, so it is a question of its own, with a
+warning: a request answers `"permission": "ask"` until the user allowed that too, also when
+the host itself is already allowed. Use `https://` where the server has it. Redirects are
+followed (at most 10) only to hosts the user allowed; a redirect to anywhere else is an
+`error`. Headers other than `Accept`, `Accept-Language` and `Content-Type` are not sent on
+to another host.
+
 | Import | Signature | Meaning |
 |---|---|---|
 | `http_request` | `(ptr, len) -> i64` | Start a request: JSON `{"method": "GET", "url", "headers": {..}, "body": "text", "timeout_ms": 30000}` (`method`, `headers`, `body`, `timeout_ms` optional; methods GET, HEAD, DELETE, POST, PUT, PATCH; `http`/`https` only). Returns a handle. |

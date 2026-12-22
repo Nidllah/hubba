@@ -141,7 +141,6 @@ impl ToolSpec {
 /// Result of a tool call: JSON on success, a human-readable message on error.
 pub type ToolResult = Result<Value, String>;
 
-/// The trait every feature implements. See `AGENTS.md` for a step-by-step guide.
 /// See [`Plugin::nav_status`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NavStatus {
@@ -155,6 +154,41 @@ pub enum NavStatus {
     Attention,
 }
 
+/// How a [`Banner`] looks. The words must say it too: not everyone sees the colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerTone {
+    /// All is well.
+    Good,
+    /// The person should answer something.
+    Ask,
+    /// Something is off, on purpose or not.
+    Bad,
+}
+
+/// See [`Plugin::mark`]. Drawn as a wifi sign: green when good, with a question mark
+/// when something should be answered, crossed out when bad.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub tone: BannerTone,
+    /// Beside the sign ("Home wifi").
+    pub text: String,
+    /// The whole story, while the pointer is on it.
+    pub hover: String,
+}
+
+/// See [`Plugin::banner`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Banner {
+    pub tone: BannerTone,
+    /// "Not trusted: Cafe Guest"
+    pub title: String,
+    /// One short sentence, or empty.
+    pub text: String,
+    /// What the button says ("Trust…").
+    pub button: String,
+}
+
+/// The trait every feature implements. See `AGENTS.md` for a step-by-step guide.
 pub trait Plugin {
     /// Stable, short, lowercase id. Used for the data folder and tool names. Never change it.
     fn id(&self) -> &'static str;
@@ -186,6 +220,30 @@ pub trait Plugin {
     fn tray_note(&self) -> Option<String> {
         None
     }
+
+    /// Something the person should see on every page, as a strip along the top of the
+    /// window (e.g. that this computer is on a network they don't trust). Asked every
+    /// frame, so keep it cheap.
+    fn banner(&self) -> Option<Banner> {
+        None
+    }
+
+    /// The banner's button was clicked.
+    fn banner_clicked(&mut self) {}
+
+    /// A small sign at the bottom of the sidebar that is always there, for something the
+    /// person may want to check at a glance (e.g. which network this computer is on).
+    /// Asked every frame, so keep it cheap.
+    fn mark(&self) -> Option<Mark> {
+        None
+    }
+
+    /// The mark was clicked; the app shows the plugin's page next.
+    fn mark_clicked(&mut self) {}
+
+    /// Dialogs that must work on top of any page. Called every frame, whatever page is
+    /// shown; draw nothing when there is nothing to ask.
+    fn dialogs(&mut self, _ui: &mut egui::Ui) {}
 
     /// Called before every tool call, and in the window at most once a second while it
     /// redraws. The window only redraws when something happens: a click, a data file

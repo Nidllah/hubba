@@ -145,7 +145,9 @@ Rules:
   listed in `net` in `info` (e.g. `net: &["api.open-meteo.com"]`). hubba asks the user
   once per host, on your plugin's page; until they say yes a request answers with
   `HttpError { permission: Some("ask"), .. }`, so show something like "Waiting for
-  network permission" instead of an error. Requests run in the background: start one, keep it, and `poll()` it in
+  network permission" instead of an error. Prefer `https://`: for `http://` hubba warns the
+  user and asks separately, since anyone on the network can read it. Redirects only work to
+  hosts the user allowed. Requests run in the background: start one, keep it, and `poll()` it in
   `refresh` or `ui`. In a tool call you can `wait()` for it.
 - No `std::time::SystemTime::now()`, files or threads: the plugin runs in a sandbox. Use
   `hubba_plugin::now_ms()` for the time and `hubba_plugin::random_u64()` for ids.

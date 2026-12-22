@@ -1,0 +1,1050 @@
+//! Which networks this computer is on, and which of them hubba may use (T-152).
+//!
+//! hubba only shows itself and listens on networks the person said are theirs. On any
+//! other it is silent: nothing is announced, no port is open, no connection is made.
+//!
+//! - [`Watch`] finds the networks (used by the discovery thread). A network is known by
+//!   its router's hardware address together with its address range, never by its name:
+//!   anyone can give a wifi the same name.
+//! - [`Gate`] is what the network threads ask before they send, listen or connect. It
+//!   starts closed; the service opens it (see `Core::apply_networks`).
+//!
+//! What the router's address is, and the network's name for people, comes from the
+//! operating system: `/proc` and `NetworkManager` on Linux, the IP helper API and the
+//! registry on Windows, `netstat` and `arp` on macOS (which only gives the name to apps
+//! that may see the user's location, so there it is missing).
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::wire;
+
+type Mac = [u8; 6];
+
+/// A network this computer is on right now (one per local address).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Network {
+    /// The same every time this computer is on this network. Empty while the router
+    /// hasn't answered yet.
+    pub id: String,
+    /// What the system calls it ("Home wifi"), if it says. Chosen by whoever set up the
+    /// network, so only for showing.
+    pub name: String,
+    pub router: Option<Ipv4Addr>,
+    /// This computer's address there.
+    pub ip: Ipv4Addr,
+    pub mask: Ipv4Addr,
+}
+
+impl Network {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        matches!(ip, IpAddr::V4(ip) if same_net(self.ip, self.mask, ip))
+    }
+
+    /// For people: its name, or something to recognise it by.
+    pub fn label(&self) -> String {
+        label(&self.name, self.router, Some(self.ip))
+    }
+
+    /// Whoever is on this network came through a router: a wifi or a cable, not
+    /// something inside this computer (containers, virtual machines).
+    pub fn is_shared(&self) -> bool {
+        !self.id.is_empty() && self.router.is_some()
+    }
+}
+
+fn label(name: &str, router: Option<Ipv4Addr>, ip: Option<Ipv4Addr>) -> String {
+    match (name, router, ip) {
+        ("", Some(r), _) => format!("Router {r}"),
+        ("", None, Some(ip)) => format!("No router ({ip})"),
+        ("", None, None) => "No router".into(),
+        (n, ..) => n.to_owned(),
+    }
+}
+
+/// A network this computer has been on, and what the person said about it (saved in
+/// `devices.json`, never synced).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct KnownNetwork {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub router: Option<Ipv4Addr>,
+    /// `Some(true)`: theirs, hubba works there. `Some(false)`: stay hidden, and don't
+    /// ask again. `None`: not answered.
+    #[serde(default)]
+    pub trusted: Option<bool>,
+    /// When they said so (unix seconds).
+    #[serde(default)]
+    pub since: i64,
+    /// When this computer was last on it.
+    #[serde(default)]
+    pub last_seen: i64,
+}
+
+impl KnownNetwork {
+    pub fn label(&self) -> String {
+        label(&self.name, self.router, None)
+    }
+}
+
+/// Most networks remembered. The ones not trusted go first, oldest first: then hubba
+/// asks again.
+const MAX_KNOWN: usize = 200;
+
+/// Networks this computer has been on.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(transparent)]
+pub struct Known(Vec<KnownNetwork>);
+
+impl Known {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, KnownNetwork> {
+        self.0.iter()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&KnownNetwork> {
+        self.0.iter().find(|k| k.id == id)
+    }
+
+    pub fn trusts(&self, id: &str) -> bool {
+        !id.is_empty() && self.get(id).is_some_and(|k| k.trusted == Some(true))
+    }
+
+    /// This computer is on `n` now. Returns whether there is something new to save.
+    pub fn seen(&mut self, n: &Network, now: i64) -> bool {
+        if let Some(k) = self.0.iter_mut().find(|k| k.id == n.id) {
+            // Once an hour is enough.
+            let new = now - k.last_seen > 3600
+                || (!n.name.is_empty() && k.name != n.name)
+                || k.router != n.router;
+            if new {
+                k.last_seen = now;
+                k.router = n.router;
+                if !n.name.is_empty() {
+                    k.name.clone_from(&n.name);
+                }
+            }
+            return new;
+        }
+        self.0.push(KnownNetwork {
+            id: n.id.clone(),
+            name: n.name.clone(),
+            router: n.router,
+            trusted: None,
+            since: 0,
+            last_seen: now,
+        });
+        while self.0.len() > MAX_KNOWN {
+            let old = (0..self.0.len() - 1)
+                .min_by_key(|i| (self.0[*i].trusted == Some(true), self.0[*i].last_seen));
+            self.0.remove(old.unwrap_or(0));
+        }
+        true
+    }
+
+    /// The person's answer. False if there is no such network.
+    pub fn answer(&mut self, id: &str, trusted: bool, now: i64) -> bool {
+        let Some(k) = self.0.iter_mut().find(|k| k.id == id) else {
+            return false;
+        };
+        if k.trusted != Some(trusted) {
+            k.trusted = Some(trusted);
+            k.since = now;
+        }
+        true
+    }
+}
+
+fn same_net(ip: Ipv4Addr, mask: Ipv4Addr, other: Ipv4Addr) -> bool {
+    let m = u32::from(mask);
+    u32::from(ip) & m == u32::from(other) & m
+}
+
+// ---------------------------------------------------------------------------------------
+// The gate
+
+#[derive(Default)]
+struct Open {
+    /// No networks are looked at (tests, which only use this computer itself).
+    everything: bool,
+    /// (Our address there, mask) of the networks hubba may use, and of the others.
+    mine: Vec<(Ipv4Addr, Ipv4Addr)>,
+    hidden: Vec<(Ipv4Addr, Ipv4Addr)>,
+}
+
+/// Where hubba may send, listen and connect. Closed until told otherwise.
+#[derive(Default)]
+pub struct Gate {
+    now: RwLock<Open>,
+    /// Goes up every time something changes.
+    version: AtomicU64,
+}
+
+impl Gate {
+    pub fn everything() -> Self {
+        let g = Self::default();
+        if let Ok(mut n) = g.now.write() {
+            n.everything = true;
+        }
+        g
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Open) -> T) -> Option<T> {
+        self.now.read().ok().map(|n| f(&n))
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    /// Use the networks marked `true`. Returns whether that is a change.
+    pub fn set(&self, networks: &[(Network, bool)]) -> bool {
+        let pick = |want: bool| -> Vec<(Ipv4Addr, Ipv4Addr)> {
+            let mut v: Vec<_> = networks
+                .iter()
+                .filter(|(_, open)| *open == want)
+                .map(|(n, _)| (n.ip, n.mask))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let (mine, hidden) = (pick(true), pick(false));
+        let Ok(mut now) = self.now.write() else {
+            return false;
+        };
+        if !now.everything && now.mine == mine && now.hidden == hidden {
+            return false;
+        }
+        *now = Open {
+            everything: false,
+            mine,
+            hidden,
+        };
+        drop(now);
+        self.version.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    /// Nothing at all, until [`Gate::set`]: this computer slept, and may be somewhere else.
+    pub fn close(&self) {
+        if self.read(|n| n.everything) != Some(true) {
+            self.set(&[]);
+        }
+    }
+
+    /// Nowhere to go at all.
+    pub fn is_closed(&self) -> bool {
+        self.read(|n| !n.everything && n.mine.is_empty())
+            .unwrap_or(true)
+    }
+
+    /// Our own addresses to take connections on.
+    pub fn listen_on(&self) -> Vec<Ipv4Addr> {
+        self.read(|n| {
+            if n.everything {
+                return vec![Ipv4Addr::LOCALHOST];
+            }
+            n.mine.iter().map(|(ip, _)| *ip).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// `ip` is one of our own addresses, on a network hubba may use.
+    pub fn is_open(&self, ip: IpAddr) -> bool {
+        match ip.to_canonical() {
+            IpAddr::V4(ip) => self
+                .read(|n| n.everything || n.mine.iter().any(|(o, _)| *o == ip))
+                .unwrap_or(false),
+            // Networks are told apart by IPv4: the same adapter must be open there.
+            IpAddr::V6(ip) => {
+                if self.read(|n| n.everything) == Some(true) {
+                    return true;
+                }
+                let all = if_addrs::get_if_addrs().unwrap_or_default();
+                let Some(on) = all.iter().find(|i| i.ip() == IpAddr::V6(ip)) else {
+                    return false;
+                };
+                let mut v4 = all
+                    .iter()
+                    .filter(|i| i.name == on.name && i.ip().is_ipv4())
+                    .peekable();
+                v4.peek().is_some() && v4.all(|i| self.is_open(i.ip()))
+            }
+        }
+    }
+
+    /// Something from this address came over a network hubba may use.
+    pub fn may_hear(&self, from: IpAddr) -> bool {
+        let IpAddr::V4(from) = from.to_canonical() else {
+            return false;
+        };
+        self.read(|n| {
+            n.everything
+                || (n.mine.iter().any(|(ip, m)| same_net(*ip, *m, from))
+                    && !n.hidden.iter().any(|(ip, m)| same_net(*ip, *m, from)))
+        })
+        .unwrap_or(false)
+    }
+
+    /// A connection to `to` would go over a network hubba may use.
+    pub fn may_reach(&self, to: SocketAddr) -> bool {
+        if self.read(|n| n.everything) == Some(true) {
+            return true;
+        }
+        let any: IpAddr = if to.is_ipv4() {
+            Ipv4Addr::UNSPECIFIED.into()
+        } else {
+            std::net::Ipv6Addr::UNSPECIFIED.into()
+        };
+        // Asks the system which way it would go. Nothing is sent.
+        UdpSocket::bind((any, 0))
+            .and_then(|s| {
+                s.connect(to)?;
+                s.local_addr()
+            })
+            .is_ok_and(|a| self.is_open(a.ip()))
+    }
+
+    /// Where to announce ourselves: the broadcast address of every open network.
+    pub fn broadcasts(&self) -> Vec<SocketAddr> {
+        let to = |ip: Ipv4Addr| SocketAddr::from((ip, wire::DISCOVERY_PORT));
+        self.read(|n| {
+            if n.everything {
+                return vec![to(Ipv4Addr::BROADCAST)];
+            }
+            let mut v: Vec<SocketAddr> = n
+                .mine
+                .iter()
+                // The same range on a hidden network too: it could go out there.
+                .filter(|(ip, m)| {
+                    !n.hidden
+                        .iter()
+                        .any(|(h, hm)| same_net(*ip, *m, *h) || same_net(*h, *hm, *ip))
+                })
+                .filter(|(_, m)| u32::from(*m).leading_ones() < 31)
+                .map(|(ip, m)| to(Ipv4Addr::from(u32::from(*ip) | !u32::from(*m))))
+                .collect();
+            // The general one goes where the system likes.
+            if !n.mine.is_empty() && n.hidden.is_empty() {
+                v.push(to(Ipv4Addr::BROADCAST));
+            }
+            v
+        })
+        .unwrap_or_default()
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Finding the networks
+
+/// A router the system sends through, and the adapter it is on (see [`adapter_key`]).
+#[derive(Clone, Debug, PartialEq)]
+struct Router {
+    adapter: String,
+    ip: Ipv4Addr,
+}
+
+/// A local address: (adapter, our address, mask).
+type Local = (String, Ipv4Addr, Ipv4Addr);
+
+/// A router that doesn't give its hardware address for this long never will (some VPNs).
+const NO_ANSWER: Duration = Duration::from_secs(15);
+/// How long a router's address is remembered when the system forgets it for a moment.
+const KEEP: Duration = Duration::from_secs(60);
+
+/// What was found out about a router: (its adapter, our address, its address) → its
+/// hardware address and when that was last seen, or since when it is missing.
+#[derive(Default)]
+pub struct Watch {
+    seen: HashMap<(String, Ipv4Addr, Ipv4Addr), (Option<Mac>, Instant)>,
+    names: HashMap<String, String>,
+}
+
+impl Watch {
+    /// This computer slept or changed networks: don't trust what was seen before.
+    pub fn forget(&mut self) {
+        self.seen.clear();
+        for r in os::routers() {
+            nudge(r.ip);
+        }
+    }
+
+    /// The networks this computer is on right now.
+    pub fn look(&mut self) -> Vec<Network> {
+        let local: Vec<Local> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|i| {
+                let key = adapter_key(&i);
+                match i.addr {
+                    if_addrs::IfAddr::V4(a) if !a.ip.is_loopback() => Some((key, a.ip, a.netmask)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let routers = os::routers();
+        let mut nets = self.networks(&local, &routers, os::mac_of, Instant::now());
+        for (n, (adapter, ..)) in nets.iter_mut().zip(&local) {
+            if n.id.is_empty() {
+                if let Some(r) = n.router {
+                    nudge(r);
+                }
+                continue;
+            }
+            n.name = self
+                .names
+                .entry(n.id.clone())
+                .or_insert_with(|| {
+                    let mac = n.router.and_then(|r| os::mac_of(adapter, n.ip, r));
+                    clean(&os::name_of(adapter, mac).unwrap_or_default())
+                })
+                .clone();
+        }
+        nets
+    }
+
+    /// One network per local address, in the same order.
+    fn networks(
+        &mut self,
+        local: &[Local],
+        routers: &[Router],
+        mac_of: impl Fn(&str, Ipv4Addr, Ipv4Addr) -> Option<Mac>,
+        now: Instant,
+    ) -> Vec<Network> {
+        let mut used = Vec::new();
+        let nets = local
+            .iter()
+            .map(|(adapter, ip, mask)| {
+                let range = Ipv4Addr::from(u32::from(*ip) & u32::from(*mask));
+                let bits = u32::from(*mask).leading_ones();
+                let net = |id: String, router| Network {
+                    id,
+                    name: String::new(),
+                    router,
+                    ip: *ip,
+                    mask: *mask,
+                };
+                let on_it = |r: &&Router| r.adapter == *adapter;
+                let Some(router) = routers
+                    .iter()
+                    .filter(on_it)
+                    .find(|r| same_net(*ip, *mask, r.ip))
+                    .or_else(|| routers.iter().find(on_it))
+                else {
+                    return net(format!("no router, {range}/{bits} on {adapter}"), None);
+                };
+                let key = (adapter.clone(), *ip, router.ip);
+                let entry = self.seen.entry(key.clone()).or_insert((None, now));
+                match mac_of(adapter, *ip, router.ip) {
+                    Some(mac) => *entry = (Some(mac), now),
+                    None if entry.0.is_some() && now.duration_since(entry.1) > KEEP => {
+                        *entry = (None, now);
+                    }
+                    None => {}
+                }
+                used.push(key);
+                match entry {
+                    (Some(m), _) => net(
+                        format!(
+                            "router {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, {range}/{bits}",
+                            m[0], m[1], m[2], m[3], m[4], m[5]
+                        ),
+                        Some(router.ip),
+                    ),
+                    (None, since) if now.duration_since(*since) > NO_ANSWER => {
+                        net(format!("no router, {range}/{bits} on {adapter}"), None)
+                    }
+                    (None, _) => net(String::new(), Some(router.ip)),
+                }
+            })
+            .collect();
+        self.seen.retain(|k, _| used.contains(k));
+        nets
+    }
+}
+
+/// How an adapter is named in [`Router`].
+fn adapter_key(i: &if_addrs::Interface) -> String {
+    if cfg!(windows) {
+        i.index.unwrap_or(0).to_string()
+    } else {
+        i.name.clone()
+    }
+}
+
+/// Make the system find out the router's hardware address: one empty packet to it.
+fn nudge(router: Ipv4Addr) {
+    if let Ok(s) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
+        // Port 9 is "discard".
+        let _ = s.send_to(&[], (router, 9));
+    }
+}
+
+/// A network's name, fit for showing.
+fn clean(name: &str) -> String {
+    let name: String = name.trim().chars().filter(|c| !c.is_control()).collect();
+    if name.chars().count() > 40 {
+        name.chars().take(39).chain(['…']).collect()
+    } else {
+        name
+    }
+}
+
+/// `aa:bb:c:dd:ee:ff` (macOS leaves out leading zeros). All zeros is no answer.
+#[cfg_attr(windows, allow(dead_code))]
+fn parse_mac(s: &str) -> Option<Mac> {
+    let mut m = [0; 6];
+    let mut parts = s.split(':');
+    for b in &mut m {
+        *b = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    (parts.next().is_none() && m != [0; 6]).then_some(m)
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    use super::{parse_mac, Ipv4Addr, Mac, Router};
+
+    pub fn routers() -> Vec<Router> {
+        parse_routes(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
+    }
+
+    /// `/proc/net/route`: adapter, destination, gateway, flags, …, mask (hex, as in memory).
+    pub fn parse_routes(text: &str) -> Vec<Router> {
+        let hex = |s: &str| u32::from_str_radix(s, 16).ok();
+        let mut out = Vec::new();
+        for l in text.lines().skip(1) {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let [adapter, to, via, flags, _, _, _, mask, ..] = f[..] else {
+                continue;
+            };
+            let up = hex(flags).is_some_and(|f| f & 1 != 0);
+            if !up || hex(to) != Some(0) || hex(mask) != Some(0) {
+                continue;
+            }
+            let Some(via) = hex(via).filter(|v| *v != 0) else {
+                continue;
+            };
+            let r = Router {
+                adapter: adapter.to_owned(),
+                ip: Ipv4Addr::from(via.to_ne_bytes()),
+            };
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    pub fn mac_of(adapter: &str, _ours: Ipv4Addr, router: Ipv4Addr) -> Option<Mac> {
+        let arp = std::fs::read_to_string("/proc/net/arp").ok()?;
+        parse_arp(&arp, adapter, router)
+    }
+
+    /// `/proc/net/arp`: address, type, flags (2 = known), hardware address, mask, adapter.
+    pub fn parse_arp(text: &str, adapter: &str, router: Ipv4Addr) -> Option<Mac> {
+        let router = router.to_string();
+        text.lines().skip(1).find_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let [ip, _, flags, mac, _, on] = f[..] else {
+                return None;
+            };
+            let flags = u32::from_str_radix(flags.trim_start_matches("0x"), 16).ok()?;
+            (ip == router && on == adapter && flags & 2 != 0)
+                .then(|| parse_mac(mac))
+                .flatten()
+        })
+    }
+
+    /// The name of NetworkManager's connection ("Home wifi"), where it is used.
+    pub fn name_of(adapter: &str, _mac: Option<Mac>) -> Option<String> {
+        let out = std::process::Command::new("nmcli")
+            .args(["-t", "-f", "DEVICE,NAME", "connection", "show", "--active"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        parse_nmcli(&String::from_utf8_lossy(&out.stdout), adapter)
+    }
+
+    /// `wlan0:Home wifi`, with `\:` for a colon in the name.
+    pub fn parse_nmcli(text: &str, adapter: &str) -> Option<String> {
+        text.lines().find_map(|l| {
+            let name = l.strip_prefix(adapter)?.strip_prefix(':')?;
+            Some(name.replace("\\:", ":").replace("\\\\", "\\"))
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::{mac_text, Ipv4Addr, Mac, Router};
+
+    fn run(cmd: &str, args: &[&str]) -> String {
+        std::process::Command::new(cmd)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    pub fn routers() -> Vec<Router> {
+        mac_text::parse_netstat(&run("/usr/sbin/netstat", &["-rn", "-f", "inet"]))
+    }
+
+    pub fn mac_of(adapter: &str, _ours: Ipv4Addr, router: Ipv4Addr) -> Option<Mac> {
+        mac_text::parse_arp(&run("/usr/sbin/arp", &["-n", &router.to_string()]), adapter)
+    }
+
+    pub fn name_of(_adapter: &str, _mac: Option<Mac>) -> Option<String> {
+        None
+    }
+}
+
+/// What macOS's tools print. Apart from [`os`] so it is tested everywhere.
+#[cfg(any(target_os = "macos", test))]
+mod mac_text {
+    use super::{parse_mac, Mac, Router};
+
+    /// `default  192.168.1.1  UGScg  en0`
+    pub fn parse_netstat(text: &str) -> Vec<Router> {
+        let mut out = Vec::new();
+        for l in text.lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let ["default", via, _, adapter, ..] = f[..] else {
+                continue;
+            };
+            // "link#12": straight onto the adapter, no router.
+            let Ok(ip) = via.parse() else { continue };
+            let r = Router {
+                adapter: adapter.to_owned(),
+                ip,
+            };
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    /// `? (192.168.1.1) at a4:2b:b0:1:2:3 on en0 ifscope [ethernet]`
+    pub fn parse_arp(text: &str, adapter: &str) -> Option<Mac> {
+        text.lines().find_map(|l| {
+            let mut words = l.split_whitespace().skip_while(|w| *w != "at").skip(1);
+            let mac = parse_mac(words.next()?)?;
+            (words.next() == Some("on") && words.next() == Some(adapter)).then_some(mac)
+        })
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    use std::ptr::{null, null_mut};
+
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, SendARP, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
+        GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
+        KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    };
+
+    use super::{Ipv4Addr, Mac, Router};
+
+    pub fn routers() -> Vec<Router> {
+        let flags = GAA_FLAG_INCLUDE_GATEWAYS
+            | GAA_FLAG_SKIP_ANYCAST
+            | GAA_FLAG_SKIP_MULTICAST
+            | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size = 16 * 1024u32;
+        // u64s: the list needs that alignment.
+        let mut buf: Vec<u64> = Vec::new();
+        for _ in 0..4 {
+            buf.resize(size.div_ceil(8) as usize, 0);
+            // SAFETY: `buf` is at least `size` bytes, and `size` says so.
+            let r = unsafe {
+                GetAdaptersAddresses(
+                    u32::from(AF_INET),
+                    flags,
+                    null(),
+                    buf.as_mut_ptr().cast(),
+                    &raw mut size,
+                )
+            };
+            match r {
+                ERROR_SUCCESS => return read_list(&buf),
+                ERROR_BUFFER_OVERFLOW => {}
+                _ => return Vec::new(),
+            }
+        }
+        Vec::new()
+    }
+
+    fn read_list(buf: &[u64]) -> Vec<Router> {
+        let mut out = Vec::new();
+        let mut at: *const IP_ADAPTER_ADDRESSES_LH = buf.as_ptr().cast();
+        // SAFETY: GetAdaptersAddresses filled `buf` with a linked list whose pointers
+        // stay inside it, ended by null.
+        while let Some(a) = unsafe { at.as_ref() } {
+            at = a.Next;
+            if a.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            // SAFETY: the union always holds the index.
+            let index = unsafe { a.Anonymous1.Anonymous.IfIndex };
+            let mut gw = a.FirstGatewayAddress;
+            // SAFETY: as above.
+            while let Some(g) = unsafe { gw.as_ref() } {
+                gw = g.Next;
+                // SAFETY: the address belongs to the same list.
+                let ip = match unsafe { g.Address.lpSockaddr.as_ref() } {
+                    // An IPv4 one: two bytes of port, then the address.
+                    Some(s) if s.sa_family == AF_INET => {
+                        let b = |i: usize| s.sa_data[i].cast_unsigned();
+                        Ipv4Addr::new(b(2), b(3), b(4), b(5))
+                    }
+                    _ => continue,
+                };
+                if !ip.is_unspecified() {
+                    out.push(Router {
+                        adapter: index.to_string(),
+                        ip,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Asks the router, or answers from memory.
+    pub fn mac_of(_adapter: &str, ours: Ipv4Addr, router: Ipv4Addr) -> Option<Mac> {
+        let raw = |ip: Ipv4Addr| u32::from_ne_bytes(ip.octets());
+        let mut mac = [0u8; 8];
+        let mut len = 6u32;
+        // SAFETY: `mac` has room for the `len` bytes asked for.
+        let r = unsafe {
+            SendARP(
+                raw(router),
+                raw(ours),
+                mac.as_mut_ptr().cast(),
+                &raw mut len,
+            )
+        };
+        let mac: Mac = mac[..6].try_into().ok()?;
+        (r == ERROR_SUCCESS && len == 6 && mac != [0; 6]).then_some(mac)
+    }
+
+    const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList";
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    /// The names of the keys in a registry key under `HKEY_LOCAL_MACHINE`.
+    fn subkeys(path: &str) -> Vec<String> {
+        let mut key: HKEY = null_mut();
+        // SAFETY: a zero-terminated path; the key is closed below.
+        let r = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                wide(path).as_ptr(),
+                0,
+                KEY_READ,
+                &raw mut key,
+            )
+        };
+        if r != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for i in 0..1000 {
+            let mut name = [0u16; 256];
+            let mut len = 256u32;
+            // SAFETY: `name` has room for `len` characters.
+            let r = unsafe {
+                RegEnumKeyExW(
+                    key,
+                    i,
+                    name.as_mut_ptr(),
+                    &raw mut len,
+                    null(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            if r != ERROR_SUCCESS {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&name[..len as usize]));
+        }
+        // SAFETY: opened above.
+        unsafe { RegCloseKey(key) };
+        out
+    }
+
+    fn value(path: &str, name: &str, kind: u32) -> Option<Vec<u8>> {
+        let mut buf = [0u8; 1024];
+        let mut len = 1024u32;
+        // SAFETY: `buf` has room for `len` bytes.
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                wide(path).as_ptr(),
+                wide(name).as_ptr(),
+                kind,
+                null_mut(),
+                buf.as_mut_ptr().cast(),
+                &raw mut len,
+            )
+        };
+        (r == ERROR_SUCCESS).then(|| buf[..len as usize].to_vec())
+    }
+
+    fn words(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+        let (pairs, _) = bytes.as_chunks::<2>();
+        pairs.iter().map(|p| u16::from_le_bytes(*p))
+    }
+
+    fn text(path: &str, name: &str) -> Option<String> {
+        let b = value(path, name, RRF_RT_REG_SZ)?;
+        let w: Vec<u16> = words(&b).take_while(|c| *c != 0).collect();
+        Some(String::from_utf16_lossy(&w)).filter(|s| !s.is_empty())
+    }
+
+    /// Windows remembers every network with its router's address and name (the wifi's
+    /// name, unless the user changed it). Of several, the one used last.
+    pub fn name_of(_adapter: &str, mac: Option<Mac>) -> Option<String> {
+        let mac = mac?;
+        let mut best: Option<(Vec<u16>, String)> = None;
+        for kind in ["Unmanaged", "Managed"] {
+            let list = format!(r"{LIST}\Signatures\{kind}");
+            for k in subkeys(&list) {
+                let k = format!(r"{list}\{k}");
+                if value(&k, "DefaultGatewayMac", RRF_RT_REG_BINARY).as_deref() != Some(&mac[..]) {
+                    continue;
+                }
+                let Some(guid) = text(&k, "ProfileGuid") else {
+                    continue;
+                };
+                let profile = format!(r"{LIST}\Profiles\{guid}");
+                let Some(name) = text(&profile, "ProfileName") else {
+                    continue;
+                };
+                // A SYSTEMTIME: year, month, day of the week, day, hour, …
+                let mut used: Vec<u16> = value(&profile, "DateLastConnected", RRF_RT_REG_BINARY)
+                    .map_or_default(|b| words(&b).collect());
+                if used.len() > 2 {
+                    used.remove(2);
+                }
+                if best.as_ref().is_none_or(|(u, _)| used >= *u) {
+                    best = Some((used, name));
+                }
+            }
+        }
+        best.map(|(_, name)| name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(s: &str) -> Ipv4Addr {
+        s.parse().unwrap()
+    }
+
+    fn net(id: &str, at: &str) -> Network {
+        Network {
+            id: id.into(),
+            name: String::new(),
+            router: None,
+            ip: ip(at),
+            mask: ip("255.255.255.0"),
+        }
+    }
+
+    const HOME: Mac = [0xa4, 0x2b, 0xb0, 1, 2, 3];
+
+    #[test]
+    fn the_gate_starts_closed_and_opens_per_network() {
+        let g = Gate::default();
+        assert!(g.is_closed() && g.listen_on().is_empty() && g.broadcasts().is_empty());
+        assert!(!g.is_open(IpAddr::V4(ip("192.168.1.5"))));
+        let (home, cafe) = (net("home", "192.168.1.5"), net("cafe", "10.0.0.7"));
+        assert!(g.set(&[(home.clone(), true), (cafe.clone(), false)]));
+        assert!(
+            !g.set(&[(home.clone(), true), (cafe.clone(), false)]),
+            "same"
+        );
+        assert_eq!(g.listen_on(), [ip("192.168.1.5")]);
+        assert!(g.may_hear(IpAddr::V4(ip("192.168.1.77"))));
+        assert!(!g.may_hear(IpAddr::V4(ip("10.0.0.8"))));
+        assert!(!g.is_open(IpAddr::V4(ip("10.0.0.7"))));
+        // Not the general broadcast while there is a network to hide on.
+        let port = wire::DISCOVERY_PORT;
+        assert_eq!(g.broadcasts(), [(ip("192.168.1.255"), port).into()]);
+        g.set(&[(home.clone(), true)]);
+        assert_eq!(g.broadcasts().len(), 2);
+        // The same range on both: no telling where it would go out.
+        g.set(&[(home, true), (net("cafe", "192.168.1.9"), false)]);
+        assert!(g.broadcasts().is_empty());
+        assert!(!g.may_hear(IpAddr::V4(ip("192.168.1.77"))));
+        g.close();
+        assert!(g.is_closed());
+        assert!(!g.may_reach("192.168.1.77:41821".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_network_is_its_router_not_its_name() {
+        let mut w = Watch::default();
+        let local = [
+            ("wlan0".to_owned(), ip("192.168.1.5"), ip("255.255.255.0")),
+            ("docker0".to_owned(), ip("172.17.0.1"), ip("255.255.0.0")),
+        ];
+        let routers = [Router {
+            adapter: "wlan0".into(),
+            ip: ip("192.168.1.1"),
+        }];
+        let t = Instant::now();
+        // The router hasn't answered yet: no network, so nothing opens.
+        let n = w.networks(&local, &routers, |_, _, _| None, t);
+        assert_eq!(
+            (n[0].id.as_str(), n[0].router),
+            ("", Some(ip("192.168.1.1")))
+        );
+        assert_eq!(n[1].id, "no router, 172.17.0.0/16 on docker0");
+        let n = w.networks(&local, &routers, |_, _, _| Some(HOME), t);
+        assert_eq!(n[0].id, "router a4:2b:b0:01:02:03, 192.168.1.0/24");
+        // Forgotten by the system for a moment: still the same network.
+        let later = t + Duration::from_secs(30);
+        assert_eq!(
+            w.networks(&local, &routers, |_, _, _| None, later)[0].id,
+            n[0].id
+        );
+        // Another router with the same addresses is another network.
+        let mut fake = HOME;
+        fake[5] = 9;
+        let other = w.networks(&local, &routers, |_, _, _| Some(fake), later);
+        assert_ne!(other[0].id, n[0].id);
+        // One that never answers counts as none.
+        w.seen.clear();
+        w.networks(&local, &routers, |_, _, _| None, t);
+        let n = w.networks(&local, &routers, |_, _, _| None, later);
+        assert_eq!(n[0].id, "no router, 192.168.1.0/24 on wlan0");
+        assert_eq!(n[0].router, None);
+    }
+
+    #[test]
+    fn answers_are_remembered() {
+        let mut k = Known::default();
+        let home = net("home", "192.168.1.5");
+        assert!(k.seen(&home, 100) && !k.trusts("home"));
+        assert!(k.answer("home", true, 100) && k.trusts("home"));
+        assert!(!k.answer("nowhere", true, 100));
+        assert!(!k.trusts(""), "a router that hasn't answered is no network");
+        assert!(!k.seen(&home, 200), "nothing worth saving");
+        let mut named = home.clone();
+        named.name = "Home wifi".into();
+        assert!(k.seen(&named, 300) && k.trusts("home"));
+        assert_eq!(k.get("home").unwrap().label(), "Home wifi");
+        assert!(
+            !k.seen(&home, 400),
+            "a name that is missing for a moment stays"
+        );
+        // Many others later: a yes outlives them.
+        for i in 0..MAX_KNOWN + 5 {
+            k.seen(&net(&i.to_string(), "10.0.0.7"), 1000 + i as i64);
+        }
+        assert_eq!(k.iter().count(), MAX_KNOWN);
+        assert!(k.trusts("home") && k.get("0").is_none() && k.get("204").is_some());
+        k.answer("home", false, 5000);
+        assert!(!k.trusts("home"));
+    }
+
+    #[test]
+    fn what_macos_prints() {
+        let routes = "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\ndefault            192.168.1.1        UGScg                 en0       \ndefault            link#22            UCSIg             bridge100      !\n127                127.0.0.1          UCS                   lo0       \n";
+        assert_eq!(
+            mac_text::parse_netstat(routes),
+            [Router {
+                adapter: "en0".into(),
+                ip: ip("192.168.1.1")
+            }]
+        );
+        let arp = "? (192.168.1.1) at a4:2b:b0:1:2:3 on en0 ifscope [ethernet]\n";
+        assert_eq!(mac_text::parse_arp(arp, "en0"), Some(HOME));
+        assert_eq!(mac_text::parse_arp(arp, "en1"), None);
+        let none = "? (192.168.1.1) at (incomplete) on en0 ifscope [ethernet]\n";
+        assert_eq!(mac_text::parse_arp(none, "en0"), None);
+        assert_eq!(mac_text::parse_arp("192.168.1.1 -- no entry", "en0"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_linux_says() {
+        let gw = u32::from_ne_bytes([192, 168, 1, 1]);
+        let routes = format!(
+            "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+             wlan0\t00000000\t{gw:08X}\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+             tun0\t00000000\t00000000\t0001\t0\t0\t50\t00000000\t0\t0\t0\n\
+             wlan0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n"
+        );
+        assert_eq!(
+            os::parse_routes(&routes),
+            [Router {
+                adapter: "wlan0".into(),
+                ip: ip("192.168.1.1")
+            }]
+        );
+        let arp =
+            "IP address       HW type     Flags       HW address            Mask     Device\n\
+                   192.168.1.1      0x1         0x2         a4:2b:b0:01:02:03     *        wlan0\n\
+                   192.168.1.9      0x1         0x0         00:00:00:00:00:00     *        wlan0\n";
+        assert_eq!(os::parse_arp(arp, "wlan0", ip("192.168.1.1")), Some(HOME));
+        assert_eq!(os::parse_arp(arp, "wlan0", ip("192.168.1.9")), None);
+        assert_eq!(os::parse_arp(arp, "eth0", ip("192.168.1.1")), None);
+        let nm = "wlan0:Caf\u{e9}\\: guests\nlo:lo\n";
+        assert_eq!(
+            os::parse_nmcli(nm, "wlan0").as_deref(),
+            Some("Café: guests")
+        );
+        assert_eq!(os::parse_nmcli(nm, "wlan"), None);
+    }
+
+    /// The real thing on every system CI runs on: those computers have a router.
+    #[test]
+    fn finds_the_network_this_computer_is_on() {
+        let mut w = Watch::default();
+        w.forget();
+        let mut found = Vec::new();
+        for _ in 0..10 {
+            found = w.look();
+            if found.iter().any(|n| n.id.starts_with("router ")) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(std::env::var_os("CI").is_none(), "no router: {found:?}");
+    }
+
+    #[test]
+    fn names_are_fit_for_showing() {
+        assert_eq!(clean(" Home\u{7}\nwifi "), "Homewifi");
+        assert_eq!(clean(&"x".repeat(99)).chars().count(), 40);
+    }
+}

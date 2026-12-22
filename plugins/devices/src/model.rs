@@ -46,6 +46,9 @@ pub struct Settings {
     /// stolen. They stay unpaired until paired again with the code.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forgotten: Vec<crate::wire::ForgottenDevice>,
+    /// Networks this computer has been on, and whether the person trusts them.
+    #[serde(skip_serializing_if = "crate::net::Known::is_empty")]
+    pub networks: crate::net::Known,
 }
 
 /// A command the user set up on this computer; paired devices get a button for it.
@@ -75,6 +78,7 @@ impl Default for Settings {
             screen_layout: Vec::new(),
             desk: crate::desk::Desk::default(),
             forgotten: Vec::new(),
+            networks: crate::net::Known::default(),
         }
     }
 }
@@ -323,6 +327,11 @@ pub enum Action {
     StopFileBrowsing {
         device_id: String,
     },
+    /// Hide on this network (its id). (Trusting one is only done by the person, in the
+    /// window.)
+    HideNetwork {
+        network: String,
+    },
     /// List a folder on a paired device; the answer goes to `browse.json` under
     /// `request`.
     Browse {
@@ -379,6 +388,22 @@ pub struct Snapshot {
     /// (its name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controlled_by: Option<String>,
+    /// Not on any network the person trusts: nothing is sent or heard.
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<SnapshotNetwork>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SnapshotNetwork {
+    pub id: String,
+    pub name: String,
+    pub router: Option<String>,
+    /// This computer is on it now.
+    pub connected: bool,
+    /// "trusted", "not_trusted" or "new" (not answered yet).
+    pub state: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

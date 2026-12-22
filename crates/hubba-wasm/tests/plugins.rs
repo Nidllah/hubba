@@ -329,10 +329,21 @@ fn serve_hello() -> u16 {
     std::thread::spawn(move || {
         for mut s in listener.incoming().flatten() {
             let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
-            let _ = s.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
-            );
+            let n = s.read(&mut buf).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let to = if asked.starts_with("GET /away") {
+                format!("http://localhost:{port}/")
+            } else {
+                "/".to_owned()
+            };
+            let answer = if asked.starts_with("GET / ") {
+                "200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_owned()
+            } else {
+                format!(
+                    "302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            };
+            let _ = s.write_all(format!("HTTP/1.1 {answer}").as_bytes());
         }
     });
     port
@@ -365,6 +376,14 @@ fn network_only_to_declared_hosts_the_user_allowed() {
     p.allow_host("127.0.0.1", false);
     assert_eq!(fetch(&mut p, &url)["permission"], "refused");
 
+    // An allowed host can't send the request on to one that isn't.
+    p.allow_host("127.0.0.1", true);
+    let r = fetch(&mut p, &format!("{url}away"));
+    let e = r["error"].as_str().unwrap_or_default();
+    assert!(e.contains("redirects to localhost"), "{r}");
+    let r = fetch(&mut p, &format!("{url}here"));
+    assert_eq!(r["body"], "hello", "{r}");
+
     // Not declared: never reachable, whatever the user said.
     let r = fetch(&mut p, &format!("http://localhost:{port}/"));
     assert!(
@@ -375,6 +394,6 @@ fn network_only_to_declared_hosts_the_user_allowed() {
         "{r}"
     );
     p.allow_host("localhost", true);
-    assert!(p.network_decisions().allowed_hosts.is_empty());
+    assert_eq!(p.network_decisions().allowed_hosts, ["127.0.0.1"]);
     assert!(fetch(&mut p, "file:///etc/passwd")["error"].is_string());
 }
