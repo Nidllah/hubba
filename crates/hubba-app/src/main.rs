@@ -7,6 +7,8 @@
 //! hubba tools           print every agent tool as JSON
 //! hubba guide           print what an AI is told about using hubba
 //! hubba connect-claude  add hubba to Claude Desktop and Claude Code
+//! hubba connect-ai APP  add hubba to another AI app (without APP: list them)
+//! hubba disconnect-ai APP  take it out again
 //! hubba uninstall       remove hubba (asks first; data is kept unless chosen)
 //! hubba --data-dir DIR  use another data folder (also: HUBBA_DATA_DIR)
 //! ```
@@ -14,6 +16,8 @@
 // On Windows, release builds open without a black console window behind the app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ai_apps;
+mod ai_config;
 mod app;
 mod autostart;
 mod claude;
@@ -48,6 +52,9 @@ USAGE:
     hubba tools [--data-dir DIR]    list all agent tools as JSON
     hubba guide [--data-dir DIR]    print the guide an AI reads when it uses hubba
     hubba connect-claude            add hubba to Claude Desktop and Claude Code
+    hubba connect-ai [APP]          add hubba to another AI app (Codex, Cursor, VS Code…);
+                                    without APP: list them and whether they have hubba
+    hubba disconnect-ai APP         take hubba out of that app again
     hubba where                     print where your data is stored
     hubba new-plugin NAME           start your own plugin (a folder with a template)
     hubba install-plugin FILE.wasm  check a built plugin and add it to hubba
@@ -118,7 +125,10 @@ fn main() {
             }
             _ if command.is_none() => command = Some(a),
             _ if operand.is_none()
-                && matches!(command.as_deref(), Some("new-plugin" | "install-plugin")) =>
+                && matches!(
+                    command.as_deref(),
+                    Some("new-plugin" | "install-plugin" | "connect-ai" | "disconnect-ai")
+                ) =>
             {
                 operand = Some(a);
             }
@@ -174,6 +184,17 @@ fn main() {
             println!("\nBy hand:\n  {}", launch.claude_code_command());
             if !report.ok() {
                 std::process::exit(1);
+            }
+        }
+        Some(cmd @ ("connect-ai" | "disconnect-ai")) => {
+            let done = claude::Launch::current(&data_dir, &standard_data_dir())
+                .and_then(|launch| ai_apps::command(cmd == "connect-ai", operand, &launch));
+            match done {
+                Ok(text) => println!("{text}"),
+                Err(e) => {
+                    eprintln!("hubba: {e}");
+                    std::process::exit(1);
+                }
             }
         }
         Some("where") => println!("{}", data_dir.display()),

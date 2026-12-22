@@ -71,9 +71,13 @@ models manage.
 
 - **Claude:** **Settings → AI → Connect to Claude** (or run `hubba connect-claude`).
   hubba adds itself to Claude Desktop and Claude Code. Restart Claude Desktop afterwards.
-- **Other AI apps** (anything that supports [MCP](https://modelcontextprotocol.io), such
-  as Cursor, VS Code or Codex): add an MCP server named `hubba` that runs `hubba mcp`,
-  with the full path to hubba. **Settings → AI → Show how to do it by hand** shows the
+- **Codex and ChatGPT, Cursor (Grok Build), VS Code, Antigravity, Zed:** run
+  `hubba connect-ai codex` (or `cursor`, `vscode`, `antigravity`, `zed`), then restart
+  the app. Only hubba's own entry in the app's settings changes, and the old file is
+  saved as a backup.
+- **Any other app** that supports [MCP](https://modelcontextprotocol.io): add an MCP
+  server named `hubba` that runs `hubba mcp`, with the full path to hubba. **Settings →
+  AI → Show how to do it by hand** shows the
   exact command for your computer. With Claude Code by hand:
 
   ```
@@ -216,6 +220,8 @@ hubba mcp               run the MCP server for agents
 hubba tools             list all agent tools
 hubba guide             print the guide an AI reads when it uses hubba
 hubba connect-claude    add hubba to Claude Desktop and Claude Code
+hubba connect-ai [APP]  add hubba to another AI app (without APP: list them)
+hubba disconnect-ai APP take hubba out of that app again
 hubba where             show where data is stored
 hubba uninstall         remove hubba (asks first; --yes [--delete-data] skips the window)
 hubba --data-dir DIR    use another data folder (or set HUBBA_DATA_DIR)
