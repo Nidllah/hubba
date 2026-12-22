@@ -815,13 +815,14 @@ mod os {
         (r == ERROR_SUCCESS).then(|| buf[..len as usize].to_vec())
     }
 
+    fn words(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+        let (pairs, _) = bytes.as_chunks::<2>();
+        pairs.iter().map(|p| u16::from_le_bytes(*p))
+    }
+
     fn text(path: &str, name: &str) -> Option<String> {
         let b = value(path, name, RRF_RT_REG_SZ)?;
-        let w: Vec<u16> = b
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|c| *c != 0)
-            .collect();
+        let w: Vec<u16> = words(&b).take_while(|c| *c != 0).collect();
         Some(String::from_utf16_lossy(&w)).filter(|s| !s.is_empty())
     }
 
@@ -846,11 +847,7 @@ mod os {
                 };
                 // A SYSTEMTIME: year, month, day of the week, day, hour, …
                 let mut used: Vec<u16> = value(&profile, "DateLastConnected", RRF_RT_REG_BINARY)
-                    .map_or_default(|b| {
-                        b.chunks_exact(2)
-                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                            .collect()
-                    });
+                    .map_or_default(|b| words(&b).collect());
                 if used.len() > 2 {
                     used.remove(2);
                 }
