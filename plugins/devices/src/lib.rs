@@ -19,6 +19,7 @@ mod crypto;
 mod cursor;
 mod desk;
 mod files_ui;
+mod guard;
 mod input;
 mod link;
 mod links;
@@ -1316,11 +1317,11 @@ mod agent_tools {
 mod end_to_end {
     //! Two devices on this computer: pair them, share the clipboard, send a file.
 
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use super::model::Access;
-    use super::service::{Command, DeviceView, Pairing, Service, Status, TransferState};
+    use super::service::{Command, DeviceView, Event, Pairing, Service, Status, TransferState};
     use hubba_core::PluginContext;
 
     /// What `on` shows about device `id`, checked by `ok`.
@@ -1898,6 +1899,146 @@ mod end_to_end {
         drop((a, b));
         let _ = std::fs::remove_dir_all(&da);
         let _ = std::fs::remove_dir_all(&db);
+    }
+
+    /// Two devices on this computer, connected but not paired: (a, b, their ids).
+    fn linked(da: &Path, db: &Path) -> (Service, Service, String, String) {
+        let ctx_a = PluginContext::new(da.join("data"));
+        // Bigger than a stranger may send: it goes out right behind the last yes.
+        ctx_a.sync_hub().publish("tasks", "x".repeat(300_000));
+        let a = Service::start(&ctx_a).unwrap();
+        let b = Service::start(&PluginContext::new(db.join("data"))).unwrap();
+        wait_for(&a, &b, "start", |sa, sb| sa.port != 0 && sb.port != 0);
+        b.send(Command::ConnectTo(format!("127.0.0.1:{}", a.status().port)));
+        wait_for(&a, &b, "connection", |sa, sb| {
+            sa.devices.iter().any(|d| d.connected) && sb.devices.iter().any(|d| d.connected)
+        });
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        (a, b, a_id, b_id)
+    }
+
+    /// T-149: after a no a device can't ask again for a while, until the person who
+    /// said no wants to pair after all.
+    #[test]
+    fn a_no_to_pairing_lasts() {
+        let (da, db) = (temp("no-a"), temp("no-b"));
+        let (a, b, a_id, b_id) = linked(&da, &db);
+        let asked = |x: &Service, id: &str| code_on(x, id).is_some_and(|c| c.1);
+        b.send(Command::Pair(a_id.clone()));
+        wait_for(&a, &b, "the question on A", |_, _| asked(&a, &b_id));
+        a.send(Command::RejectPair(b_id.clone()));
+        wait_for(&a, &b, "the no", |_, sb| {
+            sb.notices.iter().any(|(_, n)| n.contains("did not accept"))
+        });
+        b.send(Command::Pair(a_id.clone()));
+        wait_for(&a, &b, "told to wait", |_, sb| {
+            sb.notices.iter().any(|(_, n)| n.contains("isn't taking"))
+        });
+        assert!(!asked(&a, &b_id), "A isn't bothered again");
+        pair(&a, &b, &a_id, &b_id);
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&da);
+        let _ = std::fs::remove_dir_all(&db);
+    }
+
+    /// T-151: "here I am" messages aren't signed, so a false one can't change what is
+    /// saved about a paired device, or keep it from being reached.
+    #[test]
+    fn a_false_here_i_am_changes_nothing() {
+        let (da, db) = (temp("fake-a"), temp("fake-b"));
+        let (a, b, a_id, b_id) = linked(&da, &db);
+        pair(&a, &b, &a_id, &b_id);
+        b.send(Command::SetName("Laptop".into()));
+        // The new name comes over the link itself, not from the open message.
+        wait_for(&a, &b, "the new name", |_, _| {
+            sb_view(&a, &b_id, |d| d.name == "Laptop")
+        });
+        let saved = |text: &str| {
+            let ctx = PluginContext::new(da.join("data"));
+            let file = ctx.plugin_dir(crate::ID).join("devices.json");
+            std::fs::read_to_string(file).is_ok_and(|s| s.contains(text))
+        };
+        let real = format!("127.0.0.1:{}", b.status().port);
+        wait_for(
+            &a,
+            &b,
+            "the address B said it takes connections at",
+            |_, _| saved(&real) && saved("Laptop"),
+        );
+
+        // Someone claims to be B at a port nobody answers on, and cuts the connection.
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = nobody.local_addr().unwrap().port();
+        drop(nobody);
+        let lie = || {
+            a.inject(Event::Seen(
+                crate::wire::Announce {
+                    hubba: 1,
+                    id: b_id.clone(),
+                    name: "Gotcha".into(),
+                    port,
+                },
+                std::net::Ipv4Addr::LOCALHOST.into(),
+            ));
+        };
+        lie();
+        a.inject(Event::NetworkChanged { lost: true });
+        wait_for(&a, &b, "A and B find each other again", |_, _| {
+            lie();
+            sb_view(&a, &b_id, |d| d.connected) && sb_view(&b, &a_id, |d| d.connected)
+        });
+        assert!(sb_view(&a, &b_id, |d| d.name == "Laptop"));
+        assert!(saved(&real) && !saved("Gotcha"));
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&da);
+        let _ = std::fs::remove_dir_all(&db);
+    }
+
+    /// T-150: strangers can hold only a few connections open, and only for a moment if
+    /// they don't get on with it.
+    #[test]
+    fn strangers_cant_pile_up_connections() {
+        use std::io::{Read, Write};
+        let d = temp("flood");
+        let a = Service::start(&PluginContext::new(d.join("data"))).unwrap();
+        wait_for(&a, &a, "start", |s, _| s.port != 0);
+        let port = a.status().port;
+        // `true` once A has hung up.
+        let gone = |s: &mut std::net::TcpStream| {
+            s.set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            match s.read(&mut [0u8; 64]) {
+                Ok(n) => n == 0,
+                Err(e) => !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ),
+            }
+        };
+        let mut open = Vec::new();
+        for _ in 0..7 {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            if !gone(&mut s) {
+                open.push(s);
+            }
+        }
+        assert!(open.len() <= 4, "{} connections held open", open.len());
+        assert!(!open.is_empty());
+        // Sending one byte now and then doesn't keep it open: the whole handshake has
+        // ten seconds. (The start of a TLS record that never gets complete.)
+        let start = Instant::now();
+        let mut sent = [0x16u8, 0x03, 0x01, 0x10, 0x00]
+            .into_iter()
+            .chain(std::iter::repeat(0));
+        while !open.is_empty() {
+            a.heartbeat();
+            assert!(start.elapsed() < Duration::from_secs(20), "still open");
+            let byte = [sent.next().unwrap()];
+            open.retain_mut(|s| s.write_all(&byte).is_ok() && !gone(s));
+        }
+        drop(a);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// T-148: a lost device is forgotten on every paired device, and can only come

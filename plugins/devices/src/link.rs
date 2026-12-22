@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use rustls::pki_types::ServerName;
 
 use crate::crypto::{fingerprint, hex};
+use crate::guard::Slot;
 use crate::input::InputIn;
 use crate::model::{part_path, safe_file_name, unique_path};
 use crate::service::{Event, Shared, TransferKey, TransferState, TransferUpdate};
@@ -113,7 +114,12 @@ fn coalesce(evs: Vec<InputEv>) -> Vec<InputEv> {
     out
 }
 
+/// For the whole start of a connection (encryption and hellos), however slowly the other
+/// side sends it.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Most messages a device may send on one connection before it is paired (pairing takes
+/// four, and a ping now and then).
+const MAX_STRANGER_MESSAGES: u32 = 200;
 const PING_AFTER: Duration = Duration::from_secs(15);
 const DEAD_AFTER: Duration = Duration::from_secs(45);
 /// How long an idle link sleeps before looking at its timers (ping, silence). Anything
@@ -135,16 +141,17 @@ pub fn run_outgoing(shared: Arc<Shared>, addr: SocketAddr, expect: Option<String
         Ok(c) => rustls::Connection::Client(c),
         Err(_) => return,
     };
-    run(shared, stream, conn, addr, expect);
+    run(shared, stream, conn, addr, expect, None);
 }
 
-/// Run a link for a connection someone made to us. Call on a new thread.
-pub fn run_incoming(shared: Arc<Shared>, stream: TcpStream, addr: SocketAddr) {
+/// Run a link for a connection someone made to us. Call on a new thread. `slot`: its
+/// place among the connections from strangers, given back once it proves to be paired.
+pub fn run_incoming(shared: Arc<Shared>, stream: TcpStream, addr: SocketAddr, slot: Slot) {
     let conn = match rustls::ServerConnection::new(shared.tls.server.clone()) {
         Ok(c) => rustls::Connection::Server(c),
         Err(_) => return,
     };
-    run(shared, stream, conn, addr, None);
+    run(shared, stream, conn, addr, None, Some(slot));
 }
 
 struct Tls {
@@ -191,13 +198,36 @@ impl Tls {
         }
     }
 
-    /// Read what has arrived into `inbuf`. Waits up to [`IDLE_WAIT`] (or the socket's
-    /// read timeout during the handshake) unless `dont_wait` (or unless data is already
-    /// waiting). Returns `false` when the other side closed the connection.
+    /// While the link is starting: read the socket directly, at the latest until
+    /// `deadline`. Returns `None` when that has passed (or on any error), and `false`
+    /// when the other side closed the connection. Either ends the attempt.
+    fn read_before(&mut self, deadline: Instant, inbuf: &mut Vec<u8>) -> Option<bool> {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        // Zero would mean "wait forever".
+        let left = left.max(Duration::from_millis(1));
+        self.sock.set_read_timeout(Some(left)).ok()?;
+        let mut buf = [0u8; 16 * 1024];
+        match self.sock.read(&mut buf) {
+            Ok(0) => Some(false),
+            Ok(n) => {
+                let fed = self.feed(&buf[..n], inbuf);
+                if fed.is_err() {
+                    // Tell the other side why (a TLS alert).
+                    let _ = self.flush();
+                }
+                fed.ok()
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    /// Read what has arrived into `inbuf`. Waits up to [`IDLE_WAIT`] unless `dont_wait`
+    /// (or unless data is already waiting). Returns `false` when the other side closed
+    /// the connection.
     fn read_some(&mut self, inbuf: &mut Vec<u8>, dont_wait: bool) -> io::Result<bool> {
-        // Data can arrive together with the end of the TLS handshake and already sit
-        // decrypted inside rustls. Take that first, or we'd wait on the socket for bytes
-        // that have already been read.
+        // Take what already sits decrypted inside rustls first, or we'd wait on the
+        // socket for bytes that have already been read.
         let before = inbuf.len();
         if !self.drain(inbuf)? {
             return Ok(false);
@@ -206,21 +236,7 @@ impl Tls {
             return Ok(true);
         }
         let Some(rx) = &self.from_reader else {
-            // Handshake: read the socket directly. A timeout here ends the attempt.
-            let mut buf = [0u8; 16 * 1024];
-            return match self.sock.read(&mut buf) {
-                Ok(0) => Ok(false),
-                Ok(n) => self.feed(&buf[..n], inbuf),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    Ok(true)
-                }
-                Err(e) => Err(e),
-            };
+            return Err(io::Error::other("the link has no reader"));
         };
         let chunk = if dont_wait {
             match rx.try_recv() {
@@ -313,9 +329,9 @@ fn run(
     conn: rustls::Connection,
     addr: SocketAddr,
     expect: Option<String>,
+    slot: Option<Slot>,
 ) {
     setup_socket(&sock);
-    let _ = sock.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
     let mut tls = Tls {
         conn,
         sock,
@@ -366,6 +382,8 @@ fn run(
         last_recv: Instant::now(),
         input,
         mouse: MouseState::default(),
+        slot,
+        intake: Intake::default(),
     };
     let why = link.run(&mut tls, &rx, &mut inbuf);
     if let Err(e) = &why {
@@ -385,8 +403,16 @@ fn run(
 /// TLS handshake, then both sides say hello. Returns the peer's id and name, and any
 /// bytes that arrived after the hello.
 fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello, Vec<u8>)> {
-    while tls.conn.is_handshaking() {
-        tls.conn.complete_io(&mut tls.sock).ok()?;
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let mut inbuf = Vec::new();
+    loop {
+        tls.flush().ok()?;
+        if !tls.conn.is_handshaking() {
+            break;
+        }
+        if !tls.read_before(deadline, &mut inbuf)? {
+            return None;
+        }
     }
     let cert = tls.conn.peer_certificates()?.first()?.clone();
     let peer_id = fingerprint(cert.as_ref());
@@ -397,22 +423,21 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello,
         .conn
         .export_keying_material([0u8; 32], b"EXPORTER-hubba-pairing", None)
         .ok()?;
-    let hello = Msg::Hello {
-        name: shared.my_name(),
-        proto: wire::PROTOCOL,
-        app: wire::app_version(),
-    };
-    tls.send_msg(&hello).ok()?;
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let mut inbuf = Vec::new();
+    tls.send_msg(&shared.hello()).ok()?;
     loop {
-        if let Some(frame) = wire::next_frame(&mut inbuf).ok()? {
+        if let Some(frame) = wire::next_frame(&mut inbuf, wire::MAX_STRANGER_FRAME).ok()? {
             return match frame {
-                Frame::Msg(Msg::Hello { name, proto, app }) => {
+                Frame::Msg(Msg::Hello {
+                    name,
+                    proto,
+                    app,
+                    port,
+                }) => {
                     let hello = wire::PeerHello {
                         name: wire::clean_name(&name),
                         proto,
                         app: wire::clean_name(&app),
+                        port: port.filter(|p| *p != 0),
                         channel,
                     };
                     Some((peer_id, hello, inbuf))
@@ -420,7 +445,7 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello,
                 _ => None,
             };
         }
-        if Instant::now() > deadline || !tls.read_some(&mut inbuf, false).ok()? {
+        if !tls.read_before(deadline, &mut inbuf)? {
             return None;
         }
     }
@@ -461,6 +486,52 @@ struct Link {
     input: Arc<Mutex<Vec<InputEv>>>,
     /// Who has whose mouse on this link.
     mouse: MouseState,
+    /// Its place among the strangers' connections, until it proves to be paired.
+    slot: Option<Slot>,
+    intake: Intake,
+}
+
+/// Takes messages out of what came in. A device that isn't paired can only send small
+/// ones, and not many (T-150). A bigger one is thrown away as it comes in instead of
+/// ending the link: it may be from a device that doesn't know it was unpaired, which would
+/// only connect again at once.
+#[derive(Default)]
+struct Intake {
+    /// Messages it sent without being paired.
+    count: u32,
+    /// Bytes still to come of a message being thrown away.
+    skip: usize,
+}
+
+impl Intake {
+    fn next(&mut self, inbuf: &mut Vec<u8>, trusted: bool) -> Result<Option<Frame>, String> {
+        loop {
+            let skipped = self.skip.min(inbuf.len());
+            inbuf.drain(..skipped);
+            self.skip -= skipped;
+            let allowed = wire::MAX_STRANGER_FRAME;
+            let too_big = wire::next_len(inbuf)
+                .filter(|len| !trusted && *len > allowed && *len <= wire::MAX_FRAME);
+            if let Some(len) = too_big {
+                self.count()?;
+                self.skip = len + 4;
+                continue;
+            }
+            let frame = wire::next_frame(inbuf, wire::MAX_FRAME)?;
+            if frame.is_some() && !trusted {
+                self.count()?;
+            }
+            return Ok(frame);
+        }
+    }
+
+    fn count(&mut self) -> Result<(), String> {
+        self.count += 1;
+        if self.count > MAX_STRANGER_MESSAGES {
+            return Err("too many messages from a device that isn't paired".into());
+        }
+        Ok(())
+    }
 }
 
 /// How long after the mouse came back from a device its clipboard may still follow.
@@ -575,7 +646,7 @@ impl Link {
             // other side's goodbye (e.g. an Unpair right before it closes): handle
             // them before ending the link, or they're lost.
             let open = tls.read_some(inbuf, busy)?;
-            while let Some(frame) = wire::next_frame(inbuf).map_err(io::Error::other)? {
+            while let Some(frame) = self.next_frame(inbuf).map_err(io::Error::other)? {
                 self.last_recv = Instant::now();
                 let handled = self.handle(tls, frame);
                 // After the goodbye, an answer may not get out; keep handling the rest.
@@ -594,6 +665,15 @@ impl Link {
                 self.send(tls, &Msg::Ping)?;
             }
         }
+    }
+
+    /// The next message that came in (see [`Intake`]).
+    fn next_frame(&mut self, inbuf: &mut Vec<u8>) -> Result<Option<Frame>, String> {
+        let trusted = self.shared.is_trusted(&self.peer);
+        if trusted {
+            self.slot = None;
+        }
+        self.intake.next(inbuf, trusted)
     }
 
     fn send(&mut self, tls: &mut Tls, msg: &Msg) -> io::Result<()> {
@@ -817,7 +897,7 @@ impl Link {
         };
         match msg {
             Msg::Ping => self.send(tls, &Msg::Pong)?,
-            Msg::Pong | Msg::Unknown | Msg::Hello { .. } => {}
+            Msg::Pong | Msg::Unknown => {}
             Msg::Input { mut ev } => {
                 ev.truncate(crate::input::MAX_EVENTS);
                 self.on_input(ev);
@@ -880,12 +960,13 @@ impl Link {
                     );
                 }
             }
-            other => {
-                let _ = self.shared.events.send(Event::Msg {
-                    peer: self.peer.clone(),
-                    msg: other,
-                });
-            }
+            m @ (Msg::PairRequest { .. }
+            | Msg::PairNonce { .. }
+            | Msg::PairAccept
+            | Msg::PairReject { .. }) => self.to_service(m),
+            // Nothing else from a stranger reaches the service.
+            other if self.shared.is_trusted(&self.peer) => self.to_service(other),
+            _ => {}
         }
         Ok(())
     }
@@ -1199,6 +1280,35 @@ mod tests {
         let mut never = MouseState::default();
         never.sending(&[InputEv::Leave]);
         assert!(!never.clipboard_may_follow());
+    }
+
+    #[test]
+    fn strangers_say_little() {
+        let board = wire::encode_msg(&Msg::SyncDoc {
+            doc: "tasks".into(),
+            data: "x".repeat(wire::MAX_STRANGER_FRAME),
+        });
+        // A big message is dropped piece by piece, and what comes after it still works.
+        let mut i = Intake::default();
+        let mut buf = Vec::new();
+        for piece in board.chunks(10_000) {
+            buf.extend_from_slice(piece);
+            assert_eq!(i.next(&mut buf, false), Ok(None));
+            assert!(buf.len() < 10, "kept {} bytes", buf.len());
+        }
+        buf.extend(wire::encode_msg(&Msg::Ping));
+        assert_eq!(i.next(&mut buf, false), Ok(Some(Frame::Msg(Msg::Ping))));
+        // A paired device may send it.
+        let mut buf = board;
+        assert!(Intake::default().next(&mut buf, true).unwrap().is_some());
+
+        // Chatting on without pairing ends the link; a paired device can go on.
+        for trusted in [false, true] {
+            let mut i = Intake::default();
+            let ok = (0..=MAX_STRANGER_MESSAGES)
+                .all(|_| i.next(&mut wire::encode_msg(&Msg::Ping), trusted).is_ok());
+            assert_eq!(ok, trusted);
+        }
     }
 
     #[test]

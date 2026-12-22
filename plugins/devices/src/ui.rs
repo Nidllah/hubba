@@ -2177,12 +2177,36 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 );
                 ui.add_space(4.0);
             }
+            if incoming && !confirmed {
+                // Anyone on the network can ask, under any name (T-149).
+                ui.label(
+                    RichText::new(format!(
+                        "Someone at {} on your network asks to pair. Didn't you just click Pair on another computer? Then say no: it's someone else.",
+                        d.address
+                    ))
+                    .color(p.warning),
+                );
+                ui.add_space(4.0);
+            }
+            let same = |o: &DeviceView| {
+                o.paired && o.id != d.id && o.name.trim().to_lowercase() == d.name.trim().to_lowercase()
+            };
+            if st.devices.iter().any(same) {
+                ui.label(
+                    RichText::new(format!(
+                        "This is not the {} you already paired. It only has the same name.",
+                        d.name
+                    ))
+                    .color(p.warning),
+                );
+                ui.add_space(4.0);
+            }
             let help = if code.is_empty() {
                 "Waiting for the other computer…"
             } else if confirmed {
                 "Now confirm the same code on the other computer."
             } else if incoming {
-                "Only say yes if you just clicked Pair on the other computer and it shows the same code. Then you know nobody is in between."
+                "Only say yes if the other computer shows this same code. Then you know nobody is in between."
             } else {
                 "Check that the other computer shows the same code, then confirm on both."
             };
@@ -2219,8 +2243,9 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 } else if code.is_empty() || confirmed {
                     ui.spinner();
                 }
+                let no = if incoming { "No" } else { "Cancel" };
                 if ui
-                    .button("Cancel")
+                    .button(no)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
