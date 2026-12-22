@@ -4,6 +4,7 @@ use hubba_core::egui::{
     self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, ScrollArea, Sense,
     Stroke, TextEdit,
 };
+use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
@@ -14,6 +15,13 @@ use crate::model::{
 };
 use crate::view::View;
 use crate::TasksPlugin;
+
+pub const ADD_NOTE: Shortcut = Shortcut {
+    id: "tasks.add_note",
+    name: "Add the note you are writing",
+    defaults: &["Ctrl+Enter"],
+    while_typing: true,
+};
 
 #[derive(Default)]
 pub struct UiState {
@@ -2097,9 +2105,18 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             for n in task.notes.iter().rev() {
                 note_view(ui, p, n);
             }
+            // Asked before the field is drawn, so the keys never edit the note itself.
+            let note_id = ui.scope_id().with(("new_note", id));
+            let add_keys =
+                ui.memory(|m| m.has_focus(note_id)) && shortcuts::pressed(ui.ctx(), &ADD_NOTE);
+            let hint = match shortcuts::hint(ui.ctx(), &ADD_NOTE) {
+                Some(keys) => format!("Write a note… ({keys} to add)"),
+                None => "Write a note…".to_owned(),
+            };
             let note = ui.add(
                 TextEdit::multiline(&mut draft.new_note)
-                    .hint_text("Write a note… (Ctrl+Enter to add)")
+                    .id(note_id)
+                    .hint_text(hint)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
@@ -2114,10 +2131,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     }
                 });
             }
-            let ctrl_enter =
-                note.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
-            if (ui.button("Add note").clicked() || ctrl_enter) && !draft.new_note.trim().is_empty()
-            {
+            if (ui.button("Add note").clicked() || add_keys) && !draft.new_note.trim().is_empty() {
                 let text = std::mem::take(&mut draft.new_note);
                 store.update(|b| b.add_my_note(id, &text, now_unix()));
                 plugin.view.update(|v| v.note_drafts.remove(&id));

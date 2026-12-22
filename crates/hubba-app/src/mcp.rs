@@ -14,10 +14,11 @@ use std::path::PathBuf;
 
 use hubba_core::plugin::args;
 use hubba_core::search::{Matcher, SearchIndex};
+use hubba_core::shortcuts::{self, Bindings, Keys};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
-use crate::settings::{Settings, ACCENTS};
+use crate::settings::{all_shortcuts, Settings, ACCENTS};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -66,6 +67,20 @@ fn hub_tools() -> Vec<Value> {
                 "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"},
                 "start_at_login": {"type": "boolean", "description": "Start hubba hidden in the tray when the user logs in to this computer (only this computer)"}
             }}
+        }),
+        json!({
+            "name": "hubba_list_shortcuts",
+            "description": "List hubba's keyboard shortcuts: what each does, its keys now and its default keys. An empty `keys` means it has none. \"Ctrl\" is the ⌘ key on macOS.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "hubba_set_shortcut",
+            "description": "Change the keys of one keyboard shortcut, only when the person asks for it. If another shortcut already has the keys, this fails and names it; ask the person, then pass `take_over`: true to move them (the other one is then left without keys). The open window picks it up within a second.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "Shortcut id from hubba_list_shortcuts, e.g. \"hubba.search\""},
+                "keys": {"type": "string", "description": "The new keys, e.g. \"Ctrl+Shift+F\" or \"F2\". \"default\" gives the default keys back, \"none\" leaves it without keys"},
+                "take_over": {"type": "boolean", "description": "true: take the keys even if another shortcut has them. Default false"}
+            }, "required": ["id", "keys"]}
         }),
         json!({
             "name": "hubba_window",
@@ -205,6 +220,8 @@ impl Server {
             "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),
             "hubba_get_settings" => return Ok(self.get_settings()),
             "hubba_update_settings" => return self.update_settings(&args),
+            "hubba_list_shortcuts" => return Ok(self.list_shortcuts()),
+            "hubba_set_shortcut" => return self.set_shortcut(&args),
             "hubba_window" => return self.window(&args),
             _ => {}
         }
@@ -372,6 +389,60 @@ impl Server {
             }
         });
         Ok(self.get_settings())
+    }
+
+    fn list_shortcuts(&self) -> Value {
+        let all = all_shortcuts(&self.plugins);
+        let now = Bindings::new(&all, &self.settings.get().shortcuts);
+        let list: Vec<Value> = all
+            .iter()
+            .map(|s| {
+                let keys: Vec<String> = now.get(s).iter().map(Keys::to_string).collect();
+                json!({"id": s.id, "does": s.name, "keys": keys, "default_keys": s.defaults})
+            })
+            .collect();
+        json!({ "shortcuts": list })
+    }
+
+    fn set_shortcut(&mut self, a: &Value) -> Result<Value, String> {
+        let id = args::required_str(a, "id")?.trim();
+        let text = args::required_str(a, "keys")?.trim();
+        let take_over = a.get("take_over").and_then(Value::as_bool) == Some(true);
+        let all = all_shortcuts(&self.plugins);
+        let s = all.iter().find(|s| s.id == id).ok_or_else(|| {
+            let ids: Vec<&str> = all.iter().map(|s| s.id).collect();
+            format!("no shortcut `{id}`. Shortcuts: {}", ids.join(", "))
+        })?;
+        let default = text.eq_ignore_ascii_case("default");
+        let wanted = if default {
+            s.default_keys()
+        } else if text.eq_ignore_ascii_case("none") {
+            Vec::new()
+        } else {
+            let keys = Keys::parse(text).ok_or_else(|| {
+                format!("can't read the keys `{text}`; write them like \"Ctrl+Shift+K\"")
+            })?;
+            keys.allowed_for(s)
+                .map_err(|why| format!("{text} can't be used: {why}"))?;
+            vec![keys]
+        };
+        let now = Bindings::new(&all, &self.settings.get().shortcuts);
+        if let Some(other) = wanted.iter().find_map(|k| now.clash(&all, s, *k)) {
+            if !take_over {
+                return Err(format!(
+                    "{} already has those keys ({}). Ask the person, then pass `take_over`: true to move them",
+                    other.id, other.name
+                ));
+            }
+        }
+        self.settings.update(|settings| {
+            if default {
+                shortcuts::reset(&all, &mut settings.shortcuts, s);
+            } else {
+                shortcuts::set(&all, &mut settings.shortcuts, s, wanted.first().copied());
+            }
+        });
+        Ok(self.list_shortcuts())
     }
 
     /// Show, hide or quit the running window (through the same local port a second start uses).
@@ -720,6 +791,50 @@ mod tests {
                     "{name}: argument `{arg}` needs a \"description\""
                 );
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The defaults never clash and are keys the user could pick too.
+    #[test]
+    fn default_shortcuts_are_sound() {
+        let dir = temp("shortcut-defaults");
+        let server = Server::new(&PluginContext::new(&dir));
+        let all = all_shortcuts(&server.plugins);
+        let now = Bindings::new(&all, &shortcuts::Saved::new());
+        for s in &all {
+            assert_eq!(now.get(s).len(), s.defaults.len(), "{}", s.id);
+            assert_eq!(all.iter().filter(|o| o.id == s.id).count(), 1, "{}", s.id);
+            for k in now.get(s) {
+                assert_eq!(k.allowed_for(s), Ok(()), "{}", s.id);
+                assert_eq!(now.clash(&all, s, *k), None, "{}", s.id);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn change_a_shortcut() {
+        fn keys(r: &Value, id: &str) -> Value {
+            let list = r["structuredContent"]["shortcuts"].as_array().unwrap();
+            list.iter().find(|s| s["id"] == id).unwrap()["keys"].clone()
+        }
+        let dir = temp("shortcuts");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let mut set = |args: Value| tool(&mut server, "hubba_set_shortcut", args);
+        let r = set(json!({"id": "tasks.undo", "keys": "ctrl+u"}));
+        assert_eq!(keys(&r, "tasks.undo"), json!(["Ctrl+U"]));
+        let r = set(json!({"id": "tasks.undo", "keys": "Ctrl+K"}));
+        assert_eq!(r["isError"], true);
+        assert!(r.to_string().contains("hubba.search"), "{r}");
+        let r = set(json!({"id": "tasks.undo", "keys": "Ctrl+K", "take_over": true}));
+        assert_eq!(keys(&r, "tasks.undo"), json!(["Ctrl+K"]));
+        assert_eq!(keys(&r, "hubba.search"), json!([]));
+        let r = set(json!({"id": "tasks.undo", "keys": "default"}));
+        assert_eq!(keys(&r, "hubba.search"), json!(["Ctrl+K"]));
+        for bad in ["Ctrl+C", "banana", ""] {
+            let r = set(json!({"id": "tasks.undo", "keys": bad}));
+            assert_eq!(r["isError"], true, "{bad}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

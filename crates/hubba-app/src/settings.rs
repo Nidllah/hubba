@@ -1,6 +1,7 @@
 //! App-wide settings, saved in `<data>/settings.json`. Shared by the window and `hubba mcp`.
 
-use hubba_core::{JsonStore, PluginContext};
+use hubba_core::shortcuts::{self, Shortcut};
+use hubba_core::{JsonStore, Plugin, PluginContext};
 
 pub const ACCENTS: [(u32, &str); 4] = [
     (0x5b6cff, "Indigo"),
@@ -8,6 +9,34 @@ pub const ACCENTS: [(u32, &str); 4] = [
     (0xe8734a, "Orange"),
     (0xa855f7, "Purple"),
 ];
+
+pub const SEARCH: Shortcut = Shortcut {
+    id: "hubba.search",
+    name: "Search everything",
+    defaults: &["Ctrl+K"],
+    while_typing: true,
+};
+pub const BACK: Shortcut = Shortcut {
+    id: "hubba.back",
+    name: "Go back",
+    defaults: &["Alt+Left"],
+    while_typing: false,
+};
+pub const FORWARD: Shortcut = Shortcut {
+    id: "hubba.forward",
+    name: "Go forward",
+    defaults: &["Alt+Right"],
+    while_typing: false,
+};
+
+/// Every keyboard shortcut there is: the app's own, then each plugin's.
+pub fn all_shortcuts(plugins: &[Box<dyn Plugin>]) -> Vec<Shortcut> {
+    let mut all = vec![SEARCH, BACK, FORWARD];
+    for p in plugins {
+        all.extend_from_slice(p.shortcuts());
+    }
+    all
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -27,6 +56,8 @@ pub struct Settings {
     pub back_button: MouseButton,
     /// Which mouse button goes forward again.
     pub forward_button: MouseButton,
+    /// Keyboard shortcuts the user changed (T-101).
+    pub shortcuts: shortcuts::Saved,
 }
 
 /// A mouse button that can be bound to back or forward in Settings (T-71).
@@ -75,6 +106,7 @@ impl Default for Settings {
             close_to_tray: true,
             back_button: MouseButton::SideBack,
             forward_button: MouseButton::SideForward,
+            shortcuts: shortcuts::Saved::new(),
         }
     }
 }

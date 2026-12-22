@@ -19,6 +19,8 @@ hubba up to date. So every feature is usable by an AI too, and explains itself t
 crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/plugin.rs          Plugin trait, PluginContext, SearchItem, ToolSpec
   src/search.rs          Fuzzy, word-order-independent search (with tests)
+  src/shortcuts.rs       Keyboard shortcuts the user can change; a plugin lists its own
+                           in `Plugin::shortcuts` and asks `shortcuts::pressed`
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme.rs           Palette + small widgets (card, chip, section_label, group)
