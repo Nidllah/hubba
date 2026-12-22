@@ -1,9 +1,8 @@
 //! "Connect to Claude": register hubba's MCP server with Claude Desktop and Claude Code.
 //!
 //! - **Claude Desktop** reads `claude_desktop_config.json`. We add (or update) only our
-//!   own entry under `mcpServers.hubba` and keep everything else exactly as it was. A copy
-//!   of the old file is saved next to it first. A file we can't read as JSON is never
-//!   touched. On Windows the Microsoft Store version of Claude keeps its config in a
+//!   own entry under `mcpServers.hubba` (`ai_config.rs`: everything else stays exactly as
+//!   it was, and a copy of the old file is saved first). On Windows the Microsoft Store version of Claude keeps its config in a
 //!   different folder, so every config folder that exists gets the entry.
 //! - **Claude Code** is registered with its own CLI: `claude mcp add --scope user …`.
 //!
@@ -13,7 +12,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+
+use crate::ai_config::{self, backup_path, Change, Format, State};
 
 /// The name agents see the server under.
 pub const SERVER_NAME: &str = "hubba";
@@ -136,136 +137,34 @@ pub fn desktop_config_targets(candidates: &[PathBuf]) -> Vec<PathBuf> {
     }
 }
 
-/// What happened to one config file.
-#[derive(Clone, Debug, PartialEq)]
-pub enum DesktopResult {
-    Added,
-    Updated,
-    AlreadySet,
-}
+/// The list of MCP servers in Claude Desktop's config.
+const DESKTOP: Format = Format::Json("mcpServers");
 
-/// Add or update `mcpServers.hubba` in one Claude Desktop config file. Everything else in
-/// the file stays as it was. Before changing an existing file a copy is saved as
-/// `claude_desktop_config.json.hubba-backup`.
-pub fn connect_desktop_file(path: &Path, launch: &Launch) -> Result<DesktopResult, String> {
-    let old_text = match std::fs::read_to_string(path) {
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("can't read {}: {e}", path.display())),
-    };
-    let mut root = match old_text.as_deref().map(str::trim) {
-        None | Some("") => Value::Object(Map::new()),
-        Some(t) => serde_json::from_str::<Value>(t).map_err(|e| {
-            format!(
-                "{} isn't valid JSON ({e}); left it untouched. Fix it or add hubba by hand.",
-                path.display()
-            )
-        })?,
-    };
-    let root_obj = root
-        .as_object_mut()
-        .ok_or_else(|| format!("{} isn't a JSON object; left it untouched", path.display()))?;
-    let servers = root_obj
-        .entry("mcpServers")
-        .or_insert_with(|| Value::Object(Map::new()));
-    let servers = servers.as_object_mut().ok_or_else(|| {
-        format!(
-            "`mcpServers` in {} isn't an object; left it untouched",
-            path.display()
-        )
-    })?;
-    let new_entry = launch.entry();
-    let result = match servers.get(SERVER_NAME) {
-        None => DesktopResult::Added,
-        Some(old) if same_launch(old, &new_entry) => return Ok(DesktopResult::AlreadySet),
-        Some(_) => DesktopResult::Updated,
-    };
-    // Keep anything extra the user put on our entry (e.g. "env").
-    let mut entry = servers
-        .get(SERVER_NAME)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if let Value::Object(n) = new_entry {
-        entry.extend(n);
-    }
-    servers.insert(SERVER_NAME.into(), Value::Object(entry));
-
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    }
-    if let Some(old) = &old_text {
-        let backup = backup_path(path);
-        std::fs::write(&backup, old)
-            .map_err(|e| format!("can't save a backup at {}: {e}", backup.display()))?;
-    }
-    let text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.hubba-tmp");
-    std::fs::write(&tmp, text + "\n")
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("can't write {}: {e}", path.display())
-        })?;
-    Ok(result)
-}
-
-fn same_launch(old: &Value, new: &Value) -> bool {
-    old.get("command") == new.get("command") && old.get("args") == new.get("args")
-}
-
-pub fn backup_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".hubba-backup");
-    path.with_file_name(name)
-}
-
-/// Is hubba already set up (with this exact launch) in this config file?
-pub fn desktop_file_has(path: &Path, launch: &Launch) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("mcpServers")?.get(SERVER_NAME).cloned())
-        .is_some_and(|e| same_launch(&e, &launch.entry()))
+/// Add or update `mcpServers.hubba` in one Claude Desktop config file (see `ai_config.rs`
+/// for how the rest of the file is kept safe).
+pub fn connect_desktop_file(path: &Path, launch: &Launch) -> Result<Change, String> {
+    ai_config::connect(path, DESKTOP, launch, &[])
 }
 
 /// Take `mcpServers.hubba` out of one Claude Desktop config file (when uninstalling).
-/// Everything else stays as it was, and the old file is saved as a backup first.
 /// `Ok(false)`: hubba wasn't there, nothing changed.
 pub fn disconnect_desktop_file(path: &Path) -> Result<bool, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("can't read {}: {e}", path.display())),
-    };
-    let Ok(mut root) = serde_json::from_str::<Value>(&text) else {
-        // Not ours to fix; hubba can't be in a file Claude can't read either.
-        return Ok(false);
-    };
-    let removed = root
-        .get_mut("mcpServers")
-        .and_then(Value::as_object_mut)
-        .and_then(|s| s.remove(SERVER_NAME))
-        .is_some();
-    if !removed {
-        return Ok(false);
-    }
-    let backup = backup_path(path);
-    std::fs::write(&backup, &text)
-        .map_err(|e| format!("can't save a backup at {}: {e}", backup.display()))?;
-    let new_text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.hubba-tmp");
-    std::fs::write(&tmp, new_text + "\n")
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("can't write {}: {e}", path.display())
-        })?;
-    Ok(true)
+    ai_config::disconnect(path, DESKTOP)
 }
 
 // ---------------------------------------------------------------------------------------
 // Claude Code
+
+/// Claude Code's own settings file. Only read here: changes go through its command.
+fn code_state(launch: &Launch) -> State {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(directories::BaseDirs::new()?.home_dir().to_owned()));
+    dir.map_or(State::NotConnected, |d| {
+        ai_config::state(&d.join(".claude.json"), DESKTOP, launch)
+    })
+}
 
 /// Find the `claude` command: on `PATH`, or where its installers put it.
 fn claude_cli() -> Option<PathBuf> {
@@ -374,14 +273,14 @@ pub fn connect_all(launch: &Launch) -> Report {
     let mut r = Report::default();
     for path in desktop_config_targets(&desktop_config_candidates()) {
         let line = match connect_desktop_file(&path, launch) {
-            Ok(DesktopResult::Added) => (
+            Ok(Change::Added) => (
                 true,
                 format!(
                     "Added to Claude Desktop ({}). Restart Claude Desktop to use it.",
                     path.display()
                 ),
             ),
-            Ok(DesktopResult::Updated) => (
+            Ok(Change::Updated) => (
                 true,
                 format!(
                     "Updated in Claude Desktop ({}). Restart Claude Desktop to use it. \
@@ -390,7 +289,7 @@ pub fn connect_all(launch: &Launch) -> Report {
                     backup_path(&path).display()
                 ),
             ),
-            Ok(DesktopResult::AlreadySet) => (
+            Ok(Change::AlreadySet) => (
                 true,
                 format!("Claude Desktop already has hubba ({}).", path.display()),
             ),
@@ -403,6 +302,61 @@ pub fn connect_all(launch: &Launch) -> Report {
         Err(e) => (false, e),
     });
     r
+}
+
+/// Take hubba out of Claude Desktop and Claude Code. Says only what changed or failed.
+pub fn disconnect_all() -> Vec<(bool, String)> {
+    let mut lines = Vec::new();
+    for path in desktop_config_candidates() {
+        match disconnect_desktop_file(&path) {
+            Ok(true) => lines.push((
+                true,
+                format!("Removed hubba from Claude Desktop ({}). If it is open, it has hubba until you restart it.", path.display()),
+            )),
+            Ok(false) => {}
+            Err(e) => lines.push((false, format!("Claude Desktop: {e}"))),
+        }
+    }
+    match disconnect_claude_code() {
+        Ok(true) => lines.push((true, "Removed hubba from Claude Code.".into())),
+        Ok(false) => {}
+        Err(e) => lines.push((false, format!("Claude Code: {e}"))),
+    }
+    lines
+}
+
+pub fn installed() -> bool {
+    desktop_config_candidates()
+        .iter()
+        .any(|p| p.parent().is_some_and(Path::is_dir))
+        || claude_cli().is_some()
+}
+
+/// Does Claude have hubba, and which Claude? Connected in one of the two is enough.
+pub fn overview(launch: &Launch) -> (State, String) {
+    let mut states: Vec<(&str, State)> = desktop_config_targets(&desktop_config_candidates())
+        .iter()
+        .map(|f| ("Claude Desktop", ai_config::state(f, DESKTOP, launch)))
+        .collect();
+    states.push(("Claude Code", code_state(launch)));
+    combine(&states)
+}
+
+fn combine(states: &[(&str, State)]) -> (State, String) {
+    let mut having: Vec<&str> = states
+        .iter()
+        .filter(|(_, s)| *s == State::Connected)
+        .map(|(name, _)| *name)
+        .collect();
+    having.dedup();
+    let state = if !having.is_empty() {
+        State::Connected
+    } else if states.iter().any(|(_, s)| *s == State::Outdated) {
+        State::Outdated
+    } else {
+        State::NotConnected
+    };
+    (state, having.join(" and "))
 }
 
 #[cfg(test)]
@@ -427,15 +381,12 @@ mod tests {
     fn adds_to_a_missing_file() {
         let d = temp("missing");
         let f = d.join("Claude").join("claude_desktop_config.json");
-        assert_eq!(
-            connect_desktop_file(&f, &launch()),
-            Ok(DesktopResult::Added)
-        );
+        assert_eq!(connect_desktop_file(&f, &launch()), Ok(Change::Added));
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
         assert_eq!(v["mcpServers"]["hubba"]["command"], "/opt/hubba/hubba");
         assert_eq!(v["mcpServers"]["hubba"]["args"], json!(["mcp"]));
         assert!(!backup_path(&f).exists(), "nothing to back up");
-        assert!(desktop_file_has(&f, &launch()));
+        assert_eq!(ai_config::state(&f, DESKTOP, &launch()), State::Connected);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -452,10 +403,7 @@ mod tests {
   "aaa": [1, 2]
 }"#;
         std::fs::write(&f, old).unwrap();
-        assert_eq!(
-            connect_desktop_file(&f, &launch()),
-            Ok(DesktopResult::Updated)
-        );
+        assert_eq!(connect_desktop_file(&f, &launch()), Ok(Change::Updated));
         assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), old);
         let text = std::fs::read_to_string(&f).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();
@@ -467,10 +415,7 @@ mod tests {
         // The user's key order is kept.
         assert!(text.find("zzz").unwrap() < text.find("aaa").unwrap());
         // Second time: nothing to do.
-        assert_eq!(
-            connect_desktop_file(&f, &launch()),
-            Ok(DesktopResult::AlreadySet)
-        );
+        assert_eq!(connect_desktop_file(&f, &launch()), Ok(Change::AlreadySet));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -524,6 +469,24 @@ mod tests {
         std::fs::create_dir_all(d.join("A")).unwrap();
         assert_eq!(desktop_config_targets(&both), vec![a, b]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn one_connected_claude_is_enough() {
+        use State::{Connected, NotConnected, Outdated};
+        let (d, c) = ("Claude Desktop", "Claude Code");
+        // The normal and the Microsoft Store version count as one Claude Desktop.
+        let all = [(d, Connected), (d, Connected), (c, Connected)];
+        assert_eq!(
+            combine(&all),
+            (Connected, "Claude Desktop and Claude Code".into())
+        );
+        assert_eq!(
+            combine(&[(d, Outdated), (c, Connected)]),
+            (Connected, c.into())
+        );
+        assert_eq!(combine(&[(d, Outdated), (c, NotConnected)]).0, Outdated);
+        assert_eq!(combine(&[(d, NotConnected)]).0, NotConnected);
     }
 
     #[test]

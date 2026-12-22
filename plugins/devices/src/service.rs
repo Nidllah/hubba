@@ -1743,9 +1743,7 @@ impl Core {
             self.notice(format!("Pairing with {} timed out.", self.name_of(&id)));
             changed = true;
         }
-        if let Ok(mut c) = self.shared.confirmed.write() {
-            c.retain(|id| self.pairing.get(id).is_some_and(|r| r.confirmed));
-        }
+        self.update_confirmed();
         // Forget devices we haven't heard from.
         let before = self.discovered.len();
         self.discovered
@@ -3653,6 +3651,13 @@ impl Core {
         self.asks.ask(peer, ip, Instant::now())
     }
 
+    /// Our user's yes only counts while that pairing is going on.
+    fn update_confirmed(&self) {
+        if let Ok(mut c) = self.shared.confirmed.write() {
+            c.retain(|id| self.pairing.get(id).is_some_and(|r| r.confirmed));
+        }
+    }
+
     fn remove_paired(&mut self, id: &str) {
         let id2 = id.to_owned();
         self.settings.update(|s| s.paired.retain(|d| d.id != id2));
@@ -3662,6 +3667,9 @@ impl Core {
         self.update_known_ips();
         self.queued.remove(id);
         self.pairing.remove(id);
+        // Right now, not at the next tick: until then it would still be trusted, and not
+        // be told that it's unpaired if it came back within that second.
+        self.update_confirmed();
         self.listings.remove(id);
         self.update_adders();
         self.update_controllers();

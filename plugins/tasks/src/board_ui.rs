@@ -8,6 +8,7 @@ use hubba_core::egui::{
 };
 use hubba_core::theme::{self, Palette};
 
+use crate::archive_ui;
 use crate::model::tag_key;
 use crate::TasksPlugin;
 
@@ -401,6 +402,7 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Ok(n) => {
                 plugin.ui.new_board = None;
                 plugin.ui.safety.trash_open = false;
+                plugin.ui.archive_open = false;
                 plugin.view.update(|v| v.board = Some(n));
             }
             Err(e) => {
@@ -432,12 +434,14 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .filter(|t| plugin.board().on_board(t, &tag_key(&def.name)))
         .count();
     let last = plugin.board().board_list().len() < 2;
+    let days = plugin.board().archive_days(&def.name);
     let st = plugin.ui.board_settings.as_mut().expect("checked above");
     let mut save_name = false;
     let mut close = false;
     let mut remove_tag = None;
     let mut add_tags: Vec<String> = Vec::new();
     let mut private = None;
+    let mut new_days = days;
     let mut delete = false;
     let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-board-settings"))
         .frame(modal_frame(p))
@@ -520,6 +524,24 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 });
             });
             ui.add_space(12.0);
+            label(ui, p, "ARCHIVE DONE TASKS");
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("board-archive-days")
+                    .selected_text(archive_ui::days_label(days))
+                    .show_ui(ui, |ui| {
+                        for d in archive_ui::DAYS {
+                            ui.selectable_value(&mut new_days, d, archive_ui::days_label(d));
+                        }
+                    })
+                    .response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.label(
+                    RichText::new("Keeps Done short. Nothing is deleted.")
+                        .size(12.0)
+                        .color(p.muted),
+                );
+            });
+            ui.add_space(12.0);
             label(ui, p, "WHO WORKS HERE");
             private = who_works_here(ui, p, def.private, WIDTH);
             ui.add_space(14.0);
@@ -582,6 +604,11 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if let Some(private) = private {
         let key = tag_key(&board);
         plugin.store.update(|b| b.set_board_private(&key, private));
+    }
+    if new_days != days {
+        plugin
+            .store
+            .update(|b| b.set_archive_days(&board, new_days));
     }
     for tag in add_tags {
         if let Err(e) = plugin.store.update(|b| b.add_board_tag(&board, &tag)) {

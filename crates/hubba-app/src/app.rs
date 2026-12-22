@@ -103,7 +103,7 @@ pub struct HubApp {
     /// The window can really be hidden (false on Wayland without Xwayland, see
     /// [`Backend`]); otherwise closing it quits instead of doing nothing.
     can_hide: bool,
-    claude: crate::claude_ui::ClaudePanel,
+    ai: crate::ai_ui::AiPanel,
     /// Fold the plugins' settings sections the next time Appearance is shown.
     fold_plugin_settings: bool,
     /// Unfold this plugin's settings section once (a plugin asked for it, T-46).
@@ -202,7 +202,7 @@ impl HubApp {
             tray,
             quitting: false,
             can_hide: true,
-            claude: crate::claude_ui::ClaudePanel::new(ctx.data_dir()),
+            ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
             settings_section: SettingsSection::General,
             fold_plugin_settings: true,
             unfold_plugin_settings: None,
@@ -936,7 +936,7 @@ impl HubApp {
                 );
             }
             SettingsSection::Ai => {
-                group(ui, p, "✚", "Claude", "", |ui| self.claude.ui(ui, p));
+                self.ai.ui(ui, p);
             }
             SettingsSection::Plugins => self.plugin_toggles(ui, p),
             SettingsSection::About => {

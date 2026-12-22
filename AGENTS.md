@@ -38,6 +38,9 @@ crates/hubba-app/      The binary `hubba`
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
+  src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
+  src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
+  src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
@@ -53,6 +56,7 @@ plugins/tasks/         The first plugin: Jira-style task board
   src/view.rs            Tag filter + column sort on this computer (view.json)
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/settings_ui.rs     Its section on the Settings page (tag colours, delete a tag)
+  src/archive_ui.rs      The archive page: finished tasks put away from Done, per board
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
@@ -106,7 +110,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    Deliberate exceptions, decided by the maintainer: accepting a device pairing, trusting
    a network (hiding on one is a tool),
    letting other devices browse this computer's files, making a task board private
-   or visible to agents, and uninstalling hubba stay human-only (no agent tool). Turning browsing off is a tool.
+   or visible to agents, connecting or disconnecting AI apps, and uninstalling hubba stay
+   human-only (no agent tool). Turning browsing off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
 7. **Every pull request starts with a release-notes section** in its description:
