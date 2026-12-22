@@ -86,8 +86,7 @@ pub struct HubApp {
     /// sent something, refresh at once instead of waiting for the next second (X7).
     sync_arrivals: u64,
     sync_hub: std::sync::Arc<hubba_core::sync::SyncHub>,
-    /// The window is hidden in the tray or minimized: keep `logic` ticking every second
-    /// (cheap: no drawing happens while hidden).
+    /// The window is hidden in the tray.
     hidden: bool,
     applied_palette: Option<Palette>,
     /// Plugins that panicked, with the message. They are not drawn until "Try again".
@@ -1289,19 +1288,20 @@ impl HubApp {
     }
 }
 
-/// How often plugins' `refresh` runs while the window is busy or hidden.
+/// The most often plugins' `refresh` runs, however busy the window is.
 const REFRESH_EVERY: Duration = Duration::from_secs(1);
-/// An idle, shown window still wakes this often, in case a change slipped past the file
-/// watcher (and to keep the devices heartbeat alive).
+/// An idle window, shown or hidden, still wakes this often, in case a change slipped past
+/// the file watcher (and to keep the devices heartbeat alive).
 const SAFETY_NET: Duration = Duration::from_secs(60);
 
 impl eframe::App for HubApp {
-    /// Runs before every frame, and also about once a second while the window is hidden in
-    /// the tray, so plugins (devices, sync) keep working without a visible window.
+    /// Runs before every frame, also while the window is hidden in the tray, so plugins
+    /// (devices, sync) keep working without a visible window.
     ///
-    /// While shown, the window only redraws when something happens (T-56): input, a data
-    /// file changing on disk (`watch.rs`), a plugin's `request_repaint`, or the one-minute
-    /// safety net below. An idle window costs no CPU.
+    /// Shown or hidden, the window only wakes when something happens (T-56, T-83): input,
+    /// a data file changing on disk (`watch.rs`), a plugin's `request_repaint`, or the
+    /// one-minute safety net below. An idle window costs no CPU. (Hidden matters as much:
+    /// winit can't always tell that a window is, and then every wake draws it too.)
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(id) = hubba_core::plugin::take_settings_request(ctx) {
             self.show_settings = true;
@@ -1339,7 +1339,12 @@ impl eframe::App for HubApp {
         }
         self.update_tray_note();
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
-        ctx.request_repaint_after(if self.hidden || minimized {
+        // The user's own plugins are promised a `refresh` a second (ABI.md), and may fetch
+        // something then.
+        let own = self.plugins[self.own.built_in..]
+            .iter()
+            .any(|p| self.settings.get().is_enabled(p.id()) && !self.crashed.contains_key(p.id()));
+        ctx.request_repaint_after(if own && (self.hidden || minimized) {
             REFRESH_EVERY
         } else {
             SAFETY_NET
