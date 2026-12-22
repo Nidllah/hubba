@@ -1000,6 +1000,25 @@ mod tests {
     }
 
     #[test]
+    fn a_task_put_back_stays_on_the_board_for_a_while() {
+        let (mut a, ma, _, _) = archived_on_a();
+        let t = a.get_mut(1).unwrap();
+        t.tags = vec!["x".into()];
+        t.updated_at -= 40 * 86_400;
+        t.clocks.get_mut("status").unwrap().at -= 40 * 86_400;
+        a.create_board("x").unwrap();
+        stamp(&mut a, &ma);
+        a.set_archived(&[1], false);
+        stamp(&mut a, &ma);
+        let now = now_unix();
+        assert!(
+            a.to_archive(now).is_empty(),
+            "14 days from when it was put back"
+        );
+        assert_eq!(a.to_archive(now + 15 * 86_400), [1]);
+    }
+
+    #[test]
     fn a_task_taken_up_again_elsewhere_leaves_the_archive() {
         // B, not knowing A archived it, works on it more and finishes it again.
         let (mut a, ma, mut b, mb) = archived_on_a();

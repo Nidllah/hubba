@@ -12,7 +12,7 @@ use hubba_core::egui::{
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
-use crate::model::{deleted_at, tag_key, Status, TRASH_DAYS};
+use crate::model::{deleted_at, tag_key, Status, Task, TRASH_DAYS};
 use crate::TasksPlugin;
 
 /// How long the "Undo" notice stays, in seconds.
@@ -54,6 +54,8 @@ enum Undo {
         board: (String, bool),
     },
     Picture(u64, String),
+    /// Tasks put in the archive (T-159).
+    Archive(Vec<u64>),
 }
 
 struct Toast {
@@ -165,6 +167,21 @@ fn run(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
     }
 }
 
+/// Put Done tasks in the archive, with "Undo" (T-159). No question first: nothing is
+/// deleted.
+pub fn archive(plugin: &mut TasksPlugin, ctx: &egui::Context, ids: Vec<u64>) {
+    let text = match ids.as_slice() {
+        [] => return,
+        [id] => {
+            let key = plugin.board().get(*id).map_or_default(Task::key);
+            format!("{key} archived")
+        }
+        _ => format!("{} archived", tasks_word(ids.len())),
+    };
+    plugin.store.update(|b| b.set_archived(&ids, true));
+    show_toast(plugin, ctx, text, Some(Undo::Archive(ids)));
+}
+
 /// Ctrl+Z with no delete to take back: move the newest moved card back (T-68).
 fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
     let Some(m) = plugin.ui.safety.moves.pop() else {
@@ -250,6 +267,7 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
                 }
             });
         }
+        Undo::Archive(ids) => plugin.store.update(|b| b.set_archived(&ids, false)),
         Undo::Picture(task, pic) => {
             plugin
                 .store

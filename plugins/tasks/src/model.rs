@@ -389,6 +389,9 @@ fn is_zero(n: &i64) -> bool {
 /// to hubba). Two devices making it at once agree, since boards are keyed by name.
 pub const DEFAULT_BOARD: &str = "hubba";
 
+/// Days a task stays in Done before it is archived, unless its board says otherwise.
+pub const ARCHIVE_DAYS: u32 = 14;
+
 /// Days a deleted task stays in the trash.
 pub const TRASH_DAYS: i64 = 30;
 
@@ -436,6 +439,10 @@ pub struct BoardDef {
     /// keeps "T". Empty in older data until [`Board::settle_keys`] picks one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefix: String,
+    /// Days a task stays in Done before it is archived by itself (T-159). `None` =
+    /// [`ARCHIVE_DAYS`], 0 = never. See [`Board::archive_days`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_days: Option<u32>,
 }
 
 impl BoardDef {
@@ -448,6 +455,7 @@ impl BoardDef {
             tags: Vec::new(),
             private: false,
             prefix: String::new(),
+            archive_days: None,
         }
     }
 }
@@ -896,26 +904,60 @@ impl Board {
         !t.uid.is_empty() && self.open_conflicts(Some(&t.uid)).next().is_some()
     }
 
-    /// Archive the Done tasks on `board` that have been there for at least `days` days
-    /// (0 = all of them). Returns their inside numbers, for undoing it.
-    pub fn archive_done(&mut self, board: &str, days: u32, now: i64) -> Vec<u64> {
+    /// The tasks on `board` that have been Done for at least `days` days (0 = all of
+    /// them) and aren't archived yet, by inside number.
+    pub fn done_for(&self, board: &str, days: u32, now: i64) -> Vec<u64> {
         let key = tag_key(board);
         let until = now - i64::from(days) * 86_400;
-        let old: Vec<usize> = (0..self.tasks.len())
-            .filter(|&i| {
-                let t = &self.tasks[i];
+        self.tasks
+            .iter()
+            .filter(|t| {
                 t.status == Status::Done
                     && !t.is_archived()
                     && (days == 0 || t.in_done_since() <= until)
                     && self.on_board(t, &key)
             })
-            .collect();
-        old.into_iter()
-            .map(|i| {
-                self.tasks[i].set_archived(true);
-                self.tasks[i].id
-            })
+            .map(|t| t.id)
             .collect()
+    }
+
+    /// The tasks to archive now, on every board that archives by itself.
+    pub fn to_archive(&self, now: i64) -> Vec<u64> {
+        self.boards
+            .values()
+            .filter(|b| !b.removed)
+            .map(|b| (b, b.archive_days.unwrap_or(ARCHIVE_DAYS)))
+            .filter(|(_, days)| *days > 0)
+            .flat_map(|(b, days)| self.done_for(&b.name, days, now))
+            .collect()
+    }
+
+    /// Put these tasks in the archive, or take them back out.
+    pub fn set_archived(&mut self, ids: &[u64], on: bool) {
+        for t in self.tasks.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.set_archived(on);
+        }
+    }
+
+    /// Days a task stays in Done on `board` before it is archived by itself; 0 = never.
+    pub fn archive_days(&self, board: &str) -> u32 {
+        self.find_board(board)
+            .and_then(|b| b.archive_days)
+            .unwrap_or(ARCHIVE_DAYS)
+    }
+
+    /// Change [`Board::archive_days`]. Returns false if there is no such board.
+    pub fn set_archive_days(&mut self, board: &str, days: u32) -> bool {
+        let key = tag_key(board);
+        let at = self.next_board_at(&key);
+        match self.boards.get_mut(&key) {
+            Some(b) if !b.removed => {
+                b.archive_days = Some(days);
+                b.at = at;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The archived tasks on `board`, most recently finished first.
@@ -1186,6 +1228,7 @@ impl Board {
             if let Some(t) = &target {
                 d.tags.clone_from(&t.tags);
                 d.private = t.private;
+                d.archive_days = t.archive_days;
                 d.prefix.clone_from(&t.prefix);
             }
             if let Some(o) = &old_def {
@@ -1196,6 +1239,7 @@ impl Board {
                 }
                 if target.is_none() {
                     d.private = o.private;
+                    d.archive_days = o.archive_days;
                     // Renamed, not joined: its tasks keep their keys.
                     d.prefix.clone_from(&o.prefix);
                 }
@@ -2266,10 +2310,20 @@ mod claude_prompt_tests {
             t.updated_at = at;
         }
         let one = ["one".to_owned()];
-        assert_eq!(b.archive_done("one", 5, 10 * day), [1]);
+        assert_eq!(b.done_for("One", 0, 10 * day), [1, 2]);
+        assert_eq!(b.done_for("one", 5, 10 * day), [1]);
+        // By themselves: after 14 days, or what the board says.
+        assert_eq!(b.to_archive(10 * day), [0; 0]);
+        assert_eq!(b.to_archive(14 * day), [1, 4]);
+        assert!(b.set_archive_days("two", 0));
+        assert_eq!(b.to_archive(14 * day), [1]);
+        b.rename_board("two", "three").unwrap();
+        assert_eq!((b.archive_days("three"), b.archive_days("one")), (0, 14));
+        b.rename_board("three", "two").unwrap();
+        b.set_archived(&[1], true);
         assert_eq!(b.column(Status::Done, Sort::Finished, &one).len(), 1);
-        assert_eq!(b.archive_done("One", 0, 10 * day), [2]);
-        assert_eq!(b.archive_done("one", 0, 10 * day), [0; 0]);
+        b.set_archived(&[2], true);
+        assert_eq!(b.done_for("one", 0, 10 * day), [0; 0]);
         assert_eq!(b.board_counts("one"), (1, 2));
         assert_eq!(b.board_counts("two"), (1, 0));
         let ids: Vec<u64> = b.archive("one").iter().map(|t| t.id).collect();

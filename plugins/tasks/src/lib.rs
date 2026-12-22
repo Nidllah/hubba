@@ -7,6 +7,7 @@
 //! Files: `model.rs` (data + rules, no UI), `images.rs` (picture files), `view.rs` (filter + sort on this computer),
 //! `ui.rs` (the board), `settings_ui.rs` (tag colours in Settings), this file (glue).
 
+mod archive_ui;
 mod board_ui;
 mod conflict_ui;
 mod images;
@@ -37,6 +38,9 @@ pub const ID: &str = "tasks";
 /// [`TasksPlugin::sync_soon`]).
 const SYNC_SOON: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How often Done tasks are looked through for ones to archive.
+const ARCHIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Synced documents for pictures (see [`TasksPlugin::image_sync_tick`]).
 const WANTED_DOC: &str = "tasks.images.wanted";
 const IMAGE_DOC: &str = "tasks.image.";
@@ -57,6 +61,8 @@ pub struct TasksPlugin {
     for_agents: bool,
     /// Store generation whose task keys were last checked (T-158).
     keys_checked: Option<u64>,
+    /// When Done tasks were last looked through for ones to archive (T-159).
+    archive_checked: Option<std::time::Instant>,
 }
 
 struct SyncState {
@@ -92,6 +98,7 @@ impl TasksPlugin {
             search: hubba_core::search::SearchIndex::default(),
             agent_view: None,
             keys_checked: None,
+            archive_checked: None,
         }
     }
 
@@ -293,6 +300,22 @@ impl TasksPlugin {
 }
 
 impl TasksPlugin {
+    /// Archive tasks that have been Done long enough (T-159), about once a minute. Only
+    /// in the window, after syncing, so what other devices did to them is known.
+    fn archive_tick(&mut self) {
+        let due = self
+            .archive_checked
+            .is_none_or(|t| t.elapsed() >= ARCHIVE_EVERY);
+        if self.sync.is_none() || !due {
+            return;
+        }
+        self.archive_checked = Some(std::time::Instant::now());
+        let ids = self.store.get().to_archive(hubba_core::time::now_unix());
+        if !ids.is_empty() {
+            self.store.update(|b| b.set_archived(&ids, true));
+        }
+    }
+
     /// The name other devices know this one by ("Desktop"), for "settled on …".
     pub(crate) fn device_name(&self) -> String {
         self.sync
@@ -786,6 +809,7 @@ impl Plugin for TasksPlugin {
         self.sync_tick();
         self.image_sync_tick();
         self.settle_boards();
+        self.archive_tick();
     }
 
     fn search_revision(&self) -> Option<u64> {
@@ -846,6 +870,7 @@ impl Plugin for TasksPlugin {
     }
 
     fn go_home(&mut self) {
+        self.ui.archive_open = false;
         self.ui.selected = None;
     }
 
@@ -936,6 +961,14 @@ impl Plugin for TasksPlugin {
                     "board": scope,
                     "older_than_days": {"type": "integer", "description": "Only tasks that have been Done for at least this many days, e.g. 14. Left out: all of them"}
                 }}),
+            ),
+            ToolSpec::new(
+                "set_auto_archive",
+                "How many days a board's tasks stay in Done before hubba archives them by itself (14 unless changed; 0 = never). list_boards shows it as archive_after_days. Change it only when the person asks.",
+                json!({"type": "object", "properties": {
+                    "board": scope,
+                    "days": {"type": "integer", "description": "Days in Done, e.g. 14; 0 = never archive by itself"}
+                }, "required": ["days"]}),
             ),
             ToolSpec::new(
                 "list_conflicts",
@@ -1237,6 +1270,16 @@ impl TasksPlugin {
                     Ok(json!({ "key": t.key(), "archived": t.is_archived(), "changed": changed }))
                 })
             }
+            "set_auto_archive" => {
+                let days = a
+                    .get("days")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("`days` must be a whole number, e.g. 14 (0 = never)")?;
+                let board = scope_board(self.board(), &a, "")?.ok_or("there are no boards yet")?;
+                self.store.update(|b| b.set_archive_days(&board, days));
+                Ok(json!({ "board": board, "archive_after_days": days }))
+            }
             "archive_done" => {
                 let days = match a.get("older_than_days") {
                     None | Some(Value::Null) => 0,
@@ -1247,13 +1290,16 @@ impl TasksPlugin {
                 };
                 let board = scope_board(self.board(), &a, "")?.ok_or("there are no boards yet")?;
                 let now = hubba_core::time::now_unix();
-                let keys: Vec<String> = self.store.update(|b| {
-                    let ids = b.archive_done(&board, days, now);
-                    ids.iter()
-                        .filter_map(|id| b.get(*id))
-                        .map(Task::key)
-                        .collect()
-                });
+                let b = self.board();
+                let ids = b.done_for(&board, days, now);
+                let keys: Vec<String> = ids
+                    .iter()
+                    .filter_map(|id| b.get(*id))
+                    .map(Task::key)
+                    .collect();
+                if !ids.is_empty() {
+                    self.store.update(|b| b.set_archived(&ids, true));
+                }
                 Ok(json!({ "board": board, "archived": keys }))
             }
             "get_task" => task_arg(self.board(), &a, "id", false).map(task_json),
@@ -1606,7 +1652,8 @@ impl TasksPlugin {
                     .into_iter()
                     .map(|d| {
 let (n, archived) = b.board_counts(&d.name);
-                        json!({"name": d.name, "key_prefix": d.prefix, "tasks": n, "archived": archived})
+                        json!({"name": d.name, "key_prefix": d.prefix, "tasks": n, "archived": archived,
+                            "archive_after_days": b.archive_days(&d.name)})
                     })
                     .collect();
                 Ok(json!({ "boards": list, "open": self.open_board_for_agent() }))
@@ -2170,7 +2217,7 @@ mod tests {
         let l = p.call_tool("list_boards", json!({})).unwrap();
         assert_eq!(
             l["boards"],
-            json!([{"name": "home", "key_prefix": "HOME", "tasks": 1, "archived": 0}, {"name": "hubba", "key_prefix": "T", "tasks": 2, "archived": 0}])
+            json!([{"name": "home", "key_prefix": "HOME", "tasks": 1, "archived": 0, "archive_after_days": 14}, {"name": "hubba", "key_prefix": "T", "tasks": 2, "archived": 0, "archive_after_days": 14}])
         );
         // Every board numbers its own tasks (T-158).
         assert_eq!(p.board().get(1).unwrap().key(), "T-1");
@@ -2472,6 +2519,9 @@ mod tests {
             (&v["boards"][0]["tasks"], &v["boards"][0]["archived"]),
             (&json!(1), &json!(2))
         );
+        p.call_tool("set_auto_archive", json!({"days": 0})).unwrap();
+        let v = p.call_tool("list_boards", json!({})).unwrap();
+        assert_eq!(v["boards"][0]["archive_after_days"], 0);
         // Back again, either way.
         p.call_tool("unarchive_task", json!({"id": all[0]}))
             .unwrap();
