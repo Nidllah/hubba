@@ -29,6 +29,10 @@ ureq = { version = "3", features = ["platform-verifier"] }
 self-replace = "1.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.23"
+# Change one entry in other apps' settings files and keep the rest, comments included
+# ("Connect" for AI apps). toml_edit is already compiled for a build tool.
+jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
+toml_edit = "0.25"
 # Runs your own plugins (WebAssembly). An interpreter: +2 MB, ~0.1 MB RAM per plugin,
 # no compiler at runtime. Validation stays on: plugin files are untrusted.
 wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "auto-dispatch"] }

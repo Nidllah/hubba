@@ -5,13 +5,14 @@
 //! - the program itself (on Windows the whole `%LOCALAPPDATA%\Programs\hubba` folder),
 //! - the Start menu shortcut and the "Installed apps" entry (Windows), or the app-menu
 //!   entry and its icons (Linux),
-//! - hubba's entry in Claude Desktop and Claude Code (nothing else there is touched),
+//! - hubba's entry in Claude Desktop, Claude Code and other AI apps (nothing else there is touched),
 //! - the data folder, only when asked to, and only if it is clearly hubba's own folder.
 //!
 //! A running hubba window is asked to quit first, so it can't write the data back.
 
 use std::path::{Path, PathBuf};
 
+use crate::ai_apps::{Folders, APPS};
 use crate::claude;
 
 /// One line per thing that was (or couldn't be) done: `(ok, text)`.
@@ -92,20 +93,15 @@ pub fn uninstall(data_dir: &Path, delete_data: bool) -> Report {
     let mut r = Report::new();
 
     // Claude first: it needs nothing from the program.
-    for path in claude::desktop_config_candidates() {
-        match claude::disconnect_desktop_file(&path) {
-            Ok(true) => r.push((
-                true,
-                format!("Removed hubba from Claude Desktop ({}).", path.display()),
-            )),
-            Ok(false) => {}
-            Err(e) => r.push((false, format!("Claude Desktop: {e}"))),
+    r.extend(claude::disconnect_all());
+    if let Some(folders) = Folders::of_this_computer() {
+        for app in APPS {
+            match app.disconnect(&folders) {
+                Ok(true) => r.push((true, format!("Removed hubba from {}.", app.name))),
+                Ok(false) => {}
+                Err(e) => r.push((false, format!("{}: {e}", app.name))),
+            }
         }
-    }
-    match claude::disconnect_claude_code() {
-        Ok(true) => r.push((true, "Removed hubba from Claude Code.".into())),
-        Ok(false) => {}
-        Err(e) => r.push((false, format!("Claude Code: {e}"))),
     }
 
     let mut menu_removed = false;

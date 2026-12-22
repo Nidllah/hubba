@@ -35,6 +35,9 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
+  src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
+  src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
@@ -103,7 +106,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    Deliberate exceptions, decided by the maintainer: accepting a device pairing, trusting
    a network (hiding on one is a tool),
    letting other devices browse this computer's files, making a task board private
-   or visible to agents, and uninstalling hubba stay human-only (no agent tool). Turning browsing off is a tool.
+   or visible to agents, connecting or disconnecting AI apps, and uninstalling hubba stay
+   human-only (no agent tool). Turning browsing off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
 7. **Every pull request starts with a release-notes section** in its description:
