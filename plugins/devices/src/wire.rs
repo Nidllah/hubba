@@ -44,6 +44,8 @@ pub struct PeerHello {
     pub proto: u32,
     /// Its hubba version, e.g. "0.2.6". Older versions sent "0.1.0" here.
     pub app: String,
+    /// Where it takes connections (None: an older version, which doesn't say).
+    pub port: Option<u16>,
     /// A value both ends of this one encrypted connection get from TLS (and that
     /// differs on each side of anyone in between): part of the pairing code.
     pub channel: [u8; 32],
@@ -55,6 +57,9 @@ pub const LINK_PORT_TRIES: u16 = 8;
 
 /// Largest frame we accept (file chunks are smaller than this).
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+/// Largest frame we accept from a device that isn't paired (T-150): all it has to say is
+/// its name and the pairing messages.
+pub const MAX_STRANGER_FRAME: usize = 64 * 1024;
 /// Size of the file pieces we send.
 pub const CHUNK: usize = 256 * 1024;
 /// Largest clipboard text we send or accept.
@@ -97,11 +102,14 @@ impl Announce {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
-    /// First message on every link, from both sides.
+    /// First message on every link, from both sides. Sent again when the name changes.
     Hello {
         name: String,
         proto: u32,
         app: String,
+        /// Where the sender takes connections ([`LINK_PORT`] or one of the next few).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
     },
     /// "Do you want to pair with me?" `commit` is [`crate::crypto::pair_commit`] of the
     /// sender's random number, which it only sends (as [`Msg::PairNonce`]) after it has
@@ -115,7 +123,13 @@ pub enum Msg {
     /// "My user saw the same code and said yes." Pairing is done when both sides have
     /// sent it. (Older versions sent it right away to say yes, without the code.)
     PairAccept,
-    PairReject,
+    PairReject {
+        /// The device isn't taking requests from us right now (it is busy with another
+        /// one, or its user said no a moment ago), so its user wasn't asked. Older
+        /// versions don't say, and ignore it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        later: bool,
+    },
     /// A side's random number for the pairing code (hex): first from the side that was
     /// asked, then from the side that asked, which must match its `commit`.
     PairNonce {
@@ -367,13 +381,19 @@ pub fn encode_chunk(id: u64, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Take one complete frame off the front of `buf`, if there is one.
-pub fn next_frame(buf: &mut Vec<u8>) -> Result<Option<Frame>, String> {
-    if buf.len() < 4 {
+/// Length of the frame at the front of `buf` (without the length itself), once it is in.
+pub fn next_len(buf: &[u8]) -> Option<usize> {
+    let len = buf.first_chunk::<4>()?;
+    Some(u32::from_be_bytes(*len) as usize)
+}
+
+/// Take one complete frame off the front of `buf`, if there is one. `max`: the largest
+/// one to accept ([`MAX_FRAME`], or [`MAX_STRANGER_FRAME`] from strangers).
+pub fn next_frame(buf: &mut Vec<u8>, max: usize) -> Result<Option<Frame>, String> {
+    let Some(len) = next_len(buf) else {
         return Ok(None);
-    }
-    let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-    if len == 0 || len > MAX_FRAME {
+    };
+    if len == 0 || len > max {
         return Err(format!("bad frame length {len}"));
     }
     if buf.len() < 4 + len {
@@ -427,7 +447,7 @@ mod tests {
         let mut got = Vec::new();
         for b in buf {
             partial.push(b);
-            while let Some(f) = next_frame(&mut partial).unwrap() {
+            while let Some(f) = next_frame(&mut partial, MAX_FRAME).unwrap() {
                 got.push(f);
             }
         }
@@ -465,8 +485,12 @@ mod tests {
         #[derive(Deserialize, Debug, PartialEq)]
         #[serde(tag = "t", rename_all = "snake_case")]
         enum Old {
+            Hello {
+                name: String,
+            },
             PairRequest,
             PairAccept,
+            PairReject,
             #[serde(other)]
             Unknown,
         }
@@ -480,6 +504,15 @@ mod tests {
         };
         assert_eq!(old(&req), Old::PairRequest);
         assert_eq!(old(&Msg::PairAccept), Old::PairAccept);
+        assert_eq!(old(&Msg::PairReject { later: true }), Old::PairReject);
+        let hello = Msg::Hello {
+            name: "Laptop".into(),
+            proto: 1,
+            app: "0.2.26".into(),
+            port: Some(41822),
+        };
+        let name = "Laptop".to_owned();
+        assert_eq!(old(&hello), Old::Hello { name });
         // ...and the new messages are ignored.
         let nonce = Msg::PairNonce {
             nonce: "cd".repeat(32),
@@ -496,6 +529,13 @@ mod tests {
         // An old request reads as one without a commitment.
         let back: Msg = hubba_core::serde_json::from_slice(br#"{"t":"pair_request"}"#).unwrap();
         assert_eq!(back, Msg::PairRequest { commit: None });
+        let back: Msg = hubba_core::serde_json::from_slice(br#"{"t":"pair_reject"}"#).unwrap();
+        assert_eq!(back, Msg::PairReject { later: false });
+        let back: Msg = hubba_core::serde_json::from_slice(
+            br#"{"t":"hello","name":"Laptop","proto":1,"app":"0.2.24"}"#,
+        )
+        .unwrap();
+        assert!(matches!(back, Msg::Hello { port: None, .. }));
         for m in [req, nonce, lost] {
             let json = hubba_core::serde_json::to_vec(&m).unwrap();
             assert_eq!(hubba_core::serde_json::from_slice::<Msg>(&json).unwrap(), m);
@@ -509,7 +549,7 @@ mod tests {
         buf.push(0);
         buf.extend_from_slice(json);
         assert_eq!(
-            next_frame(&mut buf).unwrap(),
+            next_frame(&mut buf, MAX_FRAME).unwrap(),
             Some(Frame::Msg(Msg::Unknown))
         );
     }
@@ -526,7 +566,7 @@ mod tests {
         ] {
             let mut buf = encode_msg(&Msg::Battery { battery });
             assert_eq!(
-                next_frame(&mut buf).unwrap(),
+                next_frame(&mut buf, MAX_FRAME).unwrap(),
                 Some(Frame::Msg(Msg::Battery { battery }))
             );
         }
@@ -546,7 +586,11 @@ mod tests {
     fn huge_frames_are_rejected() {
         let mut buf = u32::MAX.to_be_bytes().to_vec();
         buf.push(0);
-        assert!(next_frame(&mut buf).is_err());
+        assert!(next_frame(&mut buf, MAX_FRAME).is_err());
+        // From a stranger much less is too much already, as soon as its length is in.
+        let mut start = frame_len(MAX_STRANGER_FRAME + 1).to_vec();
+        assert!(next_frame(&mut start, MAX_STRANGER_FRAME).is_err());
+        assert_eq!(next_frame(&mut start, MAX_FRAME).unwrap(), None);
     }
 
     #[test]
@@ -609,7 +653,10 @@ mod tests {
             },
         ] {
             let mut buf = encode_msg(&msg);
-            assert_eq!(next_frame(&mut buf).unwrap(), Some(Frame::Msg(msg)));
+            assert_eq!(
+                next_frame(&mut buf, MAX_FRAME).unwrap(),
+                Some(Frame::Msg(msg))
+            );
         }
         // From an older version (nothing about adding files): adding is off.
         assert_eq!(

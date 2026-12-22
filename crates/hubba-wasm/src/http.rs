@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hubba_core::serde_json::{self, json, Value};
 use hubba_core::PluginContext;
@@ -45,15 +45,63 @@ fn get() -> String {
     "GET".into()
 }
 
-/// The host name of an `http(s)` URL, lowercase, without port or user info. Parsed the
-/// same way the request itself will be, so the checked host is the one connected to.
-pub fn host_of(url: &str) -> Option<String> {
-    let uri: ureq::http::Uri = url.parse().ok()?;
-    if !matches!(uri.scheme_str(), Some("http" | "https")) {
-        return None;
+/// Where a request goes, as far as permissions care.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// Host name, lowercase, without port or user info.
+    pub host: String,
+    /// `http://` to another computer: anyone on the network in between can read and
+    /// change it (T-153). Not set for this computer itself.
+    pub plain: bool,
+}
+
+impl Target {
+    /// Of an `http(s)` URL. Parsed the same way the request itself will be, so the
+    /// checked host is the one connected to.
+    pub fn of(url: &str) -> Option<Self> {
+        let uri: ureq::http::Uri = url.parse().ok()?;
+        let plain = match uri.scheme_str() {
+            Some("http") => true,
+            Some("https") => false,
+            _ => return None,
+        };
+        let host = uri.host()?.trim_start_matches('[').trim_end_matches(']');
+        if host.is_empty() {
+            return None;
+        }
+        let host = host.to_ascii_lowercase();
+        let here = host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        Some(Self {
+            plain: plain && !here,
+            host,
+        })
     }
-    let host = uri.host()?.trim_start_matches('[').trim_end_matches(']');
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// `location` (from a redirect) as a full URL, seen from `url`.
+fn resolve(url: &str, location: &str) -> Option<String> {
+    let location = location.split('#').next()?.trim();
+    if location.contains("://") {
+        return Some(location.to_owned());
+    }
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    let scheme = uri.scheme_str()?;
+    if let Some(rest) = location.strip_prefix("//") {
+        return Some(format!("{scheme}://{rest}"));
+    }
+    let root = format!("{scheme}://{}", uri.authority()?);
+    let path = uri.path();
+    Some(if location.starts_with('/') {
+        format!("{root}{location}")
+    } else if location.starts_with('?') {
+        format!("{root}{path}{location}")
+    } else {
+        let folder = path.rfind('/').map_or("", |i| &path[..i]);
+        format!("{root}{folder}/{location}")
+    })
 }
 
 /// The running and finished requests of one plugin instance.
@@ -66,8 +114,13 @@ pub struct Requests {
 
 impl Requests {
     /// Start a request (already checked against the permissions) or record why it can't
-    /// start. Returns its handle.
-    pub fn start(&mut self, ctx: &PluginContext, request: Result<Request, Value>) -> i64 {
+    /// start. `may`: where redirects may lead. Returns its handle.
+    pub fn start(
+        &mut self,
+        ctx: &PluginContext,
+        request: Result<Request, Value>,
+        may: impl Fn(&Target) -> bool + Send + 'static,
+    ) -> i64 {
         self.next += 1;
         let handle = self.next;
         let request = match request {
@@ -87,7 +140,7 @@ impl Requests {
                 let spawned = std::thread::Builder::new()
                     .name("hubba-plugin-http".into())
                     .spawn(move || {
-                        let _ = tx.send(run(&request));
+                        let _ = tx.send(run(request, &may));
                         ctx.request_repaint();
                     });
                 match spawned {
@@ -132,6 +185,8 @@ fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // See `redirect`.
+            .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(15)))
             .user_agent("hubba-plugin")
             // Trust the same certificates as the OS (works behind company proxies too).
@@ -145,14 +200,107 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
+/// Most redirects followed for one request.
+const MAX_REDIRECTS: usize = 10;
+
 /// Do one request (on its own thread). The answer is `{status, headers, body}` or
-/// `{error}`.
-fn run(r: &Request) -> Value {
+/// `{error}`. `may`: whether the plugin may reach a place the answer sends it on to; the
+/// first address is already checked.
+fn run(mut r: Request, may: &dyn Fn(&Target) -> bool) -> Value {
     let timeout = Duration::from_millis(r.timeout_ms.unwrap_or(30_000).clamp(1, MAX_TIMEOUT_MS));
-    let method = r.method.to_ascii_uppercase();
-    let result = match method.as_str() {
+    let deadline = Instant::now() + timeout;
+    r.method = r.method.to_ascii_uppercase();
+    for _ in 0..=MAX_REDIRECTS {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut res = match send(&r, left.max(Duration::from_millis(1))) {
+            Ok(res) => res,
+            Err(e) => return json!({"error": e}),
+        };
+        let status = res.status().as_u16();
+        let onward = res
+            .headers()
+            .get("location")
+            .filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))
+            .map(|l| String::from_utf8_lossy(l.as_bytes()).into_owned());
+        if let Some(location) = onward {
+            // Checked here and not left to ureq: an allowed server must not be able to
+            // send the plugin's request (and what it says) somewhere else (T-153).
+            match redirect(&mut r, status, &location, may) {
+                Ok(()) => continue,
+                Err(e) => return json!({"error": e}),
+            }
+        }
+        let headers: BTreeMap<String, String> = res
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_owned(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        return match res.body_mut().with_config().limit(MAX_BODY).read_to_vec() {
+            Ok(body) => json!({
+                "status": status,
+                "headers": headers,
+                "body": String::from_utf8_lossy(&body),
+            }),
+            Err(e) => json!({"error": format!("reading the answer failed: {e}")}),
+        };
+    }
+    json!({"error": "too many redirects"})
+}
+
+/// Turn `r` into the request a redirect asks for, if the plugin may reach that.
+fn redirect(
+    r: &mut Request,
+    status: u16,
+    location: &str,
+    may: &dyn Fn(&Target) -> bool,
+) -> Result<(), String> {
+    let from = Target::of(&r.url).map_or_default(|t| t.host);
+    let to = resolve(&r.url, location).and_then(|url| Some((Target::of(&url)?, url)));
+    let Some((target, url)) = to else {
+        return Err(format!(
+            "{from} answered with a redirect that isn't an address"
+        ));
+    };
+    if !may(&target) {
+        let place = if target.plain {
+            format!("http://{} (not encrypted)", target.host)
+        } else {
+            target.host
+        };
+        return Err(format!(
+            "{from} redirects to {place}, which the user hasn't allowed this plugin to reach"
+        ));
+    }
+    if target.host != from {
+        // Keys and passwords were meant for the first host only.
+        r.headers.retain(|k, _| {
+            ["accept", "accept-language", "content-type"]
+                .iter()
+                .any(|keep| k.eq_ignore_ascii_case(keep))
+        });
+    }
+    // As browsers do: only 307 and 308 repeat a POST.
+    if status == 303 || (matches!(status, 301 | 302) && r.method == "POST") {
+        if r.method != "HEAD" {
+            r.method = get();
+        }
+        r.body = None;
+        r.headers
+            .retain(|k, _| !k.to_ascii_lowercase().starts_with("content-"));
+    }
+    r.url = url;
+    Ok(())
+}
+
+fn send(r: &Request, timeout: Duration) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let result = match r.method.as_str() {
         "GET" | "DELETE" | "HEAD" => {
-            let mut b = match method.as_str() {
+            let mut b = match r.method.as_str() {
                 "GET" => agent().get(&r.url),
                 "DELETE" => agent().delete(&r.url),
                 _ => agent().head(&r.url),
@@ -166,7 +314,7 @@ fn run(r: &Request) -> Value {
             b.call()
         }
         "POST" | "PUT" | "PATCH" => {
-            let mut b = match method.as_str() {
+            let mut b = match r.method.as_str() {
                 "POST" => agent().post(&r.url),
                 "PUT" => agent().put(&r.url),
                 _ => agent().patch(&r.url),
@@ -179,32 +327,9 @@ fn run(r: &Request) -> Value {
             }
             b.send(r.body.as_deref().unwrap_or_default())
         }
-        other => return json!({"error": format!("unsupported method {other}")}),
+        other => return Err(format!("unsupported method {other}")),
     };
-    match result {
-        Ok(mut res) => {
-            let status = res.status().as_u16();
-            let headers: BTreeMap<String, String> = res
-                .headers()
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.as_str().to_owned(),
-                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                    )
-                })
-                .collect();
-            match res.body_mut().with_config().limit(MAX_BODY).read_to_vec() {
-                Ok(body) => json!({
-                    "status": status,
-                    "headers": headers,
-                    "body": String::from_utf8_lossy(&body),
-                }),
-                Err(e) => json!({"error": format!("reading the answer failed: {e}")}),
-            }
-        }
-        Err(e) => json!({"error": e.to_string()}),
-    }
+    result.map_err(|e| e.to_string())
 }
 
 /// Parse a plugin's request.
@@ -214,33 +339,91 @@ pub fn parse(bytes: &[u8]) -> Result<Request, Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::host_of;
+    use super::{redirect, resolve, Request, Target};
 
     #[test]
-    fn hosts() {
-        assert_eq!(
-            host_of("https://API.open-meteo.com/v1?x=1").as_deref(),
-            Some("api.open-meteo.com")
-        );
-        assert_eq!(
-            host_of("http://homeassistant.local:8123/api/").as_deref(),
-            Some("homeassistant.local")
-        );
-        assert_eq!(
-            host_of("http://192.168.1.10:8123").as_deref(),
-            Some("192.168.1.10")
-        );
-        assert_eq!(
-            host_of("http://user:pw@good.com/").as_deref(),
-            Some("good.com")
-        );
+    fn targets() {
+        let of = |url: &str| Target::of(url).map(|t| (t.host, t.plain));
+        for (url, host, plain) in [
+            (
+                "https://API.open-meteo.com/v1?x=1",
+                "api.open-meteo.com",
+                false,
+            ),
+            (
+                "http://homeassistant.local:8123/api/",
+                "homeassistant.local",
+                true,
+            ),
+            ("http://192.168.1.10:8123", "192.168.1.10", true),
+            ("http://user:pw@good.com/", "good.com", true),
+            // Never leaves this computer.
+            ("http://[::1]:80/", "::1", false),
+            ("http://127.0.0.1:8080/", "127.0.0.1", false),
+            ("http://localhost/", "localhost", false),
+        ] {
+            assert_eq!(of(url), Some((host.to_owned(), plain)), "{url}");
+        }
         assert_ne!(
-            host_of("http://good.com\\@evil.com/").as_deref(),
+            of("http://good.com\\@evil.com/").map(|t| t.0).as_deref(),
             Some("good.com")
         );
-        assert_eq!(host_of("http://[::1]:80/").as_deref(), Some("::1"));
         for bad in ["ftp://x.com", "file:///etc/passwd", "https://", "x.com"] {
-            assert_eq!(host_of(bad), None, "{bad}");
+            assert_eq!(of(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn redirect_addresses() {
+        let at = |l| resolve("https://a.com:8443/x/y?q=1", l).unwrap();
+        assert_eq!(at("https://b.com/z#top"), "https://b.com/z");
+        assert_eq!(at("//b.com/z"), "https://b.com/z");
+        assert_eq!(at("/z"), "https://a.com:8443/z");
+        assert_eq!(at("z"), "https://a.com:8443/x/z");
+        assert_eq!(at("?q=2"), "https://a.com:8443/x/y?q=2");
+        assert_eq!(resolve("https://a.com", "z").unwrap(), "https://a.com/z");
+    }
+
+    fn post() -> Request {
+        super::parse(
+            br#"{"method": "POST", "url": "https://a.com/in", "body": "hi",
+                "headers": {"X-Api-Key": "secret", "Accept": "text/plain", "Content-Type": "x"}}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn redirects_only_go_where_the_plugin_may() {
+        // Allowed: a.com and b.com, encrypted only.
+        let may = |t: &Target| !t.plain && ["a.com", "b.com"].contains(&t.host.as_str());
+        let to = |status, location| {
+            let mut r = post();
+            redirect(&mut r, status, location, &may).map(|()| r)
+        };
+        let r = to(307, "/in/").unwrap();
+        assert_eq!(
+            (r.url.as_str(), r.method.as_str()),
+            ("https://a.com/in/", "POST")
+        );
+        assert_eq!(r.body.as_deref(), Some("hi"));
+        assert!(r.headers.contains_key("X-Api-Key"));
+
+        let r = to(302, "/done").unwrap();
+        assert_eq!((r.method.as_str(), r.body), ("GET", None));
+
+        // Another allowed host doesn't get the first one's key.
+        let r = to(308, "https://b.com/").unwrap();
+        assert_eq!(r.body.as_deref(), Some("hi"));
+        assert!(!r.headers.contains_key("X-Api-Key") && r.headers.contains_key("Accept"));
+
+        for bad in [
+            "https://evil.com/",
+            "//evil.com",
+            "http://a.com/",
+            "ftp://a.com/",
+            "https://",
+        ] {
+            assert!(to(302, bad).is_err(), "{bad}");
         }
     }
 }

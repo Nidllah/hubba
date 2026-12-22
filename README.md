@@ -145,6 +145,19 @@ again.
 - **Sync between your own computers** over wifi, for any plugin that wants it.
 - **Tray icon**: closing the window keeps hubba running in the background.
 
+## Networks you trust
+
+The Devices plugin only works on networks you say you trust. On any other one (a café, a
+hotel, a friend's wifi) hubba is silent: it shows itself to nobody, opens no port, and
+pauses contact with your other computers until you are back.
+
+The first time hubba sees a network it asks, also at home: click **Is it yours?** in the
+strip at the top. The wifi sign at the bottom of the sidebar always shows where you are;
+click it to see every network you've been on and to change your mind.
+
+Each computer asks for itself. A network is recognised by its router, not by its name, so
+a wifi with the same name as yours is still a new one. A new router at home is too.
+
 ## Devices and your firewall
 
 The Devices plugin uses these ports on your local network:
@@ -163,7 +176,8 @@ The Devices plugin uses these ports on your local network:
   With firewalld: `sudo firewall-cmd --permanent --add-port=41820/udp --add-port=41821-41828/tcp && sudo firewall-cmd --reload`.
 - **macOS:** click **Allow** when asked about incoming connections.
 
-If two computers don't find each other (some routers and guest networks block
+If two computers don't find each other, first check that both show a green wifi sign (see
+[Networks you trust](#networks-you-trust)). If they do (some routers and guest networks block
 broadcasts), type the other computer's address under *Connect by address*. Once paired,
 they remember each other's address and reconnect by themselves.
 

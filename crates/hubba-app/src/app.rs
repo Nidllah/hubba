@@ -7,8 +7,8 @@ use eframe::egui::{
     RichText, Sense, Stroke, TextEdit,
 };
 use hubba_core::search::{Matcher, SearchIndex};
-use hubba_core::theme::{hex, Palette};
-use hubba_core::{JsonStore, NavStatus, Plugin, PluginContext};
+use hubba_core::theme::{self, hex, Palette};
+use hubba_core::{Banner, BannerTone, JsonStore, Mark, NavStatus, Plugin, PluginContext};
 
 use crate::settings::{Settings, ACCENTS};
 use crate::tray::{Request, Requests, Tray};
@@ -384,11 +384,74 @@ impl HubApp {
                 });
             });
             ui.add_space(6.0);
+            self.marks(ui, p, true);
             if nav_row(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
             }
             self.update_banner(ui, p);
         });
+    }
+
+    /// Strips along the top of every page, for what plugins want seen everywhere (see
+    /// [`Plugin::banner`]).
+    fn banners(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        for i in 0..self.plugins.len() {
+            if !self.enabled(i) || self.crashed.contains_key(self.plugins[i].id()) {
+                continue;
+            }
+            let Some(b) = self.plugins[i].banner() else {
+                continue;
+            };
+            let id = self.plugins[i].id();
+            let color = banner_color(p, b.tone);
+            let clicked = egui::Panel::top(egui::Id::unique(("hubba-banner", id)))
+                .resizable(false)
+                .frame(
+                    Frame::new()
+                        .fill(lerp_color(p.bg, color, 0.16))
+                        .inner_margin(Margin::symmetric(24, 8))
+                        .stroke(Stroke::new(1.0, lerp_color(p.bg, color, 0.45))),
+                )
+                .show(ui, |ui| banner_strip(ui, p, &b, color))
+                .inner;
+            if clicked {
+                self.plugins[i].banner_clicked();
+            }
+        }
+    }
+
+    /// The small signs plugins keep at the bottom of the sidebar ([`Plugin::mark`]).
+    fn marks(&mut self, ui: &mut egui::Ui, p: &Palette, with_text: bool) {
+        let mut clicked = None;
+        for (i, plugin) in self.plugins.iter().enumerate() {
+            if !self.enabled(i) || self.crashed.contains_key(plugin.id()) {
+                continue;
+            }
+            if let Some(m) = plugin.mark() {
+                if mark_row(ui, p, &m, with_text) {
+                    clicked = Some(i);
+                }
+                ui.add_space(4.0);
+            }
+        }
+        if let Some(i) = clicked {
+            self.select(i);
+            self.plugins[i].mark_clicked();
+        }
+    }
+
+    /// Questions a plugin asks on top of any page ([`Plugin::dialogs`]).
+    fn plugin_dialogs(&mut self, ui: &mut egui::Ui) {
+        for i in 0..self.plugins.len() {
+            let id = self.plugins[i].id();
+            if !self.enabled(i) || self.crashed.contains_key(id) {
+                continue;
+            }
+            let plugin = &mut self.plugins[i];
+            if let Err(e) = crate::guard::guard(|| plugin.dialogs(ui)) {
+                self.crashed.insert(id, e);
+            }
+        }
     }
 
     /// Clicking the logo or the name: back to the Tasks board, with no task open (T-58).
@@ -549,6 +612,7 @@ impl HubApp {
             // The same icon as on the version line, sized like the other sidebar icons.
             self.mode_icon(ui, p, egui::vec2(38.0, 30.0));
             ui.add_space(4.0);
+            self.marks(ui, p, false);
             if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
             }
@@ -1284,6 +1348,7 @@ impl eframe::App for HubApp {
                 }
             });
 
+        self.banners(ui, &p);
         egui::Panel::top("hubba-topbar")
             .resizable(false)
             .frame(
@@ -1307,6 +1372,7 @@ impl eframe::App for HubApp {
                     });
                 }
             });
+        self.plugin_dialogs(ui);
         if let Some(place) = self.place() {
             self.history.visit(place);
         }
@@ -1326,6 +1392,140 @@ fn report_first_frame() {
             eprintln!("hubba-perf first_frame_ms={}", t.elapsed().as_millis());
         }
     });
+}
+
+fn banner_color(p: &Palette, tone: BannerTone) -> Color32 {
+    match tone {
+        BannerTone::Good => p.success,
+        BannerTone::Ask => p.warning,
+        BannerTone::Bad => theme::DANGER,
+    }
+}
+
+/// A sign beside the colour, for who can't tell the colours apart.
+fn banner_sign(tone: BannerTone) -> &'static str {
+    match tone {
+        BannerTone::Good => "✓",
+        BannerTone::Ask => "?",
+        BannerTone::Bad => "✕",
+    }
+}
+
+/// A plugin's sign in the sidebar, with its text unless the sidebar is narrow. True when
+/// it was clicked.
+fn mark_row(ui: &mut egui::Ui, p: &Palette, m: &Mark, with_text: bool) -> bool {
+    let size = if with_text {
+        egui::vec2(ui.available_width(), 28.0)
+    } else {
+        egui::vec2(38.0, 30.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if resp.hovered() { p.chip } else { p.sidebar };
+        let color = banner_color(p, m.tone);
+        ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+        // Under the other icons.
+        let center = if with_text {
+            egui::pos2(rect.left() + 20.0, rect.center().y)
+        } else {
+            rect.center()
+        };
+        wifi_sign(ui.painter(), center, color, bg, m.tone);
+        if with_text {
+            let left = rect.left() + 38.0;
+            let text = egui::WidgetText::from(RichText::new(&m.text).size(12.5).color(color))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    rect.right() - left - 6.0,
+                    egui::TextStyle::Body,
+                );
+            let at = egui::pos2(left, rect.center().y - text.size().y / 2.0);
+            ui.painter().galley(at, text, color);
+        }
+    }
+    resp.on_hover_text(&m.hover)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// The wifi sign: a dot with three arcs over it. With a question mark or crossed out, so
+/// it doesn't take seeing the colour.
+fn wifi_sign(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    color: Color32,
+    bg: Color32,
+    tone: BannerTone,
+) {
+    let dot = center + egui::vec2(0.0, 5.5);
+    painter.circle_filled(dot, 1.8, color);
+    for r in [5.0f32, 8.6, 12.2] {
+        let points: Vec<egui::Pos2> = (0..=12u8)
+            .map(|i| {
+                let a = (45.0 + 7.5 * f32::from(i)).to_radians();
+                dot + egui::vec2(a.cos(), -a.sin()) * r
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, Stroke::new(1.7, color)));
+    }
+    match tone {
+        BannerTone::Good => {}
+        BannerTone::Ask => {
+            let at = center + egui::vec2(7.0, 4.0);
+            painter.circle_filled(at, 5.5, bg);
+            painter.text(
+                at,
+                egui::Align2::CENTER_CENTER,
+                "?",
+                egui::FontId::proportional(12.0),
+                color,
+            );
+        }
+        BannerTone::Bad => {
+            let line = [
+                center + egui::vec2(-8.0, -7.5),
+                center + egui::vec2(8.0, 7.5),
+            ];
+            painter.line_segment(line, Stroke::new(4.5, bg));
+            painter.line_segment(line, Stroke::new(1.7, color));
+        }
+    }
+}
+
+/// What is in a plugin's strip. True when its button was clicked.
+fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> bool {
+    egui::Sides::new()
+        .shrink_left()
+        .truncate()
+        .show(
+            ui,
+            |ui| {
+                let title = RichText::new(format!("{}  {}", banner_sign(b.tone), b.title))
+                    .strong()
+                    .color(lerp_color(color, p.text, 0.25));
+                if b.text.is_empty() {
+                    ui.label(title);
+                    return;
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(title);
+                    ui.label(RichText::new(&b.text).size(12.5).color(p.muted));
+                });
+            },
+            |ui| {
+                let button = if b.tone == BannerTone::Ask {
+                    egui::Button::new(RichText::new(&b.button).strong().color(p.bg)).fill(color)
+                } else {
+                    egui::Button::new(&b.button)
+                };
+                ui.add(button.corner_radius(CornerRadius::same(8)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            },
+        )
+        .1
 }
 
 /// Text colour of a sidebar entry: faint green while a plugin is [`NavStatus::Active`] (T-53).
