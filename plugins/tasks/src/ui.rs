@@ -4,6 +4,7 @@ use hubba_core::egui::{
     self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, ScrollArea, Sense,
     Stroke, TextEdit,
 };
+use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
@@ -14,6 +15,13 @@ use crate::model::{
 };
 use crate::view::View;
 use crate::TasksPlugin;
+
+pub const ADD_NOTE: Shortcut = Shortcut {
+    id: "tasks.add_note",
+    name: "Tasks: add the note you are writing",
+    defaults: &["Ctrl+Enter"],
+    while_typing: true,
+};
 
 #[derive(Default)]
 pub struct UiState {
@@ -279,7 +287,23 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     crate::safety_ui::show(plugin, ui, &p);
 }
 
+fn new_task_id() -> egui::Id {
+    egui::Id::unique("hubba-tasks-start-new")
+}
+
+/// Show the board with the cursor in the "New task" field, next time it is drawn.
+pub fn start_new_task(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(new_task_id(), true));
+}
+
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let start_new = ui.data_mut(|d| d.remove_temp::<bool>(new_task_id())) == Some(true);
+    if start_new {
+        // The task panel, the trash or the archive may be in place of the field.
+        plugin.ui.selected = None;
+        plugin.ui.safety.trash_open = false;
+        plugin.ui.archive_open = false;
+    }
     ui.horizontal(|ui| {
         if plugin.ui.renaming.is_some() {
             rename_field(plugin, ui, p);
@@ -352,7 +376,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     id
                 });
                 plugin.ui.selected = Some(id);
-            } else if add.clicked() {
+            } else if add.clicked() || start_new {
                 edit.request_focus();
             }
         });
@@ -2191,9 +2215,18 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             for n in task.notes.iter().rev() {
                 note_view(ui, p, n);
             }
+            // Asked before the field is drawn, so the keys never edit the note itself.
+            let note_id = ui.scope_id().with(("new_note", id));
+            let add_keys =
+                ui.memory(|m| m.has_focus(note_id)) && shortcuts::pressed(ui.ctx(), &ADD_NOTE);
+            let hint = match shortcuts::hint(ui.ctx(), &ADD_NOTE) {
+                Some(keys) => format!("Write a note… ({keys} to add)"),
+                None => "Write a note…".to_owned(),
+            };
             let note = ui.add(
                 TextEdit::multiline(&mut draft.new_note)
-                    .hint_text("Write a note… (Ctrl+Enter to add)")
+                    .id(note_id)
+                    .hint_text(hint)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
@@ -2208,10 +2241,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     }
                 });
             }
-            let ctrl_enter =
-                note.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
-            if (ui.button("Add note").clicked() || ctrl_enter) && !draft.new_note.trim().is_empty()
-            {
+            if (ui.button("Add note").clicked() || add_keys) && !draft.new_note.trim().is_empty() {
                 let text = std::mem::take(&mut draft.new_note);
                 store.update(|b| b.add_my_note(id, &text, now_unix()));
                 plugin.view.update(|v| v.note_drafts.remove(&id));

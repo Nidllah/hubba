@@ -19,6 +19,8 @@ hubba up to date. So every feature is usable by an AI too, and explains itself t
 crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/plugin.rs          Plugin trait, PluginContext, SearchItem, ToolSpec
   src/search.rs          Fuzzy, word-order-independent search (with tests)
+  src/shortcuts.rs       Keyboard shortcuts the user can change; a plugin lists its own
+                           in `Plugin::shortcuts` and asks `shortcuts::pressed`
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme.rs           Palette + small widgets (card, chip, section_label, group)
@@ -35,6 +37,7 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
   src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others

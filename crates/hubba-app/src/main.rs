@@ -32,6 +32,7 @@ mod mcp;
 mod new_plugin;
 mod plugins;
 mod settings;
+mod shortcuts_ui;
 mod tray;
 mod uninstall;
 mod uninstall_ui;

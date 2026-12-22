@@ -7,10 +7,13 @@ use eframe::egui::{
     RichText, Sense, Stroke, TextEdit,
 };
 use hubba_core::search::{Matcher, SearchIndex};
+use hubba_core::shortcuts::{self, Bindings, Shortcut};
 use hubba_core::theme::{self, hex, Palette};
 use hubba_core::{Banner, BannerTone, JsonStore, Mark, NavStatus, Plugin, PluginContext};
 
-use crate::settings::{Settings, ACCENTS};
+use crate::settings::{
+    Settings, ACCENTS, BACK, FORWARD, GO_DEVICES, GO_SETTINGS, GO_TASKS, NEW_TASK, SEARCH,
+};
 use crate::tray::{Request, Requests, Tray};
 use crate::updater::{Note, State};
 
@@ -110,6 +113,10 @@ pub struct HubApp {
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
     history: crate::history::History<Place>,
+    /// The settings generation whose keyboard shortcuts the window listens to.
+    shortcuts_for: Option<u64>,
+    /// The command that gets new keys in Settings > Shortcuts, if any.
+    editing_shortcut: Option<crate::shortcuts_ui::Editing>,
     /// Frames left in which to hide the window, when started in the tray (T-78).
     hide_frames: u8,
     /// Whether hubba starts at login, read from the system when Settings opens (T-78).
@@ -202,6 +209,8 @@ impl HubApp {
             data_dir: ctx.data_dir().to_path_buf(),
             uninstall_error: None,
             history: crate::history::History::default(),
+            shortcuts_for: None,
+            editing_shortcut: None,
             hide_frames: 0,
             autostart: None,
             autostart_error: None,
@@ -507,20 +516,48 @@ impl HubApp {
         }
     }
 
-    /// The mouse buttons from Settings (and Alt+←/→) go back and forward (T-71).
+    /// Let the window listen to the keys from Settings, again when they changed.
+    fn install_shortcuts(&mut self, ctx: &egui::Context) {
+        let generation = self.settings.generation();
+        if self.shortcuts_for != Some(generation) {
+            self.shortcuts_for = Some(generation);
+            let all = crate::settings::all_shortcuts(&self.plugins);
+            Bindings::new(&all, &self.settings.get().shortcuts).install(ctx);
+        }
+    }
+
+    /// The keys that open a page, or start a new task from any page.
+    fn page_shortcuts(&mut self, ctx: &egui::Context) {
+        for (s, id) in [
+            (&GO_TASKS, "tasks"),
+            (&NEW_TASK, "tasks"),
+            (&GO_DEVICES, "devices"),
+        ] {
+            if !shortcuts::pressed(ctx, s) {
+                continue;
+            }
+            let page = self.plugins.iter().position(|p| p.id() == id);
+            if let Some(i) = page.filter(|&i| self.enabled(i)) {
+                self.select(i);
+                if *s == NEW_TASK {
+                    hubba_tasks::start_new_task(ctx);
+                }
+            }
+        }
+        if shortcuts::pressed(ctx, &GO_SETTINGS) {
+            self.open_settings();
+        }
+    }
+
+    /// The mouse buttons and keys from Settings go back and forward (T-71).
     fn back_and_forward(&mut self, ctx: &egui::Context) {
         let s = self.settings.get();
         let (back_btn, fwd_btn) = (s.back_button.egui(), s.forward_button.egui());
-        let typing = ctx.egui_wants_keyboard_input();
-        let (back, forward) = ctx.input(|i| {
-            let pressed =
-                |b: Option<egui::PointerButton>| b.is_some_and(|b| i.pointer.button_pressed(b));
-            let alt = i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && !typing;
-            (
-                pressed(back_btn) || (alt && i.key_pressed(Key::ArrowLeft)),
-                pressed(fwd_btn) || (alt && i.key_pressed(Key::ArrowRight)),
-            )
-        });
+        let clicked = |b: Option<egui::PointerButton>| {
+            b.is_some_and(|b| ctx.input(|i| i.pointer.button_pressed(b)))
+        };
+        let back = clicked(back_btn) || shortcuts::pressed(ctx, &BACK);
+        let forward = clicked(fwd_btn) || shortcuts::pressed(ctx, &FORWARD);
         let mut history = std::mem::take(&mut self.history);
         let place = if back {
             history.back(|p| self.can_show(p))
@@ -533,6 +570,27 @@ impl HubApp {
         if let Some(place) = place {
             self.go_to(&place);
         }
+    }
+
+    fn keyboard_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let all = crate::settings::all_shortcuts(&self.plugins);
+        let on = self.settings.get();
+        let shown: Vec<Shortcut> = all
+            .iter()
+            .filter(|s| {
+                let plugin = self.plugins.iter().find(|p| p.shortcuts().contains(s));
+                plugin.is_none_or(|p| on.is_enabled(p.id()))
+            })
+            .copied()
+            .collect();
+        crate::shortcuts_ui::list(
+            ui,
+            p,
+            &all,
+            &shown,
+            &mut self.settings,
+            &mut self.editing_shortcut,
+        );
     }
 
     fn navigation_settings(&mut self, ui: &mut egui::Ui) {
@@ -868,7 +926,14 @@ impl HubApp {
                     "Move between the pages you have been on, like in a web browser.",
                     |ui| self.navigation_settings(ui),
                 );
-                group(ui, p, "⌘", "Keyboard", "", |ui| keyboard_shortcuts(ui, p));
+                group(
+                    ui,
+                    p,
+                    "⌘",
+                    "Keyboard",
+                    "Click one to change its keys.",
+                    |ui| self.keyboard_settings(ui, p),
+                );
             }
             SettingsSection::Ai => {
                 self.ai.ui(ui, p);
@@ -1115,7 +1180,7 @@ impl HubApp {
 
     fn search_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let search_id = Id::unique("hubba-global-search");
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+        if shortcuts::pressed(ui.ctx(), &SEARCH) {
             ui.memory_mut(|m| m.request_focus(search_id));
         }
         let focused = ui.memory(|m| m.has_focus(search_id));
@@ -1128,15 +1193,14 @@ impl HubApp {
             }
         }
 
-        let shortcut = if cfg!(target_os = "macos") {
-            "⌘K"
-        } else {
-            "Ctrl K"
+        let hint = match shortcuts::hint(ui.ctx(), &SEARCH) {
+            Some(keys) => format!("Search everything…   ({keys})"),
+            None => "Search everything…".to_owned(),
         };
         let resp = ui.add(
             TextEdit::singleline(&mut self.query)
                 .id(search_id)
-                .hint_text(format!("Search everything…   ({shortcut})"))
+                .hint_text(hint)
                 .desired_width(ui.available_width().min(560.0))
                 .margin(Margin::symmetric(12, 9)),
         );
@@ -1327,7 +1391,9 @@ impl eframe::App for HubApp {
             p.apply(ui.ctx());
             self.applied_palette = Some(p);
         }
+        self.install_shortcuts(ui.ctx());
         self.back_and_forward(&ui.ctx().clone());
+        self.page_shortcuts(ui.ctx());
 
         // In a narrow window the sidebar shows only icons (T-57).
         let compact = ui.ctx().content_rect().width() < COMPACT_BELOW;
@@ -1670,38 +1736,6 @@ fn nav_icon(
     resp.on_hover_text(name)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
-}
-
-/// Settings > Shortcuts > Keyboard: the keys hubba knows, as a list to look things up in.
-fn keyboard_shortcuts(ui: &mut egui::Ui, p: &Palette) {
-    let ctrl = if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl"
-    };
-    let rows = [
-        (format!("{ctrl}+K"), "Search everything"),
-        ("Alt+← / Alt+→".to_owned(), "Go back / forward"),
-        (
-            format!("{ctrl}+Z"),
-            "Tasks: undo the last card move or delete",
-        ),
-        (
-            format!("{ctrl}+Enter"),
-            "Tasks: add the note you are writing",
-        ),
-        ("Esc".to_owned(), "Close a panel, popup or the search"),
-    ];
-    egui::Grid::new("keyboard_shortcuts")
-        .num_columns(2)
-        .spacing([18.0, 8.0])
-        .show(ui, |ui| {
-            for (keys, what) in rows {
-                hubba_core::theme::chip(ui, p, &keys);
-                ui.label(what);
-                ui.end_row();
-            }
-        });
 }
 
 /// How many lines of release notes show before "Show all".

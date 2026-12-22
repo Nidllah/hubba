@@ -9,11 +9,19 @@
 use hubba_core::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke,
 };
+use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
 use crate::model::{deleted_at, tag_key, Status, Task, TRASH_DAYS};
 use crate::TasksPlugin;
+
+pub const UNDO: Shortcut = Shortcut {
+    id: "tasks.undo",
+    name: "Tasks: undo the last card move or delete",
+    defaults: &["Ctrl+Z"],
+    while_typing: false,
+};
 
 /// How long the "Undo" notice stays, in seconds.
 const TOAST_SECS: f64 = 8.0;
@@ -284,11 +292,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     dialog(plugin, ui, p);
     toast(plugin, ui, p);
     // Ctrl+Z that the "Undo" notice didn't take: move the last moved card back.
-    let typing = ui.ctx().memory(|m| m.focused().is_some());
-    if !typing
-        && plugin.ui.safety.asking.is_none()
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z))
-    {
+    if plugin.ui.safety.asking.is_none() && shortcuts::pressed(ui.ctx(), &UNDO) {
         undo_move(plugin, ui.ctx());
     }
 }
@@ -563,11 +567,7 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut take_back = false;
     let mut close = false;
     // Ctrl+Z while the notice is up (and no text field is being edited).
-    let typing = ui.ctx().memory(|m| m.focused().is_some());
-    if t.undo.is_some()
-        && !typing
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z))
-    {
+    if t.undo.is_some() && shortcuts::pressed(ui.ctx(), &UNDO) {
         take_back = true;
     }
     egui::Area::new(egui::Id::unique("hubba-tasks-undo-toast"))
@@ -597,8 +597,11 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                     )
                                     .frame_when_inactive(false),
                                 )
-                                .on_hover_text("Ctrl+Z")
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let u = match shortcuts::hint(ui.ctx(), &UNDO) {
+                                Some(keys) => u.on_hover_text(keys),
+                                None => u,
+                            };
                             if u.clicked() {
                                 take_back = true;
                             }

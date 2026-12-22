@@ -22,6 +22,9 @@ mod view;
 
 use std::sync::Arc;
 
+pub use ui::start_new_task;
+
+use hubba_core::shortcuts::Shortcut;
 use hubba_core::sync::SyncHub;
 
 use hubba_core::plugin::args;
@@ -899,6 +902,10 @@ impl Plugin for TasksPlugin {
 
     fn agent_guide(&self) -> &'static str {
         include_str!("../AGENT_GUIDE.md")
+    }
+
+    fn shortcuts(&self) -> &'static [Shortcut] {
+        &[safety_ui::UNDO, ui::ADD_NOTE]
     }
 
     fn tools(&self) -> Vec<ToolSpec> {

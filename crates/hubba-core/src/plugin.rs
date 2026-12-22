@@ -299,6 +299,12 @@ pub trait Plugin {
         }
     }
 
+    /// Keyboard shortcuts of this plugin, listed in Settings > Shortcuts where the user can
+    /// change them. Ask [`crate::shortcuts::pressed`] for them while drawing.
+    fn shortcuts(&self) -> &'static [crate::shortcuts::Shortcut] {
+        &[]
+    }
+
     /// Tools for AI agents (MCP). Return an empty list if the plugin has none.
     fn tools(&self) -> Vec<ToolSpec> {
         Vec::new()

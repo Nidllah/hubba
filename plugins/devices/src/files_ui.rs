@@ -13,6 +13,7 @@ use hubba_core::egui::{
     self, text::LayoutJob, text::TextWrapping, Align, Align2, Button, Color32, CornerRadius,
     FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder,
 };
+use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::local_datetime;
 
@@ -20,6 +21,32 @@ use crate::browse::{self, Entry};
 use crate::model::human_size;
 use crate::service::{Command, DeviceView, Listing, Status, TransferState, MIN_SPLIT};
 use crate::ui::{dashed_outline, notices, Drag, UiState, View};
+
+const UP: Shortcut = Shortcut {
+    id: "devices.files_up",
+    name: "Files: up one folder",
+    defaults: &["Backspace", "Alt+Up"],
+    while_typing: false,
+};
+const REFRESH: Shortcut = Shortcut {
+    id: "devices.files_refresh",
+    name: "Files: look in both folders again",
+    defaults: &["F5"],
+    while_typing: false,
+};
+const ADDRESS: Shortcut = Shortcut {
+    id: "devices.files_address",
+    name: "Files: edit the address",
+    defaults: &["Ctrl+L", "F4"],
+    while_typing: false,
+};
+const SELECT_ALL: Shortcut = Shortcut {
+    id: "devices.files_select_all",
+    name: "Files: pick every file",
+    defaults: &["Ctrl+A"],
+    while_typing: false,
+};
+pub const SHORTCUTS: &[Shortcut] = &[UP, REFRESH, ADDRESS, SELECT_ALL];
 
 const ROW_H: f32 = 28.0;
 const SIZE_W: f32 = 80.0;
@@ -237,7 +264,11 @@ pub fn show(
                 ui.label(RichText::new("Files").size(22.0).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::text_button(ui, "⟳  Refresh", 12.5, theme::Tone::Quiet)
-                        .on_hover_text("Look in both folders again (F5)")
+                        .on_hover_text(shortcuts::tip(
+                            ui.ctx(),
+                            "Look in both folders again",
+                            &REFRESH,
+                        ))
                         .clicked()
                     {
                         fs.here.asked = None;
@@ -501,7 +532,12 @@ impl PaneCtx<'_> {
             if small(ui, !pane.forward.is_empty(), "→", "Forward") {
                 pane.go_forward();
             }
-            if small(ui, !pane.path.is_empty(), "↑", "Up one folder (Backspace)") {
+            if small(
+                ui,
+                !pane.path.is_empty(),
+                "↑",
+                &shortcuts::tip(ui.ctx(), "Up one folder", &UP),
+            ) {
                 pane.up();
             }
             if !narrow {
@@ -1148,9 +1184,8 @@ fn file_icon(name: &str) -> &'static str {
 }
 
 /// Keys work on the side clicked last: Enter copies the picked files to the other side,
-/// Backspace (or Alt+↑) goes up a folder, Ctrl+A picks every file, Ctrl+L or F4 edits
-/// the address, F5 looks again, Esc lets go of the picks. True: Esc with nothing
-/// picked, to leave the page.
+/// Esc lets go of the picks, and [`SHORTCUTS`]. True: Esc with nothing picked, to leave
+/// the page.
 fn keys(
     ui: &egui::Ui,
     fs: &mut FilesState,
@@ -1161,15 +1196,14 @@ fn keys(
     if ui.ctx().egui_wants_keyboard_input() {
         return false;
     }
-    let (enter, up, all, esc, address, refresh) = ui.input(|i| {
+    let up = shortcuts::pressed(ui.ctx(), &UP);
+    let all = shortcuts::pressed(ui.ctx(), &SELECT_ALL);
+    let address = shortcuts::pressed(ui.ctx(), &ADDRESS);
+    let refresh = shortcuts::pressed(ui.ctx(), &REFRESH);
+    let (enter, esc) = ui.input(|i| {
         (
             i.key_pressed(egui::Key::Enter),
-            i.key_pressed(egui::Key::Backspace)
-                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowUp)),
-            i.modifiers.command && i.key_pressed(egui::Key::A),
             i.key_pressed(egui::Key::Escape),
-            (i.modifiers.command && i.key_pressed(egui::Key::L)) || i.key_pressed(egui::Key::F4),
-            i.key_pressed(egui::Key::F5),
         )
     });
     let side = fs.focus;

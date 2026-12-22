@@ -441,6 +441,10 @@ impl Plugin for DevicesPlugin {
         include_str!("../AGENT_GUIDE.md")
     }
 
+    fn shortcuts(&self) -> &'static [hubba_core::shortcuts::Shortcut] {
+        files_ui::SHORTCUTS
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let device = json!({"type": "object", "properties": {
             "device": {"type": "string", "description": "Device name (or part of it) or id"}
