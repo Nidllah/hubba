@@ -161,6 +161,8 @@ fn priority_color(p: &Palette, pr: Priority) -> Color32 {
 }
 
 pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
+        plugin.ui.archive_open = true;
+    }
     let p = theme::palette(ui.ctx());
 
     // Pictures saved in the background: attach them to their task.
@@ -979,7 +981,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                     actions.push(Action::Fold(status, !folded));
                                 }
                                 // A small text button, so it fits narrow columns too.
-                                let text = if ui.available_width() < 120.0 {
+                                // Done has one more button (archive), so it runs out sooner.
+                                let archives = status == Status::Done && !cards.is_empty();
+                                let room = if archives { 172.0 } else { 120.0 };
+                                let text = if ui.available_width() < room {
                                     "⇅".to_owned()
                                 } else {
                                     format!("{} ⏷", sort.label(status))
@@ -1005,7 +1010,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                     if b.clicked() {
                                         copy(ui, key, claude_prompt(&cards));
                                     }
-                                    if status == Status::Done {
+                                    if archives {
+                                        // Closer to its neighbour, away from the count.
+                                        ui.add_space(-6.0);
                                         let b = painted_button(ui, p, |painter, c, color| {
                                             crate::archive_ui::box_icon(painter, c, 13.0, color);
                                         })
