@@ -22,6 +22,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/shortcuts.rs       Keyboard shortcuts the user can change; a plugin lists its own
                            in `Plugin::shortcuts` and asks `shortcuts::pressed`
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
+  src/history.rs         Old versions of those files: which ones are kept, compressed
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme.rs           Palette + small widgets (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
@@ -362,7 +363,7 @@ enough:
   inside a plugin; see `plugins/devices/src/service.rs`). Agent tools that need the
   service can drop requests in a JSON file the service polls (`outbox.json` there).
 - **History.** `JsonStore` keeps old versions of each file in `.history/` (one copy per
-  10 min at most). Use `.without_history()` for machine state and secrets.
+  10 min at most, compressed and sparser with age; `history.rs`). Use `.without_history()` for machine state and secrets.
 
 ## What CI checks (free, on GitHub's servers)
 

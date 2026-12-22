@@ -1733,6 +1733,7 @@ version = "0.2.0"
 dependencies = [
  "egui",
  "epaint_default_fonts",
+ "flate2",
  "libc",
  "serde",
  "serde_json",
