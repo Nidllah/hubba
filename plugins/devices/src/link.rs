@@ -23,7 +23,7 @@ use crate::crypto::{fingerprint, hex};
 use crate::guard::Slot;
 use crate::input::InputIn;
 use crate::model::{part_path, safe_file_name, unique_path};
-use crate::service::{Event, Shared, TransferKey, TransferState, TransferUpdate};
+use crate::service::{Ends, Event, Shared, TransferKey, TransferState, TransferUpdate};
 use crate::wire::{self, Frame, InputEv, Msg};
 
 /// What the service can ask a link to do.
@@ -132,7 +132,12 @@ const READ_AHEAD: usize = 16;
 
 /// Connect to `addr` and run the link. Blocks until the link ends; call on a new thread.
 pub fn run_outgoing(shared: Arc<Shared>, addr: SocketAddr, expect: Option<String>) {
-    let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(4)) else {
+    // Only over a network we may use (T-152).
+    let stream = shared
+        .gate
+        .may_reach(addr)
+        .then(|| TcpStream::connect_timeout(&addr, Duration::from_secs(4)));
+    let Some(Ok(stream)) = stream else {
         let _ = shared.events.send(Event::ConnectFailed { addr, expect });
         return;
     };
@@ -369,7 +374,10 @@ fn run(
         conn: conn_id,
         peer: peer_id.clone(),
         hello,
-        addr,
+        ends: Ends {
+            addr,
+            local: tls.sock.local_addr().ok().map(|a| a.ip()),
+        },
         outgoing: matches!(tls.conn, rustls::Connection::Client(_)),
         tx,
     });

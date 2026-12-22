@@ -24,6 +24,7 @@ mod input;
 mod link;
 mod links;
 mod model;
+mod net;
 mod notify;
 mod service;
 mod ui;
@@ -185,6 +186,37 @@ impl DevicesPlugin {
         }
     }
 
+    /// The id of a network by its name or id; without one, the one we are on now.
+    fn find_network(&self, name: Option<&str>) -> Result<String, String> {
+        let known = &self.settings.get().networks;
+        let found: Vec<(String, String)> = match name.map(str::trim) {
+            Some(n) => known
+                .iter()
+                .filter(|k| k.id == n || k.label().eq_ignore_ascii_case(n))
+                .map(|k| (k.id.clone(), k.label()))
+                .collect(),
+            None => self
+                .snapshot
+                .get()
+                .networks
+                .iter()
+                .filter(|n| n.connected && n.state != "not_trusted")
+                .map(|n| (n.id.clone(), n.name.clone()))
+                .collect(),
+        };
+        match &found[..] {
+            [(id, _)] => Ok(id.clone()),
+            [] => Err("no such network: see `networks` in get_status".into()),
+            many => Err(format!(
+                "which one? Pass its id: {}",
+                many.iter()
+                    .map(|(id, name)| format!("{name} = \"{id}\""))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
+        }
+    }
+
     /// Ask the window to list a folder on a device, and wait for the answer.
     fn browse_files(&mut self, id: &str, path: &str) -> ToolResult {
         let request = std::time::SystemTime::now()
@@ -262,6 +294,8 @@ impl DevicesPlugin {
             },
             "devices": snap.devices,
             "task_sync": st.paired.iter().map(|d| json!({"device_id": d.id, "device": d.name, "on": d.sync_tasks})).collect::<Vec<_>>(),
+            "hidden": snap.hidden,
+            "networks": snap.networks,
             "transfers": snap.transfers,
             "problems": snap.problems,
             "commands": {
@@ -428,8 +462,13 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "get_status",
-                "Everything on the Devices page: this computer (name, clipboard sharing, download folder), all devices the window sees (paired and nearby, with pairing state and code), file transfers (with tid for cancel_transfer, and where received files were saved) and problems.",
+                "Everything on the Devices page: this computer (name, clipboard sharing, download folder), all devices the window sees (paired and nearby, with pairing state and code), file transfers (with tid for cancel_transfer, and where received files were saved) and problems. `networks`: the networks this computer has been on (connected = on it now) and whether the person trusts each. hidden = true: it is on no trusted network, so hubba hides and reaches no device.",
                 json!({"type": "object", "properties": {}}),
+            ),
+            ToolSpec::new(
+                "hide_on_network",
+                "Stop trusting a network: hubba hides there and pauses contact with the person's other devices. Only when the person asks for it. Only the person can trust a network again (in the hubba window).",
+                json!({"type": "object", "properties": {"network": {"type": "string", "description": "The network's name or id from get_status' networks. Left out: the one this computer is on now"}}}),
             ),
             ToolSpec::new(
                 "refresh",
@@ -668,6 +707,13 @@ impl Plugin for DevicesPlugin {
                 Ok(json!({"queued": true, "device_id": device_id}))
             }
             "get_status" => Ok(self.status_json()),
+            "hide_on_network" => {
+                let id = self.find_network(args::str(&a, "network"))?;
+                let network = id.clone();
+                Ok(self.set(Action::HideNetwork { network }, |s| {
+                    s.networks.answer(&id, false, hubba_core::time::now_unix());
+                }))
+            }
             "refresh" => {
                 self.needs_window()?;
                 self.act(Action::Rescan);
@@ -1936,6 +1982,60 @@ mod end_to_end {
         });
         assert!(!asked(&a, &b_id), "A isn't bothered again");
         pair(&a, &b, &a_id, &b_id);
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&da);
+        let _ = std::fs::remove_dir_all(&db);
+    }
+
+    /// T-152: on a network the person hasn't said is theirs, nothing gets through.
+    /// Yes connects by itself, and no ends it at once.
+    #[test]
+    fn only_on_networks_the_person_trusts() {
+        let (da, db) = (temp("net-a"), temp("net-b"));
+        let (a, b, a_id, b_id) = linked(&da, &db);
+        pair(&a, &b, &a_id, &b_id);
+        let net = |id: &str| crate::net::Network {
+            id: id.into(),
+            name: "Cafe".into(),
+            router: Some("127.0.0.2".parse().unwrap()),
+            ip: "127.0.0.1".parse().unwrap(),
+            mask: "255.0.0.0".parse().unwrap(),
+        };
+        let place = |s: &Status| s.whereabouts().map(|(w, n)| (w, n.label.clone()));
+        let up = |s: &Status| s.devices.iter().any(|d| d.paired && d.connected);
+        let port = a.status().port;
+        assert_eq!(place(&a.status()), None);
+        a.inject(Event::Networks(vec![net("router 1")]));
+        wait_for(&a, &b, "A hides", |sa, sb| !up(sa) && !up(sb));
+        assert_eq!(
+            place(&a.status()),
+            Some((crate::service::Whereabouts::New, "Cafe".into()))
+        );
+        // B keeps trying; nobody answers there.
+        b.send(Command::ConnectTo(format!("127.0.0.1:{port}")));
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(!up(&a.status()) && !up(&b.status()));
+
+        a.send(Command::TrustNetwork("router 1".into(), true));
+        wait_for(&a, &b, "yes connects again", |sa, sb| up(sa) && up(sb));
+        assert_eq!(
+            place(&a.status()).unwrap().0,
+            crate::service::Whereabouts::Trusted
+        );
+        // The same name and addresses behind another router is another network.
+        a.inject(Event::Networks(vec![net("router 2")]));
+        wait_for(&a, &b, "A hides again", |sa, sb| !up(sa) && !up(sb));
+        a.inject(Event::Networks(vec![net("router 1")]));
+        wait_for(&a, &b, "home again", |sa, sb| up(sa) && up(sb));
+        a.send(Command::TrustNetwork("router 1".into(), false));
+        wait_for(&a, &b, "no ends it", |sa, sb| !up(sa) && !up(sb));
+        let st = a.status();
+        assert_eq!(
+            place(&st).unwrap().0,
+            crate::service::Whereabouts::NotTrusted
+        );
+        assert_eq!(st.networks.len(), 2, "router 2 is remembered: {st:?}");
         drop((a, b));
         let _ = std::fs::remove_dir_all(&da);
         let _ = std::fs::remove_dir_all(&db);

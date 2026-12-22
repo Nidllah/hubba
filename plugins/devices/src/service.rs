@@ -16,12 +16,12 @@
 //! [`HEARTBEAT_TIMEOUT_SECS`]; the window calls it at least once a minute.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hubba_core::sync::{hash64, SyncHub};
 use hubba_core::time::now_unix;
@@ -41,8 +41,9 @@ use crate::link::{self, LinkCmd, LinkTx};
 use crate::links;
 use crate::model::{
     now_ms, Access, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice,
-    Script, Settings, Snapshot, SnapshotDevice, SnapshotTransfer,
+    Script, Settings, Snapshot, SnapshotDevice, SnapshotNetwork, SnapshotTransfer,
 };
+use crate::net::{Gate, KnownNetwork, Network, Watch};
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
 
 // ---------------------------------------------------------------------------------------
@@ -71,6 +72,10 @@ pub struct Shared {
     known_ips: RwLock<HashSet<IpAddr>>,
     /// Connections from devices that haven't proven they're paired.
     strangers: Arc<Strangers>,
+    /// Which networks we may use at all (T-152).
+    pub gate: Gate,
+    /// The [`Gate::version`] the listener has caught up with.
+    listening: AtomicU64,
     /// Paired devices that may add files to this computer's folders.
     adders: RwLock<HashSet<String>>,
     /// Files we asked a device for, to put in a folder here: (device, file name, folder,
@@ -201,12 +206,21 @@ pub struct TransferUpdate {
     pub state: TransferState,
 }
 
+/// The two ends of a connection.
+#[derive(Clone, Copy, Debug)]
+pub struct Ends {
+    /// The other side's address.
+    pub addr: SocketAddr,
+    /// Our own.
+    pub local: Option<IpAddr>,
+}
+
 pub enum Event {
     Up {
         conn: u64,
         peer: String,
         hello: wire::PeerHello,
-        addr: SocketAddr,
+        ends: Ends,
         /// We made the connection (rather than accepted it).
         outgoing: bool,
         tx: LinkTx,
@@ -254,6 +268,10 @@ pub enum Event {
         /// An address went away (not only new ones came).
         lost: bool,
     },
+    /// The networks this computer is on now (T-152).
+    Networks(Vec<Network>),
+    /// The listener opened or closed its port.
+    Listening,
     /// A folder on this computer, listed for the Files page ([`Command::BrowseHere`]).
     /// `asked`: the path that was asked for (typed, perhaps).
     HereListed {
@@ -294,6 +312,11 @@ pub enum Command {
     ConnectTo(String),
     ClearFinished,
     Rescan,
+    /// The person's answer: this network (its id) is theirs, or hubba stays hidden
+    /// there. Only the person can say yes, never an agent.
+    TrustNetwork(String, bool),
+    /// Take a network off the list; hubba asks again next time.
+    ForgetNetwork(String),
     /// Run a command on a paired device.
     RunOn(String, Run),
     /// Replace this computer's own scripts.
@@ -473,6 +496,49 @@ impl TransferView {
     }
 }
 
+/// A network for the page (see [`crate::net`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetworkView {
+    pub id: String,
+    pub label: String,
+    pub router: Option<Ipv4Addr>,
+    /// This computer is on it now.
+    pub here: bool,
+    /// The person should say whether it is theirs.
+    pub ask: bool,
+    pub trusted: Option<bool>,
+    /// When they said so.
+    pub since: i64,
+    pub last_seen: i64,
+}
+
+/// Where this computer is now, in one word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// A network the person hasn't answered about.
+    New,
+    /// Only networks they don't trust: hubba is hiding.
+    NotTrusted,
+    Trusted,
+}
+
+impl Status {
+    /// Where this computer is, and the network that says so. None: on no network (or
+    /// it isn't known yet).
+    pub fn whereabouts(&self) -> Option<(Whereabouts, &NetworkView)> {
+        let here = || self.networks.iter().filter(|n| n.here);
+        if let Some(n) = here().find(|n| n.ask) {
+            return Some((Whereabouts::New, n));
+        }
+        if let Some(n) = here().find(|n| n.trusted == Some(true)) {
+            return Some((Whereabouts::Trusted, n));
+        }
+        here()
+            .find(|n| n.trusted == Some(false))
+            .map(|n| (Whereabouts::NotTrusted, n))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub running: bool,
@@ -493,6 +559,8 @@ pub struct Status {
     /// The paired device controlling this computer's mouse and keyboard right now
     /// (its id and name).
     pub controlled_by: Option<(String, String)>,
+    /// The networks this computer is on, then others it has been on.
+    pub networks: Vec<NetworkView>,
     /// Where all the devices' screens sit (the same on every paired device).
     pub desk: Desk,
     pub scripts: Vec<Script>,
@@ -529,6 +597,7 @@ fn action_command(a: Action) -> Command {
             incoming,
         }),
         Action::ClearFinished => Command::ClearFinished,
+        Action::HideNetwork { network } => Command::TrustNetwork(network, false),
         Action::RunCommand { device_id, command } => match Run::parse(&command) {
             Some(r) => Command::RunOn(device_id, r),
             None => Command::Nothing,
@@ -582,6 +651,21 @@ fn snapshot_device(d: &DeviceView) -> SnapshotDevice {
         } else {
             String::new()
         },
+    }
+}
+
+fn snapshot_network(n: &NetworkView) -> SnapshotNetwork {
+    SnapshotNetwork {
+        id: n.id.clone(),
+        name: n.label.clone(),
+        router: n.router.map(|r| r.to_string()),
+        connected: n.here,
+        state: match n.trusted {
+            Some(true) => "trusted",
+            Some(false) => "not_trusted",
+            None => "new",
+        }
+        .into(),
     }
 }
 
@@ -656,6 +740,13 @@ impl Service {
             confirmed: RwLock::default(),
             known_ips: RwLock::new(known_ips(settings.get())),
             strangers: Arc::default(),
+            // Tests only talk to this computer itself.
+            gate: if cfg!(test) {
+                Gate::everything()
+            } else {
+                Gate::default()
+            },
+            listening: AtomicU64::new(u64::MAX),
             adders: RwLock::new(adders(settings.get())),
             expected: Mutex::new(Vec::new()),
             blocked: {
@@ -671,21 +762,8 @@ impl Service {
         let status = Arc::new(Mutex::new(Status::default()));
         let repaint = Arc::new(Mutex::new(None));
 
-        // Listener first, so the announcement carries the right port.
-        let listener = bind_listener();
-        match &listener {
-            Ok(l) => {
-                let port = l.local_addr().map_or(0, |a| a.port());
-                shared.port.store(port, Ordering::Relaxed);
-            }
-            Err(e) => {
-                let _ = shared.events.send(Event::Problem(e.clone()));
-            }
-        }
-        if let Ok(l) = listener {
-            let s = shared.clone();
-            spawn("hubba-listen", move || listen(s, l));
-        }
+        let s = shared.clone();
+        spawn("hubba-listen", move || listen(s));
         let s = shared.clone();
         spawn("hubba-discover", move || discovery(s));
         let (clip_tx, clip_rx) = mpsc::channel();
@@ -751,6 +829,7 @@ impl Service {
             remote_files: HashMap::new(),
             listings: HashMap::new(),
             here: Listing::default(),
+            networks: Vec::new(),
             sent_into: HashMap::new(),
             browsing: HashMap::new(),
             serving: Arc::new(AtomicUsize::new(0)),
@@ -824,16 +903,49 @@ fn initial_counter() -> u64 {
     u64::from_be_bytes(b) >> 12
 }
 
-fn bind_listener() -> Result<TcpListener, String> {
-    // Tests run more devices at once than there are ports for.
-    if cfg!(test) {
-        return TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string());
+// ---------------------------------------------------------------------------------------
+// Listener, discovery, clipboard threads
+
+/// One new connection from the same address per this long.
+const FLOOD: Duration = Duration::from_millis(300);
+
+/// Our open ports, one per address on a network we may use.
+type Ports = Vec<(Ipv4Addr, TcpListener)>;
+
+/// Open a port on each of `wanted` and on nothing else: the same one everywhere, and
+/// the one we had (`port`) if possible. Returns the port.
+fn open_ports(open: &mut Ports, wanted: &[Ipv4Addr], port: u16) -> Result<u16, String> {
+    open.retain(|(ip, _)| wanted.contains(ip));
+    if wanted.is_empty() {
+        return Ok(port);
     }
-    for port in wire::LINK_PORT..wire::LINK_PORT + wire::LINK_PORT_TRIES {
-        if let Ok(l) = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
-            return Ok(l);
+    let first = (port != 0).then_some(port);
+    // Tests run more devices at once than there are ports for.
+    let others = if cfg!(test) {
+        0..1
+    } else {
+        wire::LINK_PORT..wire::LINK_PORT + wire::LINK_PORT_TRIES
+    };
+    for p in first.into_iter().chain(others) {
+        if Some(p) != first {
+            open.clear();
+        }
+        let new: std::io::Result<Ports> = wanted
+            .iter()
+            .filter(|ip| !open.iter().any(|(o, _)| o == *ip))
+            .map(|ip| {
+                let l = TcpListener::bind((*ip, p))?;
+                l.set_nonblocking(true)?;
+                Ok((*ip, l))
+            })
+            .collect();
+        if let Ok(new) = new {
+            open.extend(new);
+            let now = open.first().and_then(|(_, l)| l.local_addr().ok());
+            return Ok(now.map_or(p, |a| a.port()));
         }
     }
+    open.clear();
     Err(format!(
         "Could not open a network port ({}–{}). Another program may be using them.",
         wire::LINK_PORT,
@@ -841,55 +953,92 @@ fn bind_listener() -> Result<TcpListener, String> {
     ))
 }
 
-// ---------------------------------------------------------------------------------------
-// Listener, discovery, clipboard threads
-
-/// One new connection from the same address per this long.
-const FLOOD: Duration = Duration::from_millis(300);
-
-fn listen(shared: Arc<Shared>, listener: TcpListener) {
-    if listener.set_nonblocking(true).is_err() {
-        return;
-    }
+fn listen(shared: Arc<Shared>) {
+    let mut open: Ports = Vec::new();
     let mut last_from: HashMap<IpAddr, Instant> = HashMap::new();
+    // An address may take a moment before it can be used, so a failure is tried again.
+    let mut again: Option<Instant> = None;
     while !shared.stop.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, addr)) => {
-                // Ignore floods from one address.
-                let now = Instant::now();
-                if last_from
-                    .get(&addr.ip())
-                    .is_some_and(|t| now.duration_since(*t) < FLOOD)
-                {
-                    continue;
+        let version = shared.gate.version();
+        if shared.listening.load(Ordering::Acquire) != version
+            || again.is_some_and(|t| Instant::now() >= t)
+        {
+            let port = shared.port.load(Ordering::Relaxed);
+            let first_try = again.is_none();
+            again = None;
+            match open_ports(&mut open, &shared.gate.listen_on(), port) {
+                Ok(p) => shared.port.store(p, Ordering::Relaxed),
+                Err(e) => {
+                    again = Some(Instant::now() + Duration::from_secs(5));
+                    if !first_try {
+                        let _ = shared.events.send(Event::Problem(e));
+                    }
                 }
-                last_from.insert(addr.ip(), now);
-                if last_from.len() > 256 {
-                    last_from.retain(|_, t| now.duration_since(*t) < FLOOD);
-                }
-                if stream.set_nonblocking(false).is_err() {
-                    continue;
-                }
-                // Nor may strangers hold more than a few connections open (T-150).
-                let Some(slot) = shared
-                    .known_ips
-                    .read()
-                    .ok()
-                    .and_then(|known| shared.strangers.enter(addr.ip(), &known))
-                else {
-                    continue;
-                };
-                let s = shared.clone();
-                spawn("hubba-link", move || {
-                    link::run_incoming(s, stream, addr, slot);
-                });
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(150));
+            shared.listening.store(version, Ordering::Release);
+            // Now the announcement carries the right port.
+            shared.rescan.store(true, Ordering::Relaxed);
+            let _ = shared.events.send(Event::Listening);
+        }
+        let mut quiet = true;
+        for (_, l) in &open {
+            match l.accept() {
+                Ok((stream, addr)) => {
+                    quiet = false;
+                    accept(&shared, stream, addr, &mut last_from);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(500)),
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+        if quiet {
+            std::thread::sleep(Duration::from_millis(150));
         }
     }
+}
+
+/// Someone connected to us.
+fn accept(
+    shared: &Arc<Shared>,
+    stream: TcpStream,
+    addr: SocketAddr,
+    last_from: &mut HashMap<IpAddr, Instant>,
+) {
+    // The network may have been closed a moment ago.
+    if !stream
+        .local_addr()
+        .is_ok_and(|a| shared.gate.is_open(a.ip()))
+    {
+        return;
+    }
+    // Ignore floods from one address.
+    let now = Instant::now();
+    if last_from
+        .get(&addr.ip())
+        .is_some_and(|t| now.duration_since(*t) < FLOOD)
+    {
+        return;
+    }
+    last_from.insert(addr.ip(), now);
+    if last_from.len() > 256 {
+        last_from.retain(|_, t| now.duration_since(*t) < FLOOD);
+    }
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    // Nor may strangers hold more than a few connections open (T-150).
+    let Some(slot) = shared
+        .known_ips
+        .read()
+        .ok()
+        .and_then(|known| shared.strangers.enter(addr.ip(), &known))
+    else {
+        return;
+    };
+    let s = shared.clone();
+    spawn("hubba-link", move || {
+        link::run_incoming(s, stream, addr, slot);
+    });
 }
 
 fn discovery_socket() -> Option<UdpSocket> {
@@ -907,27 +1056,6 @@ fn discovery_socket() -> Option<UdpSocket> {
     Some(udp)
 }
 
-/// Every local IPv4 broadcast address, plus the general one.
-fn broadcast_targets() -> Vec<SocketAddr> {
-    let mut v: Vec<SocketAddr> = vec![(Ipv4Addr::BROADCAST, wire::DISCOVERY_PORT).into()];
-    if let Ok(ifaces) = if_addrs::get_if_addrs() {
-        for i in ifaces {
-            if let if_addrs::IfAddr::V4(a) = i.addr {
-                if a.ip.is_loopback() {
-                    continue;
-                }
-                if let Some(b) = a.broadcast {
-                    let t: SocketAddr = (b, wire::DISCOVERY_PORT).into();
-                    if !v.contains(&t) {
-                        v.push(t);
-                    }
-                }
-            }
-        }
-    }
-    v
-}
-
 /// Most "here I am" messages looked at per second.
 const MAX_HEARD: u32 = 100;
 /// Most nearby devices remembered at once.
@@ -935,6 +1063,12 @@ const MAX_DISCOVERED: usize = 64;
 
 /// How often [`discovery`] looks for a change in this computer's addresses.
 const ADDRS_EVERY: Duration = Duration::from_secs(2);
+/// How often it looks whether the router is still the same one, when the addresses are.
+/// On macOS that takes starting two small programs.
+const LOOK_EVERY: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 30 } else { 10 });
+/// The clock jumped this much between two rounds of [`discovery`] (half a second apart):
+/// this computer slept, and may have been carried somewhere else.
+const SLEPT: Duration = Duration::from_secs(15);
 
 /// This computer's IPv4 addresses (not loopback), sorted. IPv6 is left out: its
 /// temporary addresses change by themselves now and then, and links use IPv4.
@@ -952,23 +1086,77 @@ fn local_addrs() -> Vec<Ipv4Addr> {
     v
 }
 
-fn discovery(shared: Arc<Shared>) {
-    let listening = discovery_socket();
-    if listening.is_none() {
-        let _ = shared.events.send(Event::Problem(format!(
-            "Can't listen for other devices on UDP port {}. They can still find this computer.",
-            wire::DISCOVERY_PORT
-        )));
+/// Keeps an eye on which networks this computer is on (T-152).
+struct Surroundings {
+    watch: Watch,
+    networks: Vec<Network>,
+    looked: Option<Instant>,
+    addrs: Vec<Ipv4Addr>,
+    addrs_checked: Instant,
+    clock: SystemTime,
+}
+
+impl Surroundings {
+    fn new() -> Self {
+        Self {
+            watch: Watch::default(),
+            networks: Vec::new(),
+            looked: None,
+            addrs: local_addrs(),
+            addrs_checked: Instant::now(),
+            clock: SystemTime::now(),
+        }
     }
-    let sender = match &listening {
-        Some(s) => s.try_clone().ok(),
-        None => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-            .ok()
-            .inspect(|s| {
-                let _ = s.set_broadcast(true);
-            }),
-    };
-    let Some(sender) = sender else { return };
+
+    /// Tell the service what changed. Cheap; call it about twice a second.
+    fn check(&mut self, shared: &Shared) {
+        let now = SystemTime::now();
+        let slept = now.duration_since(self.clock).is_ok_and(|d| d > SLEPT);
+        self.clock = now;
+        if slept {
+            // Quiet until we know where we are.
+            shared.gate.close();
+            self.watch.forget();
+            self.looked = None;
+        }
+        let mut lost = None;
+        if slept || self.addrs_checked.elapsed() >= ADDRS_EVERY {
+            self.addrs_checked = Instant::now();
+            let now = local_addrs();
+            if now != self.addrs {
+                lost = Some(self.addrs.iter().any(|a| !now.contains(a)));
+                self.addrs = now;
+                self.looked = None;
+            }
+        }
+        // Tests only talk to this computer itself.
+        if !cfg!(test) {
+            let every = if self.networks.iter().any(|n| n.id.is_empty()) {
+                ADDRS_EVERY
+            } else {
+                LOOK_EVERY
+            };
+            if self.looked.is_none_or(|t| t.elapsed() >= every) {
+                let found = self.watch.look();
+                self.looked = Some(Instant::now());
+                if slept || found != self.networks {
+                    self.networks.clone_from(&found);
+                    let _ = shared.events.send(Event::Networks(found));
+                }
+            }
+        }
+        // Wifi off/on or another network: paired devices reconnect in a moment instead
+        // of after their back-off (X7).
+        if let Some(lost) = lost {
+            let _ = shared.events.send(Event::NetworkChanged { lost });
+        }
+    }
+}
+
+fn discovery(shared: Arc<Shared>) {
+    // (Listening on the well-known port, if we could; sending). Only while there is a
+    // network we may use.
+    let mut sockets: Option<(Option<UdpSocket>, UdpSocket)> = None;
     // Announce quickly after start (wifi may still be connecting), then every 30 s.
     let schedule = [0u64, 2, 5, 10, 20];
     let mut started = Instant::now();
@@ -978,39 +1166,60 @@ fn discovery(shared: Arc<Shared>) {
     let mut last_announce: Option<Instant> = None;
     let mut answered: HashMap<String, Instant> = HashMap::new();
     let mut buf = [0u8; 2048];
-    let mut addrs = local_addrs();
-    let mut addrs_checked = Instant::now();
+    let mut around = Surroundings::new();
+    let mut version = shared.gate.version();
     let mut heard = (Instant::now(), 0u32);
     while !shared.stop.load(Ordering::Relaxed) {
-        // Wifi off/on or another network: tell the service, and announce again soon, so
-        // paired devices reconnect in a moment instead of after their back-off (X7).
-        if addrs_checked.elapsed() >= ADDRS_EVERY {
-            addrs_checked = Instant::now();
-            let now = local_addrs();
-            if now != addrs {
-                let lost = addrs.iter().any(|a| !now.contains(a));
-                addrs = now;
-                let _ = shared.events.send(Event::NetworkChanged { lost });
-                if !addrs.is_empty() {
-                    step = 0;
-                    started = Instant::now();
-                }
-            }
+        around.check(&shared);
+        if shared.gate.is_closed() {
+            sockets = None;
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
         }
+        if version != shared.gate.version() {
+            version = shared.gate.version();
+            step = 0;
+            started = Instant::now();
+            answered.clear();
+        }
+        if sockets.is_none() {
+            let listening = discovery_socket();
+            if listening.is_none() {
+                let _ = shared.events.send(Event::Problem(format!(
+                    "Can't listen for other devices on UDP port {}. They can still find this computer.",
+                    wire::DISCOVERY_PORT
+                )));
+            }
+            let sender = match &listening {
+                Some(s) => s.try_clone().ok(),
+                None => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+                    .ok()
+                    .inspect(|s| {
+                        let _ = s.set_broadcast(true);
+                    }),
+            };
+            sockets = sender.map(|s| (listening, s));
+        }
+        let Some((listening, sender)) = &sockets else {
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        };
         let due = if step < schedule.len() {
             started.elapsed() >= Duration::from_secs(schedule[step])
         } else {
             last_announce.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
         };
-        if due || shared.rescan.swap(false, Ordering::Relaxed) {
+        // Not before the listener has a port to announce.
+        let ready = shared.listening.load(Ordering::Acquire) == version;
+        if ready && (shared.rescan.swap(false, Ordering::Relaxed) || due) {
             step += 1;
             last_announce = Some(Instant::now());
             let bytes = shared.announce().to_bytes();
-            for t in broadcast_targets() {
+            for t in shared.gate.broadcasts() {
                 let _ = sender.send_to(&bytes, t);
             }
         }
-        let Some(sock) = &listening else {
+        let Some(sock) = listening else {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         };
@@ -1022,7 +1231,8 @@ fn discovery(shared: Arc<Shared>) {
             heard = (Instant::now(), 0);
         }
         heard.1 += 1;
-        if heard.1 > MAX_HEARD {
+        // Nothing from (or to) a network we hide on.
+        if heard.1 > MAX_HEARD || !shared.gate.may_hear(from.ip()) {
             continue;
         }
         let Some(a) = Announce::parse(&buf[..n]) else {
@@ -1139,6 +1349,8 @@ struct LinkInfo {
     outgoing: bool,
     tx: LinkTx,
     addr: SocketAddr,
+    /// Our own address on it.
+    local: Option<IpAddr>,
     /// Where it can be reached again, as proven by this connection.
     reach: SocketAddr,
     name: String,
@@ -1277,6 +1489,8 @@ struct Core {
     listings: HashMap<String, Listing>,
     /// The folder on this computer shown on the Files page.
     here: Listing,
+    /// The networks this computer is on now.
+    networks: Vec<Network>,
     /// Files we send into a folder on another device: (device, transfer) -> folder, to
     /// show that folder again once they're there.
     sent_into: HashMap<(String, u64), String>,
@@ -1440,6 +1654,7 @@ impl Core {
             self.broadcast_commands();
             self.broadcast_files();
             self.update_routes();
+            self.apply_networks();
             changed = true;
         }
         // Agent requests.
@@ -1599,6 +1814,9 @@ impl Core {
     /// now ("here I am"), and if it doesn't prove to be there, where it last was. A false
     /// "here I am" from someone else on the network then only costs a moment (T-151).
     fn auto_connect(&mut self) {
+        if self.shared.gate.is_closed() {
+            return;
+        }
         let now = Instant::now();
         let targets: Vec<(String, SocketAddr, Option<SocketAddr>)> = self
             .settings
@@ -1659,6 +1877,128 @@ impl Core {
             self.auto_connect();
         }
         changed
+    }
+
+    /// Remember the networks this computer is on, for the list.
+    fn save_networks(&mut self) {
+        let mut known = self.settings.get().networks.clone();
+        let now = now_unix();
+        let mut new = false;
+        for n in &self.networks {
+            if self.worth_asking(n) || known.get(&n.id).is_some() {
+                new |= known.seen(n, now);
+            }
+        }
+        if new {
+            self.settings.update(|s| s.networks = known);
+        }
+    }
+
+    /// Ask the person about this network. Not about one without a router, which is
+    /// nearly always inside this computer (containers, virtual machines), unless a
+    /// paired device was there (a cable between two computers, some VPNs).
+    fn worth_asking(&self, n: &Network) -> bool {
+        n.is_shared()
+            || !n.id.is_empty()
+                && n.router.is_none()
+                && self.settings.get().paired.iter().any(|d| {
+                    d.last_addr
+                        .parse::<SocketAddr>()
+                        .is_ok_and(|a| n.contains(a.ip()))
+                })
+    }
+
+    fn trust_network(&mut self, id: &str, yes: bool) {
+        let now = now_unix();
+        let here = self.networks.iter().find(|n| n.id == id).cloned();
+        self.settings.update(|s| {
+            if let Some(n) = here {
+                s.networks.seen(&n, now);
+            }
+            s.networks.answer(id, yes, now);
+        });
+        self.apply_networks();
+    }
+
+    /// Show ourselves, listen and connect on the networks the person trusts, and
+    /// nowhere else (T-152).
+    fn apply_networks(&mut self) {
+        let known = &self.settings.get().networks;
+        let marked: Vec<(Network, bool)> = self
+            .networks
+            .iter()
+            .map(|n| (n.clone(), known.trusts(&n.id)))
+            .collect();
+        // (Tests start with everything open and nothing known.)
+        if (cfg!(test) && marked.is_empty()) || !self.shared.gate.set(&marked) {
+            return;
+        }
+        let gate = &self.shared.gate;
+        let closed: Vec<String> = self
+            .links
+            .iter()
+            .filter(|(_, l)| !l.local.is_some_and(|ip| gate.is_open(ip)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.discovered
+            .retain(|id, d| self.links.contains_key(id) || gate.may_hear(d.addr.ip()));
+        for id in closed {
+            if let Some(l) = self.links.get(&id) {
+                let _ = l.tx.send(LinkCmd::Close);
+            }
+            self.forget_link(&id);
+            self.discovered.remove(&id);
+        }
+        self.update_clipboard_active();
+        self.backoff.clear();
+        self.trying.clear();
+        self.auto_connect();
+    }
+
+    /// The networks for the page: the ones this computer is on first, then the others
+    /// it knows, last used first.
+    fn network_views(&self) -> Vec<NetworkView> {
+        let known = &self.settings.get().networks;
+        let here = self.networks.iter().filter(|n| !n.id.is_empty()).map(|n| {
+            let k = known.get(&n.id);
+            NetworkView {
+                id: n.id.clone(),
+                // Its name may be missing for a moment.
+                label: k
+                    .filter(|_| n.name.is_empty())
+                    .map_or_else(|| n.label(), KnownNetwork::label),
+                router: n.router,
+                here: true,
+                ask: k.is_none_or(|k| k.trusted.is_none()) && self.worth_asking(n),
+                trusted: k.and_then(|k| k.trusted),
+                since: k.map_or(0, |k| k.since),
+                last_seen: now_unix(),
+            }
+        });
+        let mut out: Vec<NetworkView> = Vec::new();
+        for v in here {
+            // Wifi and cable to the same router.
+            if !out.iter().any(|o| o.id == v.id) {
+                out.push(v);
+            }
+        }
+        let mut rest: Vec<NetworkView> = known
+            .iter()
+            .filter(|k| !out.iter().any(|o| o.id == k.id))
+            .map(|k| NetworkView {
+                id: k.id.clone(),
+                label: k.label(),
+                router: k.router,
+                here: false,
+                ask: false,
+                trusted: k.trusted,
+                since: k.since,
+                last_seen: k.last_seen,
+            })
+            .collect();
+        rest.sort_by_key(|v| std::cmp::Reverse(v.last_seen));
+        out.extend(rest);
+        out
     }
 
     fn connect(&mut self, addr: SocketAddr, expect: Option<String>) {
@@ -1734,10 +2074,16 @@ impl Core {
                 conn,
                 peer,
                 hello,
-                addr,
+                ends,
                 outgoing,
                 tx,
-            } => self.on_up(conn, peer, hello, addr, outgoing, tx),
+            } => self.on_up(conn, peer, hello, ends, outgoing, tx),
+            Event::Networks(n) => {
+                self.networks = n;
+                self.save_networks();
+                self.apply_networks();
+            }
+            Event::Listening => {}
             Event::Down { conn, peer } => {
                 if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
                     self.forget_link(&peer);
@@ -1869,10 +2215,16 @@ impl Core {
         conn: u64,
         peer: String,
         hello: wire::PeerHello,
-        addr: SocketAddr,
+        Ends { addr, local }: Ends,
         outgoing: bool,
         tx: LinkTx,
     ) {
+        // The network was closed while this connection was being made.
+        if !local.is_some_and(|ip| self.shared.gate.is_open(ip)) {
+            let _ = tx.send(LinkCmd::Close);
+            self.connecting.remove(&addr);
+            return;
+        }
         let wire::PeerHello {
             name,
             proto,
@@ -1964,6 +2316,7 @@ impl Core {
                 outgoing,
                 tx,
                 addr,
+                local,
                 reach,
                 name,
                 proto,
@@ -2412,6 +2765,19 @@ impl Core {
                 if let Ok(mut d) = self.shared.download_dir.write() {
                     *d = self.settings.get().download_dir();
                 }
+            }
+            Command::ConnectTo(_) | Command::Rescan if self.shared.gate.is_closed() => {
+                self.notice(if self.networks.is_empty() {
+                    "This computer isn't on a network.".into()
+                } else {
+                    "hubba hides on this network, because you haven't said you trust it.".into()
+                });
+            }
+            Command::TrustNetwork(id, yes) => self.trust_network(&id, yes),
+            Command::ForgetNetwork(id) => {
+                self.settings.update(|s| s.networks.remove(&id));
+                self.save_networks();
+                self.apply_networks();
             }
             Command::ConnectTo(text) => match parse_address(&text) {
                 Some(addr) => {
@@ -3549,6 +3915,7 @@ impl Core {
     fn publish(&mut self) {
         self.update_bar();
         let devices = self.devices();
+        let networks = self.network_views();
         let snapshot = Snapshot {
             running: true,
             updated: 0,
@@ -3560,6 +3927,8 @@ impl Core {
             problems: self.problems.clone(),
             command_results: self.command_results.clone(),
             controlled_by: self.controlled_by.as_ref().map(|id| self.name_of(id)),
+            hidden: self.shared.gate.is_closed(),
+            networks: networks.iter().map(snapshot_network).collect(),
         };
         let mut old = self.snapshot.get().clone();
         old.updated = 0;
@@ -3586,6 +3955,7 @@ impl Core {
                 .controlled_by
                 .as_ref()
                 .map(|id| (id.clone(), self.name_of(id))),
+            networks,
             desk: self.settings.get().desk.clone(),
             scripts: self.settings.get().scripts.clone(),
             battery: self.battery,
