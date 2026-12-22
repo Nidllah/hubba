@@ -37,6 +37,7 @@ crates/hubba-app/      The binary `hubba`
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
+  src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits

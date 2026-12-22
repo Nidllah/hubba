@@ -146,11 +146,6 @@ pub fn connect_desktop_file(path: &Path, launch: &Launch) -> Result<Change, Stri
     ai_config::connect(path, DESKTOP, launch, &[])
 }
 
-/// Is hubba already set up (with this exact launch) in this config file?
-pub fn desktop_file_has(path: &Path, launch: &Launch) -> bool {
-    ai_config::state(path, DESKTOP, launch) == State::Connected
-}
-
 /// Take `mcpServers.hubba` out of one Claude Desktop config file (when uninstalling).
 /// `Ok(false)`: hubba wasn't there, nothing changed.
 pub fn disconnect_desktop_file(path: &Path) -> Result<bool, String> {
@@ -159,6 +154,17 @@ pub fn disconnect_desktop_file(path: &Path) -> Result<bool, String> {
 
 // ---------------------------------------------------------------------------------------
 // Claude Code
+
+/// Claude Code's own settings file. Only read here: changes go through its command.
+fn code_state(launch: &Launch) -> State {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(directories::BaseDirs::new()?.home_dir().to_owned()));
+    dir.map_or(State::NotConnected, |d| {
+        ai_config::state(&d.join(".claude.json"), DESKTOP, launch)
+    })
+}
 
 /// Find the `claude` command: on `PATH`, or where its installers put it.
 fn claude_cli() -> Option<PathBuf> {
@@ -298,6 +304,61 @@ pub fn connect_all(launch: &Launch) -> Report {
     r
 }
 
+/// Take hubba out of Claude Desktop and Claude Code. Says only what changed or failed.
+pub fn disconnect_all() -> Vec<(bool, String)> {
+    let mut lines = Vec::new();
+    for path in desktop_config_candidates() {
+        match disconnect_desktop_file(&path) {
+            Ok(true) => lines.push((
+                true,
+                format!("Removed hubba from Claude Desktop ({}).", path.display()),
+            )),
+            Ok(false) => {}
+            Err(e) => lines.push((false, format!("Claude Desktop: {e}"))),
+        }
+    }
+    match disconnect_claude_code() {
+        Ok(true) => lines.push((true, "Removed hubba from Claude Code.".into())),
+        Ok(false) => {}
+        Err(e) => lines.push((false, format!("Claude Code: {e}"))),
+    }
+    lines
+}
+
+pub fn installed() -> bool {
+    desktop_config_candidates()
+        .iter()
+        .any(|p| p.parent().is_some_and(Path::is_dir))
+        || claude_cli().is_some()
+}
+
+/// Does Claude have hubba, and which Claude? Connected in one of the two is enough.
+pub fn overview(launch: &Launch) -> (State, String) {
+    let mut states: Vec<(&str, State)> = desktop_config_targets(&desktop_config_candidates())
+        .iter()
+        .map(|f| ("Claude Desktop", ai_config::state(f, DESKTOP, launch)))
+        .collect();
+    states.push(("Claude Code", code_state(launch)));
+    combine(&states)
+}
+
+fn combine(states: &[(&str, State)]) -> (State, String) {
+    let mut having: Vec<&str> = states
+        .iter()
+        .filter(|(_, s)| *s == State::Connected)
+        .map(|(name, _)| *name)
+        .collect();
+    having.dedup();
+    let state = if !having.is_empty() {
+        State::Connected
+    } else if states.iter().any(|(_, s)| *s == State::Outdated) {
+        State::Outdated
+    } else {
+        State::NotConnected
+    };
+    (state, having.join(" and "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,7 +386,7 @@ mod tests {
         assert_eq!(v["mcpServers"]["hubba"]["command"], "/opt/hubba/hubba");
         assert_eq!(v["mcpServers"]["hubba"]["args"], json!(["mcp"]));
         assert!(!backup_path(&f).exists(), "nothing to back up");
-        assert!(desktop_file_has(&f, &launch()));
+        assert_eq!(ai_config::state(&f, DESKTOP, &launch()), State::Connected);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -408,6 +469,24 @@ mod tests {
         std::fs::create_dir_all(d.join("A")).unwrap();
         assert_eq!(desktop_config_targets(&both), vec![a, b]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn one_connected_claude_is_enough() {
+        use State::{Connected, NotConnected, Outdated};
+        let (d, c) = ("Claude Desktop", "Claude Code");
+        // The normal and the Microsoft Store version count as one Claude Desktop.
+        let all = [(d, Connected), (d, Connected), (c, Connected)];
+        assert_eq!(
+            combine(&all),
+            (Connected, "Claude Desktop and Claude Code".into())
+        );
+        assert_eq!(
+            combine(&[(d, Outdated), (c, Connected)]),
+            (Connected, c.into())
+        );
+        assert_eq!(combine(&[(d, Outdated), (c, NotConnected)]).0, Outdated);
+        assert_eq!(combine(&[(d, NotConnected)]).0, NotConnected);
     }
 
     #[test]

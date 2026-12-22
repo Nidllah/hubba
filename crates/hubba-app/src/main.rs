@@ -18,10 +18,10 @@
 
 mod ai_apps;
 mod ai_config;
+mod ai_ui;
 mod app;
 mod autostart;
 mod claude;
-mod claude_ui;
 mod gpu;
 mod guard;
 mod guide;

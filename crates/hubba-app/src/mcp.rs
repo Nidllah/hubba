@@ -17,7 +17,7 @@ use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
-use crate::ai_apps::{Folders, APPS};
+use crate::ai_apps;
 use crate::claude::Launch;
 use crate::settings::{Settings, ACCENTS};
 
@@ -55,7 +55,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: other AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`).",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -339,13 +339,15 @@ impl Server {
     }
 
     fn ai_apps(&self) -> Vec<Value> {
-        let launch = Launch::current(&self.data_dir, &crate::standard_data_dir());
-        let (Some(folders), Ok(launch)) = (Folders::of_this_computer(), launch) else {
+        let Ok(launch) = Launch::current(&self.data_dir, &crate::standard_data_dir()) else {
             return Vec::new();
         };
-        APPS.iter()
-            .filter(|a| a.installed(&folders))
-            .map(|a| json!({"id": a.id, "name": a.name, "hubba": a.state(&folders, &launch).label()}))
+        ai_apps::overview(&launch)
+            .iter()
+            .filter(|a| a.installed)
+            .map(
+                |a| json!({"id": a.target.id(), "name": a.target.name(), "hubba": a.state.label()}),
+            )
             .collect()
     }
 

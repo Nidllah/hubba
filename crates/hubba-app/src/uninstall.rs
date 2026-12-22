@@ -93,22 +93,7 @@ pub fn uninstall(data_dir: &Path, delete_data: bool) -> Report {
     let mut r = Report::new();
 
     // Claude first: it needs nothing from the program.
-    for path in claude::desktop_config_candidates() {
-        match claude::disconnect_desktop_file(&path) {
-            Ok(true) => r.push((
-                true,
-                format!("Removed hubba from Claude Desktop ({}).", path.display()),
-            )),
-            Ok(false) => {}
-            Err(e) => r.push((false, format!("Claude Desktop: {e}"))),
-        }
-    }
-    match claude::disconnect_claude_code() {
-        Ok(true) => r.push((true, "Removed hubba from Claude Code.".into())),
-        Ok(false) => {}
-        Err(e) => r.push((false, format!("Claude Code: {e}"))),
-    }
-
+    r.extend(claude::disconnect_all());
     if let Some(folders) = Folders::of_this_computer() {
         for app in APPS {
             match app.disconnect(&folders) {

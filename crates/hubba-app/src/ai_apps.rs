@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::ai_config::{self, Change, Format, State};
-use crate::claude::Launch;
+use crate::claude::{self, Launch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Id {
@@ -169,6 +169,90 @@ impl AiApp {
     /// `Ok(false)`: hubba wasn't there.
     pub fn disconnect(&self, folders: &Folders) -> Result<bool, String> {
         ai_config::disconnect(&self.file(folders), self.format)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Claude and the others together (the Settings page and agents)
+
+#[derive(Clone, Copy, Debug)]
+pub enum Target {
+    /// Claude Desktop and Claude Code (`claude.rs`).
+    Claude,
+    App(&'static AiApp),
+}
+
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+    }
+}
+
+impl Target {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::App(a) => a.id,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::App(a) => a.name,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub target: Target,
+    pub installed: bool,
+    pub state: State,
+    /// Behind the ✔ of a connected app.
+    pub detail: String,
+}
+
+/// Every app hubba knows and whether it has hubba. Reads a handful of small files.
+pub fn overview(launch: &Launch) -> Vec<Status> {
+    let (state, detail) = claude::overview(launch);
+    let mut out = vec![Status {
+        target: Target::Claude,
+        installed: claude::installed(),
+        state,
+        detail,
+    }];
+    if let Some(folders) = Folders::of_this_computer() {
+        out.extend(APPS.iter().map(|a| Status {
+            target: Target::App(a),
+            installed: a.installed(&folders),
+            state: a.state(&folders, launch),
+            detail: "Connected".into(),
+        }));
+    }
+    out
+}
+
+/// Connect one app and say how it went, a line per thing done.
+pub fn connect_lines(target: Target, launch: &Launch) -> Vec<(bool, String)> {
+    match target {
+        Target::Claude => claude::connect_all(launch).lines,
+        Target::App(a) => vec![one_line(command(true, Some(a.id.into()), launch))],
+    }
+}
+
+/// Take hubba out of one app and say how it went.
+pub fn disconnect_lines(target: Target, launch: &Launch) -> Vec<(bool, String)> {
+    match target {
+        Target::Claude => claude::disconnect_all(),
+        Target::App(a) => vec![one_line(command(false, Some(a.id.into()), launch))],
+    }
+}
+
+fn one_line(r: Result<String, String>) -> (bool, String) {
+    match r {
+        Ok(line) => (true, line),
+        Err(e) => (false, e),
     }
 }
 
