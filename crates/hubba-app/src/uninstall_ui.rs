@@ -95,13 +95,12 @@ impl UninstallWindow {
         let p = self.palette;
         let what = if cfg!(windows) {
             "This removes the hubba program, its Start menu shortcut and its entry in \
-             Installed apps, and takes hubba out of Claude Desktop and Claude Code."
+             Installed apps, and takes hubba out of your AI apps."
         } else if cfg!(target_os = "linux") {
             "This removes the hubba program and its app-menu entry, and takes hubba out of \
-             Claude Desktop and Claude Code."
+             your AI apps."
         } else {
-            "This removes the hubba program and takes hubba out of Claude Desktop and \
-             Claude Code."
+            "This removes the hubba program and takes hubba out of your AI apps."
         };
         ui.label(RichText::new(what).color(p.text));
         ui.add_space(12.0);
