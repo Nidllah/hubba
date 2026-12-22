@@ -22,7 +22,9 @@ What it does, all in a throw-away data folder (never your real data):
   1. `hubba mcp`: creates TASKS tasks with notes and runs searches, like an agent would.
      Measures how long that takes and the MCP server's peak memory.
   2. Opens the window (software OpenGL under Xvfb) on that board. Measures the time to
-     the first frame, then lets it sit idle and measures CPU use, memory and threads.
+     the first frame, then lets it sit idle and measures CPU use, memory, threads and how
+     often a thread wakes up (a timer that runs without need shows here long before it
+     shows as CPU).
   3. The size of the binary.
 
 Every number is compared with its limit in budget.json; any number over its limit fails
@@ -139,6 +141,20 @@ def proc_stat(pid):
     return ticks, kb("VmRSS") / 1024, kb("VmHWM") / 1024, int(status["Threads"])
 
 
+def wakeups(pid):
+    """How many times each thread (by id) has gone to sleep and been woken, so far."""
+    counts = {}
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        try:
+            status = (task / "status").read_text()
+        except FileNotFoundError:
+            continue  # the thread just ended
+        name = status.split("\n", 1)[0].split(":", 1)[1].strip()
+        line = next(l for l in status.splitlines() if l.startswith("voluntary_ctxt_switches:"))
+        counts[task.name] = (name, int(line.split()[1]))
+    return counts
+
+
 def start_window(exe, env):
     """Start the window; returns (process, log, ms to first frame)."""
     log = tempfile.TemporaryFile(mode="w+")
@@ -176,12 +192,17 @@ def window_session(exe, env):
     try:
         time.sleep(SETTLE_S)
         t0, _, _, _ = proc_stat(p.pid)
+        w0 = wakeups(p.pid)
         time.sleep(IDLE_S)
         t1, rss, peak, threads = proc_stat(p.pid)
+        w1 = wakeups(p.pid)
         if p.poll() is not None:
             sys.exit("hubba quit while it was being measured")
         idle_cpu = 100.0 * (t1 - t0) / os.sysconf("SC_CLK_TCK") / IDLE_S
-        return min(starts), idle_cpu, rss, peak, threads
+        woken = sorted(((n - w0.get(tid, (name, 0))[1]) / IDLE_S, name)
+                       for tid, (name, n) in w1.items())
+        print("wakeups per second:", ", ".join(f"{name} {n:.2f}" for n, name in woken[::-1] if n))
+        return min(starts), idle_cpu, rss, peak, threads, sum(n for n, _ in woken)
     finally:
         stop(p)
 
@@ -206,7 +227,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="hubba-perf-") as d:
         env = env_for(d)
         mcp_s, mcp_mb = mcp_session(exe, env)
-        first_frame, idle_cpu, rss, peak, threads = window_session(exe, env)
+        first_frame, idle_cpu, rss, peak, threads, woken = window_session(exe, env)
     results = {
         "binary_mb": os.path.getsize(exe) / 1e6,
         "first_frame_ms": first_frame,
@@ -214,6 +235,7 @@ def main():
         "idle_rss_mb": rss,
         "peak_rss_mb": peak,
         "threads": threads,
+        "idle_wakeups": woken,
         "mcp_seconds": mcp_s,
         "mcp_peak_rss_mb": mcp_mb,
     }

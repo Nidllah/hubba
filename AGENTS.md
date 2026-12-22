@@ -68,6 +68,9 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/crypto.rs          Keys, TLS settings, device ids, pairing code
   src/link.rs            One encrypted connection (one thread), file streaming
   src/service.rs         Background threads + all decisions (pairing, clipboard…)
+  src/wait.rs            Sleep until a network socket has something, or someone wakes you
+  src/clip.rs            The clipboard thread: looks only while sharing is on, reads it
+                           only when something was copied
   src/model.rs           Saved data and helpers
   src/notify.rs          System notifications when a file or sent clipboard arrives
   src/links.rs           "Open link there": check web links, open them in the browser
@@ -285,7 +288,7 @@ cargo run -- tools        # see its agent tools
 | `banner`, `banner_clicked` | every frame | a strip along the top of every page while something is off (hubba is hiding on this network). Rare: one that is always there is soon not seen |
 | `mark`, `mark_clicked` | every frame | the small sign at the bottom of the sidebar, always there (which network this is) |
 | `dialogs` | every frame, on any page | questions that must work on top of other pages, e.g. after `banner_clicked`; draw nothing otherwise |
-| `refresh` | ~1×/s and before each tool call | call `store.reload_if_changed()` |
+| `refresh` | when something happened (at most 1×/s), once a minute when nothing does, and before each tool call | call `store.reload_if_changed()`. Something changed on your own thread? `request_repaint` brings the next one |
 | `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
 | `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |
 | `open_item` | user picked one of your search results | select/show that item |
@@ -349,6 +352,9 @@ enough:
   existing plugins keep compiling.
 - **Speed.** `ui` runs every frame: don't do file or network work there. Load in `new`,
   pick up changes in `refresh`, and do slow work (network) on a background thread.
+- **Sleep.** Nothing runs when there is nothing to do: a thread waits for an event (a
+  channel, a socket through `wait.rs`), not in a loop with a short timeout. Is a clock
+  really needed, use the longest one that works, and only while someone needs the answer.
 - **Background services** (network listeners, watchers) may only start when
   `ctx.background_services()` is true. The window sets it; `hubba mcp` doesn't, so a
   service runs in exactly one process. Start lazily from `refresh`, and stop when
@@ -369,7 +375,7 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml`:
   `deny.toml`) and `cargo machete` (dependencies nothing uses).
 - **Resource budget** (Linux job): `ci/perf/measure.py` seeds 200 tasks through
   `hubba mcp`, opens the window under Xvfb and measures time to first frame, idle CPU,
-  memory and threads, plus the binary size on every OS.
+  memory, threads and how often one wakes up, plus the binary size on every OS.
 - **Benchmarks:** `plugins/tasks/examples/bench.rs` workloads under valgrind count
   executed instructions (identical on every run, so a 3 % slowdown shows).
 - **Heap budget:** `plugins/tasks/tests/heap.rs` counts allocations with dhat (part of

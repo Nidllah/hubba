@@ -1753,6 +1753,8 @@ dependencies = [
  "if-addrs",
  "libc",
  "notify-rust",
+ "objc2-app-kit 0.3.2",
+ "polling",
  "rcgen",
  "rfd",
  "rustls",

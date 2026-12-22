@@ -312,6 +312,8 @@ pub enum InputIn {
     Events(String, Vec<InputEv>),
     /// The link to this device went down.
     Gone(String),
+    /// Let go of everything and end the thread.
+    Stop,
 }
 
 /// This computer's desktop (all monitors together), if paired devices could control it.
@@ -362,17 +364,20 @@ fn open_injector() -> Result<Box<dyn Injector>, String> {
     }
 }
 
-/// Run the input thread until `stopped`. `problem` is told (once) when events can't be
-/// replayed here.
-pub fn run(rx: Receiver<InputIn>, stopped: impl Fn() -> bool, problem: impl Fn(String)) {
+/// Run the input thread until [`InputIn::Stop`]. `problem` is told (once) when events
+/// can't be replayed here.
+pub fn run(rx: Receiver<InputIn>, problem: impl Fn(String)) {
     let mut r = Replayer::default();
     let mut injector: Option<Box<dyn Injector>> = None;
     let mut failed = false;
     loop {
-        if stopped() {
-            break;
-        }
-        match rx.recv_timeout(Duration::from_millis(500)) {
+        // Only something held down needs looking after (see `check_stuck`).
+        let next = if r.holding() {
+            rx.recv_timeout(Duration::from_millis(500))
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match next {
             Ok(InputIn::Events(peer, evs)) => {
                 if injector.is_none() && !failed {
                     match open_injector() {
@@ -393,7 +398,7 @@ pub fn run(rx: Receiver<InputIn>, stopped: impl Fn() -> bool, problem: impl Fn(S
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Ok(InputIn::Stop) | Err(RecvTimeoutError::Disconnected) => break,
         }
         if let Some(inj) = injector.as_deref_mut() {
             r.check_stuck(inj);
@@ -458,6 +463,11 @@ impl Replayer {
             self.release_all(inj);
             self.from = None;
         }
+    }
+
+    /// Some key or button is down.
+    fn holding(&self) -> bool {
+        !self.keys.is_empty() || !self.buttons.is_empty()
     }
 
     pub fn check_stuck(&mut self, inj: &mut dyn Injector) {
