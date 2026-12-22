@@ -36,13 +36,99 @@ pub struct View {
     /// Columns set aside as a slim strip at their place (T-60). Default: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aside: Vec<Status>,
+    /// How wide each column is (To do, In progress, Done) compared to the others, in
+    /// percent (T-176). None = [`NORMAL_WIDTH`].
+    #[serde(default, skip_serializing_if = "all_default")]
+    pub widths: [Option<f32>; 3],
+    /// How much of a folded column's cards shows, in points (T-176). None =
+    /// [`FOLD_HEIGHT`].
+    #[serde(default, skip_serializing_if = "all_default")]
+    pub fold_heights: [Option<f32>; 3],
     /// Notes being written but not added yet, by task id (T-92). Saved as you type so
     /// nothing is lost; added to the task when you leave it (or at the next start).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub note_drafts: std::collections::BTreeMap<u64, String>,
 }
 
+/// A column's width until someone drags its edge.
+pub const NORMAL_WIDTH: f32 = 100.0;
+/// What a column's width can be set to (see [`View::widths`]).
+pub const WIDTH_RANGE: std::ops::RangeInclusive<f32> = 10.0..=1000.0;
+/// How much of a folded column's cards shows until someone drags its bottom edge.
+pub const FOLD_HEIGHT: f32 = 200.0;
+/// What a folded column's height can be set to (see [`View::fold_heights`]).
+pub const FOLD_RANGE: std::ops::RangeInclusive<f32> = 80.0..=5000.0;
+
+fn all_default(v: &[Option<f32>; 3]) -> bool {
+    v.iter().all(Option::is_none)
+}
+
+/// The column's place on the board, from the left.
+pub fn place(s: Status) -> usize {
+    match s {
+        Status::Todo => 0,
+        Status::InProgress => 1,
+        Status::Done => 2,
+    }
+}
+
+/// Kept in range and without a long tail of decimals in `view.json`.
+fn tidy(v: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
+    (v.clamp(*range.start(), *range.end()) * 10.0).round() / 10.0
+}
+
+/// Share `room` points between columns by their `widths`. No column gets less than
+/// `min`, unless there isn't room for that: then they are all as wide.
+pub fn share_room(widths: &[f32], room: f32, min: f32) -> Vec<f32> {
+    let min = min.min(room / widths.len().max(1) as f32).max(0.0);
+    let mut narrow = vec![false; widths.len()];
+    loop {
+        let (mut left, mut total) = (room, 0.0);
+        for (w, narrow) in widths.iter().zip(&narrow) {
+            if *narrow {
+                left -= min;
+            } else {
+                total += w;
+            }
+        }
+        // Columns that would get too little take `min`; the rest share what is left.
+        let mut changed = false;
+        for (w, narrow) in widths.iter().zip(&mut narrow) {
+            if !*narrow && left * w / total < min - 0.01 {
+                *narrow = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            let wide = |w: &f32| (left * w / total).floor();
+            return widths
+                .iter()
+                .zip(&narrow)
+                .map(|(w, narrow)| if *narrow { min.floor() } else { wide(w) })
+                .collect();
+        }
+    }
+}
+
 impl View {
+    pub fn width(&self, s: Status) -> f32 {
+        self.widths[place(s)].map_or(NORMAL_WIDTH, |w| tidy(w, WIDTH_RANGE))
+    }
+
+    /// None = back to normal.
+    pub fn set_width(&mut self, s: Status, width: Option<f32>) {
+        self.widths[place(s)] = width.map(|w| tidy(w, WIDTH_RANGE));
+    }
+
+    pub fn fold_height(&self, s: Status) -> f32 {
+        self.fold_heights[place(s)].map_or(FOLD_HEIGHT, |h| tidy(h, FOLD_RANGE))
+    }
+
+    /// None = back to normal.
+    pub fn set_fold_height(&mut self, s: Status, height: Option<f32>) {
+        self.fold_heights[place(s)] = height.map(|h| tidy(h, FOLD_RANGE));
+    }
+
     fn slot(&mut self, s: Status) -> &mut Option<Sort> {
         match s {
             Status::Todo => &mut self.sort_todo,
@@ -182,5 +268,46 @@ mod tests {
         assert!(back.is_aside(Status::Done));
         v.set_aside(Status::Done, false);
         assert!(v.aside.is_empty());
+    }
+
+    #[test]
+    fn sizes_are_kept_and_reset() {
+        let mut v = View::default();
+        let text = serde_json::to_string(&v).unwrap();
+        assert!(!text.contains("widths") && !text.contains("fold_heights"));
+        v.set_width(Status::Todo, Some(149.96));
+        v.set_fold_height(Status::Done, Some(20.0));
+        let mut back: View = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert!((back.width(Status::Todo) - 150.0).abs() < 0.01);
+        assert!((back.width(Status::Done) - NORMAL_WIDTH).abs() < 0.01);
+        assert!((back.fold_height(Status::Done) - FOLD_RANGE.start()).abs() < 0.01);
+        back.set_width(Status::Todo, None);
+        back.set_fold_height(Status::Done, None);
+        assert_eq!(back, View::default());
+    }
+
+    #[test]
+    fn columns_share_the_room() {
+        assert_eq!(share_room(&[100.0; 3], 900.0, 200.0), [300.0; 3]);
+        assert_eq!(
+            share_room(&[200.0, 100.0, 100.0], 1000.0, 200.0),
+            [500.0, 250.0, 250.0]
+        );
+        assert_eq!(
+            share_room(&[800.0, 100.0, 100.0], 1000.0, 200.0),
+            [600.0, 200.0, 200.0],
+            "never narrower than the least"
+        );
+        assert_eq!(
+            share_room(&[500.0, 200.0, 100.0], 800.0, 200.0),
+            [400.0, 200.0, 200.0],
+            "one column at its least can push the next one there"
+        );
+        assert_eq!(
+            share_room(&[500.0, 100.0, 100.0], 300.0, 200.0),
+            [100.0; 3],
+            "too little room: all the same"
+        );
+        assert!(share_room(&[], 300.0, 200.0).is_empty());
     }
 }

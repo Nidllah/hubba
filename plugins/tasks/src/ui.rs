@@ -14,7 +14,7 @@ use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
     TAG_COLORS,
 };
-use crate::view::View;
+use crate::view::{place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
 
 pub const ADD_NOTE: Shortcut = Shortcut {
@@ -68,6 +68,17 @@ pub struct UiState {
     /// Narrow window: the board shows one column at a time (T-57), this one.
     one_column: bool,
     column: Status,
+    /// A column edge being dragged (T-176): shown right away, saved on release.
+    resize: Option<Resize>,
+}
+
+/// A size on the board while its edge is being dragged.
+#[derive(Clone, Copy)]
+enum Resize {
+    /// All three columns' [`View::width`].
+    Widths([f32; 3]),
+    /// A folded column's [`View::fold_height`].
+    Fold(Status, f32),
 }
 
 /// A tag being renamed in Settings.
@@ -669,6 +680,12 @@ enum Action {
     Fold(Status, bool),
     /// A column was set aside as a slim strip (`true`) or brought back.
     Aside(Status, bool),
+    /// An edge was let go after dragging it: remember the new size (T-176).
+    Resized(Resize),
+    /// Double-click on an edge between columns: all as wide again.
+    ResetWidths,
+    /// Double-click on a folded column's bottom edge.
+    ResetFold(Status),
     /// Put these Done tasks in the archive (T-159).
     Archive(Vec<u64>),
     /// Show the open board's archive.
@@ -981,24 +998,39 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     };
     let one_column = plugin.ui.one_column;
     let gap = ui.spacing().item_spacing.x;
-    let n = statuses.len() as f32;
-    // Columns set aside are slim strips (T-60); the others share the rest.
+    // Columns set aside are slim strips (T-60); the others share the rest, each as wide
+    // as someone dragged it (T-176).
     let aside = |s: Status| !one_column && view.is_aside(s);
-    let n_aside = statuses.iter().filter(|s| aside(**s)).count() as f32;
-    // Narrow pages show one column (see ONE_COLUMN_BELOW), so columns stay usable;
-    // floor() keeps rounding from pushing the last column past the edge.
-    let col_w = ((ui.available_width() - gap * (n - 1.0) - STRIP_W * n_aside)
-        / (n - n_aside).max(1.0))
-    .floor();
+    let n_aside = statuses.iter().filter(|s| aside(**s)).count();
+    let open: Vec<Status> = statuses.iter().copied().filter(|s| !aside(*s)).collect();
+    let dragged = plugin.ui.resize;
+    let mut resize = None;
+    let shares: Vec<f32> = open
+        .iter()
+        .map(|s| match dragged {
+            Some(Resize::Widths(w)) => w[place(*s)],
+            _ => view.width(*s),
+        })
+        .collect();
+    let room =
+        ui.available_width() - gap * (statuses.len() as f32 - 1.0) - STRIP_W * n_aside as f32;
+    // Narrow pages show one column (see ONE_COLUMN_BELOW), so columns stay usable.
+    let widths = share_room(&shares, room, MIN_DRAGGED);
+    // Where each column (or strip) ended up, for the edges between them.
+    let mut placed: Vec<egui::Rect> = Vec::with_capacity(statuses.len());
     let col_h = ui.available_height();
     ui.horizontal_top(|ui| {
-        for status in statuses {
+        for &status in &statuses {
             if aside(status) {
                 let count = board.column(status, view.sort(status), &shown).len();
-                strip(ui, p, &lk, status, count, col_h, &mut actions);
+                placed.push(strip(ui, p, &lk, status, count, col_h, &mut actions));
                 continue;
             }
-            ui.allocate_ui_with_layout(
+            let col_w = open
+                .iter()
+                .position(|s| *s == status)
+                .map_or(MIN_DRAGGED, |i| widths[i]);
+            let column = ui.allocate_ui_with_layout(
                 egui::vec2(col_w, col_h),
                 Layout::top_down_justified(Align::Min),
                 |col| {
@@ -1013,30 +1045,29 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let cards = board.column(status, sort, &shown);
                     // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
                     let mut prepared = frame.begin(col);
+                    // Folded: how much of its cards shows, and how much there is.
+                    let mut fold_sizes: Option<(f32, f32)> = None;
                     {
                         let ui = &mut prepared.content_ui;
                         // A folded column is only as tall as its few cards (T-60).
                         if !folded {
                             ui.set_min_height(ui.available_height().max(200.0));
                         }
+                        // Below its buttons, so they get their own clicks.
+                        if !one_column && top_bar(ui, status) {
+                            actions.push(Action::Aside(status, true));
+                        }
                         ui.horizontal(|ui| {
                             let (r, _) =
                                 ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
                             ui.painter()
                                 .circle_filled(r.center(), 4.0, status_color(p, status));
-                            ui.label(RichText::new(status.label()).strong());
-                            ui.label(RichText::new(cards.len().to_string()).color(p.muted));
+                            let label = |text| egui::Label::new(text).selectable(false);
+                            ui.add(label(RichText::new(status.label()).strong()));
+                            let count = RichText::new(cards.len().to_string());
+                            ui.add(label(count.color(p.muted)));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                // T-60: › sets the column aside as a slim strip, ⌃/⌄
-                                // folds it to its first cards.
-                                if !one_column {
-                                    let b = icon_button(ui, p, Dir::Right).on_hover_text(
-                                        "Set this column aside: a slim strip with its name",
-                                    );
-                                    if b.clicked() {
-                                        actions.push(Action::Aside(status, true));
-                                    }
-                                }
+                                // ⌃/⌄ folds the column to its first cards (T-60).
                                 let b =
                                     icon_button(ui, p, if folded { Dir::Down } else { Dir::Up })
                                         .on_hover_text(if folded {
@@ -1107,24 +1138,31 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 }
                             }
                             if !cards.is_empty() {
-                                let peek = cards.iter().take(FOLD_CARDS);
+                                let h = match dragged {
+                                    Some(Resize::Fold(s, h)) if s == status => h,
+                                    _ => view.fold_height(status),
+                                };
+                                // Room for the row with the arrow below.
+                                let room = ui.available_height()
+                                    - ARCHIVED_H
+                                    - ui.spacing().item_spacing.y;
                                 let out = ScrollArea::vertical()
                                     .id_salt(("tasks-fold-col", status))
-                                    .max_height(FOLD_HEIGHT)
-                                    .scroll_source(egui::scroll_area::ScrollSource::NONE)
-                                    .scroll_bar_visibility(
-                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                                    )
+                                    .max_height(h.min(room).max(*FOLD_RANGE.start()))
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
-                                        for t in peek {
-                                            let c = CardInfo {
-                                                selected: selected == Some(t.id),
-                                                conflict: board.has_conflict(t),
-                                            };
-                                            card(ui, p, &lk, board, view, t, c, &mut actions);
-                                        }
+                                        card_list(
+                                            ui,
+                                            p,
+                                            &lk,
+                                            board,
+                                            view,
+                                            &cards,
+                                            selected,
+                                            &mut actions,
+                                        );
                                     });
+                                fold_sizes = Some((out.inner_rect.height(), out.content_size.y));
                                 let (row, open) = fold_footer(ui, p, &lk, status, &out);
                                 if open {
                                     actions.push(Action::Fold(status, false));
@@ -1143,15 +1181,17 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 .max_height(room)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    let empty = cards.is_empty();
-                                    for t in cards {
-                                        let c = CardInfo {
-                                            selected: selected == Some(t.id),
-                                            conflict: board.has_conflict(t),
-                                        };
-                                        card(ui, p, &lk, board, view, t, c, &mut actions);
-                                    }
-                                    if empty && board.count(status) > 0 {
+                                    card_list(
+                                        ui,
+                                        p,
+                                        &lk,
+                                        board,
+                                        view,
+                                        &cards,
+                                        selected,
+                                        &mut actions,
+                                    );
+                                    if cards.is_empty() && board.count(status) > 0 {
                                         ui.label(
                                             RichText::new("No cards with these tags")
                                                 .color(p.muted),
@@ -1177,11 +1217,67 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     if let Some(id) = response.dnd_release_payload::<u64>() {
                         actions.push(Action::Move(*id, status));
                     }
+                    if let Some((h, all)) = fold_sizes {
+                        let change = fold_edge(col, p, status, response.rect, h, all);
+                        match change {
+                            Edge::Moved(h) => resize = Some(Resize::Fold(status, h)),
+                            Edge::LetGo => actions.extend(dragged.map(Action::Resized)),
+                            Edge::Reset => actions.push(Action::ResetFold(status)),
+                            Edge::Still => {}
+                        }
+                    }
                 },
             );
+            placed.push(egui::Rect::from_min_size(
+                column.response.rect.min,
+                egui::vec2(col_w, col_h),
+            ));
         }
     });
 
+    // The edges between columns: each one moves room between the nearest open columns
+    // on its left and right (a slim strip keeps its width).
+    for i in 1..placed.len() {
+        let left = statuses[..i].iter().rev().find(|s| !aside(**s));
+        let right = statuses[i..].iter().find(|s| !aside(**s));
+        let (Some(left), Some(right)) = (left, right) else {
+            continue;
+        };
+        let between = egui::Rect::from_min_max(placed[i - 1].right_top(), placed[i].left_bottom());
+        match column_edge(ui, p, i, between) {
+            Edge::Moved(by) => {
+                let at = |s: &Status| open.iter().position(|o| o == s).unwrap_or(0);
+                let (l, r) = (at(left), at(right));
+                let mut px = widths.clone();
+                let both = px[l] + px[r];
+                let min = MIN_DRAGGED.min(both / 2.0);
+                let new = (px[l] + by).clamp(min, both - min);
+                if (new - px[l]).abs() < 0.5 {
+                    // Not moved, or no room to move: don't touch what is remembered.
+                    resize = dragged;
+                    continue;
+                }
+                px[l] = new;
+                px[r] = both - px[l];
+                // Back to shares of the same total, so columns set aside keep theirs.
+                let scale = shares.iter().sum::<f32>() / px.iter().sum::<f32>().max(1.0);
+                let mut all = Status::ALL.map(|s| view.width(s));
+                for (s, px) in open.iter().zip(&px) {
+                    all[place(*s)] = px * scale;
+                }
+                resize = Some(Resize::Widths(all));
+            }
+            Edge::LetGo => actions.extend(dragged.map(Action::Resized)),
+            Edge::Reset => actions.push(Action::ResetWidths),
+            Edge::Still => {}
+        }
+    }
+    if resize.is_some() {
+        // The new size shows in the next frame, also when the mouse stops here.
+        ui.ctx().request_repaint();
+    }
+
+    plugin.ui.resize = resize;
     plugin.ui.column = column;
     for a in actions {
         match a {
@@ -1212,6 +1308,16 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::Sort(s, sort) => plugin.view.update(|v| v.set_sort(s, sort)),
             Action::Fold(s, c) => plugin.view.update(|v| v.set_collapsed(s, c)),
             Action::Aside(s, c) => plugin.view.update(|v| v.set_aside(s, c)),
+            Action::Resized(Resize::Widths(w)) => plugin.view.update(|v| {
+                for s in Status::ALL {
+                    v.set_width(s, Some(w[place(s)]));
+                }
+            }),
+            Action::Resized(Resize::Fold(s, h)) => {
+                plugin.view.update(|v| v.set_fold_height(s, Some(h)));
+            }
+            Action::ResetWidths => plugin.view.update(|v| v.widths = [None; 3]),
+            Action::ResetFold(s) => plugin.view.update(|v| v.set_fold_height(s, None)),
             Action::OpenArchive => {
                 plugin.ui.archive_open = true;
                 plugin.ui.archive_search.clear();
@@ -1228,9 +1334,156 @@ struct CardInfo {
     conflict: bool,
 }
 
-/// A folded column (T-60) shows at most this many cards, cut at this height.
-const FOLD_CARDS: usize = 3;
-const FOLD_HEIGHT: f32 = 200.0;
+/// The cards of a column, inside its scroll area. Cards scrolled out of sight only take
+/// up their room, so a column with hundreds of cards costs no more than a short one.
+#[allow(clippy::too_many_arguments)]
+fn card_list(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lk: &Look,
+    board: &Board,
+    view: &View,
+    cards: &[&Task],
+    selected: Option<u64>,
+    actions: &mut Vec<Action>,
+) {
+    let seen = ui.clip_rect();
+    let width = ui.available_width();
+    let gap = ui.spacing().item_spacing.y;
+    // A guess for cards that were never drawn: as tall as the one above.
+    let mut height = 84.0;
+    for t in cards {
+        let id = card_id(t);
+        let size_id = id.with("size");
+        let known = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id));
+        let top = ui.cursor().top();
+        let guess = known.map_or(height, |k| k.y);
+        // Above the visible part only a size that is certain will do, or the cards on
+        // screen would jump when it turns out wrong.
+        let certain = known.is_some_and(|k| (k.x - width).abs() < 0.5);
+        let hidden = top > seen.bottom() || (certain && top + guess < seen.top());
+        if hidden && !ui.ctx().is_being_dragged(id) {
+            ui.allocate_space(egui::vec2(width, guess));
+            continue;
+        }
+        let c = CardInfo {
+            selected: selected == Some(t.id),
+            conflict: board.has_conflict(t),
+        };
+        card(ui, p, lk, board, view, t, c, actions);
+        height = ui.cursor().top() - top - gap;
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(size_id, egui::vec2(width, height)));
+    }
+}
+
+/// What happened to an edge that can be dragged.
+enum Edge {
+    Still,
+    /// Dragged: for an edge between columns how far, for a folded column its new height.
+    Moved(f32),
+    LetGo,
+    /// Double-clicked.
+    Reset,
+}
+
+/// Paints an edge while it is pointed at or dragged, and tells what the person did.
+fn edge(
+    ui: &egui::Ui,
+    p: &Palette,
+    r: &egui::Response,
+    line: egui::Rect,
+    cursor: egui::CursorIcon,
+    moved: impl FnOnce(egui::Pos2) -> f32,
+) -> Edge {
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(cursor);
+        ui.painter()
+            .rect_filled(line, CornerRadius::same(1), p.accent);
+    }
+    if r.double_clicked() {
+        Edge::Reset
+    } else if r.drag_stopped() {
+        Edge::LetGo
+    } else if let (true, Some(pos)) = (r.dragged(), r.interact_pointer_pos()) {
+        Edge::Moved(moved(pos))
+    } else {
+        Edge::Still
+    }
+}
+
+/// The edge between two columns (`between` = the gap, as tall as the board): drag it to
+/// give one of them more room (T-176).
+fn column_edge(ui: &egui::Ui, p: &Palette, i: usize, between: egui::Rect) -> Edge {
+    let r = ui
+        .interact(
+            between.expand2(egui::vec2(3.0, 0.0)),
+            egui::Id::unique(("tasks-column-edge", i)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text("Drag to resize · double-click: all columns as wide");
+    let x = between.center().x;
+    let line = egui::Rect::from_center_size(between.center(), egui::vec2(3.0, between.height()));
+    edge(ui, p, &r, line, egui::CursorIcon::ResizeHorizontal, |pos| {
+        pos.x - x
+    })
+}
+
+/// The bottom edge of a folded column: drag it to choose how much shows (T-176). Its
+/// cards take up `shown` now and would need `all`.
+fn fold_edge(
+    ui: &egui::Ui,
+    p: &Palette,
+    status: Status,
+    column: egui::Rect,
+    shown: f32,
+    all: f32,
+) -> Edge {
+    let min = *FOLD_RANGE.start();
+    let bottom = column.bottom();
+    let r = ui
+        .interact(
+            egui::Rect::from_x_y_ranges(column.x_range(), bottom - 5.0..=bottom + 5.0),
+            egui::Id::unique(("tasks-fold-edge", status)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text("Drag to show more or fewer cards · double-click: the usual height");
+    let line =
+        egui::Rect::from_x_y_ranges(column.x_range().shrink(10.0), bottom - 1.5..=bottom + 1.5);
+    edge(ui, p, &r, line, egui::CursorIcon::ResizeVertical, |pos| {
+        (shown + pos.y - bottom).clamp(min, all.max(min))
+    })
+}
+
+/// A column's top bar: a click makes the column a slim strip (T-176). Call it before
+/// drawing what is in the bar. Returns true when clicked.
+fn top_bar(ui: &egui::Ui, status: Status) -> bool {
+    let inside = ui.max_rect();
+    let bar = egui::Rect::from_min_max(
+        inside.min - egui::vec2(12.0, 12.0),
+        egui::pos2(
+            inside.right() + 12.0,
+            inside.top() + ui.spacing().interact_size.y + 12.0,
+        ),
+    );
+    let r = ui
+        .interact(
+            bar,
+            egui::Id::unique(("tasks-column-bar", status)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Click to make this column a slim strip");
+    if r.hovered() {
+        ui.painter().rect_filled(
+            bar.shrink(4.0),
+            CornerRadius::same(8),
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
+    }
+    r.clicked()
+}
+
 /// Height of the row with "142 archived" under Done's cards.
 const ARCHIVED_H: f32 = 16.0;
 
@@ -1242,7 +1495,6 @@ enum Dir {
     Up,
     Down,
     Left,
-    Right,
 }
 
 /// A thin painted chevron (crisp at any scale, needs no font glyph).
@@ -1252,7 +1504,6 @@ fn chevron(painter: &egui::Painter, c: egui::Pos2, dir: Dir, s: f32, color: Colo
     let pts = match dir {
         Dir::Down => [vec2(-s, -h), vec2(0.0, h), vec2(s, -h)],
         Dir::Up => [vec2(-s, h), vec2(0.0, -h), vec2(s, h)],
-        Dir::Right => [vec2(-h, -s), vec2(h, 0.0), vec2(-h, s)],
         Dir::Left => [vec2(h, -s), vec2(-h, 0.0), vec2(h, s)],
     };
     let pts = pts.iter().map(|v| c + *v).collect();
@@ -1288,6 +1539,7 @@ fn painted_button(
 
 /// A column set aside (T-60): a slim strip with its dot, name and count written
 /// downwards. A click brings the column back; cards can still be dropped on it.
+/// Returns where it is.
 fn strip(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1296,7 +1548,7 @@ fn strip(
     count: usize,
     h: f32,
     actions: &mut Vec<Action>,
-) {
+) -> egui::Rect {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(STRIP_W, h), Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1305,6 +1557,8 @@ fn strip(
         egui::DragAndDrop::has_payload_of_type::<u64>(ui.ctx()) && resp.contains_pointer();
     let stroke = if dropping {
         Stroke::new(1.5, p.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0, p.muted)
     } else {
         Stroke::new(1.0, p.line)
     };
@@ -1312,7 +1566,7 @@ fn strip(
     painter.rect(
         rect,
         CornerRadius::same(12),
-        lk.column,
+        if resp.hovered() { lk.card } else { lk.column },
         stroke,
         egui::StrokeKind::Inside,
     );
@@ -1345,6 +1599,7 @@ fn strip(
     if let Some(id) = resp.dnd_release_payload::<u64>() {
         actions.push(Action::Move(*id, status));
     }
+    rect
 }
 
 /// Under a folded column's cards: the cards fade into the column, then a small ⌄.
@@ -1358,11 +1613,12 @@ fn fold_footer(
     out: &egui::scroll_area::ScrollAreaOutput<()>,
 ) -> (egui::Rect, bool) {
     let shown = out.inner_rect;
-    let cut = out.content_size.y > shown.height() + 1.0;
+    // Scrolled to the end nothing is hidden below, so the last card is not faded.
+    let cut = out.content_size.y - out.state.clamped_offset().y > shown.height() + 1.0;
     let mut clicked = false;
     if cut {
         let fade = egui::Rect::from_min_max(
-            egui::pos2(shown.min.x, (shown.max.y - 80.0).max(shown.min.y)),
+            egui::pos2(shown.min.x, shown.max.y - (shown.height() * 0.4).min(80.0)),
             shown.max,
         );
         let mut mesh = egui::Mesh::default();
@@ -1394,6 +1650,8 @@ fn fold_footer(
 
 /// The narrowest a board column should get.
 const MIN_COLUMN: f32 = 240.0;
+/// The narrowest it can be dragged: its name and buttons still fit.
+const MIN_DRAGGED: f32 = 228.0;
 /// Page narrower than this: one column at a time, with ‹ › to switch.
 /// The app's sidebar turns into icons above this width (T-62).
 pub const ONE_COLUMN_BELOW: f32 = 3.0 * MIN_COLUMN + 100.0;
