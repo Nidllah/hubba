@@ -2005,8 +2005,12 @@ mod end_to_end {
         let port = a.status().port;
         // `true` once A has hung up.
         let gone = |s: &mut std::net::TcpStream| {
-            s.set_read_timeout(Some(Duration::from_millis(300)))
-                .unwrap();
+            // macOS refuses to change a connection the other side has closed (EINVAL).
+            if s.set_read_timeout(Some(Duration::from_millis(300)))
+                .is_err()
+            {
+                return true;
+            }
             match s.read(&mut [0u8; 64]) {
                 Ok(n) => n == 0,
                 Err(e) => !matches!(
