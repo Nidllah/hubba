@@ -381,15 +381,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
             let st = &mut plugin.ui;
             let boards = plugin.store.get().board_list();
-            let count = |tag: &str| {
-                plugin
-                    .store
-                    .get()
-                    .tasks
-                    .iter()
-                    .filter(|t| t.has_tags(&[tag.to_owned()]))
-                    .count()
-            };
+            let count = |name: &str| plugin.store.get().board_counts(name).0;
             if boards.len() > 5 {
                 ui.add(
                     TextEdit::singleline(&mut st.board_search)
@@ -1075,7 +1067,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     if let Some(t) = b.get_mut(id) {
                         from = t.status;
                         if t.status != status {
-                            t.status = status;
+                            t.set_status(status);
                             t.touch();
                         }
                     }
@@ -2020,7 +2012,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     if ui.add(btn).clicked() && !on {
                         store.update(|b| {
                             b.get_mut(id).map(|t| {
-                                t.status = s;
+                                t.set_status(s);
                                 t.touch();
                             })
                         });

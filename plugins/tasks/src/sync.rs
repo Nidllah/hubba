@@ -11,6 +11,8 @@
 //! - Tasks made on two devices are never a conflict: both are kept. If both got the same
 //!   number, the later one gets the next free number.
 //! - Deleted on one device but changed on another: the task is kept, with a conflict.
+//! - Archived or not: the newest choice wins (no conflict), but a task whose status was
+//!   changed by someone who hadn't seen it archived comes back to the board.
 //! - Notes are only ever added, so they are simply combined.
 //! - Pictures are combined too; for each picture the newest add/remove wins.
 //! - Tag colours: the newest choice wins (no conflict; it's only a colour).
@@ -46,10 +48,16 @@ pub const FIELDS: [&str; 7] = [
 /// the value but keeps its clock (see [`crate::keys`]).
 pub const KEY: &str = "key";
 
-/// Fields that only number the task: two devices numbering it differently is not worth
-/// asking about (the newest wins), and renumbering is not an edit.
-fn is_number(field: &str) -> bool {
-    field == "id" || field == KEY
+/// The field for "in the archive" (T-159). Kept apart from [`FIELDS`]: a task that was
+/// never archived has no clock for it. Like [`KEY`], an older hubba drops the value but
+/// keeps the clock.
+pub const ARCHIVED: &str = "archived";
+
+/// Fields that aren't the task's contents (its numbers, archived or not): two devices
+/// disagreeing is not worth asking about (the newest wins), and changing one is not an
+/// edit that brings a deleted task back.
+fn is_quiet(field: &str) -> bool {
+    field == "id" || field == KEY || field == ARCHIVED
 }
 /// Pseudo-field for "this task is deleted".
 pub const DELETED: &str = "deleted";
@@ -70,6 +78,7 @@ pub fn get(t: &Task, field: &str) -> Value {
         "tags" => json!(t.tags),
         "id" => json!(t.id),
         KEY => json!(t.key),
+        ARCHIVED => json!(t.archived == Some(true)),
         _ => Value::Null,
     }
 }
@@ -111,6 +120,7 @@ pub fn set(t: &mut Task, field: &str, v: &Value) {
                 s.clone_into(&mut t.key);
             }
         }
+        ARCHIVED => t.archived = v.as_bool(),
         _ => {}
     }
 }
@@ -130,6 +140,48 @@ fn all_clocks(t: &Task) -> VersionVector {
     t.clocks
         .values()
         .fold(VersionVector::new(), |acc, c| join(&acc, &c.vv))
+}
+
+/// An older hubba dropped whether the task is archived but kept its clock, whose hash
+/// says which it was. Without this, passing through such a device would look like
+/// someone took the task out of the archive.
+fn recover_archived(t: &mut Task) {
+    if t.archived.is_none() {
+        if let Some(c) = t.clocks.get(ARCHIVED) {
+            t.archived = Some(c.h == value_hash(&json!(true)));
+        }
+    }
+}
+
+/// Stamp a change of [`Task::archived`], after the other fields. Archiving has seen every
+/// change made to the task so far; if its status was changed since (here, or on a device
+/// that hadn't heard of it or is too old to know archives), the task comes back.
+fn stamp_archived(t: &mut Task, me: &Me, now: i64, counter: &mut u64) -> bool {
+    recover_archived(t);
+    if t.archived.is_none() {
+        return false;
+    }
+    let old = t.clocks.get(ARCHIVED);
+    let hash = |t: &Task| value_hash(&get(t, ARCHIVED));
+    if let Some(c) = old.filter(|c| c.h == hash(t)) {
+        let seen = t.clocks.get("status").is_none_or(|s| covers(&c.vv, &s.vv));
+        if t.archived != Some(true) || seen {
+            return false;
+        }
+        t.archived = Some(false);
+    }
+    *counter += 1;
+    let mut vv = all_clocks(t);
+    vv.insert(me.id.clone(), *counter);
+    let clock = Clock {
+        vv,
+        at: old.map_or(now, |c| now.max(c.at)),
+        by: me.id.clone(),
+        name: me.name.clone(),
+        h: hash(t),
+    };
+    t.clocks.insert(ARCHIVED.to_owned(), clock);
+    true
 }
 
 fn conflict_id(uid: &str, field: &str, a: u64, b: u64) -> String {
@@ -185,6 +237,7 @@ pub fn stamp(b: &mut Board, me: &Me) -> bool {
             t.clocks.insert(f.to_owned(), clock);
             changed = true;
         }
+        changed |= stamp_archived(t, me, now, &mut counter);
         let h = value_hash(&json!(deleted));
         if deleted_clock(t).h != h {
             // A deletion has seen every change made to the task so far; a change it
@@ -236,10 +289,11 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
     let mut found = Vec::new();
     let theirs = remote.tasks.into_iter().map(|t| (t, false));
     let theirs_gone = remote.deleted.into_iter().map(|t| (t, true));
-    for (rt, rdel) in theirs.chain(theirs_gone) {
+    for (mut rt, rdel) in theirs.chain(theirs_gone) {
         if rt.uid.is_empty() {
             continue;
         }
+        recover_archived(&mut rt);
         match pos.get(&rt.uid) {
             None => {
                 pos.insert(rt.uid.clone(), all.len());
@@ -331,7 +385,7 @@ fn merge_task(
     found: &mut Vec<Conflict>,
 ) -> bool {
     let mut changed = false;
-    for f in FIELDS {
+    for f in FIELDS.into_iter().chain([ARCHIVED]) {
         let Some(r) = rt.clocks.get(f) else { continue };
         let Some(l) = lt.clocks.get(f).cloned() else {
             set(lt, f, &get(rt, f));
@@ -352,8 +406,8 @@ fn merge_task(
                 clock.vv = join(&l.vv, &r.vv);
                 if l.h != r.h {
                     let (lv, rv) = (get(lt, f), get(rt, f));
-                    // Two different numbers are not worth asking about: the newest wins.
-                    if !is_number(f) {
+                    // Not worth asking about for some fields: the newest wins.
+                    if !is_quiet(f) {
                         let ((wv, wc), (ov, oc)) = if remote_wins {
                             ((rv.clone(), r), (lv, &l))
                         } else {
@@ -450,7 +504,7 @@ fn merge_task(
         let d = deleted_clock(lt);
         let unseen = FIELDS
             .iter()
-            .filter(|f| !is_number(f))
+            .filter(|f| !is_quiet(f))
             .filter_map(|f| lt.clocks.get(*f))
             .filter(|c| !covers(&d.vv, &c.vv))
             .max_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)))
@@ -907,5 +961,103 @@ mod tests {
             assert_eq!(t.status, Status::Done);
             assert!(x.conflicts.is_empty());
         }
+    }
+
+    /// What an older hubba (before T-159) keeps of a board: not the archived value.
+    fn through_old_hubba(b: &Board) -> Board {
+        let mut b = b.clone();
+        for t in b.tasks.iter_mut().chain(&mut b.deleted) {
+            t.archived = None;
+        }
+        b
+    }
+
+    /// [`setup`] with the task Done on both and archived on A (not synced yet).
+    fn archived_on_a() -> (Board, Me, Board, Me) {
+        let (mut a, ma, mut b, mb) = setup();
+        a.get_mut(1).unwrap().set_status(Status::Done);
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(!a.get(1).unwrap().clocks.contains_key(ARCHIVED));
+        assert!(a.get_mut(1).unwrap().set_archived(true));
+        (a, ma, b, mb)
+    }
+
+    #[test]
+    fn archiving_and_putting_back_reach_the_other_device() {
+        let (mut a, ma, mut b, mb) = archived_on_a();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(b.get(1).unwrap().is_archived());
+        assert!(b.get_mut(1).unwrap().set_archived(false));
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(!a.get(1).unwrap().is_archived());
+        // Archived on both at once: agreed, nothing to ask.
+        a.get_mut(1).unwrap().set_archived(true);
+        b.get_mut(1).unwrap().set_archived(true);
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(a.get(1).unwrap().is_archived() && b.get(1).unwrap().is_archived());
+        assert!(a.conflicts.is_empty() && b.conflicts.is_empty());
+        assert!(!stamp(&mut a, &ma), "settled: nothing left to stamp");
+    }
+
+    #[test]
+    fn a_task_taken_up_again_elsewhere_leaves_the_archive() {
+        // B, not knowing A archived it, works on it more and finishes it again.
+        let (mut a, ma, mut b, mb) = archived_on_a();
+        stamp(&mut a, &ma);
+        for s in [Status::InProgress, Status::Done] {
+            b.get_mut(1).unwrap().set_status(s);
+            stamp(&mut b, &mb);
+        }
+        sync(&mut a, &ma, &mut b, &mb);
+        for x in [&a, &b] {
+            let t = x.get(1).unwrap();
+            assert_eq!(t.status, Status::Done);
+            assert!(!t.is_archived());
+        }
+        // An edit that doesn't move it leaves it in the archive.
+        a.get_mut(1).unwrap().set_archived(true);
+        sync(&mut a, &ma, &mut b, &mb);
+        b.get_mut(1).unwrap().title = "Better title".into();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(a.get(1).unwrap().is_archived());
+    }
+
+    #[test]
+    fn the_archive_survives_a_device_with_an_older_hubba() {
+        let (mut a, ma, _, _) = archived_on_a();
+        stamp(&mut a, &ma);
+        // C gets the task by way of an old device, which lost the value.
+        let mut c = Board::default();
+        merge(&mut c, through_old_hubba(&a));
+        stamp(&mut c, &me("c"));
+        assert!(c.get(1).unwrap().is_archived());
+        // The old device is updated: its own file has the clock but not the value.
+        let mut old = through_old_hubba(&a);
+        stamp(&mut old, &me("old"));
+        assert!(old.get(1).unwrap().is_archived());
+        // Coming back to A it changes nothing.
+        merge(&mut a, through_old_hubba(&c));
+        stamp(&mut a, &ma);
+        assert!(a.get(1).unwrap().is_archived());
+        // Moved on the old device (which can't clear the value): back on the board.
+        let mut old = through_old_hubba(&a);
+        let t = old.get_mut(1).unwrap();
+        t.status = Status::InProgress;
+        let c = t.clocks.get_mut("status").unwrap();
+        c.vv.insert("old".into(), 1);
+        c.h = value_hash(&json!(Status::InProgress));
+        merge(&mut a, old);
+        stamp(&mut a, &ma);
+        let t = a.get(1).unwrap();
+        assert_eq!((t.status, t.archived), (Status::InProgress, Some(false)));
+    }
+
+    #[test]
+    fn archiving_does_not_bring_a_deleted_task_back() {
+        let (mut a, ma, mut b, mb) = archived_on_a();
+        b.remove(1);
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(a.tasks.is_empty() && b.tasks.is_empty());
+        assert!(a.conflicts.is_empty());
     }
 }

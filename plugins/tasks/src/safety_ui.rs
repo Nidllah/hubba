@@ -176,7 +176,7 @@ fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
         if let Some(t) = b.get_mut(m.id) {
             key = t.key();
             if t.status == m.to {
-                t.status = m.from;
+                t.set_status(m.from);
                 t.touch();
                 back = true;
             }
