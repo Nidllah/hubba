@@ -19,6 +19,8 @@ eframe.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true
+jsonc-parser.workspace = true
+toml_edit.workspace = true
 ureq.workspace = true
 self-replace.workspace = true
 # The tray icon. On Linux it talks to the panel over D-Bus (StatusNotifierItem), so it

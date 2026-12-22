@@ -1715,9 +1715,11 @@ dependencies = [
  "hubba-devices",
  "hubba-tasks",
  "hubba-wasm",
+ "jsonc-parser",
  "self-replace",
  "serde",
  "serde_json",
+ "toml_edit",
  "tray-icon",
  "ureq",
  "winit",
@@ -2024,6 +2026,15 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -4096,6 +4107,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

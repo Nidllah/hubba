@@ -17,6 +17,8 @@ use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
+use crate::ai_apps;
+use crate::claude::Launch;
 use crate::settings::{Settings, ACCENTS};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -53,7 +55,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -332,7 +334,21 @@ impl Server {
             "version": crate::updater::version_label(),
             "github": crate::updater::repo_url(),
             "data_dir": self.data_dir,
+            "ai_apps": self.ai_apps(),
         })
+    }
+
+    fn ai_apps(&self) -> Vec<Value> {
+        let Ok(launch) = Launch::current(&self.data_dir, &crate::standard_data_dir()) else {
+            return Vec::new();
+        };
+        ai_apps::overview(&launch)
+            .iter()
+            .filter(|a| a.installed)
+            .map(
+                |a| json!({"id": a.target.id(), "name": a.target.name(), "hubba": a.state.label()}),
+            )
+            .collect()
     }
 
     fn update_settings(&mut self, a: &Value) -> Result<Value, String> {
