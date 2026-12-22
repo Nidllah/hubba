@@ -271,6 +271,10 @@ pub enum Event {
         /// An address went away (not only new ones came).
         lost: bool,
     },
+    /// A device that isn't paired (anymore) talks to us as if it is.
+    ThinksPaired {
+        peer: String,
+    },
     /// The networks this computer is on now (T-152).
     Networks(Vec<Network>),
     /// The listener opened or closed its port.
@@ -2151,6 +2155,13 @@ impl Core {
                 self.apply_networks();
             }
             Event::Listening => {}
+            Event::ThinksPaired { peer } => {
+                // Unpaired here while it was off: tell it, or it would connect and ask
+                // for our things forever (T-175).
+                if !self.shared.is_trusted(&peer) && !self.pairing.contains_key(&peer) {
+                    self.send_to(&peer, Msg::Unpair);
+                }
+            }
             Event::Down { conn, peer } => {
                 if self.links.get(&peer).is_some_and(|l| l.conn == conn) {
                     self.forget_link(&peer);

@@ -1991,6 +1991,50 @@ mod end_to_end {
         let _ = std::fs::remove_dir_all(&db);
     }
 
+    /// T-175: a device that was off when it was unpaired hears it when it's back, and
+    /// stops connecting.
+    #[test]
+    fn unpaired_while_it_was_off() {
+        let (da, db) = (temp("off-a"), temp("off-b"));
+        let ctx_b = PluginContext::new(db.join("data"));
+        let a = Service::start(&PluginContext::new(da.join("data"))).unwrap();
+        let b = Service::start(&ctx_b).unwrap();
+        wait_for(&a, &b, "start", |sa, sb| sa.port != 0 && sb.port != 0);
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        let at = format!("127.0.0.1:{}", a.status().port);
+        b.send(Command::ConnectTo(at.clone()));
+        wait_for(&a, &b, "connection", |_, _| {
+            sb_view(&a, &b_id, |d| d.connected) && sb_view(&b, &a_id, |d| d.connected)
+        });
+        pair(&a, &b, &a_id, &b_id);
+
+        drop(b);
+        let start = Instant::now();
+        while sb_view(&a, &b_id, |d| d.connected) {
+            assert!(start.elapsed() < Duration::from_secs(10), "B is gone");
+            a.heartbeat();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        a.send(Command::Unpair(b_id.clone()));
+        wait_for(&a, &a, "unpaired on A", |_, _| {
+            !sb_view(&a, &b_id, |d| d.paired)
+        });
+
+        let saved = || {
+            let s = ctx_b.store::<crate::model::Settings>(crate::ID, "devices.json");
+            s.get().paired.len()
+        };
+        assert_eq!(saved(), 1, "B missed it");
+        let b = Service::start(&ctx_b).unwrap();
+        b.send(Command::ConnectTo(at));
+        wait_for(&a, &b, "unpaired on B", |_, _| saved() == 0);
+        assert_eq!(b.status().my_id, b_id, "the same device");
+        drop((a, b));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     /// Both people click Pair at the same moment: one pairing, one code.
     #[test]
     fn both_click_pair_at_once() {

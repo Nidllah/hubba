@@ -972,8 +972,14 @@ impl Link {
             | Msg::PairNonce { .. }
             | Msg::PairAccept
             | Msg::PairReject { .. }) => self.to_service(m),
-            // Nothing else from a stranger reaches the service.
             other if self.shared.is_trusted(&self.peer) => self.to_service(other),
+            // Nothing else from a stranger reaches the service. But this one is only sent
+            // to a paired device, first thing: it missed that it was unpaired.
+            Msg::Commands { .. } => {
+                let _ = self.shared.events.send(Event::ThinksPaired {
+                    peer: self.peer.clone(),
+                });
+            }
             _ => {}
         }
         Ok(())
