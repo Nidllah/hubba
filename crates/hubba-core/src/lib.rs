@@ -6,6 +6,7 @@
 //! - [`PluginContext`]: what the app hands a plugin when it starts (where to store data).
 //! - [`JsonStore`]: simple, safe, local JSON storage that picks up changes made by
 //!   other processes (for example the MCP server writing while the window is open).
+//! - [`edit`]: how text fields are left (saved, or put back with Esc), the same everywhere.
 //! - [`search`]: the fuzzy, word-order-independent matcher used by the global search bar.
 //! - [`shortcuts`]: keyboard shortcuts the user can change.
 //! - [`sync`]: hand data to other devices (via the devices plugin) and merge theirs.
@@ -14,6 +15,7 @@
 //! Plugins depend only on this crate. `egui` and `serde_json` are re-exported so plugins
 //! always use the same versions as the app.
 
+pub mod edit;
 pub mod fonts;
 pub mod plugin;
 pub mod search;

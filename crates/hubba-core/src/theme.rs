@@ -372,7 +372,7 @@ pub fn fade_fold(
         return;
     }
     if shown < h - 0.5 {
-        // Fade the last bit into the page background.
+        // Fade the last bit into the card it is in (see [`group`]).
         let fade_h = 40.0f32.min(shown);
         let r = egui::Rect::from_min_max(
             egui::pos2(area.left(), area.bottom() - fade_h),
@@ -381,8 +381,8 @@ pub fn fade_fold(
         let mut mesh = egui::Mesh::default();
         mesh.colored_vertex(r.left_top(), Color32::TRANSPARENT);
         mesh.colored_vertex(r.right_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(r.right_bottom(), p.bg);
-        mesh.colored_vertex(r.left_bottom(), p.bg);
+        mesh.colored_vertex(r.right_bottom(), p.panel);
+        mesh.colored_vertex(r.left_bottom(), p.panel);
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
         ui.painter().add(mesh);

@@ -3,6 +3,7 @@
 //! deleting it). Board settings opens from the "···" next to the board's name and from
 //! Settings → Tags.
 
+use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
     self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke,
 };
@@ -436,7 +437,10 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let last = plugin.board().board_list().len() < 2;
     let days = plugin.board().archive_days(&def.name);
     let st = plugin.ui.board_settings.as_mut().expect("checked above");
-    let mut save_name = false;
+    // How the name field was left, and its id.
+    let mut name_left = None;
+    // Esc left a field, so it doesn't close the window too.
+    let mut esc = false;
     let mut close = false;
     let mut remove_tag = None;
     let mut add_tags: Vec<String> = Vec::new();
@@ -467,9 +471,7 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             if e.changed() {
                 st.error = None;
             }
-            if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                save_name = true;
-            }
+            name_left = edit::left(&e).map(|how| (how, e.id));
             if let Some(err) = &st.error {
                 ui.label(RichText::new(err).size(12.0).color(p.warning));
             }
@@ -497,9 +499,18 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         .hint_text("+ Add tag")
                         .desired_width(100.0),
                 );
-                if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    add_tags = crate::model::parse_tags(&std::mem::take(&mut st.new_tag));
-                    e.request_focus();
+                match edit::left(&e) {
+                    None => {}
+                    Some(Left::Esc) => {
+                        st.new_tag.clear();
+                        esc = true;
+                    }
+                    Some(how) => {
+                        add_tags = crate::model::parse_tags(&std::mem::take(&mut st.new_tag));
+                        if how == Left::Enter {
+                            e.request_focus();
+                        }
+                    }
                 }
                 let more = ui
                     .add(
@@ -592,12 +603,12 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
-                    save_name = true;
                     close = true;
                 }
             });
         });
-    if modal.should_close() {
+    esc |= name_left.is_some_and(|(how, _)| how == Left::Esc);
+    if !esc && modal.should_close() {
         close = true;
     }
     let board = def.name.clone();
@@ -628,47 +639,64 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .request(crate::safety_ui::Removal::Board(board));
         return;
     }
-    if save_name {
-        let new = plugin
-            .ui
-            .board_settings
-            .as_ref()
-            .map_or_else(String::new, |s| s.name.clone());
-        if new.trim() != board {
-            match plugin.store.update(|b| b.rename_board(&board, &new)) {
-                Ok(n) => {
-                    let open = plugin
-                        .view
-                        .get()
-                        .board
-                        .as_deref()
-                        .is_some_and(|b| tag_key(b) == tag_key(&board));
-                    if open {
-                        plugin.view.update(|v| v.board = Some(n.clone()));
-                    }
-                    if plugin
-                        .ui
-                        .settings_board
-                        .as_deref()
-                        .is_some_and(|b| tag_key(b) == tag_key(&board))
-                    {
-                        plugin.ui.settings_board = Some(n.clone());
-                    }
-                    if let Some(st) = plugin.ui.board_settings.as_mut() {
-                        st.board.clone_from(&n);
-                        st.name = n;
-                    }
-                }
-                Err(e) => {
-                    if let Some(st) = plugin.ui.board_settings.as_mut() {
-                        st.error = Some(e);
-                    }
-                    return;
-                }
-            }
-        }
+    if let Some((how, field)) = name_left {
+        save_name(plugin, ui.ctx(), &board, how, field);
     }
     if close {
         plugin.ui.board_settings = None;
     }
+}
+
+/// The name field in Board settings was left: save the name, or put the old one back.
+fn save_name(
+    plugin: &mut TasksPlugin,
+    ctx: &egui::Context,
+    board: &str,
+    how: Left,
+    field: egui::Id,
+) {
+    let Some(new) = plugin.ui.board_settings.as_ref().map(|s| s.name.clone()) else {
+        return;
+    };
+    let saved = if how == Left::Esc {
+        Ok(board.to_owned())
+    } else {
+        rename_board(plugin, board, &new)
+    };
+    let Some(st) = plugin.ui.board_settings.as_mut() else {
+        return;
+    };
+    match saved {
+        Ok(name) => {
+            st.board.clone_from(&name);
+            if st.name != name {
+                st.name = name;
+            }
+        }
+        Err(e) => {
+            st.error = Some(e);
+            if how == Left::Enter {
+                ctx.memory_mut(|m| m.request_focus(field));
+            } else {
+                board.clone_into(&mut st.name);
+            }
+        }
+    }
+}
+
+/// Give a board another name and keep showing it where it is shown. An empty name (or the
+/// same one) changes nothing. Returns the board's name.
+pub fn rename_board(plugin: &mut TasksPlugin, old: &str, new: &str) -> Result<String, String> {
+    if tag_key(new).is_empty() || new.trim() == old {
+        return Ok(old.to_owned());
+    }
+    let name = plugin.store.update(|b| b.rename_board(old, new))?;
+    let shows = |b: &Option<String>| b.as_deref().is_some_and(|b| tag_key(b) == tag_key(old));
+    if shows(&plugin.view.get().board) {
+        plugin.view.update(|v| v.board = Some(name.clone()));
+    }
+    if shows(&plugin.ui.settings_board) {
+        plugin.ui.settings_board = Some(name.clone());
+    }
+    Ok(name)
 }

@@ -1,7 +1,7 @@
 //! The task data and everything you can do to it, without any UI.
 //! Both the board UI and the agent tools (MCP) go through these functions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use hubba_core::serde_json::Value;
@@ -158,6 +158,10 @@ pub struct Task {
     /// hubba dropped the value (`sync.rs` gets it back from its clock).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Notes taken back with "Undo" right after they were added (their
+    /// [`crate::sync::note_hash`]), so another device that already got one drops it too.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub taken_back: BTreeSet<u64>,
 }
 
 impl Task {
@@ -524,7 +528,7 @@ pub fn tag_key(tag: &str) -> String {
     tag.trim().trim_start_matches('#').to_lowercase()
 }
 
-/// What kind of work a task is, from its tags. Decides the coloured edge on its card.
+/// What kind of work a task is, from its tags. An issue has a red edge on its card.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Issue,
@@ -659,6 +663,7 @@ impl Board {
             key: String::new(),
             was: Vec::new(),
             archived: None,
+            taken_back: BTreeSet::new(),
         });
         self.tasks.last_mut().expect("just pushed")
     }
@@ -673,26 +678,45 @@ impl Board {
 
     /// Add a note the person wrote to task `id` (T-92). A task deleted while the note
     /// was being written gets it in the trash, so it is back if the task is restored.
-    /// Blank text adds nothing. Returns whether a note was added.
-    pub fn add_my_note(&mut self, id: u64, text: &str, at: i64) -> bool {
+    /// Blank text adds nothing. Returns the note, if one was added.
+    pub fn add_my_note(&mut self, id: u64, text: &str, at: i64) -> Option<Note> {
         let text = text.trim();
         if text.is_empty() {
-            return false;
+            return None;
         }
-        let Some(t) = self
+        let t = self
             .tasks
             .iter_mut()
             .chain(self.deleted.iter_mut())
-            .find(|t| t.id == id)
-        else {
-            return false;
-        };
-        t.notes.push(Note {
+            .find(|t| t.id == id)?;
+        let mut note = Note {
             at,
             author: "me".into(),
             text: text.to_owned(),
             from_device: None,
-        });
+        };
+        // Taken back and added again within the same second: it must be another note.
+        while t.taken_back.contains(&crate::sync::note_hash(&note)) {
+            note.at += 1;
+        }
+        t.notes.push(note.clone());
+        t.touch();
+        Some(note)
+    }
+
+    /// "Undo" right after [`Board::add_my_note`]: the note goes, on every device.
+    /// Returns whether the task (not in the trash) had it.
+    pub fn take_back_note(&mut self, id: u64, note: &Note) -> bool {
+        let Some(t) = self.get_mut(id) else {
+            return false;
+        };
+        let hash = crate::sync::note_hash(note);
+        let had = t.notes.len();
+        t.notes.retain(|n| crate::sync::note_hash(n) != hash);
+        if t.notes.len() == had {
+            return false;
+        }
+        t.taken_back.insert(hash);
         t.touch();
         true
     }
@@ -1814,7 +1838,7 @@ pub const TASK_HELP: [(&str, &str); 6] = [
     (
         "Tags",
         "Click a tag on the board to show only those tasks, Ctrl+click to add more, \
-         right-click to change its colour. issue = red edge, feature = blue.",
+         right-click to change its colour. Tasks tagged issue or bug have a red edge.",
     ),
     (
         "Priority",
@@ -1822,7 +1846,8 @@ pub const TASK_HELP: [(&str, &str); 6] = [
     ),
     (
         "Pictures",
-        "Paste a screenshot with Ctrl+V. Click it to see it full size.",
+        "Paste a screenshot with Ctrl+V, or drop a picture file here. Click it to see it \
+         full size.",
     ),
     (
         "Copy for Claude",
@@ -1913,15 +1938,15 @@ mod tests {
         let mut b = Board::default();
         b.create("a");
         b.create("b");
-        assert!(!b.add_my_note(1, "  \n ", 5), "blank text is no note");
-        assert!(b.add_my_note(1, " half a thought\n", 5));
+        assert_eq!(b.add_my_note(1, "  \n ", 5), None, "blank text is no note");
+        assert!(b.add_my_note(1, " half a thought\n", 5).is_some());
         assert_eq!(b.get(1).unwrap().notes[0].text, "half a thought");
         assert_eq!(b.get(1).unwrap().notes[0].author, "me");
         // Deleted while the note was being written: it waits in the trash.
         b.remove(2);
-        assert!(b.add_my_note(2, "still kept", 6));
+        assert!(b.add_my_note(2, "still kept", 6).is_some());
         assert_eq!(b.restore(2).unwrap().notes.len(), 1);
-        assert!(!b.add_my_note(9, "no such task", 7));
+        assert_eq!(b.add_my_note(9, "no such task", 7), None);
     }
 
     #[test]

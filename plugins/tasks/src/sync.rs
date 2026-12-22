@@ -497,8 +497,17 @@ fn merge_task(
         }
     }
 
+    // Notes taken back with "Undo" (T-172) go on every device, and don't come back from
+    // one that still has them.
+    for h in &rt.taken_back {
+        if lt.taken_back.insert(*h) {
+            lt.notes.retain(|n| note_hash(n) != *h);
+            changed = true;
+        }
+    }
+    let gone = |n: &Note| !lt.taken_back.is_empty() && lt.taken_back.contains(&note_hash(n));
     for n in &rt.notes {
-        if !lt.notes.iter().any(|x| same_note(x, n)) {
+        if !lt.notes.iter().any(|x| same_note(x, n)) && !gone(n) {
             lt.notes.push(n.clone());
             lt.notes.sort_by_key(|n| n.at);
             changed = true;
@@ -584,6 +593,11 @@ fn version(value: Value, c: &Clock) -> Version {
 
 fn same_note(a: &Note, b: &Note) -> bool {
     a.at == b.at && a.author == b.author && a.text == b.text
+}
+
+/// The same for the same note on every device (see [`same_note`]).
+pub fn note_hash(n: &Note) -> u64 {
+    hash64(format!("{}\n{}\n{}", n.at, n.author, n.text).as_bytes())
 }
 
 /// Two tasks with the same number: the one made later gets the next free number.
@@ -945,6 +959,33 @@ mod tests {
         sync(&mut a, &ma, &mut b, &mb);
         let ids: Vec<&str> = a.get(1).unwrap().images().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["bbbbbbbbbbbbbbbb"]);
+    }
+
+    #[test]
+    fn a_note_taken_back_goes_everywhere_and_stays_gone() {
+        let (mut a, ma, mut b, mb) = setup();
+        let note = a.add_my_note(1, "half a thou", 5).unwrap();
+        a.add_my_note(1, "kept", 6);
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(b.get(1).unwrap().notes.len(), 2);
+        assert!(a.take_back_note(1, &note));
+        assert!(!a.take_back_note(1, &note), "only once");
+        sync(&mut a, &ma, &mut b, &mb);
+        sync(&mut a, &ma, &mut b, &mb);
+        for x in [&a, &b] {
+            let notes: Vec<&str> = x
+                .get(1)
+                .unwrap()
+                .notes
+                .iter()
+                .map(|n| n.text.as_str())
+                .collect();
+            assert_eq!(notes, ["kept"]);
+        }
+        // The same words again, in the same second: a new note.
+        a.add_my_note(1, "half a thou", 5).unwrap();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(b.get(1).unwrap().notes.len(), 2);
     }
 
     #[test]

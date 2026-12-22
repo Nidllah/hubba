@@ -1,6 +1,6 @@
-//! Safe deleting: "Are you sure?" before anything is removed, then a short "Undo"
-//! notice. Deleted tasks go to the trash ([`trash`]), where they can be restored for
-//! [`TRASH_DAYS`] days.
+//! Safe deleting: a short "Undo" notice after anything is removed. Deleted tasks go to
+//! the trash ([`trash`]), where they can be restored for [`TRASH_DAYS`] days, so they are
+//! deleted without a question. The rest asks "Are you sure?" first.
 //!
 //! Ctrl+Z also moves cards back, newest move first (T-68). Moving back is an ordinary
 //! new change (it syncs like any move), and only happens while the card is still where
@@ -13,7 +13,7 @@ use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, Palette};
 use hubba_core::time::{now_unix, relative};
 
-use crate::model::{deleted_at, tag_key, Status, Task, TRASH_DAYS};
+use crate::model::{deleted_at, tag_key, Note, Status, Task, TRASH_DAYS};
 use crate::TasksPlugin;
 
 pub const UNDO: Shortcut = Shortcut {
@@ -64,6 +64,8 @@ enum Undo {
     Picture(u64, String),
     /// Tasks put in the archive (T-159).
     Archive(Vec<u64>),
+    /// An unfinished note, added when its task was left (T-172).
+    Note(u64, Note),
 }
 
 struct Toast {
@@ -78,8 +80,6 @@ struct Toast {
 pub struct Safety {
     /// The removal waiting for "Are you sure?".
     asking: Option<Removal>,
-    /// The "Don't ask again for Done tasks" box in that dialog.
-    dont_ask: bool,
     /// What was typed in "Type the board's name to confirm" (T-142).
     typed: String,
     toast: Option<Toast>,
@@ -109,25 +109,23 @@ impl Safety {
     }
 }
 
-/// Ask before removing; deleting a Done task skips the question if the person said so.
+/// Ask before removing. A task goes straight to the trash: it can be undone, and restored
+/// from there for [`TRASH_DAYS`] days (T-172).
 fn ask(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
-    if let Removal::Task(id) = r {
-        let done = plugin
-            .board()
-            .get(id)
-            .is_some_and(|t| t.status == Status::Done);
-        if done && plugin.view.get().no_confirm_done {
-            run(plugin, ctx, r);
-            return;
-        }
+    if matches!(r, Removal::Task(_)) {
+        run(plugin, ctx, r);
+        return;
     }
     plugin.ui.safety.asking = Some(r);
-    plugin.ui.safety.dont_ask = false;
     plugin.ui.safety.typed.clear();
 }
 
 /// Remove for real and show the "Undo" notice.
 fn run(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
+    if matches!(r, Removal::Task(_) | Removal::Board(_)) {
+        // An unfinished note goes along to the trash, without a notice of its own.
+        crate::ui::add_note_drafts(plugin, None);
+    }
     let undo = match r {
         Removal::Task(id) => plugin.store.update(|b| b.remove(id)).map(|t| {
             if plugin.ui.selected == Some(id) {
@@ -245,6 +243,16 @@ pub fn board_tag_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, board: &
     show_toast(plugin, ctx, text, Some(undo));
 }
 
+/// A note was added because its task was left: say so, with "Undo" (T-172).
+pub fn note_added(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, note: Note) {
+    show_toast(plugin, ctx, "Note added".into(), Some(Undo::Note(id, note)));
+}
+
+/// A short notice with nothing to undo.
+pub fn notice(plugin: &mut TasksPlugin, ctx: &egui::Context, text: impl Into<String>) {
+    show_toast(plugin, ctx, text.into(), None);
+}
+
 fn show_toast(plugin: &mut TasksPlugin, ctx: &egui::Context, text: String, undo: Option<Undo>) {
     let until = ctx.input(|i| i.time) + TOAST_SECS;
     plugin.ui.safety.toast = Some(Toast { text, undo, until });
@@ -275,6 +283,11 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
                 }
             });
         }
+        Undo::Note(id, note) => {
+            if plugin.store.update(|b| b.take_back_note(id, &note)) {
+                crate::ui::reopen_with_note(plugin, id, &note.text);
+            }
+        }
         Undo::Archive(ids) => plugin.store.update(|b| b.set_archived(&ids, false)),
         Undo::Picture(task, pic) => {
             plugin
@@ -301,19 +314,9 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let Some(r) = plugin.ui.safety.asking.clone() else {
         return;
     };
-    let (title, body, button, done) = match &r {
-        Removal::Task(id) => match plugin.board().get(*id) {
-            Some(t) => (
-                format!("Delete {} \"{}\"?", t.key(), t.title),
-                format!("It goes to the trash. You can restore it for {TRASH_DAYS} days."),
-                "Delete",
-                t.status == Status::Done,
-            ),
-            None => {
-                plugin.ui.safety.asking = None;
-                return;
-            }
-        },
+    let (title, body, button) = match &r {
+        // Never asked about (see [`ask`]).
+        Removal::Task(_) => return,
         Removal::Board(name) => {
             board_dialog(plugin, ui, p, name.clone());
             return;
@@ -322,7 +325,6 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             "Remove this picture?".to_owned(),
             "You can undo it right after.".to_owned(),
             "Remove",
-            false,
         ),
         Removal::EmptyTrash => {
             let n = plugin.board().trash_len(now_unix());
@@ -333,7 +335,6 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     n => format!("The {n} tasks in it can't be restored after this."),
                 },
                 "Empty trash",
-                false,
             )
         }
     };
@@ -352,13 +353,6 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(4.0);
             ui.label(RichText::new(body).size(12.5).color(p.muted));
             ui.add_space(10.0);
-            if done {
-                ui.checkbox(
-                    &mut plugin.ui.safety.dont_ask,
-                    RichText::new("Don't ask again for Done tasks").size(12.5),
-                );
-                ui.add_space(8.0);
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let yes = egui::Button::new(RichText::new(button).color(Color32::WHITE))
                     .fill(p.warning)
@@ -379,9 +373,6 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     match answer {
         Some(true) => {
-            if done && plugin.ui.safety.dont_ask {
-                plugin.view.update(|v| v.no_confirm_done = true);
-            }
             plugin.ui.safety.asking = None;
             run(plugin, ui.ctx(), r);
         }
@@ -825,6 +816,106 @@ mod tests {
         // Nothing left to take back.
         undo_move(&mut p, &ctx);
         assert_eq!(status(&p, 1), Status::Done);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn plugin(name: &str) -> (std::path::PathBuf, TasksPlugin) {
+        let dir = std::env::temp_dir().join(format!("hubba-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        for title in ["A", "B"] {
+            p.call_tool("create_task", serde_json::json!({ "title": title }))
+                .unwrap();
+        }
+        (dir, p)
+    }
+
+    /// Draw the page once, with these events.
+    fn frame(p: &mut TasksPlugin, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 900.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            p.ui(ui);
+            hubba_core::edit::end_frame(ui.ctx());
+        });
+        full.textures_delta.clear();
+    }
+
+    fn undo_toast(p: &mut TasksPlugin) {
+        let u = p.ui.safety.toast.take().unwrap().undo.unwrap();
+        undo(p, u);
+    }
+
+    #[test]
+    fn a_note_left_unfinished_is_added_and_undo_puts_it_back() {
+        let (dir, mut p) = plugin("note-undo");
+        let ctx = egui::Context::default();
+        let notes = |p: &TasksPlugin, id| p.board().get(id).unwrap().notes.len();
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        p.view
+            .update(|v| v.note_drafts.insert(1, "half a thou".into()));
+        // Esc closes the task, like the ✕.
+        let esc = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut p, &ctx, vec![esc]);
+        assert_eq!((p.ui.selected, notes(&p, 1)), (None, 1));
+        undo_toast(&mut p);
+        assert_eq!((p.ui.selected, notes(&p, 1)), (Some(1), 0));
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!(p.view.get().note_drafts[&1], "half a thou");
+        // Opening another task leaves the first one too.
+        p.ui.selected = Some(2);
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!((notes(&p, 1), notes(&p, 2)), (1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_task_is_deleted_without_a_question_and_takes_its_draft_along() {
+        let (dir, mut p) = plugin("delete-undo");
+        let ctx = egui::Context::default();
+        p.ui.selected = Some(1);
+        p.view.update(|v| v.note_drafts.insert(1, "draft".into()));
+        p.ui.safety.request(Removal::Task(1));
+        frame(&mut p, &ctx, vec![]);
+        frame(&mut p, &ctx, vec![]);
+        assert!(p.board().get(1).is_none());
+        // The notice is still the delete's, not "Note added".
+        undo_toast(&mut p);
+        assert_eq!(p.board().get(1).unwrap().notes[0].text, "draft");
+        // What can't be restored is still asked about.
+        p.ui.safety.request(Removal::EmptyTrash);
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!(p.ui.safety.asking, Some(Removal::EmptyTrash));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_or_taken_board_name_changes_nothing() {
+        let (dir, mut p) = plugin("board-name");
+        let open = "hubba".to_owned();
+        for name in [open.as_str(), "Web"] {
+            p.store
+                .update(|b| b.create_board_with(name, &[], false, None))
+                .unwrap();
+        }
+        p.view.update(|v| v.board = Some(open.clone()));
+        let rename = |p: &mut TasksPlugin, new| crate::board_ui::rename_board(p, &open, new);
+        assert_eq!(rename(&mut p, "  "), Ok(open.clone()));
+        assert!(rename(&mut p, "web").is_err());
+        assert_eq!(p.view.get().board.as_ref(), Some(&open));
+        assert_eq!(rename(&mut p, "Home"), Ok("Home".to_owned()));
+        assert_eq!(p.view.get().board.as_deref(), Some("Home"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

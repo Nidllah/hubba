@@ -3,6 +3,7 @@
 //! pick a colour, ✕ to take it off the board. Below: the tag presets new boards can
 //! start with ([`presets`]).
 
+use hubba_core::edit::{self, Left};
 use hubba_core::egui::{self, Color32, RichText};
 use hubba_core::theme;
 
@@ -24,6 +25,8 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let mut change = None;
     let mut delete = None;
     let mut rename = None;
+    // Renamed by a click elsewhere: don't bring the field back if it fails.
+    let mut away = false;
     let board = plugin.store.get();
     let confirm = &mut plugin.ui.confirm_tag_delete;
     let renaming = &mut plugin.ui.tag_rename;
@@ -48,15 +51,17 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         if e.changed() {
                             r.error = None;
                         }
-                        if e.lost_focus() && !r.ask_join {
-                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                if board_merges(board, &board_name, &r.old, &r.new) {
-                                    r.ask_join = true;
-                                } else {
-                                    rename = Some((r.old.clone(), r.new.clone()));
-                                }
-                            } else {
-                                cancel = true;
+                        let same = tag_key(&r.new).is_empty() || r.new.trim() == r.old;
+                        match edit::left(&e).filter(|_| !r.ask_join) {
+                            None => {}
+                            Some(Left::Esc) => cancel = true,
+                            Some(_) if same => cancel = true,
+                            Some(_) if board_merges(board, &board_name, &r.old, &r.new) => {
+                                r.ask_join = true;
+                            }
+                            Some(how) => {
+                                rename = Some((r.old.clone(), r.new.clone()));
+                                away = how == Left::Away;
                             }
                         }
                         if let Some(e) = &r.error {
@@ -161,6 +166,10 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     if let Some((old, new)) = rename {
         match plugin.rename_board_tag(&board_name, &old, &new) {
             Ok(_) => plugin.ui.tag_rename = None,
+            Err(e) if away => {
+                plugin.ui.tag_rename = None;
+                plugin.ui.board_tag_error = Some(e);
+            }
             Err(e) => {
                 if let Some(r) = &mut plugin.ui.tag_rename {
                     r.error = Some(e);
@@ -256,9 +265,9 @@ fn add_tag_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette
         if e.changed() {
             plugin.ui.board_tag_error = None;
         }
-        if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if let Some(how) = edit::left(&e) {
             let tag = std::mem::take(&mut plugin.ui.new_board_tag);
-            if !tag.trim().is_empty() {
+            if how != Left::Esc && !tag.trim().is_empty() {
                 let board = board.to_owned();
                 if let Err(e) = plugin.store.update(|b| b.add_board_tag(&board, &tag)) {
                     plugin.ui.board_tag_error = Some(e);
@@ -315,8 +324,9 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                         if !e.has_focus() && !e.lost_focus() {
                             e.request_focus();
                         }
-                        if e.lost_focus() {
-                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Some(how) = edit::left(&e) {
+                            let unchanged = tag_key(new).is_empty() || new.trim() == old;
+                            if how != Left::Esc && !unchanged {
                                 save = Some((old.clone(), new.clone(), preset.tags.clone()));
                             }
                             plugin.ui.preset_rename = None;
@@ -402,13 +412,17 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                                 .hint_text("+ Add")
                                 .desired_width(90.0),
                         );
-                        if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let mut tags = preset.tags.clone();
-                            tags.extend(crate::model::parse_tags(&std::mem::take(
-                                &mut plugin.ui.preset_new_tag,
-                            )));
-                            save = Some((preset.name.clone(), preset.name.clone(), tags));
-                            e.request_focus();
+                        if let Some(how) = edit::left(&e) {
+                            let typed = std::mem::take(&mut plugin.ui.preset_new_tag);
+                            let new = crate::model::parse_tags(&typed);
+                            if how != Left::Esc && !new.is_empty() {
+                                let mut tags = preset.tags.clone();
+                                tags.extend(new);
+                                save = Some((preset.name.clone(), preset.name.clone(), tags));
+                            }
+                            if how == Left::Enter {
+                                e.request_focus();
+                            }
                         }
                     });
                 }
@@ -424,9 +438,9 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
         if e.changed() {
             plugin.ui.preset_error = None;
         }
-        if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if let Some(how) = edit::left(&e) {
             let name = std::mem::take(&mut plugin.ui.new_preset);
-            if !name.trim().is_empty() {
+            if how != Left::Esc && !name.trim().is_empty() {
                 match plugin.store.update(|b| b.save_preset(None, &name, &[])) {
                     Ok(n) => plugin.ui.preset_open = Some(n),
                     Err(e) => plugin.ui.preset_error = Some(e),

@@ -3,6 +3,7 @@
 //! button above Done. Every board has its own. Nothing is deleted: a click opens a task,
 //! "Put back" returns it to Done, and the global search still finds it.
 
+use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
     self, Align, Color32, CornerRadius, Label, Layout, Margin, Rect, RichText, Sense, Stroke,
     TextEdit, UiBuilder,
@@ -88,12 +89,15 @@ pub fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         if theme::text_button(ui, "Back to the board", 14.0, theme::Tone::Link).clicked() {
             plugin.ui.archive_open = false;
         }
-        ui.add(
+        let find = ui.add(
             TextEdit::singleline(&mut plugin.ui.archive_search)
                 .hint_text("Search the archive…")
                 .desired_width(ui.available_width().min(240.0))
                 .margin(Margin::symmetric(10, 6)),
         );
+        if edit::left(&find) == Some(Left::Esc) {
+            plugin.ui.archive_search.clear();
+        }
     });
 }
 
