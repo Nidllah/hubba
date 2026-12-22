@@ -20,6 +20,64 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.26 (2026-12-23)
+
+### Features
+
+- **Answer once: do you trust this network?** Your devices don't find each other or sync until you answer on each computer.
+  - After this update every computer asks once, also at home. Say yes at home and your devices connect again as before.
+  - Your devices need to be on a network that each of them trusts. Until then hubba hides: nobody can see it, and contact with your other devices is paused.
+  - The window with the question explains the risks. You can change your mind at any time.
+- **hubba hides on networks you don't trust.** A wifi icon in the corner always shows where you stand.
+  - Green is a network you trust, orange is a new one and red is one you don't trust. While hubba hides, a strip at the top of every page says so.
+  - The new Networks page under Devices lists every network you have been on.
+  - Your AI can hide hubba on a network, but only you can say that a network is trusted.
+- **An archive for finished tasks.** Tasks that have been in Done for 14 days now move to the board's archive by themselves.
+  - Nothing is deleted. Click the "archived" link at the bottom of Done to search the archive, open a task or put it back.
+  - The box button above Done archives everything there at once, with Undo. Right-click a card to archive only that one.
+  - Pick 7, 14, 30 or 90 days, or never, in Board settings.
+  - Your AI can archive tasks, put them back and search the archive too.
+- **Connect more AI apps with one click.** Settings → AI now also connects ChatGPT and Codex, Cursor, VS Code, Antigravity and Zed.
+  - Your own settings in those apps stay as they are, and hubba keeps a backup of the file it changes.
+  - Every card has a Disconnect button, and uninstalling hubba disconnects them all.
+- **Choose your own keyboard shortcuts.** Click a row in Settings → Shortcuts and press the new keys.
+  - If the keys are already used you see by what, and can take them over. You can always go back to the default.
+  - New task and going to Tasks, Devices or Settings can now have keys too.
+  - Your AI can show and change shortcuts for you.
+- **Drag columns to the size you want.** Drag the edge between two columns on the board to change how wide they are.
+  - Drag the bottom edge of a folded column to choose how much of it shows, and scroll to see the rest.
+  - Click the top of a column to make it a slim strip, and click the strip to bring it back.
+  - Double-click an edge to reset it. Each computer remembers its own sizes.
+
+### Improvements
+
+- **No more Save buttons.** Names and other fields save on Enter or when you click somewhere else.
+  - Esc brings back the old text.
+- **Unfinished notes are kept.** A note you were writing is added when you leave the task, and Undo puts it back in the field.
+- **Drop a picture on an open task.** The picture is added to the task right away.
+- **Fewer questions, safer power buttons.** Restart and Shut down now ask first, while deleting a task no longer does.
+  - A deleted task can be brought back with Undo or from the Trash.
+- **A tidier device menu.** The device's name is at the top, then files and links, and the power commands last.
+  - A device's version is only shown when it differs from this computer's.
+- **Calmer cards.** Cards no longer repeat the board's own tag, and only bugs have a coloured edge.
+- **Much quieter in the background.** hubba now uses almost no processor power while it is hidden in the tray.
+  - In our test on Linux it went from about 4 % to 0.1 %.
+  - The clipboard is only read when something was copied, except on Linux with Wayland.
+- **Less memory while pictures sync.** A newly paired device gets a few pictures at a time instead of all of them at once.
+- **Better protection from strangers.** Devices you haven't paired can no longer spam you with pairing requests or overload hubba.
+  - After a no, that device can't ask again for 10 minutes. You can always start pairing yourself.
+  - hubba warns you when a device that asks has the same name as one you already paired.
+- **Your AI knows what came from another device.** Such tasks and notes are marked as information for the AI, not as orders.
+- **A warning for plugins that aren't encrypted.** hubba tells you when a plugin wants to use an address that others on the network can read.
+  - A server can no longer send a plugin on to an address you haven't allowed.
+
+### Bug fixes
+
+- **Removed devices stop trying to connect.** A device that was off when you removed it kept trying, but now it is told and stops.
+- **Removing a device works at once.** A device removed right after pairing could stay trusted for up to a second, but not anymore.
+- **Devices come back right after sleep.** They could stay off for up to a minute after the computer woke up, but not anymore.
+- **Settings are easier to read.** The first row of tags was hard to read, and the tray choice now only shows where there is a tray.
+
 ## 0.2.25 (2026-12-15)
 
 ### Features
