@@ -2181,7 +2181,7 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 // Anyone on the network can ask, under any name (T-149).
                 ui.label(
                     RichText::new(format!(
-                        "Someone at {} on your network asks to pair. Didn't you just click Pair on another computer? Then say no: it's someone else.",
+                        "Did you just click Pair on another computer? If not, say no: someone else on this network ({}) is asking.",
                         d.address
                     ))
                     .color(p.warning),
