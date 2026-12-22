@@ -283,7 +283,7 @@ pub fn command(connect: bool, app: Option<String>, launch: &Launch) -> Result<St
             Change::AlreadySet => format!("{name} already has hubba ({file})."),
         }
     } else if app.disconnect(&folders)? {
-        format!("Removed from {name} ({file}).")
+        format!("Removed from {name} ({file}). If it is open, it has hubba until you restart it.")
     } else {
         format!("{name} didn't have hubba.")
     })

@@ -182,7 +182,9 @@ impl AiPanel {
             // on it would disconnect again.
             ui.add_enabled_ui(idle, |ui| {
                 if theme::text_button(ui, "Disconnect", 12.5, Tone::Quiet)
-                    .on_hover_text(format!("Take hubba out of {name}"))
+                    .on_hover_text(format!(
+                        "Take hubba's tools out of {name}, from the next time it starts"
+                    ))
                     .clicked()
                 {
                     *clicked = Some((app.target, ai_apps::disconnect_lines));

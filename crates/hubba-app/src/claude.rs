@@ -311,7 +311,7 @@ pub fn disconnect_all() -> Vec<(bool, String)> {
         match disconnect_desktop_file(&path) {
             Ok(true) => lines.push((
                 true,
-                format!("Removed hubba from Claude Desktop ({}).", path.display()),
+                format!("Removed hubba from Claude Desktop ({}). If it is open, it has hubba until you restart it.", path.display()),
             )),
             Ok(false) => {}
             Err(e) => lines.push((false, format!("Claude Desktop: {e}"))),
