@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -188,6 +188,8 @@ pub struct Gate {
     now: RwLock<Open>,
     /// Goes up every time something changes.
     version: AtomicU64,
+    /// Told after every change (see [`Gate::on_change`]).
+    changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Gate {
@@ -201,6 +203,12 @@ impl Gate {
 
     fn read<T>(&self, f: impl FnOnce(&Open) -> T) -> Option<T> {
         self.now.read().ok().map(|n| f(&n))
+    }
+
+    /// Run `wake` after every change, so the network threads can sleep until then. Can
+    /// be set once.
+    pub fn on_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(wake));
     }
 
     pub fn version(&self) -> u64 {
@@ -233,6 +241,9 @@ impl Gate {
         };
         drop(now);
         self.version.fetch_add(1, Ordering::Release);
+        if let Some(wake) = self.changed.get() {
+            wake();
+        }
         true
     }
 

@@ -12,7 +12,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -122,10 +121,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STRANGER_MESSAGES: u32 = 200;
 const PING_AFTER: Duration = Duration::from_secs(15);
 const DEAD_AFTER: Duration = Duration::from_secs(45);
-/// How long an idle link sleeps before looking at its timers (ping, silence). Anything
-/// that needs it sooner wakes it at once (see [`LinkTx`]): with 40 ms an idle link woke
-/// 25 times a second, all day (T-74).
-const IDLE_WAIT: Duration = Duration::from_secs(1);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How many raw chunks the socket reader may run ahead of the link (about 1 MB).
 const READ_AHEAD: usize = 16;
@@ -227,10 +222,10 @@ impl Tls {
         }
     }
 
-    /// Read what has arrived into `inbuf`. Waits up to [`IDLE_WAIT`] unless `dont_wait`
-    /// (or unless data is already waiting). Returns `false` when the other side closed
+    /// Read what has arrived into `inbuf`. Waits for it up to `wait` (`None`: not at
+    /// all) unless data is already there. Returns `false` when the other side closed
     /// the connection.
-    fn read_some(&mut self, inbuf: &mut Vec<u8>, dont_wait: bool) -> io::Result<bool> {
+    fn read_some(&mut self, inbuf: &mut Vec<u8>, wait: Option<Duration>) -> io::Result<bool> {
         // Take what already sits decrypted inside rustls first, or we'd wait on the
         // socket for bytes that have already been read.
         let before = inbuf.len();
@@ -243,17 +238,17 @@ impl Tls {
         let Some(rx) = &self.from_reader else {
             return Err(io::Error::other("the link has no reader"));
         };
-        let chunk = if dont_wait {
+        let chunk = if let Some(wait) = wait {
+            match rx.recv_timeout(wait) {
+                Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => return Ok(true),
+                Err(RecvTimeoutError::Disconnected) => return Ok(false),
+            }
+        } else {
             match rx.try_recv() {
                 Ok(c) => c,
                 Err(TryRecvError::Empty) => return Ok(true),
                 Err(TryRecvError::Disconnected) => return Ok(false),
-            }
-        } else {
-            match rx.recv_timeout(IDLE_WAIT) {
-                Ok(c) => c,
-                Err(RecvTimeoutError::Timeout) => return Ok(true),
-                Err(RecvTimeoutError::Disconnected) => return Ok(false),
             }
         };
         let Inbound::Data(chunk) = chunk else {
@@ -627,7 +622,7 @@ impl Link {
         inbuf: &mut Vec<u8>,
     ) -> io::Result<()> {
         loop {
-            if self.shared.stop.load(Ordering::Relaxed) {
+            if self.shared.is_stopping() {
                 return Ok(());
             }
             // 1. Requests from the service.
@@ -653,7 +648,7 @@ impl Link {
             // 3. What came in. The last messages can arrive in the same read as the
             // other side's goodbye (e.g. an Unpair right before it closes): handle
             // them before ending the link, or they're lost.
-            let open = tls.read_some(inbuf, busy)?;
+            let open = tls.read_some(inbuf, (!busy).then(|| self.quiet_for()))?;
             while let Some(frame) = self.next_frame(inbuf).map_err(io::Error::other)? {
                 self.last_recv = Instant::now();
                 let handled = self.handle(tls, frame);
@@ -666,13 +661,21 @@ impl Link {
                 return Ok(());
             }
             // 4. Keep the connection alive, and notice when it isn't.
-            if self.last_recv.elapsed() > DEAD_AFTER {
+            if self.last_recv.elapsed() >= DEAD_AFTER {
                 return Err(io::Error::other("no answer for 45 s"));
             }
-            if self.last_sent.elapsed() > PING_AFTER {
+            if self.last_sent.elapsed() >= PING_AFTER {
                 self.send(tls, &Msg::Ping)?;
             }
         }
+    }
+
+    /// How long the link can sleep before it has to say or notice something. Anything
+    /// that needs it sooner wakes it at once (see [`LinkTx`]).
+    fn quiet_for(&self) -> Duration {
+        let ping = PING_AFTER.saturating_sub(self.last_sent.elapsed());
+        let dead = DEAD_AFTER.saturating_sub(self.last_recv.elapsed());
+        ping.min(dead)
     }
 
     /// The next message that came in (see [`Intake`]).

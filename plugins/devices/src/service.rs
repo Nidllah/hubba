@@ -7,18 +7,22 @@
 //! - **discovery**: broadcasts "here I am" on UDP and listens for others.
 //! - **listener**: accepts incoming TCP connections and starts a link thread for each.
 //! - **links** (`link.rs`): one per connected device.
-//! - **clipboard**: watches the local clipboard and sets it when another device copies.
+//! - **clipboard** (`clip.rs`): watches the local clipboard and sets it when another
+//!   device copies.
+//!
+//! None of them runs without a reason (T-83): each sleeps until a socket, another thread
+//! or its next real deadline wakes it, never to look whether there is something to do.
 //!
 //! The UI reads a [`Status`] snapshot (behind a mutex, held only briefly) and sends
 //! [`Command`]s. When the plugin is switched off, the app drops the [`Service`] (see
 //! `Plugin::switched_off`), which stops everything. As a backstop (e.g. the plugin
 //! crashed), the core also shuts down when `refresh` hasn't been called for
-//! [`HEARTBEAT_TIMEOUT_SECS`]; the window calls it at least once a minute.
+//! [`HEARTBEAT_TIMEOUT`]; the window calls it at least once a minute.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -29,6 +33,7 @@ use hubba_core::{egui, JsonStore, PluginContext};
 
 use crate::battery::{self, Battery};
 use crate::browse;
+use crate::clip::{self, ClipReq};
 use crate::commands::{self, Run};
 use crate::crypto::{
     pair_commit, pair_nonce, pairing_code, unhex, Identity, IdentityFile, TlsConfigs,
@@ -45,22 +50,24 @@ use crate::model::{
 };
 use crate::net::{Gate, KnownNetwork, Network, Watch};
 use crate::notify;
+use crate::wait::{Waiter, Watched};
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
 
 // ---------------------------------------------------------------------------------------
 // Shared between threads
 
 pub struct Shared {
-    pub stop: AtomicBool,
+    stop: AtomicBool,
     pub identity: Identity,
     pub tls: TlsConfigs,
     pub events: Sender<Event>,
-    /// Unix seconds of the last `refresh` call from the app (see module docs).
-    pub heartbeat: AtomicI64,
-    /// Ask discovery to announce now.
-    pub rescan: AtomicBool,
-    /// Clipboard watching is only needed while a paired device is connected.
-    pub clipboard_active: AtomicBool,
+    /// The app called `refresh` since the core last looked (see [`Silence`]).
+    heartbeat: AtomicBool,
+    /// Discovery should announce now (see [`Shared::rescan`]).
+    rescan: AtomicBool,
+    /// What the listener and discovery sleep on.
+    listener: Arc<Waiter>,
+    discovery: Arc<Waiter>,
     /// Paired devices that may control the mouse and keyboard here.
     controllers: RwLock<HashSet<String>>,
     /// Mouse and keyboard events from other devices, straight to the input thread.
@@ -94,6 +101,26 @@ pub struct Shared {
 }
 
 impl Shared {
+    pub fn is_stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// End every thread. They sleep until there is something to do, so wake them all.
+    /// (The clipboard thread ends when the core does, and the links when it closes them.)
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.listener.wake();
+        self.discovery.wake();
+        let _ = self.input.send(InputIn::Stop);
+        let _ = self.events.send(Event::Look);
+    }
+
+    /// Ask discovery to announce now.
+    fn rescan(&self) {
+        self.rescan.store(true, Ordering::Relaxed);
+        self.discovery.wake();
+    }
+
     pub fn is_paired(&self, id: &str) -> bool {
         self.paired.read().is_ok_and(|p| p.contains(id))
     }
@@ -219,6 +246,8 @@ pub struct Ends {
 }
 
 pub enum Event {
+    /// Files may have changed (an agent's request), or it is time to stop.
+    Look,
     Up {
         conn: u64,
         peer: String,
@@ -744,14 +773,16 @@ impl Service {
         hub.on_publish(move || {
             let _ = wake.send(Event::SyncChanged);
         });
+        let waiter = || Waiter::new().map_err(|e| format!("Can't wait for the network: {e}"));
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             identity,
             tls,
             events,
-            heartbeat: AtomicI64::new(now_unix()),
+            heartbeat: AtomicBool::new(true),
             rescan: AtomicBool::new(false),
-            clipboard_active: AtomicBool::new(false),
+            listener: waiter()?,
+            discovery: waiter()?,
             controllers: RwLock::new(allowed(settings.get(), Access::Control)),
             input,
             paired: RwLock::new(settings.get().paired.iter().map(|d| d.id.clone()).collect()),
@@ -778,6 +809,11 @@ impl Service {
             counter: AtomicU64::new(initial_counter()),
             port: AtomicU16::new(0),
         });
+        let (listener, discover) = (shared.listener.clone(), shared.discovery.clone());
+        shared.gate.on_change(move || {
+            listener.wake();
+            discover.wake();
+        });
         let status = Arc::new(Mutex::new(Status::default()));
         let repaint = Arc::new(Mutex::new(None));
 
@@ -787,16 +823,12 @@ impl Service {
         spawn("hubba-discover", move || discovery(s));
         let (clip_tx, clip_rx) = mpsc::channel();
         let s = shared.clone();
-        spawn("hubba-clipboard", move || clipboard(s, clip_rx));
+        spawn("hubba-clipboard", move || clip::run(&s, &clip_rx));
         let s = shared.clone();
         spawn("hubba-input", move || {
-            input::run(
-                input_rx,
-                || s.stop.load(Ordering::Relaxed),
-                |p| {
-                    let _ = s.events.send(Event::Problem(p));
-                },
-            );
+            input::run(input_rx, |p| {
+                let _ = s.events.send(Event::Problem(p));
+            });
         });
 
         let core = Core {
@@ -853,6 +885,7 @@ impl Service {
             sent_into: HashMap::new(),
             browsing: HashMap::new(),
             serving: Arc::new(AtomicUsize::new(0)),
+            look: true,
         };
         spawn("hubba-devices", move || core.run(rx));
         Ok(Self {
@@ -886,6 +919,19 @@ impl Service {
         }
     }
 
+    /// Whether a device asks to be paired, and how many paired ones are connected
+    /// (cheap: no full copy of the status).
+    pub fn at_a_glance(&self) -> (bool, usize) {
+        self.status.lock().map_or_default(|s| {
+            let asks = |d: &DeviceView| matches!(d.pairing, Pairing::Incoming { .. });
+            let here = |d: &&DeviceView| d.paired && d.connected;
+            (
+                s.devices.iter().any(asks),
+                s.devices.iter().filter(here).count(),
+            )
+        })
+    }
+
     /// The name of the device controlling this computer right now (cheap: no full copy
     /// of the status).
     pub fn controlled_by(&self) -> Option<String> {
@@ -897,8 +943,11 @@ impl Service {
             .map(|(_, name)| name.clone())
     }
 
+    /// The window is alive, and something may have changed (it calls this when a file
+    /// did, for one): look for requests from agents.
     pub fn heartbeat(&self) {
-        self.shared.heartbeat.store(now_unix(), Ordering::Relaxed);
+        self.shared.heartbeat.store(true, Ordering::Relaxed);
+        let _ = self.shared.events.send(Event::Look);
     }
 
     pub fn set_repaint(&self, ctx: &egui::Context) {
@@ -916,13 +965,13 @@ impl Service {
     }
 
     pub fn is_stopped(&self) -> bool {
-        self.shared.stop.load(Ordering::Relaxed)
+        self.shared.is_stopping()
     }
 }
 
 impl Drop for Service {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.stop();
     }
 }
 
@@ -939,17 +988,22 @@ fn initial_counter() -> u64 {
 }
 
 // ---------------------------------------------------------------------------------------
-// Listener, discovery, clipboard threads
+// Listener and discovery threads
 
 /// One new connection from the same address per this long.
 const FLOOD: Duration = Duration::from_millis(300);
 
 /// Our open ports, one per address on a network we may use.
-type Ports = Vec<(Ipv4Addr, TcpListener)>;
+type Ports = Vec<(Ipv4Addr, Watched<TcpListener>)>;
 
 /// Open a port on each of `wanted` and on nothing else: the same one everywhere, and
 /// the one we had (`port`) if possible. Returns the port.
-fn open_ports(open: &mut Ports, wanted: &[Ipv4Addr], port: u16) -> Result<u16, String> {
+fn open_ports(
+    waiter: &Arc<Waiter>,
+    open: &mut Ports,
+    wanted: &[Ipv4Addr],
+    port: u16,
+) -> Result<u16, String> {
     open.retain(|(ip, _)| wanted.contains(ip));
     if wanted.is_empty() {
         return Ok(port);
@@ -971,7 +1025,7 @@ fn open_ports(open: &mut Ports, wanted: &[Ipv4Addr], port: u16) -> Result<u16, S
             .map(|ip| {
                 let l = TcpListener::bind((*ip, p))?;
                 l.set_nonblocking(true)?;
-                Ok((*ip, l))
+                Ok((*ip, waiter.watch(l)?))
             })
             .collect();
         if let Ok(new) = new {
@@ -993,7 +1047,7 @@ fn listen(shared: Arc<Shared>) {
     let mut last_from: HashMap<IpAddr, Instant> = HashMap::new();
     // An address may take a moment before it can be used, so a failure is tried again.
     let mut again: Option<Instant> = None;
-    while !shared.stop.load(Ordering::Relaxed) {
+    while !shared.is_stopping() {
         let version = shared.gate.version();
         if shared.listening.load(Ordering::Acquire) != version
             || again.is_some_and(|t| Instant::now() >= t)
@@ -1001,7 +1055,7 @@ fn listen(shared: Arc<Shared>) {
             let port = shared.port.load(Ordering::Relaxed);
             let first_try = again.is_none();
             again = None;
-            match open_ports(&mut open, &shared.gate.listen_on(), port) {
+            match open_ports(&shared.listener, &mut open, &shared.gate.listen_on(), port) {
                 Ok(p) => shared.port.store(p, Ordering::Relaxed),
                 Err(e) => {
                     again = Some(Instant::now() + Duration::from_secs(5));
@@ -1012,23 +1066,20 @@ fn listen(shared: Arc<Shared>) {
             }
             shared.listening.store(version, Ordering::Release);
             // Now the announcement carries the right port.
-            shared.rescan.store(true, Ordering::Relaxed);
+            shared.rescan();
             let _ = shared.events.send(Event::Listening);
         }
-        let mut quiet = true;
+        // One connection from each, then look again whether we may still listen there.
         for (_, l) in &open {
             match l.accept() {
-                Ok((stream, addr)) => {
-                    quiet = false;
-                    accept(&shared, stream, addr, &mut last_from);
-                }
+                Ok((stream, addr)) => accept(&shared, stream, addr, &mut last_from),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(_) => std::thread::sleep(Duration::from_millis(500)),
             }
         }
-        if quiet {
-            std::thread::sleep(Duration::from_millis(150));
-        }
+        // Until someone connects or the networks change.
+        let again = again.map(|t| t.saturating_duration_since(Instant::now()));
+        shared.listener.wait(open.iter().map(|(_, l)| l), again);
     }
 }
 
@@ -1086,8 +1137,7 @@ fn discovery_socket() -> Option<UdpSocket> {
     let addr: SocketAddr = (Ipv4Addr::UNSPECIFIED, wire::DISCOVERY_PORT).into();
     sock.bind(&addr.into()).ok()?;
     let udp: UdpSocket = sock.into();
-    udp.set_read_timeout(Some(Duration::from_millis(500)))
-        .ok()?;
+    udp.set_nonblocking(true).ok()?;
     Some(udp)
 }
 
@@ -1104,8 +1154,10 @@ const ADDRS_EVERY: Duration = Duration::from_secs(2);
 /// How often it looks whether the router is still the same one, when the addresses are.
 /// On macOS that takes starting two small programs.
 const LOOK_EVERY: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 30 } else { 10 });
-/// The clock jumped this much between two rounds of [`discovery`] (half a second apart):
-/// this computer slept, and may have been carried somewhere else.
+/// The longest [`discovery`] sleeps, so waking up somewhere else is noticed at once.
+const ROUND: Duration = Duration::from_secs(1);
+/// The clock jumped this much between two rounds of [`discovery`] (at most [`ROUND`]
+/// apart): this computer slept, and may have been carried somewhere else.
 const SLEPT: Duration = Duration::from_secs(15);
 
 /// This computer's IPv4 addresses (not loopback), sorted. IPv6 is left out: its
@@ -1146,7 +1198,7 @@ impl Surroundings {
         }
     }
 
-    /// Tell the service what changed. Cheap; call it about twice a second.
+    /// Tell the service what changed. Cheap; call it every [`ROUND`].
     fn check(&mut self, shared: &Shared) {
         let now = SystemTime::now();
         let slept = now.duration_since(self.clock).is_ok_and(|d| d > SLEPT);
@@ -1191,10 +1243,13 @@ impl Surroundings {
     }
 }
 
+/// No sockets to wait for.
+const NOTHING: Option<&Watched<UdpSocket>> = None;
+
 fn discovery(shared: Arc<Shared>) {
     // (Listening on the well-known port, if we could; sending). Only while there is a
     // network we may use.
-    let mut sockets: Option<(Option<UdpSocket>, UdpSocket)> = None;
+    let mut sockets: Option<(Option<Watched<UdpSocket>>, UdpSocket)> = None;
     // Announce quickly after start (wifi may still be connecting), then every 30 s.
     let schedule = [0u64, 2, 5, 10, 20];
     let mut started = Instant::now();
@@ -1207,11 +1262,11 @@ fn discovery(shared: Arc<Shared>) {
     let mut around = Surroundings::new();
     let mut version = shared.gate.version();
     let mut heard = (Instant::now(), 0u32);
-    while !shared.stop.load(Ordering::Relaxed) {
+    while !shared.is_stopping() {
         around.check(&shared);
         if shared.gate.is_closed() {
             sockets = None;
-            std::thread::sleep(Duration::from_millis(500));
+            shared.discovery.wait(NOTHING, Some(ROUND));
             continue;
         }
         if version != shared.gate.version() {
@@ -1221,7 +1276,7 @@ fn discovery(shared: Arc<Shared>) {
             answered.clear();
         }
         if sockets.is_none() {
-            let listening = discovery_socket();
+            let listening = discovery_socket().and_then(|s| shared.discovery.watch(s).ok());
             if listening.is_none() {
                 let _ = shared.events.send(Event::Problem(format!(
                     "Can't listen for other devices on UDP port {}. They can still find this computer.",
@@ -1239,7 +1294,7 @@ fn discovery(shared: Arc<Shared>) {
             sockets = sender.map(|s| (listening, s));
         }
         let Some((listening, sender)) = &sockets else {
-            std::thread::sleep(Duration::from_secs(5));
+            shared.discovery.wait(NOTHING, Some(Duration::from_secs(5)));
             continue;
         };
         let due = if step < schedule.len() {
@@ -1257,11 +1312,10 @@ fn discovery(shared: Arc<Shared>) {
                 let _ = sender.send_to(&bytes, t);
             }
         }
-        let Some(sock) = listening else {
-            std::thread::sleep(Duration::from_millis(500));
-            continue;
-        };
-        let Ok((n, from)) = sock.recv_from(&mut buf) else {
+        let heard_one = listening.as_ref().map(|s| s.recv_from(&mut buf));
+        let Some(Ok((n, from))) = heard_one else {
+            // Nothing (more) to read: until something comes, or the next round.
+            shared.discovery.wait(listening, Some(ROUND));
             continue;
         };
         // Someone flooding the network shouldn't keep this computer busy.
@@ -1294,88 +1348,6 @@ fn discovery(shared: Arc<Shared>) {
             }
         }
         let _ = shared.events.send(Event::Seen(a, from.ip()));
-    }
-}
-
-/// Requests to the clipboard thread.
-enum ClipReq {
-    /// Put text on the local clipboard (it came from another device).
-    Set(String),
-    /// Read the local clipboard and send it along with the mouse (see
-    /// [`Event::MouseCrossed`]).
-    Follow(String),
-    /// Read the local clipboard now and send it to this device.
-    SendTo(String),
-}
-
-fn clipboard(shared: Arc<Shared>, set_rx: Receiver<ClipReq>) {
-    let mut cb = match arboard::Clipboard::new() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = shared.events.send(Event::Problem(format!(
-                "The clipboard is not available: {e}"
-            )));
-            return;
-        }
-    };
-    // Don't send whatever happens to be on the clipboard at startup.
-    let mut last = cb.get_text().unwrap_or_default();
-    let mut last_seq = clipboard_seq();
-    while !shared.stop.load(Ordering::Relaxed) {
-        match set_rx.recv_timeout(Duration::from_millis(400)) {
-            Ok(ClipReq::Set(text)) => {
-                if cb.set_text(text.clone()).is_ok() {
-                    last = text;
-                }
-                continue;
-            }
-            Ok(ClipReq::SendTo(peer)) => {
-                let text = cb.get_text().unwrap_or_default();
-                let _ = shared.events.send(Event::ClipboardFor(peer, text));
-                continue;
-            }
-            Ok(ClipReq::Follow(peer)) => {
-                let text = cb.get_text().unwrap_or_default();
-                let _ = shared.events.send(Event::ClipboardFollows(peer, text));
-                continue;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-        if !shared.clipboard_active.load(Ordering::Relaxed) {
-            continue;
-        }
-        // Where the system numbers clipboard changes, only read it when it changed.
-        let seq = clipboard_seq();
-        if seq.is_some() && seq == last_seq {
-            continue;
-        }
-        last_seq = seq;
-        if let Ok(text) = cb.get_text() {
-            if text != last {
-                last.clone_from(&text);
-                let _ = shared.events.send(Event::Clipboard(text));
-            }
-        }
-    }
-}
-
-/// Windows counts every change of the clipboard. Asking costs nothing, while reading the
-/// text opens the clipboard (other programs can't use it for that moment) and copies it
-/// all, which is why it's only read when the number moved (T-74). `None` elsewhere.
-#[cfg_attr(
-    windows,
-    expect(clippy::unnecessary_wraps, reason = "None on other OSes")
-)]
-fn clipboard_seq() -> Option<u32> {
-    #[cfg(windows)]
-    {
-        // SAFETY: plain query without arguments.
-        Some(unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() })
-    }
-    #[cfg(not(windows))]
-    {
-        None
     }
 }
 
@@ -1538,6 +1510,8 @@ struct Core {
     browsing: HashMap<u64, Browsing>,
     /// Listings and file requests from other devices being worked on right now.
     serving: Arc<AtomicUsize>,
+    /// Something happened: don't wait [`IDLE_TICK`] for the next [`Core::tick`].
+    look: bool,
 }
 
 /// A folder listing we asked another device for.
@@ -1556,7 +1530,8 @@ pub struct Listing {
     pub path: String,
     /// What was asked for: `path`, or the path as typed ("/home/me/Videos").
     pub asked: String,
-    pub entries: Vec<browse::Entry>,
+    /// (Shared, as every page drawn takes a copy of the status and folders can be big.)
+    pub entries: Arc<[browse::Entry]>,
     /// Why it can't be shown (empty: it can).
     pub error: String,
     /// The folder has more than fits in one listing.
@@ -1605,7 +1580,7 @@ pub const MIN_SPLIT: f32 = 0.2;
 const EXPECT_FOR: Duration = Duration::from_secs(600);
 
 /// See the module docs. Well above the window's one-minute safety-net redraw.
-pub const HEARTBEAT_TIMEOUT_SECS: i64 = 180;
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Two links to the same device that come up this close together were made at the same
 /// moment by both sides (see [`Core::on_up`]).
@@ -1628,9 +1603,31 @@ const STRANGER_TIME_ASKED: Duration = Duration::from_secs(120);
 /// Shortest time between two tries to reach a paired device.
 const RETRY: Duration = Duration::from_secs(3);
 const DISCOVERED_TTL: Duration = Duration::from_secs(100);
+/// How often [`Core::tick`] runs while something is going on, and otherwise. What happens
+/// comes as events; the tick is for what runs out or is due again.
+const TICK: Duration = Duration::from_secs(1);
+const IDLE_TICK: Duration = Duration::from_secs(5);
 /// How often this computer's battery is read. A percent moves about once a minute on a
 /// busy laptop, and plugging in shows up within this time.
 pub const BATTERY_CHECK: Duration = Duration::from_secs(30);
+
+/// How long the app hasn't called `refresh`: the plugin was switched off, or the window
+/// closed. Counted in rounds of the core, not by the clock: after a night's sleep the
+/// clock says hours, and stopping then left devices disconnected for up to a minute.
+#[derive(Default)]
+struct Silence(Duration);
+
+impl Silence {
+    /// Called every round, `passed` after the last one. True: shut down.
+    fn too_long(&mut self, heard: bool, passed: Duration) -> bool {
+        self.0 = if heard {
+            Duration::ZERO
+        } else {
+            self.0 + passed.min(IDLE_TICK)
+        };
+        self.0 > HEARTBEAT_TIMEOUT
+    }
+}
 
 impl Core {
     fn run(mut self, rx: Receiver<Event>) {
@@ -1642,11 +1639,17 @@ impl Core {
         self.last_battery_check = Some(Instant::now());
         self.publish();
         let mut last_tick = Instant::now();
+        let mut silence = Silence::default();
         loop {
-            if self.shared.stop.load(Ordering::Relaxed) {
+            if self.shared.is_stopping() {
                 break;
             }
-            match rx.recv_timeout(Duration::from_millis(500)) {
+            let every = if self.look || self.expects_something() {
+                TICK
+            } else {
+                IDLE_TICK
+            };
+            match rx.recv_timeout(every.saturating_sub(last_tick.elapsed())) {
                 Ok(ev) => {
                     let mut redraw = self.handle_one(ev);
                     // Handle a burst of events before redrawing.
@@ -1660,12 +1663,17 @@ impl Core {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if last_tick.elapsed() >= Duration::from_secs(1) {
+            if last_tick.elapsed() >= if self.look { TICK } else { every } {
+                let beat = self.shared.heartbeat.swap(false, Ordering::Relaxed);
+                if silence.too_long(beat, last_tick.elapsed()) {
+                    break;
+                }
                 last_tick = Instant::now();
+                self.look = false;
                 self.tick();
             }
         }
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.stop();
         for l in self.links.values() {
             let _ = l.tx.send(LinkCmd::Close);
         }
@@ -1680,13 +1688,23 @@ impl Core {
         }
     }
 
+    /// Something is going on that [`Core::tick`] keeps the time for.
+    fn expects_something(&self) -> bool {
+        !self.pairing.is_empty()
+            || !self.browsing.is_empty()
+            || !self.connecting.is_empty()
+            || !self.trying.is_empty()
+            || matches!(self.question, Some((_, _, false)))
+            // The next try to reach a paired device.
+            || (!self.shared.gate.is_closed()
+                && self.backoff.iter().any(|(id, (next, _))| {
+                    *next < Instant::now() + IDLE_TICK
+                        && !self.links.contains_key(id)
+                        && self.shared.is_paired(id)
+                }))
+    }
+
     fn tick(&mut self) {
-        // The app stopped calling refresh: the plugin was switched off (or the window
-        // closed). Shut down.
-        if now_unix() - self.shared.heartbeat.load(Ordering::Relaxed) > HEARTBEAT_TIMEOUT_SECS {
-            self.shared.stop.store(true, Ordering::Relaxed);
-            return;
-        }
         let mut changed = false;
         // Settings changed by an agent (scripts, allow commands): tell paired devices.
         if self.settings.reload_if_changed() {
@@ -2130,7 +2148,12 @@ impl Core {
                 false
             }
             Event::Seen(a, ip) => self.on_seen(a, ip),
+            Event::Look => {
+                self.look = true;
+                false
+            }
             ev => {
+                self.look = true;
                 self.handle(ev);
                 true
             }
@@ -2152,7 +2175,7 @@ impl Core {
                 self.save_networks();
                 self.apply_networks();
             }
-            Event::Listening => {}
+            Event::Listening | Event::Look => {}
             Event::ThinksPaired { peer } => {
                 // Unpaired here while it was off: tell it, or it would connect and ask
                 // for our things forever (T-175).
@@ -2832,7 +2855,7 @@ impl Core {
                 }
                 self.hub
                     .set_device_name(&self.settings.get().display_name());
-                self.shared.rescan.store(true, Ordering::Relaxed);
+                self.shared.rescan();
                 self.broadcast(&self.shared.hello());
                 self.desk_info();
             }
@@ -2859,7 +2882,7 @@ impl Core {
             },
             Command::ClearFinished => self.transfers.retain(|t| !t.state.finished()),
             Command::Rescan => {
-                self.shared.rescan.store(true, Ordering::Relaxed);
+                self.shared.rescan();
                 self.backoff.clear();
                 self.auto_connect();
             }
@@ -3120,7 +3143,7 @@ impl Core {
                     Listing {
                         path: result.path,
                         asked: asked.to_owned(),
-                        entries: result.entries,
+                        entries: result.entries.into(),
                         error: result.error,
                         truncated: result.truncated,
                         loading: false,
@@ -3149,7 +3172,7 @@ impl Core {
                         location: access.shown(&rel),
                         asked: path.clone(),
                         path: rel,
-                        entries,
+                        entries: entries.into(),
                         error,
                         truncated,
                         loading: false,
@@ -3895,7 +3918,7 @@ impl Core {
     fn update_clipboard_active(&self) {
         let any = self.settings.get().clipboard_sync
             && self.links.keys().any(|id| self.shared.is_paired(id));
-        self.shared.clipboard_active.store(any, Ordering::Relaxed);
+        let _ = self.clip_tx.send(ClipReq::Watch(any));
     }
 
     fn devices(&self) -> Vec<DeviceView> {
@@ -4082,6 +4105,17 @@ pub fn parse_address(text: &str) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sleeping_computer_is_not_a_closed_window() {
+        let mut s = Silence::default();
+        assert!(!s.too_long(true, TICK));
+        assert!(!s.too_long(false, Duration::from_hours(8)), "a night");
+        assert!(!s.too_long(true, IDLE_TICK));
+        // Nobody calls for minutes on end.
+        let rounds = (1..1000).find(|_| s.too_long(false, IDLE_TICK)).unwrap();
+        assert_eq!(IDLE_TICK * (rounds - 1), HEARTBEAT_TIMEOUT);
+    }
 
     #[test]
     fn addresses() {

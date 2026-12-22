@@ -14,6 +14,7 @@
 mod bar;
 mod battery;
 mod browse;
+mod clip;
 mod commands;
 mod crypto;
 mod cursor;
@@ -29,6 +30,7 @@ mod networks_ui;
 mod notify;
 mod service;
 mod ui;
+mod wait;
 mod wire;
 
 use std::time::{Duration, Instant};
@@ -335,23 +337,10 @@ impl Plugin for DevicesPlugin {
         let Some(svc) = self.service.as_ref() else {
             return NavStatus::Idle;
         };
-        let st = svc.status();
-        if st
-            .devices
-            .iter()
-            .any(|d| matches!(d.pairing, service::Pairing::Incoming { .. }))
-        {
-            NavStatus::Attention
-        } else {
-            match st
-                .devices
-                .iter()
-                .filter(|d| d.paired && d.connected)
-                .count()
-            {
-                0 => NavStatus::Idle,
-                n => NavStatus::Active(n as u32),
-            }
+        match svc.at_a_glance() {
+            (true, _) => NavStatus::Attention,
+            (false, 0) => NavStatus::Idle,
+            (false, n) => NavStatus::Active(n as u32),
         }
     }
 
