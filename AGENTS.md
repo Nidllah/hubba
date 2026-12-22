@@ -69,6 +69,9 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/input/             Mouse/keyboard sharing across the screen edge: layout.rs
                            (where devices' screens sit, edge arithmetic), capture_win.rs
                            (send: Windows low-level hooks), win/x11/uinput.rs (replay)
+  src/net.rs             Which networks this computer is on, and the gate: nothing is sent,
+                           heard or connected on a network the person doesn't trust
+  src/networks_ui.rs     The Networks page, the strip and sign on every page, "are you sure?"
   src/ui.rs              The Devices page
   src/files_ui.rs        The Files page: this computer and a device side by side, drag to copy
 ```
@@ -97,7 +100,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    App-level features (not in a plugin, e.g. Settings) get a `hubba_*` tool in
    `crates/hubba-app/src/mcp.rs`. Check with `cargo run -- tools`. Write tools that small
    models can use: see [Tools any AI can use](#tools-any-ai-can-use).
-   Deliberate exceptions, decided by the maintainer: accepting a device pairing,
+   Deliberate exceptions, decided by the maintainer: accepting a device pairing, trusting
+   a network (hiding on one is a tool),
    letting other devices browse this computer's files, making a task board private
    or visible to agents, and uninstalling hubba stay human-only (no agent tool). Turning browsing off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
@@ -265,6 +269,9 @@ cargo run -- tools        # see its agent tools
 | `description` | Settings page | one sentence |
 | `nav_status` | every frame | sidebar look: `Idle` grey, `Active(n)` faint green + n dashes, `Attention` "!" (no counts) |
 | `tray_note` | every frame | one short sentence the person must notice even with the window hidden ("Laptop is controlling this computer"): the tray icon gets a dot, the sentence is its tooltip. Read a field, don't compute |
+| `banner`, `banner_clicked` | every frame | a strip along the top of every page while something is off (hubba is hiding on this network). Rare: one that is always there is soon not seen |
+| `mark`, `mark_clicked` | every frame | the small sign at the bottom of the sidebar, always there (which network this is) |
+| `dialogs` | every frame, on any page | questions that must work on top of other pages, e.g. after `banner_clicked`; draw nothing otherwise |
 | `refresh` | ~1×/s and before each tool call | call `store.reload_if_changed()` |
 | `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
 | `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |

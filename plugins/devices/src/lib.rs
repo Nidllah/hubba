@@ -25,6 +25,7 @@ mod link;
 mod links;
 mod model;
 mod net;
+mod networks_ui;
 mod notify;
 mod service;
 mod ui;
@@ -38,11 +39,12 @@ const BROWSE_WAIT: Duration = Duration::from_secs(15);
 use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
 use hubba_core::{
-    egui, JsonStore, NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec,
+    egui, Banner, JsonStore, Mark, NavStatus, Plugin, PluginContext, SearchItem, ToolResult,
+    ToolSpec,
 };
 
 use model::{Action, Outbox, OutboxItem, Settings, Snapshot};
-use service::Service;
+use service::{Service, Whereabouts};
 
 pub const ID: &str = "devices";
 
@@ -354,8 +356,40 @@ impl Plugin for DevicesPlugin {
     }
 
     fn tray_note(&self) -> Option<String> {
-        let name = self.service.as_ref()?.controlled_by()?;
-        Some(format!("{name} is controlling this computer"))
+        let s = self.service.as_ref()?;
+        if let Some(name) = s.controlled_by() {
+            return Some(format!("{name} is controlling this computer"));
+        }
+        match s.whereabouts()? {
+            (Whereabouts::New, n) => Some(format!("New network: {}. Is it yours?", n.label)),
+            _ => None,
+        }
+    }
+
+    fn banner(&self) -> Option<Banner> {
+        let (place, n) = self.service.as_ref()?.whereabouts()?;
+        networks_ui::banner(place, &n)
+    }
+
+    fn mark(&self) -> Option<Mark> {
+        let (place, n) = self.service.as_ref()?.whereabouts()?;
+        Some(networks_ui::mark(place, &n))
+    }
+
+    fn mark_clicked(&mut self) {
+        self.ui.view = ui::View::Networks;
+    }
+
+    fn banner_clicked(&mut self) {
+        if let Some((_, n)) = self.service.as_ref().and_then(Service::whereabouts) {
+            self.ui.trust = Some((n.id, true));
+        }
+    }
+
+    fn dialogs(&mut self, ui: &mut egui::Ui) {
+        if let Some(s) = &self.service {
+            networks_ui::dialogs(ui, s, &mut self.ui);
+        }
     }
 
     fn refresh(&mut self) {
@@ -435,7 +469,7 @@ impl Plugin for DevicesPlugin {
             ),
             ToolSpec::new(
                 "list_devices",
-                "List paired devices (the user's other computers): whether each is connected right now, its battery (percent and whether it's charging; null for a computer without one, or one that isn't connected), what it allows and its hubba version. this_computer has this computer's own battery and settings.",
+                "List paired devices (the user's other computers): whether each is connected right now, its battery (percent and whether it's charging; null for a computer without one, or one that isn't connected), what it allows and its hubba version. this_computer has this computer's own battery and settings. hidden = true: this computer is on a network the person hasn't said they trust, so no device can be reached until they do (in the hubba window).",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -630,6 +664,7 @@ impl Plugin for DevicesPlugin {
                 let s = self.settings.get();
                 Ok(json!({
                     "window_running": snap.running,
+                    "hidden": snap.running && snap.hidden,
                     "devices": devices,
                     "recent_commands": snap.command_results,
                     "this_computer": {
@@ -1096,6 +1131,44 @@ mod agent_tools {
         // Needs the window: a clear error instead of a silent queue.
         assert!(p.call_tool("refresh", json!({})).is_err());
         assert!(p.call_tool("nope", json!({})).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// T-152: an agent can hide hubba on a network, and only that.
+    #[test]
+    fn agents_can_hide_but_not_trust() {
+        let (mut p, d) = plugin("net");
+        let net = |id: &str, name: &str| net::Network {
+            id: id.into(),
+            name: name.into(),
+            router: Some("10.0.0.1".parse().unwrap()),
+            ip: "10.0.0.7".parse().unwrap(),
+            mask: "255.255.255.0".parse().unwrap(),
+        };
+        p.settings.update(|s| {
+            for n in [
+                net("r1", "Home wifi"),
+                net("r2", "Guest"),
+                net("r3", "Guest"),
+            ] {
+                s.networks.seen(&n, 1);
+                s.networks.answer(&n.id, true, 1);
+            }
+        });
+        let hide = |p: &mut DevicesPlugin, a: Value| p.call_tool("hide_on_network", a);
+        hide(&mut p, json!({"network": "home WIFI"})).unwrap();
+        assert!(!p.settings.get().networks.trusts("r1"));
+        let which = hide(&mut p, json!({"network": "Guest"})).unwrap_err();
+        assert!(which.contains("r2") && which.contains("r3"), "{which}");
+        assert!(hide(&mut p, json!({"network": "Nowhere"})).is_err());
+        assert!(hide(&mut p, json!({})).is_err(), "not on a network now");
+        hide(&mut p, json!({"network": "r2"})).unwrap();
+        assert!(!p.settings.get().networks.trusts("r2"));
+        assert!(p.settings.get().networks.trusts("r3"));
+        assert!(
+            !p.tools().iter().any(|t| t.name.contains("trust")),
+            "trusting is for the person"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

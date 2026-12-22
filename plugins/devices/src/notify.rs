@@ -27,14 +27,45 @@ enum Note {
     Clipboard {
         from: String,
     },
+    Network {
+        name: String,
+    },
 }
 
-/// What to show: a title, a line of text, and the file to show when clicked.
+/// What a click on a notification does.
+#[derive(Clone, Debug, PartialEq)]
+enum Click {
+    Nothing,
+    /// Show this file in its folder.
+    File(PathBuf),
+    /// Bring up the hubba window.
+    Hubba,
+}
+
+impl Click {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    fn go(&self) {
+        match self {
+            Click::Nothing => {}
+            Click::File(path) => show_in_folder(path),
+            // A second start asks the running window to show itself.
+            Click::Hubba => {
+                if let Ok(child) =
+                    std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn())
+                {
+                    crate::commands::reap(child);
+                }
+            }
+        }
+    }
+}
+
+/// What to show: a title, a line of text, and what a click does.
 #[derive(Debug, PartialEq)]
 struct Shown {
     title: String,
     body: String,
-    reveal: Option<PathBuf>,
+    click: Click,
 }
 
 /// A file from another device was saved here.
@@ -50,6 +81,13 @@ pub fn file_received(from: &str, name: &str, path: PathBuf) {
 pub fn clipboard_received(from: &str) {
     send(Note::Clipboard {
         from: from.to_owned(),
+    });
+}
+
+/// This computer is on a network the person hasn't said anything about (T-152).
+pub fn new_network(name: &str) {
+    send(Note::Network {
+        name: name.to_owned(),
     });
 }
 
@@ -70,6 +108,7 @@ fn send(note: Note) {
                     match rx.recv_timeout(wait) {
                         Ok(Note::File { from, name, path }) => files.push((from, name, path)),
                         Ok(Note::Clipboard { from }) => show(&clipboard_text(&from)),
+                        Ok(Note::Network { name }) => show(&network_text(&name)),
                         Err(RecvTimeoutError::Timeout) => {
                             if let Some(s) = files_text(&files) {
                                 show(&s);
@@ -91,7 +130,15 @@ fn clipboard_text(from: &str) -> Shown {
     Shown {
         title: "Clipboard received".into(),
         body: format!("From {from}. Paste it anywhere."),
-        reveal: None,
+        click: Click::Nothing,
+    }
+}
+
+fn network_text(name: &str) -> Shown {
+    Shown {
+        title: format!("New network: {name}"),
+        body: "hubba is hiding until you say if you trust it. Open hubba to answer.".into(),
+        click: Click::Hubba,
     }
 }
 
@@ -118,7 +165,7 @@ fn files_text(files: &[(String, String, PathBuf)]) -> Option<Shown> {
     Some(Shown {
         title,
         body: format!("From {from}. {click}"),
-        reveal: Some(last_path.clone()),
+        click: Click::File(last_path.clone()),
     })
 }
 
@@ -164,9 +211,10 @@ fn show(s: &Shown) {
         Toast::POWERSHELL_APP_ID
     };
     let mut toast = Toast::new(app_id).title(&s.title).text1(&s.body);
-    if let Some(path) = s.reveal.clone() {
+    if s.click != Click::Nothing {
+        let click = s.click.clone();
         toast = toast.on_activated(move |_| {
-            show_in_folder(&path);
+            click.go();
             Ok(())
         });
     }
@@ -207,27 +255,29 @@ fn show(s: &Shown) {
     n.appname("hubba").summary(&s.title).body(&s.body);
     #[cfg(not(target_os = "macos"))]
     {
-        n.icon(if s.reveal.is_some() {
-            "document-save"
-        } else {
-            "edit-paste"
-        });
-        if s.reveal.is_some() {
+        let (icon, action) = match s.click {
+            Click::File(_) => ("document-save", "Show in folder"),
+            Click::Hubba => ("network-wireless", "Open hubba"),
+            Click::Nothing => ("edit-paste", ""),
+        };
+        n.icon(icon);
+        if !action.is_empty() {
             // "default" is what a click on the notification itself does.
-            n.action("default", "Show in folder");
+            n.action("default", action);
         }
     }
     match n.show() {
         #[cfg(not(target_os = "macos"))]
         Ok(handle) => {
-            if let Some(path) = s.reveal.clone() {
+            if s.click != Click::Nothing {
+                let click = s.click.clone();
                 // Waiting for the click blocks, so it gets its own short-lived thread.
                 let _ = std::thread::Builder::new()
                     .name("hubba-notify-click".into())
                     .spawn(move || {
                         handle.wait_for_action(|action| {
                             if action == "default" {
-                                show_in_folder(&path);
+                                click.go();
                             }
                         });
                     });
@@ -252,7 +302,7 @@ mod tests {
         let s = files_text(&[f("Laptop", "photo.jpg")]).unwrap();
         assert_eq!(s.title, "Received photo.jpg");
         assert!(s.body.starts_with("From Laptop."));
-        assert_eq!(s.reveal, Some(PathBuf::from("/dl/photo.jpg")));
+        assert_eq!(s.click, Click::File("/dl/photo.jpg".into()));
     }
 
     #[test]
@@ -260,7 +310,7 @@ mod tests {
         let s = files_text(&[f("Laptop", "a.txt"), f("Laptop", "b.txt")]).unwrap();
         assert_eq!(s.title, "Received 2 files");
         assert!(s.body.starts_with("From Laptop."));
-        assert_eq!(s.reveal, Some(PathBuf::from("/dl/b.txt")));
+        assert_eq!(s.click, Click::File("/dl/b.txt".into()));
         let s = files_text(&[f("Laptop", "a"), f("Desktop", "b")]).unwrap();
         assert!(s.body.starts_with("From your devices."));
         assert!(files_text(&[]).is_none());
@@ -270,6 +320,6 @@ mod tests {
     fn clipboard() {
         let s = clipboard_text("Desktop");
         assert_eq!(s.title, "Clipboard received");
-        assert_eq!(s.reveal, None);
+        assert_eq!(s.click, Click::Nothing);
     }
 }

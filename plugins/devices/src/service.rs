@@ -44,6 +44,7 @@ use crate::model::{
     Script, Settings, Snapshot, SnapshotDevice, SnapshotNetwork, SnapshotTransfer,
 };
 use crate::net::{Gate, KnownNetwork, Network, Watch};
+use crate::notify;
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
 
 // ---------------------------------------------------------------------------------------
@@ -76,6 +77,8 @@ pub struct Shared {
     pub gate: Gate,
     /// The [`Gate::version`] the listener has caught up with.
     listening: AtomicU64,
+    /// The network whose question the person has seen in the window.
+    question_seen: Mutex<String>,
     /// Paired devices that may add files to this computer's folders.
     adders: RwLock<HashSet<String>>,
     /// Files we asked a device for, to put in a folder here: (device, file name, folder,
@@ -315,8 +318,6 @@ pub enum Command {
     /// The person's answer: this network (its id) is theirs, or hubba stays hidden
     /// there. Only the person can say yes, never an agent.
     TrustNetwork(String, bool),
-    /// Take a network off the list; hubba asks again next time.
-    ForgetNetwork(String),
     /// Run a command on a paired device.
     RunOn(String, Run),
     /// Replace this computer's own scripts.
@@ -501,6 +502,8 @@ impl TransferView {
 pub struct NetworkView {
     pub id: String,
     pub label: String,
+    /// The system gave it a name (otherwise `label` describes it).
+    pub named: bool,
     pub router: Option<Ipv4Addr>,
     /// This computer is on it now.
     pub here: bool,
@@ -520,6 +523,17 @@ pub enum Whereabouts {
     /// Only networks they don't trust: hubba is hiding.
     NotTrusted,
     Trusted,
+}
+
+impl NetworkView {
+    /// To use in a sentence: `“Cafe Guest”` or `the network with router 10.0.0.1`.
+    pub fn in_words(&self) -> String {
+        match (self.named, self.router) {
+            (true, _) => format!("“{}”", self.label),
+            (false, Some(r)) => format!("the network with router {r}"),
+            (false, None) => "this network without a router".into(),
+        }
+    }
 }
 
 impl Status {
@@ -747,6 +761,7 @@ impl Service {
                 Gate::default()
             },
             listening: AtomicU64::new(u64::MAX),
+            question_seen: Mutex::default(),
             adders: RwLock::new(adders(settings.get())),
             expected: Mutex::new(Vec::new()),
             blocked: {
@@ -830,6 +845,7 @@ impl Service {
             listings: HashMap::new(),
             here: Listing::default(),
             networks: Vec::new(),
+            question: None,
             sent_into: HashMap::new(),
             browsing: HashMap::new(),
             serving: Arc::new(AtomicUsize::new(0)),
@@ -849,6 +865,21 @@ impl Service {
     /// A copy of the current state for drawing.
     pub fn status(&self) -> Status {
         self.status.lock().map_or_default(|s| s.clone())
+    }
+
+    /// Where this computer is (see [`Status::whereabouts`]; cheap: no full copy).
+    pub fn whereabouts(&self) -> Option<(Whereabouts, NetworkView)> {
+        let st = self.status.lock().ok()?;
+        st.whereabouts().map(|(w, n)| (w, n.clone()))
+    }
+
+    /// The person has the question about this network in front of them.
+    pub fn sees_question(&self, network: &str) {
+        if let Ok(mut s) = self.shared.question_seen.lock() {
+            if *s != network {
+                network.clone_into(&mut s);
+            }
+        }
     }
 
     /// The name of the device controlling this computer right now (cheap: no full copy
@@ -1055,6 +1086,9 @@ fn discovery_socket() -> Option<UdpSocket> {
         .ok()?;
     Some(udp)
 }
+
+/// How long the window has to ask about a new network before a notification does.
+const NOTIFY_AFTER: Duration = Duration::from_secs(5);
 
 /// Most "here I am" messages looked at per second.
 const MAX_HEARD: u32 = 100;
@@ -1491,6 +1525,8 @@ struct Core {
     here: Listing,
     /// The networks this computer is on now.
     networks: Vec<Network>,
+    /// The network to ask about: its id, since when, and whether a notification said so.
+    question: Option<(String, Instant, bool)>,
     /// Files we send into a folder on another device: (device, transfer) -> folder, to
     /// show that folder again once they're there.
     sent_into: HashMap<(String, u64), String>,
@@ -1738,6 +1774,7 @@ impl Core {
             .retain(|_, (t, _)| t.elapsed() < Duration::from_secs(20));
         self.auto_connect();
         self.push_sync();
+        self.notify_question();
         // Monitors plugged in or out: tell paired devices our new screen size.
         if self
             .last_screen_check
@@ -1908,6 +1945,34 @@ impl Core {
                 })
     }
 
+    /// A new network, and the window isn't in front of the person: tell them with a
+    /// notification, once.
+    fn notify_question(&mut self) {
+        let known = &self.settings.get().networks;
+        let new = self
+            .networks
+            .iter()
+            .find(|n| known.get(&n.id).is_none_or(|k| k.trusted.is_none()) && self.worth_asking(n));
+        let Some(n) = new else {
+            self.question = None;
+            return;
+        };
+        let (id, name) = (n.id.clone(), n.label());
+        match &mut self.question {
+            Some((asked, since, told)) if *asked == id => {
+                if *told || since.elapsed() < NOTIFY_AFTER {
+                    return;
+                }
+                *told = true;
+                let seen = self.shared.question_seen.lock().is_ok_and(|s| *s == id);
+                if !seen && !cfg!(test) {
+                    notify::new_network(&name);
+                }
+            }
+            _ => self.question = Some((id, Instant::now(), false)),
+        }
+    }
+
     fn trust_network(&mut self, id: &str, yes: bool) {
         let now = now_unix();
         let here = self.networks.iter().find(|n| n.id == id).cloned();
@@ -1964,6 +2029,7 @@ impl Core {
             NetworkView {
                 id: n.id.clone(),
                 // Its name may be missing for a moment.
+                named: !n.name.is_empty() || k.is_some_and(|k| !k.name.is_empty()),
                 label: k
                     .filter(|_| n.name.is_empty())
                     .map_or_else(|| n.label(), KnownNetwork::label),
@@ -1988,6 +2054,7 @@ impl Core {
             .map(|k| NetworkView {
                 id: k.id.clone(),
                 label: k.label(),
+                named: !k.name.is_empty(),
                 router: k.router,
                 here: false,
                 ask: false,
@@ -2774,11 +2841,6 @@ impl Core {
                 });
             }
             Command::TrustNetwork(id, yes) => self.trust_network(&id, yes),
-            Command::ForgetNetwork(id) => {
-                self.settings.update(|s| s.networks.remove(&id));
-                self.save_networks();
-                self.apply_networks();
-            }
             Command::ConnectTo(text) => match parse_address(&text) {
                 Some(addr) => {
                     self.connecting.remove(&addr);

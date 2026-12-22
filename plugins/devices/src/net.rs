@@ -163,11 +163,6 @@ impl Known {
         }
         true
     }
-
-    /// Off the list: hubba asks again next time.
-    pub fn remove(&mut self, id: &str) {
-        self.0.retain(|k| k.id != id);
-    }
 }
 
 fn same_net(ip: Ipv4Addr, mask: Ipv4Addr, other: Ipv4Addr) -> bool {
@@ -982,8 +977,6 @@ mod tests {
         assert!(k.trusts("home") && k.get("0").is_none() && k.get("204").is_some());
         k.answer("home", false, 5000);
         assert!(!k.trusts("home"));
-        k.remove("home");
-        assert!(k.get("home").is_none());
     }
 
     #[test]
