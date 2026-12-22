@@ -102,7 +102,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    models can use: see [Tools any AI can use](#tools-any-ai-can-use).
    Deliberate exceptions, decided by the maintainer: accepting a device pairing,
    letting other devices browse this computer's files, making a task board private
-   or visible to agents, and uninstalling hubba stay human-only (no agent tool). Turning browsing off is a tool.
+   or visible to agents, connecting or disconnecting AI apps, and uninstalling hubba stay
+   human-only (no agent tool). Turning browsing off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
 7. **Every pull request starts with a release-notes section** in its description:
