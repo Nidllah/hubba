@@ -167,15 +167,34 @@ fn connections_log_in_by_themselves() {
     live(&mut p, json!({"say": "{secret}"}));
     assert_eq!(heard(&mut p), json!(["{secret}"]));
 
+    // Another key. The plugin starts over here, and in the other hubba (the window and
+    // `hubba mcp` each run it) the connection made with the old key is over.
+    let data = p.file().ancestors().nth(2).unwrap().to_owned();
+    let mut other = WasmPlugin::load(p.file(), &PluginContext::new(data)).unwrap();
     let closed = |p: &mut WasmPlugin| heard(p)[0].as_str().unwrap().to_owned();
-    // Another key: the connection made with the old one is over.
+    live(&mut other, json!({ "url": url }));
+    assert_eq!(heard(&mut other), json!(["hello •••"]));
     p.log_in("home", &server, "another-key").unwrap();
-    assert!(closed(&mut p).contains("changed the login"));
+    assert_eq!(heard(&mut p), json!([]));
+    // (It looks at most once a second, like for a host the user takes back.)
+    let a_second = || std::thread::sleep(std::time::Duration::from_millis(1100));
+    a_second();
+    assert!(closed(&mut other).contains("changed the login"));
     p.log_in("home", &server, KEY).unwrap();
-    live(&mut p, json!({ "url": url }));
-    assert_eq!(heard(&mut p), json!(["hello •••"]));
+    for p in [&mut p, &mut other] {
+        live(p, json!({ "url": url }));
+        assert_eq!(heard(p), json!(["hello •••"]));
+    }
     p.log_out("home");
-    assert!(closed(&mut p).starts_with("closed ask"));
+    assert_eq!(heard(&mut p), json!([]));
+    a_second();
+    assert!(closed(&mut other).starts_with("closed ask"));
+
+    // Refreshed (once a second, and before every tool call) it starts over there too.
+    p.log_in("home", &server, KEY).unwrap();
+    live(&mut other, json!({ "url": url }));
+    other.refresh();
+    assert_eq!(heard(&mut other), json!([]));
 }
 
 /// A plugin that is taken away takes its logins with it: whoever gets its id next has none.

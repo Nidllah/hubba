@@ -1407,17 +1407,12 @@ impl eframe::App for HubApp {
             self.sync_arrivals = arrivals;
         }
         self.update_tray_note();
-        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
-        // The user's own plugins are promised a `refresh` a second (ABI.md), and may fetch
-        // something then.
+        // The user's own plugins are promised a `refresh` a second (ABI.md), also in a window
+        // nobody touches: they may fetch something then, or connect again.
         let own = self.plugins[self.own.built_in..]
             .iter()
             .any(|p| self.settings.get().is_enabled(p.id()) && !self.crashed.contains_key(p.id()));
-        ctx.request_repaint_after(if own && (self.hidden || minimized) {
-            REFRESH_EVERY
-        } else {
-            SAFETY_NET
-        });
+        ctx.request_repaint_after(if own { REFRESH_EVERY } else { SAFETY_NET });
         let due = self
             .last_update_check
             .is_none_or(|t| t.elapsed() >= Duration::from_hours(6));
