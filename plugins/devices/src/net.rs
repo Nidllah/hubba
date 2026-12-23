@@ -26,6 +26,14 @@ use crate::wire;
 
 type Mac = [u8; 6];
 
+/// How this computer reaches a network, as far as the system says.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Wifi,
+    Cable,
+}
+
 /// A network this computer is on right now (one per local address).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Network {
@@ -35,6 +43,7 @@ pub struct Network {
     /// What the system calls it ("Home wifi"), if it says. Chosen by whoever set up the
     /// network, so only for showing.
     pub name: String,
+    pub kind: Option<Kind>,
     pub router: Option<Ipv4Addr>,
     /// This computer's address there.
     pub ip: Ipv4Addr,
@@ -48,7 +57,7 @@ impl Network {
 
     /// For people: its name, or something to recognise it by.
     pub fn label(&self) -> String {
-        label(&self.name, self.router, Some(self.ip))
+        label(&self.name, self.kind, self.router, Some(self.ip))
     }
 
     /// Whoever is on this network came through a router: a wifi or a cable, not
@@ -58,9 +67,15 @@ impl Network {
     }
 }
 
-fn label(name: &str, router: Option<Ipv4Addr>, ip: Option<Ipv4Addr>) -> String {
+/// A network without a name is called by how this computer reaches it. The router's address
+/// is told beside it where there is room (see `networks_ui`).
+fn label(name: &str, kind: Option<Kind>, router: Option<Ipv4Addr>, ip: Option<Ipv4Addr>) -> String {
     match (name, router, ip) {
-        ("", Some(r), _) => format!("Router {r}"),
+        ("", Some(_), _) => match kind {
+            Some(Kind::Wifi) => "Wifi".into(),
+            Some(Kind::Cable) => "Cable".into(),
+            None => "Network".into(),
+        },
         ("", None, Some(ip)) => format!("No router ({ip})"),
         ("", None, None) => "No router".into(),
         (n, ..) => n.to_owned(),
@@ -74,6 +89,8 @@ pub struct KnownNetwork {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub kind: Option<Kind>,
     #[serde(default)]
     pub router: Option<Ipv4Addr>,
     /// `Some(true)`: theirs, hubba works there. `Some(false)`: stay hidden, and don't
@@ -90,7 +107,7 @@ pub struct KnownNetwork {
 
 impl KnownNetwork {
     pub fn label(&self) -> String {
-        label(&self.name, self.router, None)
+        label(&self.name, self.kind, self.router, None)
     }
 }
 
@@ -126,10 +143,12 @@ impl Known {
             // Once an hour is enough.
             let new = now - k.last_seen > 3600
                 || (!n.name.is_empty() && k.name != n.name)
+                || (n.kind.is_some() && k.kind != n.kind)
                 || k.router != n.router;
             if new {
                 k.last_seen = now;
                 k.router = n.router;
+                k.kind = n.kind.or(k.kind);
                 if !n.name.is_empty() {
                     k.name.clone_from(&n.name);
                 }
@@ -139,6 +158,7 @@ impl Known {
         self.0.push(KnownNetwork {
             id: n.id.clone(),
             name: n.name.clone(),
+            kind: n.kind,
             router: n.router,
             trusted: None,
             since: 0,
@@ -379,7 +399,8 @@ const KEEP: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub struct Watch {
     seen: HashMap<(String, Ipv4Addr, Ipv4Addr), (Option<Mac>, Instant)>,
-    names: HashMap<String, String>,
+    /// By network and adapter: a wifi and a cable can lead to the same network.
+    names: HashMap<(String, String), (String, Option<Kind>)>,
 }
 
 impl Watch {
@@ -413,12 +434,13 @@ impl Watch {
                 }
                 continue;
             }
-            n.name = self
+            (n.name, n.kind) = self
                 .names
-                .entry(n.id.clone())
+                .entry((n.id.clone(), adapter.clone()))
                 .or_insert_with(|| {
                     let mac = n.router.and_then(|r| os::mac_of(adapter, n.ip, r));
-                    clean(&os::name_of(adapter, mac).unwrap_or_default())
+                    let name = clean(&os::name_of(adapter, mac).unwrap_or_default());
+                    (name, os::kind_of(adapter))
                 })
                 .clone();
         }
@@ -442,6 +464,7 @@ impl Watch {
                 let net = |id: String, router| Network {
                     id,
                     name: String::new(),
+                    kind: None,
                     router,
                     ip: *ip,
                     mask: *mask,
@@ -525,7 +548,17 @@ fn parse_mac(s: &str) -> Option<Mac> {
 
 #[cfg(target_os = "linux")]
 mod os {
-    use super::{parse_mac, Ipv4Addr, Mac, Router};
+    use super::{parse_mac, Ipv4Addr, Kind, Mac, Router};
+
+    /// A virtual adapter (a bridge, a VPN) has no `device`: neither.
+    pub fn kind_of(adapter: &str) -> Option<Kind> {
+        let at = std::path::Path::new("/sys/class/net").join(adapter);
+        if at.join("wireless").exists() || at.join("phy80211").exists() {
+            Some(Kind::Wifi)
+        } else {
+            at.join("device").exists().then_some(Kind::Cable)
+        }
+    }
 
     pub fn routers() -> Vec<Router> {
         parse_routes(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
@@ -599,7 +632,7 @@ mod os {
 
 #[cfg(target_os = "macos")]
 mod os {
-    use super::{mac_text, Ipv4Addr, Mac, Router};
+    use super::{mac_text, Ipv4Addr, Kind, Mac, Router};
 
     fn run(cmd: &str, args: &[&str]) -> String {
         std::process::Command::new(cmd)
@@ -620,12 +653,35 @@ mod os {
     pub fn name_of(_adapter: &str, _mac: Option<Mac>) -> Option<String> {
         None
     }
+
+    pub fn kind_of(adapter: &str) -> Option<Kind> {
+        let ports = run("/usr/sbin/networksetup", &["-listallhardwareports"]);
+        mac_text::parse_ports(&ports, adapter)
+    }
 }
 
 /// What macOS's tools print. Apart from [`os`] so it is tested everywhere.
 #[cfg(any(target_os = "macos", test))]
 mod mac_text {
-    use super::{parse_mac, Mac, Router};
+    use super::{parse_mac, Kind, Mac, Router};
+
+    /// `Hardware Port: Wi-Fi`, and `Device: en0` on the next line.
+    pub fn parse_ports(text: &str, adapter: &str) -> Option<Kind> {
+        let mut port = "";
+        for l in text.lines() {
+            if let Some(p) = l.strip_prefix("Hardware Port: ") {
+                port = p;
+            } else if l.strip_prefix("Device: ") == Some(adapter) {
+                return if port == "Wi-Fi" {
+                    Some(Kind::Wifi)
+                } else {
+                    let cable = ["Ethernet", "LAN"].iter().any(|w| port.contains(w));
+                    cable.then_some(Kind::Cable)
+                };
+            }
+        }
+        None
+    }
 
     /// `default  192.168.1.1  UGScg  en0`
     pub fn parse_netstat(text: &str) -> Vec<Router> {
@@ -674,9 +730,14 @@ mod os {
         KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     };
 
-    use super::{Ipv4Addr, Mac, Router};
+    use super::{Ipv4Addr, Kind, Mac, Router};
 
     pub fn routers() -> Vec<Router> {
+        adapters().map_or_default(|list| read_list(&list))
+    }
+
+    /// The system's list of adapters, as [`each`] reads it.
+    fn adapters() -> Option<Vec<u64>> {
         let flags = GAA_FLAG_INCLUDE_GATEWAYS
             | GAA_FLAG_SKIP_ANYCAST
             | GAA_FLAG_SKIP_MULTICAST
@@ -697,26 +758,45 @@ mod os {
                 )
             };
             match r {
-                ERROR_SUCCESS => return read_list(&buf),
+                ERROR_SUCCESS => return Some(buf),
                 ERROR_BUFFER_OVERFLOW => {}
-                _ => return Vec::new(),
+                _ => return None,
             }
         }
-        Vec::new()
+        None
+    }
+
+    /// The adapters that are up, each with its number.
+    fn each(buf: &[u64]) -> impl Iterator<Item = (u32, &IP_ADAPTER_ADDRESSES_LH)> {
+        let mut at: *const IP_ADAPTER_ADDRESSES_LH = buf.as_ptr().cast();
+        std::iter::from_fn(move || {
+            // SAFETY: GetAdaptersAddresses filled `buf` with a linked list whose pointers
+            // stay inside it, ended by null.
+            let a = unsafe { at.as_ref() }?;
+            at = a.Next;
+            Some(a)
+        })
+        .filter(|a| a.OperStatus == IfOperStatusUp)
+        // SAFETY: the union always holds the index.
+        .map(|a| (unsafe { a.Anonymous1.Anonymous.IfIndex }, a))
+    }
+
+    pub fn kind_of(adapter: &str) -> Option<Kind> {
+        // The numbers IANA gave these kinds of adapter.
+        const ETHERNET: u32 = 6;
+        const WIFI: u32 = 71;
+        let list = adapters()?;
+        let (_, a) = each(&list).find(|(index, _)| index.to_string() == adapter)?;
+        match a.IfType {
+            WIFI => Some(Kind::Wifi),
+            ETHERNET => Some(Kind::Cable),
+            _ => None,
+        }
     }
 
     fn read_list(buf: &[u64]) -> Vec<Router> {
         let mut out = Vec::new();
-        let mut at: *const IP_ADAPTER_ADDRESSES_LH = buf.as_ptr().cast();
-        // SAFETY: GetAdaptersAddresses filled `buf` with a linked list whose pointers
-        // stay inside it, ended by null.
-        while let Some(a) = unsafe { at.as_ref() } {
-            at = a.Next;
-            if a.OperStatus != IfOperStatusUp {
-                continue;
-            }
-            // SAFETY: the union always holds the index.
-            let index = unsafe { a.Anonymous1.Anonymous.IfIndex };
+        for (index, a) in each(buf) {
             let mut gw = a.FirstGatewayAddress;
             // SAFETY: as above.
             while let Some(g) = unsafe { gw.as_ref() } {
@@ -883,6 +963,7 @@ mod tests {
         Network {
             id: id.into(),
             name: String::new(),
+            kind: None,
             router: None,
             ip: ip(at),
             mask: ip("255.255.255.0"),
@@ -1051,6 +1132,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         }
         assert!(std::env::var_os("CI").is_none(), "no router: {found:?}");
+    }
+
+    #[test]
+    fn without_a_name_it_says_how_it_is_reached() {
+        let mut n = net("home", "192.168.1.5");
+        n.router = Some(ip("192.168.1.1"));
+        n.kind = Some(Kind::Cable);
+        assert_eq!(n.label(), "Cable");
+        let mut k = Known::default();
+        k.seen(&n, 1);
+        // The kind isn't always known at once, and isn't forgotten then.
+        n.kind = None;
+        assert!(!k.seen(&n, 2));
+        assert_eq!(k.get("home").unwrap().label(), "Cable");
+        n.kind = Some(Kind::Wifi);
+        assert!(k.seen(&n, 3), "something new to save");
+        assert_eq!(k.get("home").unwrap().label(), "Wifi");
+        n.name = "Home wifi".into();
+        assert_eq!(n.label(), "Home wifi");
+        // Saved by a version that didn't know.
+        let old: KnownNetwork =
+            hubba_core::serde_json::from_str(r#"{"id": "x", "router": "10.0.0.1"}"#).unwrap();
+        assert_eq!(old.label(), "Network");
+    }
+
+    #[test]
+    fn macos_ports() {
+        let text = "\nHardware Port: Ethernet Adapter (en3)\nDevice: en3\n\
+            Ethernet Address: aa\n\nHardware Port: Wi-Fi\nDevice: en0\n\n\
+            Hardware Port: Thunderbolt Bridge\nDevice: bridge0\n";
+        let kind = |a| mac_text::parse_ports(text, a);
+        assert_eq!(kind("en0"), Some(Kind::Wifi));
+        assert_eq!(kind("en3"), Some(Kind::Cable));
+        assert_eq!(kind("bridge0"), None);
+        assert_eq!(kind("en"), None);
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub use egui;
 pub use serde_json;
 
 pub use plugin::{
-    Banner, BannerTone, Mark, NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec,
+    Banner, BannerTone, Mark, MarkBox, NavStatus, Plugin, PluginContext, SearchItem, Sign,
+    ToolResult, ToolSpec,
 };
 pub use storage::JsonStore;

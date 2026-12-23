@@ -51,6 +51,8 @@ pub struct UiState {
     confirm_run: Option<(String, Run)>,
     /// "Are you sure?" about a network: its id, and whether to trust it or stop.
     pub trust: Option<(String, bool)>,
+    /// The network sign's box asks "Stop trusting it?".
+    pub stop_trusting: bool,
     /// "Open link there" field: (device id, what is typed).
     link: (String, String),
     /// "Add a command" form: name and what to run.

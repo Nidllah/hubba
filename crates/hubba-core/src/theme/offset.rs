@@ -47,6 +47,8 @@ pub static OFFSET: Theme = Theme {
         sidebar: Some(SidebarArt {
             png: include_bytes!("../../assets/themes/offset/sidebar.png"),
             above_bottom: 154.0,
+            // The ball.
+            focus: 0.81,
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/offset/name.ttf")),
