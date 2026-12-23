@@ -1,7 +1,7 @@
 //! Self-update from GitHub Releases.
 //!
 //! Each release (started by hand, see `release.yml`) is tagged `build-<N>` with one binary per
-//! OS (see `.github/workflows/release.yml`). A build made by CI knows its own number
+//! OS (see `.github/workflows/release.yml`; the macOS one is added later by `macos.yml`). A build made by CI knows its own number
 //! (`HUBBA_BUILD`, set at compile time). The app asks GitHub for the latest release in the
 //! background; if it is newer, the sidebar shows "Update to <version>". Clicking it downloads
 //! the new binary, swaps it in place of the running one and restarts.
@@ -340,6 +340,18 @@ fn friendly(what: &str, e: &ureq::Error) -> String {
     format!("{what}. Check your internet connection and press Check again. ({e})")
 }
 
+/// Where to download the file called `name` in a release. The macOS file is added later than
+/// the others (see `macos.yml`): until it is there this is `None`, and hubba on a Mac says
+/// "up to date" and keeps the version it has.
+fn file_for(release: &serde_json::Value, name: &str) -> Option<String> {
+    release["assets"]
+        .as_array()?
+        .iter()
+        .find(|x| x["name"] == name)?["browser_download_url"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// (build number, download url, notes) of the newest release with a binary for this OS.
 fn latest_release() -> Result<Option<(u64, String, Vec<Note>)>, String> {
     let Some(v) = get_release("latest")? else {
@@ -352,13 +364,7 @@ fn latest_release() -> Result<Option<(u64, String, Vec<Note>)>, String> {
     else {
         return Ok(None);
     };
-    let want = asset_name().unwrap_or_default();
-    let url = v["assets"].as_array().and_then(|a| {
-        a.iter()
-            .find(|x| x["name"] == want)
-            .and_then(|x| x["browser_download_url"].as_str())
-            .map(str::to_owned)
-    });
+    let url = file_for(&v, asset_name().unwrap_or_default());
     let notes = notes_lines(v["body"].as_str().unwrap_or_default());
     Ok(url.map(|u| (build, u, notes)))
 }
@@ -551,6 +557,35 @@ mod tests {
         // A path that exists is left alone.
         assert_eq!(super::strip_deleted(exe.clone()), exe);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A release starts with only the Windows and Linux files: they update at once, a Mac
+    /// sees no update (and no error) until its file has been added.
+    #[test]
+    fn release_without_the_macos_file() {
+        let file = |name: &str| serde_json::json!({"name": name, "browser_download_url": format!("https://x/{name}")});
+        let mut release = serde_json::json!({
+            "tag_name": "build-9",
+            "assets": [file("hubba-linux-x64"), file("hubba-windows-x64.exe")],
+        });
+        let url = |r: &serde_json::Value, name| super::file_for(r, name);
+        assert_eq!(
+            url(&release, "hubba-linux-x64").unwrap(),
+            "https://x/hubba-linux-x64"
+        );
+        assert_eq!(
+            url(&release, "hubba-windows-x64.exe").unwrap(),
+            "https://x/hubba-windows-x64.exe"
+        );
+        assert_eq!(url(&release, "hubba-macos-arm64"), None);
+        release["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(file("hubba-macos-arm64"));
+        assert_eq!(
+            url(&release, "hubba-macos-arm64").unwrap(),
+            "https://x/hubba-macos-arm64"
+        );
     }
 
     #[test]

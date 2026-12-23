@@ -1,0 +1,108 @@
+name: macOS
+
+# Everything that needs one of GitHub's Macs. They are often all taken on weekday
+# afternoons and evenings (a job that gets none within 15 min is cancelled), so nothing
+# waits for them: pull requests and releases only need Linux and Windows. Here, in the
+# morning (Swedish time) when Macs are usually free:
+#
+# - main is tested, unless that exact commit already passed;
+# - the newest release gets its macOS file, if it has none yet. Until then the updater in
+#   hubba on a Mac says "up to date" (updater.rs, file_for).
+#
+# The later start times are second and third tries: with nothing left to do they end
+# without asking for a Mac. By hand: gh workflow run macos.yml --ref main
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+    - cron: "17 7 * * *"
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two at once could both build the same release file.
+concurrency:
+  group: macos
+
+jobs:
+  plan:
+    name: What is left to do
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      test: ${{ steps.plan.outputs.test }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          passed="$(gh api "repos/$REPO/actions/workflows/macos.yml/runs?head_sha=$SHA&status=success&per_page=1" --jq .total_count)"
+          if [ "$passed" = 0 ]; then test=true; else test=false; fi
+          release="$(gh api "repos/$REPO/releases/latest" \
+            --jq 'select(all(.assets[]; .name != "hubba-macos-arm64")) | .tag_name')"
+          echo "test=$test" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "Test main: $test. Release without a macOS file: ${release:-none}." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: Test main
+    needs: plan
+    if: needs.plan.outputs.test == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The Rust version (and clippy) pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - name: Size budget
+        run: python3 ci/perf/measure.py target/release/hubba --size-only=binary_macos_mb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hubba-macOS
+          path: target/release/hubba
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: perf-macOS
+          path: perf-results.json
+          if-no-files-found: ignore
+
+  # Built from the release's own commit with its own number, so it is the same version as
+  # the Windows and Linux files next to it.
+  release:
+    name: Add the macOS file to the release
+    needs: plan
+    if: needs.plan.outputs.release != ''
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.release }}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Test and build
+        run: |
+          export HUBBA_BUILD="${TAG#build-}"
+          cargo test --release
+          cargo build --release
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist && cp target/release/hubba dist/hubba-macos-arm64
+          gh release upload "$TAG" dist/hubba-macos-arm64 --repo "${{ github.repository }}"
