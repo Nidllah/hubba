@@ -71,10 +71,10 @@ models manage.
 
 - **Claude:** **Settings → AI → Connect** next to Claude (or run `hubba connect-claude`).
   hubba adds itself to Claude Desktop and Claude Code. Restart Claude Desktop afterwards.
-- **Codex and ChatGPT, Cursor (Grok Build), VS Code, Antigravity, Zed:** **Settings →
-  AI → Connect** next to the app (or run `hubba connect-ai codex`, `cursor`, `vscode`,
-  `antigravity` or `zed`). Restart the app afterwards. Only hubba's own entry in the app's settings changes, and the old file is
-  saved as a backup.
+- **Codex and ChatGPT, Cursor (Grok Build), VS Code, Antigravity, Zed, Hermes:**
+  **Settings → AI → Connect** next to the app (or run `hubba connect-ai codex`, `cursor`,
+  `vscode`, `antigravity`, `zed` or `hermes`). Restart the app afterwards. Only hubba's own
+  entry in the app's settings changes, and the old file is saved as a backup.
 - **Any other app** that supports [MCP](https://modelcontextprotocol.io): add an MCP
   server named `hubba` that runs `hubba mcp`, with the full path to hubba. **Settings →
   AI → Show how to do it by hand** shows the

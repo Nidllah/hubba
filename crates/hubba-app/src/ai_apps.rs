@@ -4,7 +4,7 @@
 //! To add an app: a row in [`APPS`] and its folder in [`Folders::of`]. Check both in the
 //! app's own documentation (linked per row); these places do move.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -18,6 +18,7 @@ enum Id {
     VsCode,
     Antigravity,
     Zed,
+    Hermes,
 }
 
 #[derive(Debug)]
@@ -69,6 +70,15 @@ pub const APPS: &[AiApp] = &[
         name: "Zed",
         format: Format::Json("context_servers"),
     },
+    // https://hermesagent.com/docs/user-guide/features/mcp: the desktop app and the
+    // `hermes` command share one file. Where it is: `hermes_constants.py` and
+    // `apps/desktop` in github.com/NousResearch/hermes-agent.
+    AiApp {
+        which: Id::Hermes,
+        id: "hermes",
+        name: "Hermes",
+        format: Format::Yaml("mcp_servers"),
+    },
 ];
 
 /// The folders everything is found from (made up in tests).
@@ -77,9 +87,12 @@ pub struct Folders {
     home: PathBuf,
     /// `%APPDATA%`, `~/Library/Application Support` or `~/.config`.
     config: PathBuf,
-    /// `CODEX_HOME` and `COPILOT_HOME` move those apps' folders.
+    /// `%LOCALAPPDATA%` (only used on Windows).
+    local: PathBuf,
+    /// `CODEX_HOME`, `COPILOT_HOME` and `HERMES_HOME` move those apps' folders.
     codex: Option<PathBuf>,
     copilot: Option<PathBuf>,
+    hermes: Option<PathBuf>,
 }
 
 impl Folders {
@@ -93,8 +106,10 @@ impl Folders {
         Some(Self {
             home: dirs.home_dir().to_owned(),
             config: dirs.config_dir().to_owned(),
+            local: dirs.data_local_dir().to_owned(),
             codex: env("CODEX_HOME"),
             copilot: env("COPILOT_HOME"),
+            hermes: env("HERMES_HOME"),
         })
     }
 
@@ -134,7 +149,35 @@ impl Folders {
                 };
                 (dir.join("settings.json"), vec![dir])
             }
+            Id::Hermes => {
+                let dir = self.hermes.clone().unwrap_or_else(|| {
+                    if cfg!(windows) {
+                        self.local.join("hermes")
+                    } else {
+                        home(".hermes")
+                    }
+                });
+                (hermes_profile(&dir).join("config.yaml"), vec![dir])
+            }
         }
+    }
+}
+
+/// Hermes can have several profiles, each with its own settings. The file `active_profile`
+/// names the one in use; without it, it is the main folder itself.
+fn hermes_profile(dir: &Path) -> PathBuf {
+    let name = std::fs::read_to_string(dir.join("active_profile")).unwrap_or_default();
+    let name = name.trim();
+    let valid = !name.is_empty()
+        && name != "default"
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    let profile = dir.join("profiles").join(name);
+    if valid && profile.is_dir() {
+        profile
+    } else {
+        dir.to_owned()
     }
 }
 
@@ -292,14 +335,15 @@ pub fn command(connect: bool, app: Option<String>, launch: &Launch) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     fn folders(root: &Path) -> Folders {
         Folders {
             home: root.join("home"),
             config: root.join("config"),
+            local: root.join("local"),
             codex: None,
             copilot: None,
+            hermes: None,
         }
     }
 
@@ -331,6 +375,10 @@ mod tests {
                 "args": ["mcp"], "type": "stdio", "tools": ["*"]}}})
         );
         assert!(text("zed").contains("context_servers"));
+        assert_eq!(
+            text("hermes"),
+            "mcp_servers:\n  hubba:\n    command: 'C:\\Program Files\\hubba.exe'\n    args: ['mcp']\n"
+        );
         for app in APPS {
             assert_eq!(app.disconnect(&f), Ok(true));
             assert_eq!(app.disconnect(&f), Ok(false));
@@ -340,16 +388,46 @@ mod tests {
     }
 
     #[test]
+    fn hermes_uses_the_profile_that_is_on() {
+        let d = std::env::temp_dir().join(format!("hubba-hermes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let f = folders(&d);
+        let hermes = AiApp::find("hermes").unwrap();
+        let main = if cfg!(windows) {
+            d.join("local").join("hermes")
+        } else {
+            d.join("home").join(".hermes")
+        };
+        let work = main.join("profiles").join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        for (active, dir) in [
+            (None, &main),
+            (Some("work\n"), &work),
+            (Some("default"), &main),
+            (Some("gone"), &main),
+            (Some("../profiles/work"), &main),
+        ] {
+            if let Some(name) = active {
+                std::fs::write(main.join("active_profile"), name).unwrap();
+            }
+            assert_eq!(hermes.file(&f), dir.join("config.yaml"), "{active:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn moved_folders_are_followed() {
         let mut f = folders(Path::new("/r"));
         f.codex = Some("/elsewhere/codex".into());
         f.copilot = Some("/elsewhere/copilot".into());
+        f.hermes = Some("/elsewhere/hermes".into());
         let file = |id: &str| AiApp::find(id).unwrap().file(&f);
         assert_eq!(file("codex"), Path::new("/elsewhere/codex/config.toml"));
         assert_eq!(
             file("VSCode"),
             Path::new("/elsewhere/copilot/mcp-config.json")
         );
+        assert_eq!(file("hermes"), Path::new("/elsewhere/hermes/config.yaml"));
         assert!(AiApp::find("nope").is_none());
     }
 }
