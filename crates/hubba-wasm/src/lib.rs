@@ -21,6 +21,7 @@ mod limits;
 pub mod permissions;
 mod runtime;
 mod ui;
+mod ws;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -445,9 +446,10 @@ impl WasmPlugin {
         }
         self.with_permissions(|p| p.decide(self.id, &host, allow));
         if let Some(i) = self.state.borrow_mut().instance.as_mut() {
-            let asked = &mut i.store.data_mut().asked;
-            asked.remove(&host);
-            asked.remove(bare);
+            let running = i.store.data_mut();
+            running.asked.remove(&host);
+            running.asked.remove(bare);
+            running.check_sockets();
         }
         self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
         self.ctx.request_repaint();
@@ -558,6 +560,7 @@ impl WasmPlugin {
         let mut state = self.state.borrow_mut();
         self.start(&mut state, FUEL_WINDOW, true).ok()?;
         let instance = state.instance.as_mut()?;
+        instance.store.data().sockets.drawing();
         ui::begin(instance.store.data_mut(), ui);
         let result = instance.request(&json!({"method": method}), FUEL_WINDOW);
         let widgets = ui::end(instance.store.data_mut(), ui);

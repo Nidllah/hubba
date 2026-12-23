@@ -7,12 +7,15 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hubba_core::serde_json::value::RawValue;
-use hubba_core::serde_json::{self, Value};
+use hubba_core::serde_json::{self, json, Value};
 use hubba_core::{JsonStore, NavStatus, PluginContext};
 use serde::{Deserialize, Serialize};
+use wasmi::errors::{ErrorKind, LinkerError};
 use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, TrapCode, TypedFunc};
 
+use crate::http::Target;
 use crate::limits::{self, charge, cost, units, Limits, FUEL_WINDOW};
+use crate::ws::Poll;
 
 /// The ABI versions this hubba can run. Never drop one: old plugin files must keep working.
 pub const SUPPORTED_API: std::ops::RangeInclusive<i32> = 1..=1;
@@ -76,6 +79,7 @@ pub struct Host {
     pub asked: std::collections::BTreeSet<String>,
     permissions: Option<crate::permissions::Permissions>,
     requests: crate::http::Requests,
+    pub sockets: crate::ws::Sockets,
 }
 
 impl Host {
@@ -101,26 +105,31 @@ impl Host {
             asked: std::collections::BTreeSet::new(),
             permissions: None,
             requests: crate::http::Requests::default(),
+            sockets: crate::ws::Sockets::default(),
         }
     }
 
     /// Check a request against what the plugin declared and the user decided.
-    fn check_request(&mut self, bytes: &[u8]) -> Result<crate::http::Request, Value> {
-        use crate::permissions::{Permissions, Verdict};
-        use hubba_core::serde_json::json;
+    fn check_request(&mut self, request: &crate::http::Request) -> Result<Target, Value> {
         if self.sealed {
             return Err(json!({"error": "no network while hubba asks for `info` or `tools`"}));
         }
-        let request = crate::http::parse(bytes)?;
         let Some(target) = crate::http::Target::of(request.url()) else {
             return Err(json!({"error": "only http:// and https:// URLs can be reached"}));
         };
-        let host = target.host.clone();
-        if !self.net.contains(&host) {
+        let host = &target.host;
+        if !self.net.contains(host) {
             return Err(json!({
                 "error": format!("{host} is not in this plugin's `net` list (in `info`)"),
             }));
         }
+        self.allowed(&target).map(|()| target)
+    }
+
+    /// Has the user allowed the plugin to reach a host it declared?
+    fn allowed(&mut self, target: &Target) -> Result<(), Value> {
+        use crate::permissions::{Permissions, Verdict};
+        let host = target.host.clone();
         let data_dir = self.ctx.data_dir().to_path_buf();
         let permissions = self
             .permissions
@@ -133,10 +142,10 @@ impl Host {
         } else {
             (host.clone(), host)
         };
-        match permissions.check(&self.id, &target) {
+        match permissions.check(&self.id, target) {
             Verdict::Allowed => {
                 self.asked.remove(&entry);
-                Ok(request)
+                Ok(())
             }
             Verdict::Refused => Err(json!({
                 "error": format!("the user did not allow this plugin to reach {place}"),
@@ -155,6 +164,42 @@ impl Host {
                 }))
             }
         }
+    }
+
+    /// Close `handle` if the user took back their yes since it was opened.
+    fn check_socket(&mut self, handle: i64) {
+        if let Some(target) = self.sockets.due_for_check(handle) {
+            if let Err(why) = self.allowed(&target) {
+                self.sockets.end(handle, why);
+            }
+        }
+    }
+
+    /// The same for every open connection, now.
+    pub fn check_sockets(&mut self) {
+        for (handle, target) in self.sockets.targets() {
+            if let Err(why) = self.allowed(&target) {
+                self.sockets.end(handle, why);
+            }
+        }
+    }
+
+    /// The length of the next message or, negative, why there is none (see ABI.md).
+    fn next_message(&mut self, handle: i64, wait: Option<Duration>) -> i32 {
+        self.check_socket(handle);
+        match self.sockets.poll(handle, wait) {
+            Poll::Message(text) => give(self, text.into_bytes()),
+            Poll::Nothing => -1,
+            Poll::Connecting => -2,
+            Poll::Closed => -3,
+        }
+    }
+
+    /// How long a call may wait for the network at most. Never in the window: it would
+    /// freeze. Elsewhere only a tool call has time to wait (see [`Instance::request`]).
+    fn patience(&self, timeout_ms: i64) -> Option<Duration> {
+        (!self.ctx.background_services())
+            .then(|| Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0)).min(self.wait))
     }
 
     /// Where a redirect may take a request: declared, and allowed when it started.
@@ -249,9 +294,15 @@ impl Instance {
         let mut store = Store::new(engine(), host);
         store.limiter(|h| &mut h.limits);
         store.set_fuel(FUEL_WINDOW).map_err(|e| e.to_string())?;
-        let instance = linker()
-            .instantiate_and_start(&mut store, module)
-            .map_err(|e| describe(&e, store.data_mut()))?;
+        let instance =
+            linker()
+                .instantiate_and_start(&mut store, module)
+                .map_err(|e| match missing(&e) {
+                    Some(new) => {
+                        format!("it needs `{new}`, which this hubba doesn't have: update hubba")
+                    }
+                    None => describe(&e, store.data_mut()),
+                })?;
         let version = instance
             .get_typed_func::<(), i32>(&store, "hubba_api_version")
             .map_err(|_| "not a hubba plugin (no `hubba_api_version`)".to_owned())?
@@ -431,6 +482,18 @@ fn linker() -> &'static Linker<Host> {
     })
 }
 
+/// Something the plugin asks of hubba that only a newer one has.
+fn missing(e: &wasmi::Error) -> Option<String> {
+    match e.kind() {
+        ErrorKind::Linker(LinkerError::MissingDefinition { name, .. })
+            if name.module() == "hubba" =>
+        {
+            Some(name.name().to_owned())
+        }
+        _ => None,
+    }
+}
+
 fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
     const M: &str = "hubba";
     l.func_wrap(
@@ -590,7 +653,8 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             charge(&mut c, cost::REQUEST)?;
             let bytes = read_bytes(&mut c, ptr, len, limits::DATA)?;
             let host = c.data_mut();
-            let request = host.check_request(&bytes);
+            let request =
+                crate::http::parse(&bytes).and_then(|r| host.check_request(&r).map(|_| r));
             let ctx = host.ctx.clone();
             let may = host.may_reach();
             Ok(host.requests.start(&ctx, request, may))
@@ -614,11 +678,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         |mut c: Caller<'_, Host>, handle: i64, timeout_ms: i64| -> Res<i32> {
             charge(&mut c, cost::POLL)?;
             let host = c.data_mut();
-            // Never block the window: there this is just `http_poll`. Elsewhere only a tool
-            // call has time to wait (see `request`).
-            let wait = (!host.ctx.background_services())
-                .then(|| Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0)))
-                .map(|d| d.min(host.wait));
+            let wait = host.patience(timeout_ms);
             let start = Instant::now();
             let answer = host.requests.poll(handle, wait);
             host.wait = host.wait.saturating_sub(start.elapsed());
@@ -628,6 +688,71 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             })
         },
     )?;
+    l.func_wrap(
+        M,
+        "ws_open",
+        |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<i64> {
+            charge(&mut c, cost::REQUEST)?;
+            let bytes = read_bytes(&mut c, ptr, len, limits::DATA)?;
+            let host = c.data_mut();
+            let request = crate::http::parse(&bytes)
+                .and_then(crate::http::Request::for_connection)
+                .and_then(|r| host.check_request(&r).map(|target| (r, target)));
+            let ctx = host.ctx.clone();
+            Ok(host.sockets.open(&ctx, request))
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "ws_send",
+        |mut c: Caller<'_, Host>, handle: i64, ptr: i32, len: i32| -> Res<i32> {
+            charge(&mut c, cost::SEND)?;
+            let text = read_str(&mut c, ptr, len, crate::ws::MESSAGE)?;
+            let host = c.data_mut();
+            host.check_socket(handle);
+            Ok(if host.sockets.send(handle, text) {
+                0
+            } else {
+                -1
+            })
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "ws_poll",
+        |mut c: Caller<'_, Host>, handle: i64| -> Res<i32> {
+            charge(&mut c, cost::POLL)?;
+            Ok(c.data_mut().next_message(handle, None))
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "ws_wait",
+        |mut c: Caller<'_, Host>, handle: i64, timeout_ms: i64| -> Res<i32> {
+            charge(&mut c, cost::POLL)?;
+            let host = c.data_mut();
+            let wait = host.patience(timeout_ms);
+            let start = Instant::now();
+            let answer = host.next_message(handle, wait);
+            host.wait = host.wait.saturating_sub(start.elapsed());
+            Ok(answer)
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "ws_closed",
+        |mut c: Caller<'_, Host>, handle: i64| -> Res<i32> {
+            charge(&mut c, cost::POLL)?;
+            let host = c.data_mut();
+            Ok(match host.sockets.why_closed(handle) {
+                Some(why) => give(host, serde_json::to_vec(&why).unwrap_or_default()),
+                None => -1,
+            })
+        },
+    )?;
+    l.func_wrap(M, "ws_close", |mut c: Caller<'_, Host>, handle: i64| {
+        c.data_mut().sockets.close(handle);
+    })?;
     l.func_wrap(
         M,
         "set_search_revision",

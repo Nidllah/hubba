@@ -55,6 +55,8 @@ pub mod cost {
     pub const FILE_WRITE: u64 = 100_000;
     pub const REQUEST: u64 = 50_000;
     pub const POLL: u64 = 500;
+    /// Handing one message to an open connection.
+    pub const SEND: u64 = 10_000;
     pub const WIDGET: u64 = 1_500;
     /// Laying out one byte of text.
     pub const TEXT: u64 = 20;

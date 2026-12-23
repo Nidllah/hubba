@@ -1,6 +1,6 @@
 use hubba_plugin::{
-    args, json, register, Info, JsonStore, NavStatus, Plugin, SearchItem, Text, Tool, ToolResult,
-    Ui, Value,
+    args, json, register, ws, Info, JsonStore, NavStatus, Plugin, SearchItem, Text, Tool,
+    ToolResult, Ui, Value,
 };
 
 pub struct Testkit {
@@ -11,6 +11,27 @@ pub struct Testkit {
     text: String,
     on: bool,
     level: f64,
+    live: Option<ws::Connection>,
+    heard: Vec<String>,
+}
+
+impl Testkit {
+    fn listen(&mut self) {
+        while let Some(event) = self.live.as_ref().and_then(ws::Connection::next) {
+            self.hear(event);
+        }
+    }
+
+    fn hear(&mut self, event: ws::Event) {
+        match event {
+            ws::Event::Message(text) => self.heard.push(text),
+            ws::Event::Closed(why) => {
+                self.live = None;
+                let of = why.permission.unwrap_or_default();
+                self.heard.push(format!("closed {of}: {}", why.message));
+            }
+        }
+    }
 }
 
 impl Plugin for Testkit {
@@ -35,11 +56,14 @@ impl Plugin for Testkit {
             text: "hello".into(),
             on: true,
             level: 0.5,
+            live: None,
+            heard: Vec::new(),
         }
     }
 
     fn refresh(&mut self) {
         self.data.reload_if_changed();
+        self.listen();
     }
 
     fn tools(&self) -> Vec<Tool> {
@@ -83,6 +107,30 @@ impl Plugin for Testkit {
                     Err(e) => Ok(json!({"error": e.message, "permission": e.permission})),
                 }
             }
+            // Connect to `url`, or `say` something on the connection there is.
+            "live" => {
+                if let Some(url) = args::str(&args, "url") {
+                    self.heard.clear();
+                    self.live = Some(ws::connect(url));
+                }
+                match (args::str(&args, "say"), &self.live) {
+                    (Some(text), Some(live)) => Ok(json!(live.send(text))),
+                    _ => Ok(Value::Null),
+                }
+            }
+            // What came, after waiting for something if there is nothing yet.
+            "heard" => {
+                if self.heard.is_empty() {
+                    if let Some(event) = self.live.as_ref().and_then(|l| l.wait(10_000)) {
+                        self.hear(event);
+                    }
+                }
+                Ok(json!(std::mem::take(&mut self.heard)))
+            }
+            "hang_up" => {
+                self.live = None;
+                Ok(Value::Null)
+            }
             "crash_ui" => {
                 self.crash_in_frame = true;
                 Ok(json!("armed"))
@@ -118,6 +166,7 @@ impl Plugin for Testkit {
     /// Every widget once, nested containers, and a crash halfway through a card.
     fn ui(&mut self, ui: &mut Ui) {
         self.frames += 1;
+        self.listen();
         ui.heading("Testkit");
         ui.label("label");
         ui.muted("muted");
