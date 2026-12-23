@@ -1,5 +1,5 @@
 use hubba_plugin::{
-    args, json, register, ws, Info, JsonStore, NavStatus, Plugin, SearchItem, Text, Tool,
+    args, json, register, ws, Info, JsonStore, Login, NavStatus, Plugin, SearchItem, Text, Tool,
     ToolResult, Ui, Value,
 };
 
@@ -44,6 +44,26 @@ impl Plugin for Testkit {
             guide: "Only for tests.",
             has_settings: true,
             net: &["127.0.0.1"],
+            logins: &[
+                Login {
+                    key: "home",
+                    name: "Home",
+                    address: "http://homeassistant.local:8123",
+                    secret: "Token",
+                    help: "On the back of the box.",
+                    header: "Authorization: Bearer {secret}",
+                    first_message: r#"{"type": "auth", "access_token": "{secret}"}"#,
+                },
+                Login {
+                    key: "printer",
+                    name: "Printer",
+                    address: "",
+                    secret: "",
+                    help: "",
+                    header: "",
+                    first_message: "",
+                },
+            ],
         }
     }
 
@@ -102,8 +122,14 @@ impl Plugin for Testkit {
             "frames" => Ok(json!(self.frames)),
             "fetch" => {
                 let url = args::required_str(&args, "url")?;
-                match hubba_plugin::http::get(url).wait() {
-                    Ok(r) => Ok(json!({"status": r.status, "body": r.body})),
+                let headers = args.get("headers").and_then(Value::as_object);
+                let headers: Vec<(&str, &str)> = headers
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, v)| Some((k.as_str(), v.as_str()?)))
+                    .collect();
+                match hubba_plugin::http::get_with(url, &headers).wait() {
+                    Ok(r) => Ok(json!({"status": r.status, "headers": r.headers, "body": r.body})),
                     Err(e) => Ok(json!({"error": e.message, "permission": e.permission})),
                 }
             }

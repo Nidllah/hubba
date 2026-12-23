@@ -144,6 +144,8 @@ pub struct JsonStore<T> {
     data: T,
     stamp: Option<Stamp>,
     history: bool,
+    /// Only for this user of the computer ([`JsonStore::private`]).
+    private: bool,
     /// Unix time of the newest history copy, once known.
     last_history: Option<i64>,
     tidying: Tidying,
@@ -180,6 +182,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             data,
             stamp,
             history: true,
+            private: false,
             last_history: None,
             tidying: Tidying::default(),
             generation: 0,
@@ -197,6 +200,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             data,
             stamp: None,
             history: false,
+            private: false,
             last_history: None,
             tidying: Tidying::default(),
             generation: 0,
@@ -209,6 +213,13 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     pub fn without_history(mut self) -> Self {
         self.history = false;
         self
+    }
+
+    /// For secrets: other users of the computer can't read the file, and no old versions
+    /// of it are kept. (On Windows the user's own folder is closed to others already.)
+    pub fn private(mut self) -> Self {
+        self.private = true;
+        self.without_history()
     }
 
     /// Where old versions of this file are kept.
@@ -447,7 +458,11 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         // Not the name an older hubba uses (it takes no turns), so the two never write
         // into the same file.
         let tmp = self.path.with_extension("json.new");
-        let mut file = File::create(&tmp)?;
+        let mut file = if self.private {
+            create_private(&tmp)?
+        } else {
+            File::create(&tmp)?
+        };
         file.write_all(json.as_bytes())?;
         // Others see that the file changed by its time and size, and the clock behind
         // file times is coarse: make sure every version has a later time than the last.
@@ -478,6 +493,20 @@ fn put_aside(path: &Path) -> io::Result<()> {
     fs::rename(path, &backup)
         .inspect(|()| eprintln!("hubba: moved it to {}", backup.display()))
         .inspect_err(|err| eprintln!("hubba: could not move it aside: {err}"))
+}
+
+/// Create a file only this user can read, before anything is written to it.
+fn create_private(path: &Path) -> io::Result<File> {
+    // One left over from a crash would keep its own permissions.
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 #[cfg(test)]
@@ -535,6 +564,27 @@ mod tests {
         b.update(|d| d.n = 1);
         b.update(|d| d.n = 2);
         assert!(!b.history_dir().exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secrets_are_for_this_user_only() {
+        let dir = temp_dir("private");
+        let path = dir.join("keys.json");
+        fs::create_dir_all(&dir).unwrap();
+        // Left behind by a crash, readable for everyone.
+        fs::write(dir.join("keys.json.new"), "{}").unwrap();
+        let mut a: JsonStore<Data> = JsonStore::open(&path).private();
+        a.update(|d| d.n = 1);
+        a.update(|d| d.n = 2);
+        assert!(!a.history_dir().exists());
+        assert_eq!(JsonStore::<Data>::open(&path).get().n, 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
