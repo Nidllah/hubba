@@ -301,6 +301,8 @@ pub struct WasmPlugin {
     net: Vec<String>,
     /// Logins it asks the user for (`info.logins`).
     logins: Vec<Login>,
+    /// What the user had given for them when it started.
+    given: RefCell<Vec<Option<login::Given>>>,
     /// The user's network decisions, opened on first use (only plugins with `net`).
     permissions: RefCell<Option<permissions::Permissions>>,
     id: &'static str,
@@ -401,6 +403,7 @@ impl WasmPlugin {
             tool_fuel: FUEL_TOOL,
             net,
             logins,
+            given: RefCell::default(),
             permissions: RefCell::new(None),
             id: intern(&info.id),
             icon: intern(if icon.is_empty() { "•" } else { &icon }),
@@ -503,6 +506,7 @@ impl WasmPlugin {
         let login = self.logins.iter().find(|l| l.key == key);
         let login = login.ok_or_else(|| format!("there is no login {key:?}"))?;
         Logins::open(self.ctx.data_dir()).set(self.id, login, address, secret)?;
+        self.notice_logins();
         self.access_changed();
         Ok(())
     }
@@ -510,7 +514,24 @@ impl WasmPlugin {
     /// Forget the address and key of a login.
     pub fn log_out(&self, key: &str) {
         Logins::open(self.ctx.data_dir()).remove(self.id, key);
+        self.notice_logins();
         self.access_changed();
+    }
+
+    /// With another login it starts over: it may still be waiting to try again, or have the
+    /// lamps of another home in mind. What it saved stays. (The login may have been changed
+    /// in another hubba: the window and `hubba mcp` each run the plugin.)
+    fn notice_logins(&self) {
+        if self.logins.is_empty() {
+            return;
+        }
+        let mut all = Logins::open(self.ctx.data_dir());
+        let now: Vec<_> = self.logins.iter().map(|l| all.given(self.id, l)).collect();
+        if self.given.replace(now.clone()) != now {
+            let mut state = self.state.borrow_mut();
+            state.instance = None;
+            state.crashed = None;
+        }
     }
 
     fn with_permissions<R>(&self, f: impl FnOnce(&mut permissions::Permissions) -> R) -> R {
@@ -875,6 +896,7 @@ impl Plugin for WasmPlugin {
     }
 
     fn refresh(&mut self) {
+        self.notice_logins();
         let window = self.ctx.background_services();
         if window && self.background.borrow_mut().left() < FUEL_WINDOW {
             self.skipped.set(self.skipped.get() + 1);

@@ -154,8 +154,9 @@ ask for a key or password on the plugin's own page.** Declared in `info`:
 The plugin then uses `login:<key>/<path>` as the `url`, for `http_request`
 (`login:home/api/states`) and `ws_open` (`login:home/api/websocket`) alike. Its host doesn't
 have to be in `net`: giving the address was the user's yes. Until the user has logged in, the
-answer is an `error` with `"permission": "ask"`. When they change the login or take it back,
-its connections are closed.
+answer is an `error` with `"permission": "ask"`, and hubba shows a "Log in" card above the
+plugin's page. When they change the login or take it back, its connections are closed and the
+plugin is started again, so it holds on to nothing from the old server.
 
 The key goes to that server only (scheme, name and port), not to where it redirects, and is
 replaced by `•••` where the server repeats it. What hubba can't stop: with the key in place,
@@ -202,7 +203,7 @@ light). Strings are `(ptr, len)`; "last widget" means the one added just before.
 | `ui_toggle` | `(ptr, len, on: i32) -> i32` | On/off switch with a label; returns the state after this frame. |
 | `ui_checkbox` | `(ptr, len, on: i32) -> i32` | Same, as a checkbox. |
 | `ui_text_input` | `(hint_ptr, hint_len, value_ptr, value_len, flags: i32) -> i32` | Text field showing `value`. `-1` = unchanged, else the length of the new text (then `result_read`). Flags: 1 multiline, 2 password. |
-| `ui_slider` | `(ptr, len, value: f64, min: f64, max: f64, step: f64) -> f64` | The value after this frame. `step` 0 = any value. |
+| `ui_slider` | `(ptr, len, value: f64, min: f64, max: f64, step: f64) -> f64` | The value after this frame. `step` 0 = any value. A value outside the range comes back as it is until the user moves the slider. |
 | `ui_progress` | `(fraction: f32, ptr, len)` | Progress bar (0.0-1.0) with optional text. |
 | `ui_chip` | `(ptr, len, rgb: i32, flags: i32) -> i32` | Small rounded label. `rgb` `0xRRGGBB` or `-1` = default. Flags: 1 clickable (then returns `1` when clicked). |
 | `ui_separator` | `()` | Thin line. |

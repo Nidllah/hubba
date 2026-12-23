@@ -397,3 +397,19 @@ fn network_only_to_declared_hosts_the_user_allowed() {
     assert_eq!(p.network_decisions().allowed_hosts, ["127.0.0.1"]);
     assert!(fetch(&mut p, "file:///etc/passwd")["error"].is_string());
 }
+
+/// A value a slider can't show stays as it is until the user moves it. (A lamp that is off
+/// has brightness 0. If drawing it made that 1, the plugin would switch the lamp.)
+#[test]
+fn drawing_a_slider_changes_nothing() {
+    let (_, mut p) = testkit_from("slider", TESTKIT_LATEST);
+    let ctx = hubba_core::egui::Context::default();
+    // On the page: a slider from 0 to 1, and one from 0 to 10 in whole steps.
+    for level in [0.5, 7.25, -3.0] {
+        p.call_tool("level", json!({ "to": level })).unwrap();
+        for _ in 0..3 {
+            draw(&ctx, &mut p, false);
+        }
+        assert_eq!(p.call_tool("level", json!({})), Ok(json!(level)));
+    }
+}
