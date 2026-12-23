@@ -253,8 +253,16 @@ pub fn install(file: &Path, data_dir: &Path) -> Result<String, String> {
     std::fs::copy(file, &tmp)
         .and_then(|_| std::fs::rename(&tmp, &target))
         .map_err(|e| format!("{}: {e}", target.display()))?;
+    // Built by hand now, so it is no longer the one from GitHub.
+    let was = match hubba_wasm::install::release(id, data_dir) {
+        Some(repo) => format!(
+            " It replaces the one from github.com/{}, which won't be updated any more.",
+            repo.name
+        ),
+        None => String::new(),
+    };
     Ok(format!(
-        "Installed {} ({id}) as {}. An open hubba picks it up within a second.",
+        "Installed {} ({id}) as {}. An open hubba picks it up within a second.{was}",
         hubba_core::Plugin::name(&plugin),
         target.display()
     ))

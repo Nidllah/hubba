@@ -112,12 +112,16 @@ fn hub_tools() -> Vec<Value> {
 }
 
 fn plugin_tools(p: &dyn Plugin) -> Vec<Value> {
+    let whose = match p.made_by_others() {
+        Some(from) => format!("{}, a plugin from {from}", p.name()),
+        None => p.name().to_owned(),
+    };
     p.tools()
         .into_iter()
         .map(|t| {
             json!({
                 "name": format!("{}_{}", p.id(), t.name),
-                "description": format!("[{}] {}", p.name(), t.description),
+                "description": format!("[{whose}] {}", t.description),
                 "inputSchema": t.input_schema,
             })
         })
@@ -318,6 +322,7 @@ impl Server {
                     "enabled": s.is_enabled(p.id()),
                     "tools": p.tools().len(),
                     "own": i >= self.own.built_in,
+                    "installed_from": p.made_by_others(),
                 })
             })
             .collect();

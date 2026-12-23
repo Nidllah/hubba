@@ -127,6 +127,14 @@ impl Permissions {
         });
     }
 
+    /// The plugin is gone: whoever gets its id next is asked about from the start.
+    pub fn forget(&mut self, id: &str) {
+        self.store.reload_if_changed();
+        if self.store.get().plugins.contains_key(id) {
+            self.store.update(|s| s.plugins.remove(id));
+        }
+    }
+
     /// Everything decided for `id`.
     pub fn of(&mut self, id: &str) -> PluginDecisions {
         self.store.reload_if_changed();
