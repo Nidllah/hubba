@@ -181,7 +181,7 @@ impl AiPanel {
             // Not at the right edge: "Connect" was there a moment ago, and a double click
             // on it would disconnect again.
             ui.add_enabled_ui(idle, |ui| {
-                if theme::text_button(ui, "Disconnect", 12.5, Tone::Quiet)
+                if theme::text_button(ui, "Disconnect", p.size.note, Tone::Quiet)
                     .on_hover_text(format!(
                         "Take hubba's tools out of {name}, from the next time it starts"
                     ))
@@ -236,7 +236,7 @@ impl AiPanel {
             let names: Vec<&str> = missing.iter().map(|a| a.target.name()).collect();
             ui.label(
                 RichText::new(format!("Not found on this computer: {}", names.join(", ")))
-                    .size(12.5)
+                    .size(p.size.note)
                     .color(p.muted),
             );
         }
@@ -294,6 +294,6 @@ fn copy_box(ui: &mut egui::Ui, p: &Palette, title: &str, text: &str) {
     });
     theme::card(p, false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).monospace().size(12.5));
+        ui.label(RichText::new(text).monospace().size(p.size.note));
     });
 }

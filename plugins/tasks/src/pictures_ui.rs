@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-use hubba_core::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, TextureHandle};
+use hubba_core::egui::{self, Color32, RichText, Sense, Stroke, TextureHandle};
 use hubba_core::theme::Palette;
 
 use crate::images::Images;
@@ -232,10 +232,10 @@ impl Pictures {
             } else {
                 "or press Ctrl+V, or drop a picture here"
             };
-            ui.label(RichText::new(hint).size(12.0).color(p.muted));
+            ui.label(RichText::new(hint).size(p.size.small).color(p.muted));
         });
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).size(12.0).color(p.warning));
+            ui.label(RichText::new(e).size(p.size.small).color(p.warning));
         }
 
         if let Some(id) = self.open.clone() {
@@ -261,7 +261,7 @@ impl Pictures {
         let tex = self.texture(ui.ctx(), store, &img.id, false).cloned();
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::ZoomIn);
-        let radius = CornerRadius::same(6);
+        let radius = p.corner.small;
         match tex {
             Some(t) => {
                 egui::Image::from_texture(&t)
@@ -278,7 +278,7 @@ impl Pictures {
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     text,
-                    egui::FontId::proportional(11.0),
+                    egui::FontId::proportional(p.size.label),
                     p.muted,
                 );
             }
@@ -395,7 +395,7 @@ pub fn drop_hint(ui: &egui::Ui, p: &Palette, panel: egui::Rect) {
         return;
     }
     let painter = ui.painter();
-    let radius = CornerRadius::same(10);
+    let radius = p.corner.card;
     painter.rect(
         panel,
         radius,
@@ -407,7 +407,7 @@ pub fn drop_hint(ui: &egui::Ui, p: &Palette, panel: egui::Rect) {
         panel.center(),
         egui::Align2::CENTER_CENTER,
         "⬇  Drop to add the picture",
-        egui::FontId::proportional(15.0),
+        egui::FontId::proportional(p.size.group),
         p.text,
     );
 }

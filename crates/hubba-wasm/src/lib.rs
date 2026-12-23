@@ -25,7 +25,8 @@ use std::sync::Mutex;
 
 use hubba_core::egui::{self, RichText};
 use hubba_core::serde_json::{json, Value};
-use hubba_core::{theme, NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+use hubba_core::theme::{self, ThemedText};
+use hubba_core::{NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 use serde::Deserialize;
 use wasmi::Module;
 
@@ -413,8 +414,8 @@ impl WasmPlugin {
         theme::card(&p, false).show(ui, |ui| {
             ui.label(
                 RichText::new(format!("{} stopped working", self.name))
-                    .size(18.0)
-                    .strong(),
+                    .size(p.size.section)
+                    .title(&p),
             );
             ui.label(RichText::new(err).monospace().color(p.warning));
             ui.label(RichText::new("The rest of hubba is fine. Its data is safe.").color(p.muted));
@@ -440,8 +441,8 @@ impl WasmPlugin {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(format!("{} wants to reach {host}", self.name))
-                        .size(15.0)
-                        .strong(),
+                        .size(p.size.group)
+                        .title(&p),
                 );
                 if host.starts_with("http://") {
                     ui.label(RichText::new(HTTP_WARNING).color(p.warning));
@@ -455,7 +456,8 @@ impl WasmPlugin {
                         )
                         .color(p.muted),
                     );
-                    if theme::text_button(ui, "Settings", 13.0, theme::Tone::Link).clicked() {
+                    if theme::text_button(ui, "Settings", p.size.body, theme::Tone::Link).clicked()
+                    {
                         hubba_core::plugin::open_settings(ui.ctx(), self.id);
                     }
                 });
@@ -464,7 +466,7 @@ impl WasmPlugin {
                     let allow = ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Allow").color(ui::text_on(p.accent)).strong(),
+                                RichText::new("Allow").color(ui::text_on(p.accent)).bold(&p),
                             )
                             .fill(p.accent),
                         )
@@ -472,7 +474,9 @@ impl WasmPlugin {
                     if allow.clicked() {
                         self.allow_host(&host, true);
                     }
-                    if theme::text_button(ui, "Don't allow", 13.0, theme::Tone::Quiet).clicked() {
+                    if theme::text_button(ui, "Don't allow", p.size.body, theme::Tone::Quiet)
+                        .clicked()
+                    {
                         self.allow_host(&host, false);
                     }
                 });
@@ -526,8 +530,8 @@ impl WasmPlugin {
         theme::card(&p, false).show(ui, |ui| {
             ui.label(
                 RichText::new(format!("{} {}", self.icon, self.name))
-                    .size(18.0)
-                    .strong(),
+                    .size(p.size.section)
+                    .title(&p),
             );
             if !self.description.is_empty() {
                 ui.label(self.description);

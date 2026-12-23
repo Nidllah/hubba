@@ -8,9 +8,10 @@ use eframe::egui::{
 };
 use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Shortcut};
-use hubba_core::theme::{self, hex, Palette};
+use hubba_core::theme::{self, hex, Palette, ThemedText};
 use hubba_core::{Banner, BannerTone, JsonStore, Mark, NavStatus, Plugin, PluginContext};
 
+use crate::pictures::Pictures;
 use crate::settings::{
     Settings, ACCENTS, BACK, FORWARD, GO_DEVICES, GO_SETTINGS, GO_TASKS, NEW_TASK, SEARCH,
 };
@@ -89,6 +90,9 @@ pub struct HubApp {
     /// The window is hidden in the tray.
     hidden: bool,
     applied_palette: Option<Palette>,
+    /// Whose fonts and pictures are loaded ([`theme::Theme::id`]).
+    applied_theme: &'static str,
+    pictures: Pictures,
     /// Plugins that panicked, with the message. They are not drawn until "Try again".
     crashed: std::collections::HashMap<&'static str, String>,
     updater: crate::updater::Updater,
@@ -149,9 +153,9 @@ pub fn run(
         "hubba",
         options,
         Box::new(move |cc| {
-            hubba_core::fonts::install(&cc.egui_ctx);
             hubba_core::edit::install(&cc.egui_ctx);
             let mut app = HubApp::new(ctx, cc.egui_ctx.clone());
+            hubba_core::fonts::install(&cc.egui_ctx, &app.settings.get().theme().fonts);
             app.can_hide = backend.can_hide();
             // eframe shows the window after its first frame whatever the builder says,
             // so hide it from the first two frames on (no tray: it is minimized instead).
@@ -195,6 +199,8 @@ impl HubApp {
             sync_hub: ctx.sync_hub(),
             hidden: false,
             applied_palette: None,
+            applied_theme: "",
+            pictures: Pictures::default(),
             crashed: std::collections::HashMap::new(),
             updater: crate::updater::Updater::new(egui_ctx),
             last_update_check: None,
@@ -217,13 +223,23 @@ impl HubApp {
         }
     }
 
-    fn palette(&self) -> Palette {
-        let s = self.settings.get();
-        if s.dark {
-            Palette::dark(hex(s.accent))
-        } else {
-            Palette::light(hex(s.accent))
+    /// The look to draw this frame with. A new theme's fonts and pictures are loaded here.
+    fn palette(&mut self, ctx: &egui::Context) -> Palette {
+        let settings = self.settings.get();
+        let (theme, p) = (settings.theme(), settings.palette());
+        if self.applied_palette != Some(p) {
+            p.apply(ctx);
+            self.applied_palette = Some(p);
         }
+        if self.applied_theme != theme.id {
+            // The first one's fonts are there since the window was made.
+            if !self.applied_theme.is_empty() {
+                hubba_core::fonts::install(ctx, &theme.fonts);
+            }
+            self.pictures = Pictures::load(ctx, &theme.pictures);
+            self.applied_theme = theme.id;
+        }
+        p
     }
 
     /// A plugin file in `my-plugins` was added, replaced or removed: load the own plugins
@@ -351,11 +367,11 @@ impl HubApp {
 
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(4.0);
-        if brand(ui, p, true) {
+        if brand(ui, p, &self.pictures, true) {
             self.go_home();
         }
         ui.add_space(18.0);
-        ui.label(RichText::new("PLUGINS").size(11.0).strong().color(p.muted));
+        theme::section_label(ui, p, "Plugins");
         ui.add_space(2.0);
 
         let mut clicked = None;
@@ -378,13 +394,13 @@ impl HubApp {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("v{}", crate::updater::version_label()))
-                        .size(11.0)
+                        .size(p.size.label)
                         .color(p.muted),
                 )
                 .on_hover_text("Installed hubba version");
-                ui.label(RichText::new("·").size(11.0).color(p.muted));
+                ui.label(RichText::new("·").size(p.size.label).color(p.muted));
                 ui.hyperlink_to(
-                    RichText::new("GitHub").size(11.0).color(p.muted),
+                    RichText::new("GitHub").size(p.size.label).color(p.muted),
                     crate::updater::repo_url(),
                 )
                 .on_hover_text("Open hubba's page on GitHub");
@@ -647,7 +663,9 @@ impl HubApp {
     /// The sidebar in a narrow window: the logo and one icon per page, names on hover.
     fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(4.0);
-        let home = ui.vertical_centered(|ui| brand(ui, p, false)).inner;
+        let home = ui
+            .vertical_centered(|ui| brand(ui, p, &self.pictures, false))
+            .inner;
         if home {
             self.go_home();
         }
@@ -718,9 +736,9 @@ impl HubApp {
             _ => return,
         };
         ui.add_space(4.0);
-        let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
+        let btn = egui::Button::new(RichText::new(text).color(p.on_fill).bold(p))
             .fill(p.accent)
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(p.corner.button)
             .min_size(egui::vec2(ui.available_width(), 34.0));
         if ui.add_enabled(action != 0, btn).clicked() {
             match action {
@@ -748,7 +766,7 @@ impl HubApp {
         let fg = if hot { p.text } else { p.muted };
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
-            painter.rect_filled(rect, CornerRadius::same(5), bg);
+            painter.rect_filled(rect, p.corner.icon, bg);
             let c = rect.center();
             if dark {
                 // A crescent: a disc with a disc of the background cut out of it.
@@ -759,7 +777,7 @@ impl HubApp {
                     c,
                     egui::Align2::CENTER_CENTER,
                     "☀",
-                    egui::FontId::proportional(13.0 * k),
+                    egui::FontId::proportional(p.size.body * k),
                     fg,
                 );
             }
@@ -837,7 +855,7 @@ impl HubApp {
         Frame::new()
             .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
-                ui.label(RichText::new("Settings").size(22.0).strong());
+                ui.label(RichText::new("Settings").size(p.size.page).title(p));
                 ui.add_space(16.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -977,12 +995,12 @@ impl HubApp {
                     }
                     let on = settings.get().is_enabled(plugin.id());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(plugin.icon()).size(18.0));
+                        ui.label(RichText::new(plugin.icon()).size(p.size.icon));
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(plugin.name()).strong());
+                            ui.label(RichText::new(plugin.name()).bold(p));
                             let d = plugin.description();
                             if !d.is_empty() {
-                                ui.label(RichText::new(d).size(12.5).color(p.muted));
+                                ui.label(RichText::new(d).size(p.size.note).color(p.muted));
                             }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1032,7 +1050,7 @@ impl HubApp {
                 .map(|e| format!("Couldn't open the uninstall window: {e}"));
         }
         if let Some(e) = &self.uninstall_error {
-            ui.label(RichText::new(e).size(12.5).color(p.warning));
+            ui.label(RichText::new(e).size(p.size.note).color(p.warning));
         }
     }
 
@@ -1054,7 +1072,7 @@ impl HubApp {
             self.autostart = Some(crate::autostart::is_on());
         }
         if let Some(e) = &self.autostart_error {
-            ui.label(RichText::new(e).size(12.5).color(p.warning));
+            ui.label(RichText::new(e).size(p.size.note).color(p.warning));
         }
         let mut v = self.settings.get().close_to_tray;
         if stays
@@ -1075,7 +1093,7 @@ impl HubApp {
         } else {
             "This desktop has no tray, so closing the window quits hubba."
         };
-        ui.label(RichText::new(note).size(12.5).color(p.muted));
+        ui.label(RichText::new(note).size(p.size.note).color(p.muted));
     }
 
     /// Short "What's new" from the release notes on GitHub: the running version, plus
@@ -1166,8 +1184,8 @@ impl HubApp {
                     hubba_core::theme::card(p, false).show(ui, |ui| {
                         ui.label(
                             RichText::new(format!("{} stopped working", plugin.name()))
-                                .size(18.0)
-                                .strong(),
+                                .size(p.size.section)
+                                .title(p),
                         );
                         ui.label(RichText::new(err).monospace().color(p.warning));
                         ui.label(
@@ -1235,7 +1253,7 @@ impl HubApp {
                 Frame::popup(ui.style())
                     .fill(p.panel)
                     .stroke(Stroke::new(1.0, p.line))
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(p.corner.dialog)
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
                         ui.set_width(resp.rect.width());
@@ -1250,22 +1268,21 @@ impl HubApp {
                                 Sense::click(),
                             );
                             if i == self.highlighted || r.hovered() {
-                                ui.painter()
-                                    .rect_filled(rect, CornerRadius::same(8), p.chip);
+                                ui.painter().rect_filled(rect, p.corner.button, p.chip);
                             }
                             let left = rect.left_center() + egui::vec2(10.0, 0.0);
                             ui.painter().text(
                                 left,
                                 egui::Align2::LEFT_CENTER,
                                 self.plugins[h.plugin].icon(),
-                                egui::FontId::proportional(14.0),
+                                egui::FontId::proportional(p.size.item),
                                 p.muted,
                             );
                             ui.painter().text(
                                 left + egui::vec2(24.0, 0.0),
                                 egui::Align2::LEFT_CENTER,
                                 &h.title,
-                                egui::FontId::proportional(14.0),
+                                egui::FontId::proportional(p.size.item),
                                 p.text,
                             );
                             let sub = format!("{} · {}", self.plugins[h.plugin].name(), h.subtitle);
@@ -1273,7 +1290,7 @@ impl HubApp {
                                 rect.right_center() - egui::vec2(10.0, 0.0),
                                 egui::Align2::RIGHT_CENTER,
                                 sub,
-                                egui::FontId::proportional(12.0),
+                                egui::FontId::proportional(p.size.small),
                                 p.muted,
                             );
                             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1401,11 +1418,7 @@ impl eframe::App for HubApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let p = self.palette();
-        if self.applied_palette != Some(p) {
-            p.apply(ui.ctx());
-            self.applied_palette = Some(p);
-        }
+        let p = self.palette(&ui.ctx().clone());
         self.install_shortcuts(ui.ctx());
         self.back_and_forward(&ui.ctx().clone());
         self.page_shortcuts(ui.ctx());
@@ -1422,6 +1435,9 @@ impl eframe::App for HubApp {
                     .stroke(Stroke::new(1.0, p.line)),
             )
             .show(ui, |ui| {
+                let whole = ui.max_rect().expand(14.0);
+                self.pictures
+                    .paint_sidebar(ui.painter(), whole, SIDEBAR_FULL);
                 if compact {
                     self.sidebar_icons(ui, &p);
                 } else {
@@ -1480,7 +1496,7 @@ fn banner_color(p: &Palette, tone: BannerTone) -> Color32 {
     match tone {
         BannerTone::Good => p.success,
         BannerTone::Ask => p.warning,
-        BannerTone::Bad => theme::DANGER,
+        BannerTone::Bad => p.danger,
     }
 }
 
@@ -1505,7 +1521,7 @@ fn mark_row(ui: &mut egui::Ui, p: &Palette, m: &Mark, with_text: bool) -> bool {
     if ui.is_rect_visible(rect) {
         let bg = if resp.hovered() { p.chip } else { p.sidebar };
         let color = banner_color(p, m.tone);
-        ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+        ui.painter().rect_filled(rect, p.corner.sign, bg);
         // Under the other icons.
         let center = if with_text {
             egui::pos2(rect.left() + 20.0, rect.center().y)
@@ -1515,13 +1531,14 @@ fn mark_row(ui: &mut egui::Ui, p: &Palette, m: &Mark, with_text: bool) -> bool {
         wifi_sign(ui.painter(), center, color, bg, m.tone);
         if with_text {
             let left = rect.left() + 38.0;
-            let text = egui::WidgetText::from(RichText::new(&m.text).size(12.5).color(color))
-                .into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Truncate),
-                    rect.right() - left - 6.0,
-                    egui::TextStyle::Body,
-                );
+            let text =
+                egui::WidgetText::from(RichText::new(&m.text).size(p.size.note).color(color))
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        rect.right() - left - 6.0,
+                        egui::TextStyle::Body,
+                    );
             let at = egui::pos2(left, rect.center().y - text.size().y / 2.0);
             ui.painter().galley(at, text, color);
         }
@@ -1584,7 +1601,7 @@ fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> b
             ui,
             |ui| {
                 let title = RichText::new(format!("{}  {}", banner_sign(b.tone), b.title))
-                    .strong()
+                    .bold(p)
                     .color(lerp_color(color, p.text, 0.25));
                 if b.text.is_empty() {
                     ui.label(title);
@@ -1593,16 +1610,16 @@ fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> b
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(title);
-                    ui.label(RichText::new(&b.text).size(12.5).color(p.muted));
+                    ui.label(RichText::new(&b.text).size(p.size.note).color(p.muted));
                 });
             },
             |ui| {
                 let button = if b.tone == BannerTone::Ask {
-                    egui::Button::new(RichText::new(&b.button).strong().color(p.bg)).fill(color)
+                    egui::Button::new(RichText::new(&b.button).bold(p).color(p.bg)).fill(color)
                 } else {
                     egui::Button::new(&b.button)
                 };
-                ui.add(button.corner_radius(CornerRadius::same(8)))
+                ui.add(button.corner_radius(p.corner.button))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
             },
@@ -1612,7 +1629,7 @@ fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> b
 
 /// Text colour of a sidebar entry: faint green while a plugin is [`NavStatus::Active`] (T-53).
 fn nav_fg(p: &Palette, status: NavStatus, on: bool) -> Color32 {
-    let base = if on { p.text } else { p.muted };
+    let base = if on { p.nav_on_text } else { p.muted };
     if matches!(status, NavStatus::Active(_)) {
         lerp_color(base, p.success, 0.6)
     } else {
@@ -1664,13 +1681,13 @@ fn nav_row(
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
     let bg = if on {
-        p.chip
+        p.nav_on
     } else if resp.hovered() {
         p.chip.gamma_multiply(0.6)
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    ui.painter().rect_filled(rect, p.corner.nav, bg);
     let fg = nav_fg(p, status, on);
     let left = rect.left_center() + egui::vec2(12.0, 0.0);
     let painter = ui.painter();
@@ -1678,14 +1695,14 @@ fn nav_row(
         left,
         egui::Align2::LEFT_CENTER,
         icon,
-        egui::FontId::proportional(16.0),
+        egui::FontId::proportional(p.size.nav_icon),
         fg,
     );
     painter.text(
         left + egui::vec2(26.0, 0.0),
         egui::Align2::LEFT_CENTER,
         name,
-        egui::FontId::proportional(14.0),
+        egui::FontId::proportional(p.size.nav),
         fg,
     );
     active_ticks(painter, p, left + egui::vec2(7.0, 0.0), status);
@@ -1694,7 +1711,7 @@ fn nav_row(
             painter,
             p,
             rect.right_center() - egui::vec2(16.0, 0.0),
-            13.0,
+            p.size.body,
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1729,18 +1746,18 @@ fn nav_icon(
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
     let bg = if on {
-        p.chip
+        p.nav_on
     } else if resp.hovered() {
         p.chip.gamma_multiply(0.6)
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    ui.painter().rect_filled(rect, p.corner.nav, bg);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         icon,
-        egui::FontId::proportional(16.0),
+        egui::FontId::proportional(p.size.nav_icon),
         nav_fg(p, status, on),
     );
     active_ticks(ui.painter(), p, rect.center(), status);
@@ -1749,7 +1766,7 @@ fn nav_icon(
             ui.painter(),
             p,
             rect.right_top() + egui::vec2(-7.0, 9.0),
-            11.0,
+            p.size.label,
         );
     }
     resp.on_hover_text(name)
@@ -1794,10 +1811,10 @@ fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[Note]) {
                     if i > 0 {
                         ui.add_space(6.0);
                     }
-                    ui.add(egui::Label::new(RichText::new(name).strong().color(p.text)).wrap());
+                    ui.add(egui::Label::new(RichText::new(name).bold(p).color(p.text)).wrap());
                 }
                 Note::Item { title, text } => {
-                    // Title in the strong text colour (like `.strong()`), the short
+                    // Title in the strong text colour (like `.bold()`), the short
                     // sentence muted, wrapped as one paragraph.
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let fmt = |color| egui::TextFormat {
@@ -1839,14 +1856,14 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
     let bg = if on {
-        p.chip
+        p.nav_on
     } else if resp.hovered() {
         p.chip.gamma_multiply(0.6)
     } else {
         Color32::TRANSPARENT
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    painter.rect_filled(rect, p.corner.small, bg);
     if on {
         let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
         painter.rect_filled(bar, CornerRadius::same(2), p.accent);
@@ -1855,8 +1872,8 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
         rect.left_center() + egui::vec2(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         name,
-        egui::FontId::proportional(14.0),
-        if on { p.text } else { p.muted },
+        egui::FontId::proportional(p.size.item),
+        if on { p.nav_on_text } else { p.muted },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
@@ -1864,7 +1881,7 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
 
 /// The logo (and the "hubba" wordmark when `with_name`) at the top of the sidebar.
 /// Returns true when clicked.
-fn brand(ui: &mut egui::Ui, p: &Palette, with_name: bool) -> bool {
+fn brand(ui: &mut egui::Ui, p: &Palette, pictures: &Pictures, with_name: bool) -> bool {
     let mark = 28.0;
     let gap = 10.0;
     let name = with_name.then(|| {
@@ -1874,14 +1891,23 @@ fn brand(ui: &mut egui::Ui, p: &Palette, with_name: bool) -> bool {
             p.text,
         )
     });
-    let width = mark + name.as_ref().map_or(0.0, |g| gap + g.size().x);
+    let name_size = name
+        .as_ref()
+        .map(|g| pictures.wordmark_size().unwrap_or(g.size()));
+    let width = mark + name_size.map_or(0.0, |s| gap + s.x);
     let (r, resp) = ui.allocate_exact_size(egui::vec2(width, mark), Sense::click());
     let mark_rect = egui::Rect::from_min_size(r.min, egui::vec2(mark, mark));
-    crate::logo::paint_mark(ui.painter(), mark_rect, p.line);
-    if let Some(galley) = name {
-        let top = mark_rect.center().y - galley.size().y / 2.0;
-        ui.painter()
-            .galley(egui::pos2(mark_rect.max.x + gap, top), galley, p.text);
+    if !pictures.paint_logo(ui.painter(), mark_rect) {
+        crate::logo::paint_mark(ui.painter(), mark_rect, p.line);
+    }
+    if let (Some(galley), Some(size)) = (name, name_size) {
+        let top = mark_rect.center().y - size.y / 2.0;
+        let rect = egui::Rect::from_min_size(egui::pos2(mark_rect.max.x + gap, top), size);
+        if pictures.wordmark_size().is_some() {
+            pictures.paint_wordmark(ui.painter(), rect);
+        } else {
+            ui.painter().galley(rect.min, galley, p.text);
+        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Home")

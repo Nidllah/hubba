@@ -9,23 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText};
-use hubba_core::theme::Palette;
+use hubba_core::theme::{Palette, ThemedText};
 use hubba_core::PluginContext;
 
 use crate::uninstall::{self, Report};
 
 pub fn run(ctx: PluginContext) -> eframe::Result {
     let s = crate::settings::open(&ctx).get().clone();
-    let accent = Color32::from_rgb(
-        (s.accent >> 16) as u8,
-        (s.accent >> 8) as u8,
-        s.accent as u8,
-    );
-    let palette = if s.dark {
-        Palette::dark(accent)
-    } else {
-        Palette::light(accent)
-    };
+    let palette = s.palette();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Uninstall hubba")
         .with_app_id("hubba")
@@ -44,7 +35,7 @@ pub fn run(ctx: PluginContext) -> eframe::Result {
         "hubba-uninstall",
         options,
         Box::new(move |cc| {
-            hubba_core::fonts::install(&cc.egui_ctx);
+            hubba_core::fonts::install(&cc.egui_ctx, &s.theme().fonts);
             palette.apply(&cc.egui_ctx);
             Ok(Box::new(UninstallWindow {
                 palette,
@@ -120,7 +111,7 @@ impl UninstallWindow {
                     )
                 };
                 let color = if self.delete_data { p.warning } else { p.muted };
-                ui.label(RichText::new(note).size(12.5).color(color));
+                ui.label(RichText::new(note).size(p.size.note).color(color));
             }
             None => {
                 ui.label(
@@ -129,7 +120,7 @@ impl UninstallWindow {
                          won't delete it).",
                         self.data_dir.display()
                     ))
-                    .size(12.5)
+                    .size(p.size.note)
                     .color(p.muted),
                 );
             }
@@ -141,7 +132,7 @@ impl UninstallWindow {
             } else {
                 "Uninstall"
             };
-            let button = egui::Button::new(RichText::new(label).color(Color32::WHITE))
+            let button = egui::Button::new(RichText::new(label).color(p.on_fill))
                 .fill(Color32::from_rgb(0xd9, 0x48, 0x48));
             if ui.add(button).clicked() {
                 self.start(ui.ctx());
@@ -166,7 +157,7 @@ impl eframe::App for UninstallWindow {
                     Phase::Done(_) => "hubba is uninstalled",
                     _ => "Uninstall hubba?",
                 };
-                ui.label(RichText::new(title).size(20.0).strong());
+                ui.label(RichText::new(title).size(p.size.big).title(&p));
                 ui.add_space(12.0);
                 match &self.phase {
                     Phase::Asking => self.asking(ui),
@@ -178,7 +169,7 @@ impl eframe::App for UninstallWindow {
                         if since.elapsed() > Duration::from_secs(3) {
                             ui.label(
                                 RichText::new("Waiting for hubba and Claude Code to finish.")
-                                    .size(12.5)
+                                    .size(p.size.note)
                                     .color(p.muted),
                             );
                         }
@@ -191,7 +182,7 @@ impl eframe::App for UninstallWindow {
                                 ("!", p.warning)
                             };
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(mark).color(color).strong());
+                                ui.label(RichText::new(mark).color(color).bold(&p));
                                 ui.label(line);
                             });
                         }

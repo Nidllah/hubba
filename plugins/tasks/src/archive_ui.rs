@@ -51,7 +51,7 @@ pub fn box_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) 
 /// "142 archived", small in the right end of `row` (the bottom of the Done column).
 /// Returns true when clicked.
 pub fn link(ui: &egui::Ui, p: &Palette, row: Rect, n: usize) -> bool {
-    let font = egui::FontId::proportional(12.0);
+    let font = egui::FontId::proportional(p.size.small);
     let text = ui
         .painter()
         .layout_no_wrap(format!("{n} archived"), font, p.muted);
@@ -68,7 +68,7 @@ pub fn link(ui: &egui::Ui, p: &Palette, row: Rect, n: usize) -> bool {
     let color = if resp.hovered() {
         ui.painter().rect_filled(
             resp.rect,
-            CornerRadius::same(6),
+            p.corner.small,
             ui.visuals().widgets.hovered.weak_bg_fill,
         );
         p.text
@@ -84,9 +84,9 @@ pub fn link(ui: &egui::Ui, p: &Palette, row: Rect, n: usize) -> bool {
 }
 
 /// The archive's page header, on the right: search field and the way back.
-pub fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
+pub fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if theme::text_button(ui, "Back to the board", 14.0, theme::Tone::Link).clicked() {
+        if theme::text_button(ui, "Back to the board", p.size.item, theme::Tone::Link).clicked() {
             plugin.ui.archive_open = false;
         }
         let find = ui.add(
@@ -116,7 +116,7 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             "Tasks come here when they have been Done for {days} days. Nothing here is deleted, and the search at the top still finds them."
         )
     };
-    ui.label(RichText::new(text).size(12.5).color(p.muted));
+    ui.label(RichText::new(text).size(p.size.note).color(p.muted));
     ui.add_space(10.0);
     let mut list = board.archive(&name);
     if list.is_empty() {
@@ -167,7 +167,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> (bool, bool)
     let hot = resp.contains_pointer();
     ui.painter().rect(
         rect,
-        CornerRadius::same(8),
+        p.corner.button,
         if hot { p.panel } else { p.column },
         Stroke::new(1.0, if selected || hot { p.accent } else { p.line }),
         egui::StrokeKind::Inside,
@@ -177,16 +177,21 @@ fn row(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> (bool, bool)
         .max_rect(rect.shrink2(egui::vec2(12.0, 0.0)))
         .layout(Layout::right_to_left(Align::Center));
     ui.scope_builder(inner, |ui| {
-        put_back = theme::text_button(ui, "Put back", 13.0, theme::Tone::Link)
+        put_back = theme::text_button(ui, "Put back", p.size.body, theme::Tone::Link)
             .on_hover_text("Back to the Done column")
             .clicked();
         let plain = |text: RichText| Label::new(text).selectable(false);
         let done = t.status_changed_at();
         ui.add(plain(
-            RichText::new(relative(done)).size(12.0).color(p.muted),
+            RichText::new(relative(done))
+                .size(p.size.small)
+                .color(p.muted),
         ));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let key = RichText::new(t.key()).monospace().size(11.0).color(p.muted);
+            let key = RichText::new(t.key())
+                .monospace()
+                .size(p.size.label)
+                .color(p.muted);
             ui.add(plain(key));
             ui.add(plain(RichText::new(&t.title).color(p.text)).truncate());
         });

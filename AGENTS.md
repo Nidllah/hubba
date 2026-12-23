@@ -24,9 +24,11 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
   src/history.rs         Old versions of those files: which ones are kept, compressed
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
-  src/theme.rs           Palette + small widgets (card, chip, section_label, group)
+  src/theme/look.rs      What a theme is: colours, corners, text sizes, fonts, pictures
+  src/theme/mod.rs       Small widgets drawn with it (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
-  src/fonts.rs           Bundled symbol font (icons look the same on every OS)
+  src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the
+                           fonts a theme brings
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   tests/fixtures/        Plugin files built once for each plugin API: never rebuild them
@@ -39,6 +41,7 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/pictures.rs        The logo and sidebar picture a theme brings
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
@@ -121,7 +124,12 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    or visible to agents, connecting or disconnecting AI apps, and uninstalling hubba stay
    human-only (no agent tool). Turning browsing off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
-   `theme::chip`, `theme::section_label` so the plugin matches the app in dark and light mode.
+   `theme::chip`, `theme::section_label` so the plugin matches the app in every theme.
+   Never write a colour, a corner radius or a text size of your own: with `p` the palette,
+   use `p.text`, `p.corner.card`, `.size(p.size.note)`, and `.title(&p)` / `.bold(&p)`
+   instead of `.strong()` (`use theme::ThemedText`). Is what you need missing? Add it to
+   `theme/look.rs`, named after what it is for. A theme changes how things look, never
+   where information or buttons are.
    Editing works the same everywhere: no Save buttons. A field is saved when it is left
    (Enter or a click elsewhere), Esc puts the old value back, an empty name changes
    nothing; use `edit::left(&response)`. What Esc closes asks `edit::esc_closes(ctx)`.
@@ -188,7 +196,8 @@ serde.workspace = true
 ```rust
 use hubba_core::egui;
 use hubba_core::serde_json::{json, Value};
-use hubba_core::{theme, JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+use hubba_core::theme::{self, ThemedText as _};
+use hubba_core::{JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 use serde::{Deserialize, Serialize};
 
 pub const ID: &str = "weather";
@@ -255,7 +264,7 @@ impl Plugin for WeatherPlugin {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 20)).show(ui, |ui| {
-            ui.label(egui::RichText::new("Weather").size(22.0).strong());
+            ui.label(egui::RichText::new("Weather").size(p.size.page).title(&p));
             theme::section_label(ui, &p, "City");
             let mut city = self.settings.get().city.clone();
             if ui.text_edit_singleline(&mut city).changed() {

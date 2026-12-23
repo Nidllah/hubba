@@ -8,7 +8,7 @@ use hubba_core::egui::{
     Stroke, TextEdit,
 };
 use hubba_core::shortcuts::{self, Shortcut};
-use hubba_core::theme::{self, Palette};
+use hubba_core::theme::{self, soft, BoardColors, Palette, ThemedText};
 use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
@@ -190,18 +190,19 @@ pub(crate) fn status_color(p: &Palette, s: Status) -> Color32 {
 
 /// Lower priority = a slightly tighter card: (top/bottom padding, title size).
 /// High stays as cards always were (T-64).
-fn card_size(pr: Priority) -> (i8, f32) {
+fn card_size(p: &Palette, pr: Priority) -> (i8, f32) {
+    let [high, medium, low] = p.size.card;
     match pr {
-        Priority::High => (10, 14.5),
-        Priority::Medium => (8, 14.0),
-        Priority::Low => (6, 13.5),
+        Priority::High => (10, high),
+        Priority::Medium => (8, medium),
+        Priority::Low => (6, low),
     }
 }
 
 fn priority_color(p: &Palette, pr: Priority) -> Color32 {
     match pr {
         Priority::High => p.warning,
-        _ => p.muted,
+        _ => soft(p.muted, p.detail.priority),
     }
 }
 
@@ -305,7 +306,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         offset: [-6, 0],
                         blur: 18,
                         spread: 0,
-                        color: Color32::from_black_alpha(90),
+                        color: p.shadow,
                     })
                     .show(ui, |ui| {
                         ui.set_width(w - 40.0);
@@ -380,9 +381,9 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             } else {
                 format!("⚠ {} tasks changed on two devices", first.len())
             };
-            let b = egui::Button::new(RichText::new(text).color(Color32::WHITE))
+            let b = egui::Button::new(RichText::new(text).color(p.on_fill))
                 .fill(p.warning)
-                .corner_radius(CornerRadius::same(99));
+                .corner_radius(p.corner.pill);
             if ui
                 .add(b)
                 .on_hover_text("Compare the versions and choose")
@@ -398,7 +399,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             return;
         }
         if plugin.ui.archive_open {
-            crate::archive_ui::header(plugin, ui);
+            crate::archive_ui::header(plugin, ui, p);
             return;
         }
         if plugin.ui.versions.is_some() {
@@ -406,9 +407,9 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = ui.add(
-                egui::Button::new(RichText::new("+ New task").strong().color(Color32::WHITE))
+                egui::Button::new(RichText::new("+ New task").bold(p).color(p.on_fill))
                     .fill(p.accent)
-                    .corner_radius(CornerRadius::same(10)),
+                    .corner_radius(p.corner.main_button),
             );
             let edit = ui.add(
                 TextEdit::singleline(&mut plugin.ui.new_title)
@@ -458,9 +459,9 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     };
     let btn = ui
         .add(
-            egui::Button::new(RichText::new(title).size(22.0).strong())
+            egui::Button::new(RichText::new(title).size(p.size.page).title(p))
                 .frame_when_inactive(false)
-                .corner_radius(CornerRadius::same(8)),
+                .corner_radius(p.corner.button),
         )
         .on_hover_text("Switch board")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -495,7 +496,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .find_board(name)
                     .is_some_and(|b| b.private);
                 let lock = if private { "  🔒" } else { "" };
-                let text = RichText::new(format!("{name}{lock}   ")).strong();
+                let text = RichText::new(format!("{name}{lock}   ")).bold(p);
                 let r = ui.add(
                     egui::Button::selectable(on, text)
                         .right_text(RichText::new(n.to_string()).color(p.muted)),
@@ -514,14 +515,14 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
             }
             ui.separator();
-            if theme::text_button(ui, "+  New board…", 13.0, theme::Tone::Link)
+            if theme::text_button(ui, "+  New board…", p.size.body, theme::Tone::Link)
                 .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
                 .clicked()
             {
                 create = true;
             }
             if let Some(err) = &st.board_error {
-                ui.label(RichText::new(err).size(12.0).color(p.warning));
+                ui.label(RichText::new(err).size(p.size.small).color(p.warning));
             }
             if q.is_empty() {
                 let n = plugin.store.get().trash_len(now_unix());
@@ -566,13 +567,14 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let b = ui
         .add(
-            egui::Button::new(RichText::new("···").size(18.0).strong().color(if hovered {
-                p.text
-            } else {
-                p.muted
-            }))
+            egui::Button::new(
+                RichText::new("···")
+                    .size(p.size.icon)
+                    .bold(p)
+                    .color(if hovered { p.text } else { p.muted }),
+            )
             .frame_when_inactive(false)
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(p.corner.button)
             .min_size(egui::vec2(30.0, 30.0)),
         )
         .on_hover_text("Rename the board, its settings, older versions, or delete it")
@@ -613,7 +615,7 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.separator();
         let id = ui.next_auto_id();
         let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-        let red = theme::DANGER;
+        let red = p.danger;
         let del = ui
             .add_enabled(
                 !last,
@@ -644,7 +646,7 @@ fn rename_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     };
     let e = ui.add(
         TextEdit::singleline(&mut new)
-            .font(egui::FontId::proportional(20.0))
+            .font(egui::FontId::proportional(p.size.big))
             .margin(egui::vec2(8.0, 3.0))
             .desired_width(260.0),
     );
@@ -652,9 +654,13 @@ fn rename_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.board_error = None;
     }
     if let Some(err) = &plugin.ui.board_error {
-        ui.label(RichText::new(err).size(12.0).color(p.warning));
+        ui.label(RichText::new(err).size(p.size.small).color(p.warning));
     } else {
-        ui.label(RichText::new("Esc to undo").size(12.0).color(p.muted));
+        ui.label(
+            RichText::new("Esc to undo")
+                .size(p.size.small)
+                .color(p.muted),
+        );
     }
     match edit::left(&e) {
         None => {
@@ -707,47 +713,8 @@ pub(crate) enum Action {
     ClearFilter,
 }
 
-/// Colours of the board: darker columns and lighter cards, so cards stand out.
-pub(crate) struct Look {
-    pub column: Color32,
-    card: Color32,
-    card_hover: Color32,
-    card_line: Color32,
-    shadow: Color32,
-}
-
-pub(crate) fn look(p: &Palette) -> Look {
-    if p.dark {
-        Look {
-            column: theme::hex(0x111318),
-            card: theme::hex(0x1e232d),
-            card_hover: theme::hex(0x252b37),
-            card_line: theme::hex(0x343b4a),
-            shadow: Color32::from_black_alpha(110),
-        }
-    } else {
-        Look {
-            column: theme::hex(0xe8ebf0),
-            card: Color32::WHITE,
-            card_hover: theme::hex(0xfafbfd),
-            card_line: theme::hex(0xd3d8e0),
-            shadow: Color32::from_black_alpha(28),
-        }
-    }
-}
-
 pub(crate) fn rgb(c: u32) -> Color32 {
     theme::hex(c)
-}
-
-/// The tag's text colour: lighter than the tag colour in dark mode, darker in light mode.
-fn tag_text(p: &Palette, c: u32) -> Color32 {
-    let c = rgb(c);
-    if p.dark {
-        c.lerp_to_gamma(Color32::WHITE, 0.35)
-    } else {
-        c.lerp_to_gamma(Color32::BLACK, 0.3)
-    }
 }
 
 /// A coloured tag. `active` = part of the filter (gets a ring). Returns its rect.
@@ -759,8 +726,9 @@ pub(crate) fn tag_chip(
     active: bool,
 ) -> egui::Rect {
     let c = rgb(color);
-    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), if p.dark { 50 } else { 40 });
-    let fg = tag_text(p, color);
+    // A tag you filter by is what you are looking at: never toned down.
+    let seen = if active { 1.0 } else { p.detail.tags };
+    let (fill, fg) = (soft(p.tag_fill(c, false), seen), soft(p.tag_text(c), seen));
     let stroke = if active {
         Stroke::new(1.5, fg)
     } else {
@@ -768,8 +736,9 @@ pub(crate) fn tag_chip(
     };
     pill(
         ui,
+        p,
         text,
-        TAG_SIZE,
+        p.size.tag,
         TAG_MARGIN,
         fill,
         stroke,
@@ -779,19 +748,18 @@ pub(crate) fn tag_chip(
     .rect
 }
 
-const TAG_SIZE: f32 = 11.5;
 const TAG_MARGIN: egui::Vec2 = egui::vec2(8.0, 2.0);
 const TAG_GAP: f32 = 6.0;
 /// Rows of tags a board card shows before the rest become "+N".
 const TAG_ROWS: usize = 2;
 
 /// How wide [`tag_chip`] draws `text`.
-fn tag_chip_width(ui: &egui::Ui, text: &str) -> f32 {
+fn tag_chip_width(ui: &egui::Ui, p: &Palette, text: &str) -> f32 {
     let height = ui.spacing().interact_size.y;
     let w = ui.fonts_mut(|f| {
         f.layout_no_wrap(
             text.to_owned(),
-            egui::FontId::proportional(TAG_SIZE),
+            egui::FontId::proportional(p.size.tag),
             Color32::WHITE,
         )
         .size()
@@ -841,6 +809,7 @@ fn tags_that_fit(widths: &[f32], row_w: f32, gap: f32, rows: usize, plus_w: f32)
 #[allow(clippy::too_many_arguments)]
 fn pill(
     ui: &mut egui::Ui,
+    p: &Palette,
     text: &str,
     size: f32,
     margin: egui::Vec2,
@@ -868,16 +837,8 @@ fn pill(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        // One point less than half the height, so the left and right ends keep a short
-        // straight edge too: no part of the outline has zero length (T-49).
-        let radius = (height / 2.0 - 1.0).floor().clamp(0.0, 255.0) as u8;
-        painter.rect(
-            rect,
-            CornerRadius::same(radius),
-            fill,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
+        let corners = p.corner.tag(height);
+        painter.rect(rect, corners, fill, stroke, egui::StrokeKind::Inside);
         let text_pos = rect.center() - galley.size() / 2.0;
         painter.galley(text_pos, galley, fg);
     }
@@ -924,7 +885,7 @@ pub(crate) fn color_picker(
         } else {
             theme::Tone::Link
         };
-        if theme::text_button(ui, "Automatic", 12.0, tone)
+        if theme::text_button(ui, "Automatic", p.size.small, tone)
             .on_hover_text("Go back to the automatic colour")
             .clicked()
         {
@@ -940,7 +901,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let board = plugin.board();
     let view = plugin.view.get();
     let shown = view.shown_tags();
-    let lk = look(p);
+    let lk = p.board;
     let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
     let mut column = plugin.ui.column;
 
@@ -962,7 +923,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            if theme::text_button(ui, "Clear filter", 14.0, theme::Tone::Link).clicked() {
+            if theme::text_button(ui, "Clear filter", p.size.item, theme::Tone::Link).clicked() {
                 actions.push(Action::ClearFilter);
             }
         });
@@ -1019,9 +980,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 |col| {
                     col.set_width(col_w);
                     let frame = Frame::new()
-                        .fill(lk.column)
+                        .fill(lk.columns[place(status)])
                         .stroke(Stroke::new(1.0, p.line))
-                        .corner_radius(CornerRadius::same(12))
+                        .corner_radius(p.corner.column)
                         .inner_margin(Margin::same(12));
                     let sort = view.sort(status);
                     let folded = view.collapsed(status);
@@ -1037,7 +998,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             ui.set_min_height(ui.available_height().max(200.0));
                         }
                         // Below its buttons, so they get their own clicks.
-                        if !one_column && top_bar(ui, status) {
+                        if !one_column && top_bar(ui, p, status) {
                             actions.push(Action::Aside(status, true));
                         }
                         ui.horizontal(|ui| {
@@ -1046,9 +1007,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             ui.painter()
                                 .circle_filled(r.center(), 4.0, status_color(p, status));
                             let label = |text| egui::Label::new(text).selectable(false);
-                            ui.add(label(RichText::new(status.label()).strong()));
+                            ui.add(label(RichText::new(status.label()).bold(p)));
                             let count = RichText::new(cards.len().to_string());
-                            ui.add(label(count.color(p.muted)));
+                            ui.add(label(count.color(soft(p.muted, p.detail.counts))));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // ⌃/⌄ folds the column to its first cards (T-60).
                                 let b =
@@ -1335,7 +1296,7 @@ pub(crate) struct Mark {
 pub(crate) fn card_list(
     ui: &mut egui::Ui,
     p: &Palette,
-    lk: &Look,
+    lk: &BoardColors,
     board: &Board,
     view: &View,
     cards: &[&Task],
@@ -1455,7 +1416,7 @@ fn fold_edge(
 
 /// A column's top bar: a click makes the column a slim strip (T-176). Call it before
 /// drawing what is in the bar. Returns true when clicked.
-fn top_bar(ui: &egui::Ui, status: Status) -> bool {
+fn top_bar(ui: &egui::Ui, p: &Palette, status: Status) -> bool {
     let inside = ui.max_rect();
     let bar = egui::Rect::from_min_max(
         inside.min - egui::vec2(12.0, 12.0),
@@ -1475,7 +1436,7 @@ fn top_bar(ui: &egui::Ui, status: Status) -> bool {
     if r.hovered() {
         ui.painter().rect_filled(
             bar.shrink(4.0),
-            CornerRadius::same(8),
+            p.corner.button,
             ui.visuals().widgets.hovered.weak_bg_fill,
         );
     }
@@ -1524,13 +1485,14 @@ fn painted_button(
     let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.hovered() {
-        ui.painter().rect_filled(
-            r,
-            CornerRadius::same(6),
-            ui.visuals().widgets.hovered.weak_bg_fill,
-        );
+        ui.painter()
+            .rect_filled(r, p.corner.small, ui.visuals().widgets.hovered.weak_bg_fill);
     }
-    let c = if resp.hovered() { p.text } else { p.muted };
+    let c = if resp.hovered() {
+        p.text
+    } else {
+        soft(p.muted, p.detail.tools)
+    };
     paint(ui.painter(), r.center(), c);
     resp
 }
@@ -1541,7 +1503,7 @@ fn painted_button(
 fn strip(
     ui: &mut egui::Ui,
     p: &Palette,
-    lk: &Look,
+    lk: &BoardColors,
     status: Status,
     count: usize,
     h: f32,
@@ -1563,8 +1525,12 @@ fn strip(
     let painter = ui.painter();
     painter.rect(
         rect,
-        CornerRadius::same(12),
-        if resp.hovered() { lk.card } else { lk.column },
+        p.corner.column,
+        if resp.hovered() {
+            lk.card
+        } else {
+            lk.columns[place(status)]
+        },
         stroke,
         egui::StrokeKind::Inside,
     );
@@ -1574,7 +1540,7 @@ fn strip(
         4.0,
         status_color(p, status),
     );
-    let font = egui::FontId::proportional(14.0);
+    let font = egui::FontId::proportional(p.size.item);
     let galley = painter.layout_no_wrap(format!("{}   {count}", status.label()), font, p.text);
     // Turned a quarter clockwise around its top-left corner: the text runs down and
     // its height lies to the left of that corner.
@@ -1583,7 +1549,11 @@ fn strip(
         egui::epaint::TextShape::new(corner, galley, p.text)
             .with_angle(std::f32::consts::FRAC_PI_2),
     );
-    let c = if resp.hovered() { p.text } else { p.muted };
+    let c = if resp.hovered() {
+        p.text
+    } else {
+        soft(p.muted, p.detail.tools)
+    };
     chevron(
         painter,
         egui::pos2(cx, rect.bottom() - 20.0),
@@ -1606,7 +1576,7 @@ fn strip(
 fn fold_footer(
     ui: &mut egui::Ui,
     p: &Palette,
-    lk: &Look,
+    lk: &BoardColors,
     status: Status,
     out: &egui::scroll_area::ScrollAreaOutput<()>,
 ) -> (egui::Rect, bool) {
@@ -1620,11 +1590,11 @@ fn fold_footer(
             shown.max,
         );
         let mut mesh = egui::Mesh::default();
-        let clear = Color32::TRANSPARENT;
+        let (clear, column) = (Color32::TRANSPARENT, lk.columns[place(status)]);
         mesh.colored_vertex(fade.left_top(), clear);
         mesh.colored_vertex(fade.right_top(), clear);
-        mesh.colored_vertex(fade.right_bottom(), lk.column);
-        mesh.colored_vertex(fade.left_bottom(), lk.column);
+        mesh.colored_vertex(fade.right_bottom(), column);
+        mesh.colored_vertex(fade.left_bottom(), column);
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
         ui.painter().add(egui::Shape::mesh(mesh));
@@ -1641,7 +1611,11 @@ fn fold_footer(
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Show all cards in this column");
-    let c = if resp.hovered() { p.text } else { p.muted };
+    let c = if resp.hovered() {
+        p.text
+    } else {
+        soft(p.muted, p.detail.tools)
+    };
     chevron(ui.painter(), r.center(), Dir::Down, 5.0, c);
     (r, clicked || resp.clicked())
 }
@@ -1673,7 +1647,7 @@ fn help_button(ui: &mut egui::Ui, p: &Palette, seen: bool, open: bool) -> egui::
     let c = rect.center();
     let painter = ui.painter();
     let (fill, stroke, text) = if !seen || open {
-        (p.accent, p.accent, Color32::WHITE)
+        (p.accent, p.accent, p.on_fill)
     } else if resp.hovered() {
         (Color32::TRANSPARENT, p.muted, p.text)
     } else {
@@ -1687,7 +1661,7 @@ fn help_button(ui: &mut egui::Ui, p: &Palette, seen: bool, open: bool) -> egui::
         c,
         egui::Align2::CENTER_CENTER,
         "?",
-        egui::FontId::proportional(12.5),
+        egui::FontId::proportional(p.size.note),
         text,
     );
     resp
@@ -1703,14 +1677,14 @@ fn help_box(ui: &egui::Ui, p: &Palette, button: &egui::Response) -> bool {
         .fixed_pos(button.rect.right_top() + egui::vec2(0.0, -6.0))
         .show(ui.ctx(), |ui| {
             Frame::popup(ui.style())
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(p.corner.dialog)
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
                     ui.set_width(300.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("About this task").strong());
+                        ui.label(RichText::new("About this task").bold(p));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                            if theme::text_button(ui, "✕", p.size.item, theme::Tone::Remove)
                                 .on_hover_text("Close")
                                 .clicked()
                             {
@@ -1720,9 +1694,10 @@ fn help_box(ui: &egui::Ui, p: &Palette, button: &egui::Response) -> bool {
                     });
                     for (head, text) in crate::model::TASK_HELP {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(head).strong().size(12.5));
+                        ui.label(RichText::new(head).bold(p).size(p.size.note));
                         ui.add(
-                            egui::Label::new(RichText::new(text).size(12.0).color(p.muted)).wrap(),
+                            egui::Label::new(RichText::new(text).size(p.size.small).color(p.muted))
+                                .wrap(),
                         );
                     }
                 });
@@ -1738,11 +1713,15 @@ fn help_box(ui: &egui::Ui, p: &Palette, button: &egui::Response) -> bool {
 fn small_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let color = if hovered { p.text } else { p.muted };
+    let color = if hovered {
+        p.text
+    } else {
+        soft(p.muted, p.detail.tools)
+    };
     ui.add(
-        egui::Button::new(RichText::new(text).size(12.5).color(color))
+        egui::Button::new(RichText::new(text).size(p.size.note).color(color))
             .frame_when_inactive(false)
-            .corner_radius(CornerRadius::same(6)),
+            .corner_radius(p.corner.small),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1812,7 +1791,7 @@ fn card_body(
         let (icon, color) = match (copied, hover) {
             (true, _) => (Some("✓"), p.accent),
             (false, true) => (Some("⧉"), p.accent),
-            _ => (None, p.muted),
+            _ => (None, soft(p.muted, p.detail.numbers)),
         };
         key = Frame::new()
             .fill(if hover {
@@ -1820,7 +1799,7 @@ fn card_body(
             } else {
                 Color32::TRANSPARENT
             })
-            .corner_radius(CornerRadius::same(6))
+            .corner_radius(p.corner.small)
             .inner_margin(Margin::symmetric(5, 1))
             // Stay where the number always was.
             .outer_margin(Margin {
@@ -1831,10 +1810,15 @@ fn card_body(
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(t.key()).monospace().size(12.0).color(color));
+                ui.label(
+                    RichText::new(t.key())
+                        .monospace()
+                        .size(p.size.small)
+                        .color(color),
+                );
                 if let Some(icon) = icon {
                     // Not monospace: that font has no ⧉.
-                    ui.label(RichText::new(icon).size(12.0).color(color));
+                    ui.label(RichText::new(icon).size(p.size.small).color(color));
                 }
             })
             .response
@@ -1843,11 +1827,13 @@ fn card_body(
             if let Some(m) = c.mark {
                 let fill = p.accent.gamma_multiply(0.25);
                 let (none, look) = (Stroke::NONE, Sense::hover());
-                pill(ui, m.text, TAG_SIZE, TAG_MARGIN, fill, none, p.text, look);
+                pill(
+                    ui, p, m.text, p.size.tag, TAG_MARGIN, fill, none, p.text, look,
+                );
             } else {
                 ui.label(
                     RichText::new(t.priority.label())
-                        .size(12.0)
+                        .size(p.size.small)
                         .color(priority_color(p, t.priority)),
                 );
             }
@@ -1858,15 +1844,15 @@ fn card_body(
             if !t.notes.is_empty() {
                 ui.label(
                     RichText::new(format!("💬 {}", t.notes.len()))
-                        .size(12.0)
-                        .color(p.muted),
+                        .size(p.size.small)
+                        .color(soft(p.muted, p.detail.numbers)),
                 );
             }
         });
     });
     // Columns use a "justified" layout; switch to a plain one so wrapped text isn't stretched.
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-        let mut title = RichText::new(&t.title).size(card_size(t.priority).1);
+        let mut title = RichText::new(&t.title).size(card_size(p, t.priority).1);
         if t.status == Status::Done {
             title = title.strikethrough();
         }
@@ -1883,8 +1869,8 @@ fn card_body(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = TAG_GAP;
             // At most two rows of tags; the rest become a "+N" chip (T-57).
-            let widths: Vec<f32> = tags.iter().map(|tag| tag_chip_width(ui, tag)).collect();
-            let plus = tag_chip_width(ui, &format!("+{}", tags.len()));
+            let widths: Vec<f32> = tags.iter().map(|tag| tag_chip_width(ui, p, tag)).collect();
+            let plus = tag_chip_width(ui, p, &format!("+{}", tags.len()));
             let shown = tags_that_fit(&widths, ui.available_width(), TAG_GAP, TAG_ROWS, plus);
             for tag in &tags[..shown] {
                 let r = tag_chip(ui, p, tag, board.tag_color(tag), view.is_filtered_by(tag));
@@ -1894,12 +1880,13 @@ fn card_body(
                 let hidden: Vec<&str> = tags[shown..].iter().map(|x| x.as_str()).collect();
                 let r = pill(
                     ui,
+                    p,
                     &format!("+{}", hidden.len()),
-                    TAG_SIZE,
+                    p.size.tag,
                     TAG_MARGIN,
-                    p.chip,
+                    soft(p.chip, p.detail.tags),
                     Stroke::NONE,
-                    p.muted,
+                    soft(p.muted, p.detail.tags),
                     Sense::hover(),
                 );
                 r.on_hover_text(hidden.join(", "));
@@ -1923,9 +1910,9 @@ pub(crate) fn column_switch(
         let arrow = |ui: &mut egui::Ui, text: &str, enabled: bool, tip: &str| {
             ui.add_enabled(
                 enabled,
-                egui::Button::new(RichText::new(text).size(18.0))
+                egui::Button::new(RichText::new(text).size(p.size.icon))
                     .min_size(egui::vec2(40.0, 34.0))
-                    .corner_radius(CornerRadius::same(8)),
+                    .corner_radius(p.corner.button),
             )
             .on_hover_text(tip)
             .clicked()
@@ -1937,11 +1924,11 @@ pub(crate) fn column_switch(
         for (k, s) in Status::ALL.iter().enumerate() {
             let on = k == i;
             let text = RichText::new(format!("{} {}", s.label(), counts[k]))
-                .size(13.0)
+                .size(p.size.body)
                 .color(if on { p.text } else { p.muted });
-            let text = if on { text.strong() } else { text };
+            let text = if on { text.bold(p) } else { text };
             if ui
-                .add(egui::Button::selectable(on, text).corner_radius(CornerRadius::same(8)))
+                .add(egui::Button::selectable(on, text).corner_radius(p.corner.button))
                 .clicked()
             {
                 *column = *s;
@@ -1958,48 +1945,49 @@ pub(crate) fn column_switch(
 /// issues) a red stripe on the left.
 fn card_frame(
     p: &Palette,
-    lk: &Look,
+    lk: &BoardColors,
     pr: Priority,
     selected: bool,
     hovered: bool,
     lifted: bool,
 ) -> Frame {
-    let pad = card_size(pr).0;
+    let pad = card_size(p, pr).0;
     Frame::new()
-        .fill(if hovered { lk.card_hover } else { lk.card })
-        .stroke(Stroke::new(
-            if selected || lifted { 1.5 } else { 1.0 },
-            if selected || lifted {
-                p.accent
-            } else {
-                lk.card_line
-            },
-        ))
-        .corner_radius(CornerRadius::same(10))
+        .fill(match (hovered, selected) {
+            (true, _) => lk.card_hover,
+            (false, true) => lk.card_selected,
+            (false, false) => lk.card,
+        })
+        .stroke(match (lifted, selected) {
+            (true, _) => Stroke::new(1.5, p.accent),
+            (false, true) => Stroke::new(1.5, lk.card_selected_line),
+            (false, false) => Stroke::new(1.0, lk.card_line),
+        })
+        .corner_radius(p.corner.card)
         .inner_margin(Margin {
             left: 14,
             right: 12,
             top: pad,
             bottom: pad,
         })
-        .shadow(egui::Shadow {
-            offset: if lifted { [0, 10] } else { [0, 2] },
-            blur: if lifted { 28 } else { 6 },
-            spread: 0,
-            color: if lifted {
-                lk.shadow.gamma_multiply(1.6)
-            } else {
-                lk.shadow
-            },
+        .shadow(if lifted {
+            egui::Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: lk.card_shadow.color.gamma_multiply(1.6),
+            }
+        } else {
+            lk.card_shadow
         })
 }
 
-fn paint_stripe(ui: &egui::Ui, board: &Board, t: &Task, rect: egui::Rect) {
+fn paint_stripe(ui: &egui::Ui, p: &Palette, board: &Board, t: &Task, rect: egui::Rect) {
     if let Some(kind @ Kind::Issue) = t.kind() {
         let stripe = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 4.0, rect.max.y));
         let r = CornerRadius {
-            nw: 10,
-            sw: 10,
+            nw: p.corner.card,
+            sw: p.corner.card,
             ne: 0,
             se: 0,
         };
@@ -2013,7 +2001,7 @@ fn paint_stripe(ui: &egui::Ui, board: &Board, t: &Task, rect: egui::Rect) {
 fn card(
     ui: &mut egui::Ui,
     p: &Palette,
-    lk: &Look,
+    lk: &BoardColors,
     board: &Board,
     view: &View,
     t: &Task,
@@ -2040,7 +2028,7 @@ fn card(
                 ui.set_width(ui.available_width());
                 card_body(ui, p, board, view, t, c)
             });
-        paint_stripe(ui, board, t, inner.response.rect);
+        paint_stripe(ui, p, board, t, inner.response.rect);
         inner
     });
     let parts = inner.inner.inner;
@@ -2096,7 +2084,7 @@ fn card(
                         }
                         card_body(ui, p, board, view, t, c);
                     });
-                    paint_stripe(ui, board, t, inner.response.rect);
+                    paint_stripe(ui, p, board, t, inner.response.rect);
                 });
         }
     } else if resp.hovered() {
@@ -2214,7 +2202,7 @@ fn tag_picker(
             }
             let resp = tag_button(ui, p, &format!("{tag}  ✕"), color(tag));
             if resp.hovered() {
-                red_cross(ui, &resp, &format!("{tag}  ✕"));
+                red_cross(ui, p, &resp, &format!("{tag}  ✕"));
             }
             let resp = resp.on_hover_text("Click to remove");
             if resp.clicked() {
@@ -2224,10 +2212,10 @@ fn tag_picker(
             }
         }
 
-        let add = egui::Button::new(RichText::new("+ Add").size(12.0).color(p.accent))
+        let add = egui::Button::new(RichText::new("+ Add").size(p.size.small).color(p.accent))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::new(1.0, p.line))
-            .corner_radius(CornerRadius::same(99));
+            .corner_radius(p.corner.pill);
         let add = ui.add(add).on_hover_text("Add a tag");
         // A fixed id, so the list stays open when a tag is added and the button moves.
         egui::Popup::menu(&add)
@@ -2239,7 +2227,7 @@ fn tag_picker(
                 if !others.is_empty() {
                     ui.label(
                         RichText::new("Click a tag to add it")
-                            .size(12.0)
+                            .size(p.size.small)
                             .color(p.muted),
                     );
                     ui.horizontal_wrapped(|ui| {
@@ -2279,7 +2267,7 @@ fn tag_picker(
                 }
             });
         if !on_boards.is_empty()
-            && theme::text_button(ui, "⚙", 12.0, theme::Tone::Quiet)
+            && theme::text_button(ui, "⚙", p.size.small, theme::Tone::Quiet)
                 .on_hover_text("Board settings: rename, colour or remove tags")
                 .clicked()
         {
@@ -2293,8 +2281,8 @@ fn tag_picker(
 /// Paints the "✕" at the end of a removable tag chip red, on top of the chip's own
 /// one, so it's clear clicking removes the tag (T-69). Skipped if the chip was cut
 /// short with "…".
-pub(crate) fn red_cross(ui: &egui::Ui, chip: &egui::Response, text: &str) {
-    let font = egui::FontId::proportional(12.0);
+pub(crate) fn red_cross(ui: &egui::Ui, p: &Palette, chip: &egui::Response, text: &str) {
+    let font = egui::FontId::proportional(p.size.small);
     let full = ui.fonts_mut(|f| {
         f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
             .size()
@@ -2310,25 +2298,21 @@ pub(crate) fn red_cross(ui: &egui::Ui, chip: &egui::Response, text: &str) {
         chip.rect.center().y - x.size().y / 2.0,
     );
     ui.painter()
-        .text(pos, egui::Align2::LEFT_TOP, "✕", font, theme::DANGER);
+        .text(pos, egui::Align2::LEFT_TOP, "✕", font, p.danger);
 }
 
 pub(crate) fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32) -> egui::Response {
     let c = rgb(color);
     let id = ui.make_persistent_id(("tag-button", text));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let alpha = match (p.dark, hovered) {
-        (true, false) => 50,
-        (true, true) => 85,
-        (false, false) => 40,
-        (false, true) => 70,
-    };
-    let fg = tag_text(p, color);
-    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+    let seen = if hovered { 1.0 } else { p.detail.tags };
+    let fill = soft(p.tag_fill(c, hovered), seen);
+    let fg = soft(p.tag_text(c), seen);
     let rect = pill(
         ui,
+        p,
         text,
-        12.0,
+        p.size.small,
         egui::vec2(10.0, 3.0),
         fill,
         Stroke::NONE,
@@ -2390,7 +2374,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .id_salt(("task-title", id))
             .desired_rows(1)
             .return_key(None)
-            .font(egui::FontId::proportional(19.0))
+            .font(egui::FontId::proportional(p.size.task))
             .frame(Frame::NONE)
             .desired_width(f32::INFINITY),
     );
@@ -2428,14 +2412,14 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             if conflict {
                 Frame::new()
                     .stroke(Stroke::new(1.0, p.warning))
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(p.corner.card)
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
                             RichText::new("⚠ Changed on two devices at the same time")
                                 .color(p.warning)
-                                .strong(),
+                                .bold(p),
                         );
                         ui.label(
                             RichText::new("The newest version is shown. Compare and choose:")
@@ -2452,7 +2436,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 for s in Status::ALL {
                     let on = task.status == s;
                     let btn = egui::Button::new(RichText::new(s.label()).color(if on {
-                        Color32::WHITE
+                        p.on_fill
                     } else {
                         p.text
                     }))
@@ -2465,7 +2449,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         1.0,
                         if on { status_color(p, s) } else { p.line },
                     ))
-                    .corner_radius(CornerRadius::same(99));
+                    .corner_radius(p.corner.pill);
                     if ui.add(btn).clicked() && !on {
                         store.update(|b| {
                             b.get_mut(id).map(|t| {
@@ -2481,8 +2465,12 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             if task.is_archived() {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("In the archive").size(12.5).color(p.muted));
-                    if theme::text_button(ui, "Put back", 12.5, theme::Tone::Link)
+                    ui.label(
+                        RichText::new("In the archive")
+                            .size(p.size.note)
+                            .color(p.muted),
+                    );
+                    if theme::text_button(ui, "Put back", p.size.note, theme::Tone::Link)
                         .on_hover_text("Back to the Done column")
                         .clicked()
                     {
@@ -2612,7 +2600,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         relative(task.created_at),
                         relative(task.updated_at)
                     ))
-                    .size(12.0)
+                    .size(p.size.small)
                     .color(p.muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2632,7 +2620,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 });
             });
             ui.add_space(8.0);
-            if theme::text_button(ui, "Delete task", 14.0, theme::Tone::Danger).clicked() {
+            if theme::text_button(ui, "Delete task", p.size.item, theme::Tone::Danger).clicked() {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
         });
@@ -2647,7 +2635,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
     Frame::new()
         .fill(p.column)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2658,7 +2646,7 @@ fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
             };
             ui.label(
                 RichText::new(format!("{who} · {}", relative(n.at)))
-                    .size(12.0)
+                    .size(p.size.small)
                     .color(p.muted),
             );
             ui.add(egui::Label::new(&n.text).wrap());

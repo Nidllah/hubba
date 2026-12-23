@@ -8,10 +8,10 @@
 //! stack of child `Ui`s, so no `egui::Ui` borrow ever has to be stored.
 
 use hubba_core::egui::{
-    self, containers::frame::Prepared, Align, Color32, CornerRadius, CursorIcon, Frame, Key,
-    Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    self, containers::frame::Prepared, Align, Color32, CursorIcon, Frame, Key, Layout, Margin,
+    RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
 };
-use hubba_core::theme::{self, Palette, Tone};
+use hubba_core::theme::{self, Palette, ThemedText, Tone};
 use wasmi::{Caller, Linker};
 
 use crate::runtime::{read_str, Host, Res};
@@ -107,12 +107,12 @@ mod style {
 fn rich(text: &str, s: i32, p: &Palette) -> RichText {
     let mut rt = RichText::new(text);
     if s & style::HEADING != 0 {
-        rt = rt.size(18.0).strong();
+        rt = rt.size(p.size.section).title(p);
     } else if s & style::SMALL != 0 {
-        rt = rt.size(11.5);
+        rt = rt.size(p.size.caption);
     }
     if s & style::STRONG != 0 {
-        rt = rt.strong();
+        rt = rt.bold(p);
     }
     if s & style::MONO != 0 {
         rt = rt.monospace();
@@ -189,16 +189,16 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let (ui, p) = top(&mut c)?;
             let r = match s {
                 1 => ui.add(
-                    egui::Button::new(RichText::new(&text).color(text_on(p.accent)).strong())
+                    egui::Button::new(RichText::new(&text).color(text_on(p.accent)).bold(&p))
                         .fill(p.accent),
                 ),
-                2 => theme::text_button(ui, &text, 13.0, Tone::Quiet),
-                3 => theme::text_button(ui, &text, 13.0, Tone::Link),
-                4 => theme::text_button(ui, &text, 13.0, Tone::Danger),
+                2 => theme::text_button(ui, &text, p.size.body, Tone::Quiet),
+                3 => theme::text_button(ui, &text, p.size.body, Tone::Link),
+                4 => theme::text_button(ui, &text, p.size.body, Tone::Danger),
                 5 => theme::text_button(
                     ui,
                     if text.is_empty() { "✕" } else { &text },
-                    13.0,
+                    p.size.body,
                     Tone::Remove,
                 ),
                 _ => ui.button(&text),
@@ -336,9 +336,11 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             };
             let r = Frame::new()
                 .fill(fill)
-                .corner_radius(CornerRadius::same(99))
+                .corner_radius(p.corner.pill)
                 .inner_margin(Margin::symmetric(8, 2))
-                .show(ui, |ui| ui.label(RichText::new(&text).size(11.0).color(fg)))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(&text).size(p.size.label).color(fg))
+                })
                 .response;
             let r = if flags & 1 == 0 {
                 r
@@ -349,7 +351,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
                 if r.hovered() {
                     ui.painter().rect_stroke(
                         r.rect,
-                        CornerRadius::same(99),
+                        p.corner.pill,
                         Stroke::new(1.0, p.accent),
                         StrokeKind::Inside,
                     );

@@ -14,7 +14,7 @@ use hubba_core::egui::{
     FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder,
 };
 use hubba_core::shortcuts::{self, Shortcut};
-use hubba_core::theme::{self, Palette};
+use hubba_core::theme::{self, Palette, ThemedText};
 use hubba_core::time::local_datetime;
 
 use crate::browse::{self, Entry};
@@ -261,9 +261,9 @@ pub fn show(
                     leave = true;
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new("Files").size(22.0).strong());
+                ui.label(RichText::new("Files").size(p.size.page).title(p));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::text_button(ui, "⟳  Refresh", 12.5, theme::Tone::Quiet)
+                    if theme::text_button(ui, "⟳  Refresh", p.size.note, theme::Tone::Quiet)
                         .on_hover_text(shortcuts::tip(
                             ui.ctx(),
                             "Look in both folders again",
@@ -434,7 +434,7 @@ impl PaneCtx<'_> {
         let mut switch_to = None;
         ui.painter().rect(
             rect,
-            CornerRadius::same(10),
+            p.corner.card,
             p.panel,
             Stroke::new(1.0, p.line),
             egui::StrokeKind::Inside,
@@ -447,7 +447,11 @@ impl PaneCtx<'_> {
                 ui.set_min_height(28.0);
                 match side {
                     Side::Here => {
-                        ui.label(RichText::new("💻  This computer").size(14.5).strong());
+                        ui.label(
+                            RichText::new("💻  This computer")
+                                .size(p.size.pane)
+                                .title(p),
+                        );
                     }
                     Side::There => switch_to = self.switcher(ui),
                 }
@@ -484,18 +488,19 @@ impl PaneCtx<'_> {
 
     /// "🎮 Steam Deck ▾": the device shown, and the other paired devices to switch to.
     fn switcher(&self, ui: &mut egui::Ui) -> Option<String> {
+        let p = &self.p;
         let mut pick = None;
         let title = RichText::new(format!("{}  ▾", self.d.name))
-            .size(14.5)
-            .strong();
+            .size(p.size.pane)
+            .title(p);
         ui.menu_button(title, |ui| {
             for other in self.st.devices.iter().filter(|o| o.paired) {
                 let mut text = RichText::new(&other.name);
                 if !other.connected {
-                    text = text.color(self.p.muted);
+                    text = text.color(p.muted);
                 }
                 let label = if other.id == self.d.id {
-                    text.strong()
+                    text.bold(p)
                 } else {
                     text
                 };
@@ -521,9 +526,9 @@ impl PaneCtx<'_> {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let small = |ui: &mut egui::Ui, on: bool, icon: &str, tip: &str| {
-                let b = Button::new(RichText::new(icon).size(13.0))
+                let b = Button::new(RichText::new(icon).size(self.p.size.body))
                     .min_size(egui::vec2(BAR_H, BAR_H))
-                    .corner_radius(CornerRadius::same(6));
+                    .corner_radius(self.p.corner.small);
                 ui.add_enabled(on, b).on_hover_text(tip).clicked()
             };
             if small(ui, !pane.back.is_empty(), "←", "Back") {
@@ -559,7 +564,7 @@ impl PaneCtx<'_> {
         if let Some(text) = pane.typing.as_mut() {
             let edit = egui::TextEdit::singleline(text)
                 .id(id)
-                .font(FontId::monospace(12.5))
+                .font(FontId::monospace(p.size.note))
                 .hint_text("Type or paste a path, then Enter")
                 .align(Align2::LEFT_CENTER)
                 .desired_width(size.x)
@@ -587,7 +592,7 @@ impl PaneCtx<'_> {
         let hovered = resp.hovered();
         ui.painter().rect(
             bar,
-            CornerRadius::same(6),
+            p.corner.small,
             p.bg,
             Stroke::new(1.0, if hovered { p.accent } else { p.line }),
             egui::StrokeKind::Inside,
@@ -623,9 +628,11 @@ impl PaneCtx<'_> {
             .collect();
         let inner = bar.shrink2(egui::vec2(8.0, 0.0));
         let width = |text: &str| {
-            let g =
-                ui.painter()
-                    .layout_no_wrap(text.to_owned(), FontId::proportional(12.5), p.text);
+            let g = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                FontId::proportional(p.size.note),
+                p.text,
+            );
             g.size().x + 14.0
         };
         let sep = width("›");
@@ -650,10 +657,10 @@ impl PaneCtx<'_> {
                 ui.set_clip_rect(inner.intersect(ui.clip_rect()));
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let muted = |ui: &mut egui::Ui, t: &str| {
-                    ui.label(RichText::new(t).size(12.5).color(p.muted));
+                    ui.label(RichText::new(t).size(p.size.note).color(p.muted));
                 };
                 if with_root {
-                    if theme::text_button(ui, root, 12.5, theme::Tone::Link).clicked() {
+                    if theme::text_button(ui, root, p.size.note, theme::Tone::Link).clicked() {
                         go = Some(String::new());
                     }
                     muted(ui, "›");
@@ -666,8 +673,9 @@ impl PaneCtx<'_> {
                         muted(ui, "›");
                     }
                     if i == last {
-                        ui.label(RichText::new(*name).size(12.5).color(p.text));
-                    } else if theme::text_button(ui, name, 12.5, theme::Tone::Link).clicked() {
+                        ui.label(RichText::new(*name).size(p.size.note).color(p.text));
+                    } else if theme::text_button(ui, name, p.size.note, theme::Tone::Link).clicked()
+                    {
                         go = Some(target.clone());
                     }
                 }
@@ -720,7 +728,7 @@ impl PaneCtx<'_> {
                     "Showing the first {} items: this folder has more.",
                     browse::MAX_ENTRIES
                 ))
-                .size(12.0)
+                .size(p.size.small)
                 .color(p.muted),
             );
         }
@@ -740,8 +748,13 @@ impl PaneCtx<'_> {
         let (head, _) = ui.allocate_exact_size(egui::vec2(w, 22.0), Sense::hover());
         let (size_right, date_right) = cols(head);
         let title = |pos: egui::Pos2, align: Align2, text: &str| {
-            ui.painter()
-                .text(pos, align, text, FontId::proportional(11.0), p.muted);
+            ui.painter().text(
+                pos,
+                align,
+                text,
+                FontId::proportional(p.size.label),
+                p.muted,
+            );
         };
         title(
             egui::pos2(head.left() + 10.0, head.center().y),
@@ -801,7 +814,7 @@ impl PaneCtx<'_> {
                     } else {
                         Color32::TRANSPARENT
                     };
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+                    ui.painter().rect_filled(rect, p.corner.small, fill);
                     if target {
                         dashed_outline(ui, p, rect);
                     }
@@ -811,7 +824,7 @@ impl PaneCtx<'_> {
                         egui::pos2(rect.left() + 10.0, rect.center().y),
                         Align2::LEFT_CENTER,
                         icon,
-                        FontId::proportional(14.0),
+                        FontId::proportional(p.size.item),
                         p.text,
                     );
                     let name_left = rect.left() + 34.0;
@@ -821,7 +834,9 @@ impl PaneCtx<'_> {
                         rect.right() - 10.0
                     };
                     let name_w = (name_end - name_left).max(40.0);
-                    let galley = ui.painter().layout_job(elided(&e.name, name_w, p.text));
+                    let galley = ui
+                        .painter()
+                        .layout_job(elided(&e.name, p.size.row, name_w, p.text));
                     let elided_name = galley.elided;
                     ui.painter().galley(
                         egui::pos2(name_left, rect.center().y - galley.size().y / 2.0),
@@ -833,7 +848,7 @@ impl PaneCtx<'_> {
                             egui::pos2(x, rect.center().y),
                             Align2::RIGHT_CENTER,
                             text,
-                            FontId::proportional(12.0),
+                            FontId::proportional(p.size.small),
                             p.muted,
                         );
                     };
@@ -934,7 +949,7 @@ impl PaneCtx<'_> {
                         "{verb} {what}, {} %",
                         done.saturating_mul(100) / total.max(1)
                     ))
-                    .size(12.0)
+                    .size(p.size.small)
                     .color(p.accent),
                 );
             } else if let Some(t) = st
@@ -948,7 +963,8 @@ impl PaneCtx<'_> {
                 match &t.state {
                     TransferState::Done(path) if incoming => {
                         let text = format!("✔ {} · Show in folder", t.name);
-                        if theme::text_button(ui, &text, 12.0, theme::Tone::Link).clicked() {
+                        if theme::text_button(ui, &text, p.size.small, theme::Tone::Link).clicked()
+                        {
                             if let Some(dir) = path.parent() {
                                 crate::notify::open_path(dir);
                             }
@@ -957,14 +973,14 @@ impl PaneCtx<'_> {
                     TransferState::Done(_) => {
                         ui.label(
                             RichText::new(format!("✔ {} copied", t.name))
-                                .size(12.0)
+                                .size(p.size.small)
                                 .color(p.muted),
                         );
                     }
                     TransferState::Failed(why) => {
                         ui.label(
                             RichText::new(format!("⚠ {}: {why}", t.name))
-                                .size(12.0)
+                                .size(p.size.small)
                                 .color(p.warning),
                         );
                     }
@@ -992,8 +1008,7 @@ impl PaneCtx<'_> {
                         "Into the folder shown on the left (or drag them there)",
                     ),
                 };
-                let b =
-                    Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(p.accent);
+                let b = Button::new(RichText::new(label).color(p.on_fill).bold(p)).fill(p.accent);
                 let can = side == Side::There || d.connected;
                 if ui.add_enabled(can, b).on_hover_text(tip).clicked() {
                     copy_picked(fs, side, d, self.send);
@@ -1096,12 +1111,12 @@ fn drag_between(
         };
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("hubba-files-drag"));
         let tip = ui.ctx().layer_painter(layer);
-        let galley = tip.layout_no_wrap(text, FontId::proportional(13.0), p.text);
+        let galley = tip.layout_no_wrap(text, FontId::proportional(p.size.body), p.text);
         let r = Rect::from_min_size(pos + egui::vec2(14.0, 10.0), galley.size())
             .expand2(egui::vec2(9.0, 5.0));
         tip.rect(
             r,
-            CornerRadius::same(6),
+            p.corner.small,
             p.panel,
             Stroke::new(1.0, if over { p.accent } else { p.line }),
             egui::StrokeKind::Inside,
@@ -1157,8 +1172,8 @@ fn pick(pane: &mut Pane, entries: &[Entry], i: usize, ctrl: bool, shift: bool) {
 }
 
 /// One line of text, cut with "…" to fit `width`.
-fn elided(text: &str, width: f32, color: Color32) -> LayoutJob {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(13.5), color);
+fn elided(text: &str, size: f32, width: f32, color: Color32) -> LayoutJob {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
     job.wrap = TextWrapping {
         max_width: width,
         max_rows: 1,
@@ -1265,13 +1280,13 @@ fn drop_overlay(ui: &egui::Ui, p: &Palette, page: Rect, fs: &FilesState, d: &Dev
     };
     let area = fs.rects[Side::There as usize].unwrap_or(page);
     ui.painter()
-        .rect_filled(area, CornerRadius::same(10), p.bg.gamma_multiply(0.85));
+        .rect_filled(area, p.corner.card, p.bg.gamma_multiply(0.85));
     dashed_outline(ui, p, area.shrink(4.0));
     ui.painter().text(
         area.center(),
         Align2::CENTER_CENTER,
         text,
-        FontId::proportional(16.0),
+        FontId::proportional(p.size.question),
         p.text,
     );
 }

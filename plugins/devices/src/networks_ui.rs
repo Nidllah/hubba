@@ -1,10 +1,8 @@
 //! Networks: the strip that says whether hubba hides here, the page with every network this
 //! computer has been on, and the question before trusting one or stopping (T-152, T-173).
 
-use hubba_core::egui::{
-    self, Align, Button, CornerRadius, Frame, Layout, Margin, RichText, Stroke,
-};
-use hubba_core::theme::{self, Palette};
+use hubba_core::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke};
+use hubba_core::theme::{self, Palette, ThemedText};
 use hubba_core::time::{local_datetime, relative};
 use hubba_core::{Banner, BannerTone, Mark};
 
@@ -69,7 +67,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut UiState) {
             st_ui.view = View::List;
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("Networks").size(22.0).strong());
+        ui.label(RichText::new("Networks").size(p.size.page).title(p));
     });
     ui.add_space(6.0);
     ui.label(
@@ -132,14 +130,14 @@ fn section(
                         ui.horizontal(|ui| {
                             let (mark, color) = match n.trusted {
                                 Some(true) => ("✓ Trusted", p.success),
-                                Some(false) => ("✕ Not trusted", theme::DANGER),
+                                Some(false) => ("✕ Not trusted", p.danger),
                                 None if n.ask => ("? New", p.warning),
                                 None => ("✕ Not used", p.muted),
                             };
-                            ui.label(RichText::new(&n.label).strong());
-                            ui.label(RichText::new(mark).size(12.5).color(color));
+                            ui.label(RichText::new(&n.label).bold(p));
+                            ui.label(RichText::new(mark).size(p.size.note).color(color));
                         });
-                        ui.label(RichText::new(about(n)).size(12.5).color(p.muted));
+                        ui.label(RichText::new(about(n)).size(p.size.note).color(p.muted));
                     });
                 },
                 |ui| {
@@ -211,7 +209,7 @@ pub fn dialogs(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
             Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(p.corner.dialog)
                 .inner_margin(Margin::same(20)),
         )
         .show(ui.ctx(), |ui| {
@@ -221,7 +219,7 @@ pub fn dialogs(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
             } else {
                 format!("Stop trusting {}?", n.in_words())
             };
-            ui.label(RichText::new(title).size(18.0).strong());
+            ui.label(RichText::new(title).size(p.size.section).title(&p));
             ui.add_space(8.0);
             if trust {
                 ui.label("If you do, others on this network can:");
@@ -257,15 +255,15 @@ pub fn dialogs(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
                     let b = if strong {
                         Button::new(
                             RichText::new(label)
-                                .color(egui::Color32::WHITE)
-                                .strong(),
+                                .color(p.on_fill)
+                                .bold(&p),
                         )
                         .fill(p.accent)
                     } else {
                         Button::new(label)
                     };
                     if ui
-                        .add(b.corner_radius(CornerRadius::same(8)))
+                        .add(b.corner_radius(p.corner.button))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {

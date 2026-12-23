@@ -30,6 +30,7 @@ mod instance;
 mod logo;
 mod mcp;
 mod new_plugin;
+mod pictures;
 mod plugins;
 mod settings;
 mod shortcuts_ui;

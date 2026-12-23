@@ -7,10 +7,10 @@
 //! it was moved to: if someone or something moved it since, it is left alone.
 
 use hubba_core::egui::{
-    self, Align, Align2, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke,
+    self, Align, Align2, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke,
 };
 use hubba_core::shortcuts::{self, Shortcut};
-use hubba_core::theme::{self, Palette};
+use hubba_core::theme::{self, Palette, ThemedText};
 use hubba_core::time::{now_unix, relative};
 
 use crate::model::{deleted_at, tag_key, Note, Status, Task, TRASH_DAYS};
@@ -360,24 +360,29 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(p.corner.dialog)
                 .inner_margin(Margin::same(18)),
         )
         .show(ui.ctx(), |ui| {
             ui.set_width(340.0);
-            ui.label(RichText::new(title).size(15.0).strong().color(p.text));
+            ui.label(
+                RichText::new(title)
+                    .size(p.size.group)
+                    .title(p)
+                    .color(p.text),
+            );
             ui.add_space(4.0);
-            ui.label(RichText::new(body).size(12.5).color(p.muted));
+            ui.label(RichText::new(body).size(p.size.note).color(p.muted));
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let yes = egui::Button::new(RichText::new(button).color(Color32::WHITE))
+                let yes = egui::Button::new(RichText::new(button).color(p.on_fill))
                     .fill(p.warning)
-                    .corner_radius(CornerRadius::same(8));
+                    .corner_radius(p.corner.button);
                 if ui.add(yes).clicked() {
                     answer = Some(true);
                 }
                 if ui
-                    .add(egui::Button::new("Cancel").corner_radius(CornerRadius::same(8)))
+                    .add(egui::Button::new("Cancel").corner_radius(p.corner.button))
                     .clicked()
                 {
                     answer = Some(false);
@@ -444,24 +449,24 @@ fn board_contents(plugin: &TasksPlugin, name: &str) -> (usize, String) {
 /// board's name must be typed before the button works. No "don't ask again".
 fn board_dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, name: String) {
     let (n, parts) = board_contents(plugin, &name);
-    let red = theme::DANGER;
+    let red = p.danger;
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-delete-board"))
         .frame(
             Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.5, red.gamma_multiply(0.6)))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(p.corner.dialog)
                 .inner_margin(Margin::same(20)),
         )
         .show(ui.ctx(), |ui| {
             ui.set_width(420.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("⚠").size(22.0).color(red));
+                ui.label(RichText::new("⚠").size(p.size.page).color(red));
                 ui.label(
                     RichText::new(format!("Delete the board \"{name}\"?"))
-                        .size(16.0)
-                        .strong()
+                        .size(p.size.question)
+                        .title(p)
                         .color(p.text),
                 );
             });
@@ -478,26 +483,26 @@ fn board_dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, name: 
                         } else {
                             format!("and all {n} of its tasks")
                         })
-                        .strong()
+                        .bold(p)
                         .color(red),
                     );
                     ui.label(RichText::new(":").color(p.text));
                 });
-                ui.label(RichText::new(parts).size(12.5).color(p.muted));
+                ui.label(RichText::new(parts).size(p.size.note).color(p.muted));
             }
             ui.add_space(4.0);
             ui.label(
                 RichText::new(format!(
                     "Everything goes to the trash. Restore it there within {TRASH_DAYS} days."
                 ))
-                .size(12.5)
+                .size(p.size.note)
                 .color(p.muted),
             );
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.label(RichText::new("Type ").color(p.text));
-                ui.label(RichText::new(&name).strong().color(p.text));
+                ui.label(RichText::new(&name).bold(p).color(p.text));
                 ui.label(RichText::new(" to confirm:").color(p.text));
             });
             let e = ui.add(
@@ -521,12 +526,12 @@ fn board_dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, name: 
                     format!("Delete board and {}", tasks_word(n))
                 };
                 let yes = egui::Button::new(RichText::new(label).color(if ok {
-                    Color32::WHITE
+                    p.on_fill
                 } else {
                     p.muted
                 }))
                 .fill(if ok { red } else { red.gamma_multiply(0.25) })
-                .corner_radius(CornerRadius::same(8));
+                .corner_radius(p.corner.button);
                 if ui
                     .add_enabled(ok, yes)
                     .on_disabled_hover_text("Type the board's name first")
@@ -536,7 +541,7 @@ fn board_dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, name: 
                     answer = Some(true);
                 }
                 if ui
-                    .add(egui::Button::new("Cancel").corner_radius(CornerRadius::same(8)))
+                    .add(egui::Button::new("Cancel").corner_radius(p.corner.button))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -584,13 +589,13 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let f = Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(p.corner.card)
                 .inner_margin(Margin::symmetric(14, 9))
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 20,
                     spread: 0,
-                    color: Color32::from_black_alpha(90),
+                    color: p.shadow,
                 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -600,7 +605,7 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             let u = ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Undo").strong().color(p.accent),
+                                        RichText::new("Undo").bold(p).color(p.accent),
                                     )
                                     .frame_when_inactive(false),
                                 )
@@ -613,7 +618,7 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 take_back = true;
                             }
                         }
-                        if theme::text_button(ui, "✕", 11.0, theme::Tone::Remove)
+                        if theme::text_button(ui, "✕", p.size.label, theme::Tone::Remove)
                             .on_hover_text("Close")
                             .clicked()
                         {
@@ -654,15 +659,19 @@ fn trash_item(
     Frame::new()
         .fill(p.column)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(p.corner.button)
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 add(ui);
-                ui.label(RichText::new(relative(at)).size(12.0).color(p.muted));
+                ui.label(
+                    RichText::new(relative(at))
+                        .size(p.size.small)
+                        .color(p.muted),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    clicked = theme::text_button(ui, restore, 13.0, theme::Tone::Link)
+                    clicked = theme::text_button(ui, restore, p.size.body, theme::Tone::Link)
                         .on_hover_text(hint)
                         .clicked();
                 });
@@ -699,7 +708,7 @@ pub fn trash(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         RichText::new(format!(
             "Deleted tasks and boards stay here for {TRASH_DAYS} days, then they are removed for good."
         ))
-        .size(12.5)
+        .size(p.size.note)
         .color(p.muted),
     );
     ui.add_space(10.0);
@@ -724,8 +733,8 @@ pub fn trash(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 shown
             };
             let add = |ui: &mut egui::Ui| {
-                ui.label(RichText::new("Board").size(11.0).color(p.muted));
-                ui.label(RichText::new(name).strong().color(p.text));
+                ui.label(RichText::new("Board").size(p.size.label).color(p.muted));
+                ui.label(RichText::new(name).bold(p).color(p.text));
                 let r = ui.label(
                     RichText::new(format!("with {}", tasks_word(titles.len()))).color(p.muted),
                 );
@@ -746,7 +755,12 @@ pub fn trash(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         }
         for (id, key, title, at) in &list {
             let add = |ui: &mut egui::Ui| {
-                ui.label(RichText::new(key).monospace().size(11.0).color(p.muted));
+                ui.label(
+                    RichText::new(key)
+                        .monospace()
+                        .size(p.size.label)
+                        .color(p.muted),
+                );
                 ui.label(RichText::new(title).color(p.text));
             };
             if trash_item(ui, p, add, *at, "Restore", "Put it back where it was") {
@@ -767,7 +781,7 @@ pub fn empty_button(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let empty = plugin.board().trash_len(now_unix()) == 0;
     let b =
         egui::Button::new(RichText::new("Empty trash").color(if empty { p.muted } else { p.text }))
-            .corner_radius(CornerRadius::same(8));
+            .corner_radius(p.corner.button);
     if ui.add_enabled(!empty, b).clicked() {
         plugin.ui.safety.request(Removal::EmptyTrash);
     }
@@ -775,17 +789,17 @@ pub fn empty_button(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
 /// The dim red "Trash" row at the bottom of the board picker.
 pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Response {
-    let red = theme::hex(0xe5484d);
+    let red = p.danger;
     let dim = red.gamma_multiply(0.55);
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let c = if hovered || on { red } else { dim };
-    let mut text = RichText::new("🗑 Trash").size(12.5).color(c);
+    let mut text = RichText::new("🗑 Trash").size(p.size.note).color(c);
     if on {
-        text = text.strong();
+        text = text.bold(p);
     }
     let right = RichText::new(if n == 0 { String::new() } else { n.to_string() })
-        .size(12.0)
+        .size(p.size.small)
         .color(if hovered { p.muted } else { dim });
     ui.add(
         egui::Button::selectable(on, text)

@@ -2,11 +2,10 @@
 //! highlighted, and buttons to keep one, or both.
 
 use hubba_core::egui::{
-    self, text::LayoutJob, Color32, CornerRadius, FontId, Frame, Margin, RichText, ScrollArea,
-    Stroke, TextFormat,
+    self, text::LayoutJob, Color32, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextFormat,
 };
 use hubba_core::serde_json::Value;
-use hubba_core::theme::Palette;
+use hubba_core::theme::{Palette, ThemedText};
 use hubba_core::time::local_datetime;
 
 use crate::model::{Board, Conflict, Priority, Status, Task};
@@ -83,13 +82,13 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
             ui.horizontal_wrapped(|ui| {
                 Frame::new()
                     .fill(p.warning)
-                    .corner_radius(CornerRadius::same(99))
+                    .corner_radius(p.corner.pill)
                     .inner_margin(Margin::symmetric(10, 3))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Conflict").size(12.0).color(Color32::WHITE));
+                        ui.label(RichText::new("Conflict").size(p.size.small).color(p.on_fill));
                     });
                 ui.label(RichText::new(task.key()).monospace().color(p.muted));
-                ui.label(RichText::new(&task.title).size(19.0).strong());
+                ui.label(RichText::new(&task.title).size(p.size.task).title(p));
             });
             ui.add_space(6.0);
             let help = match deleted {
@@ -145,7 +144,7 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 if deleted.is_none() {
-                    ui.label(RichText::new("Marked:").size(12.0).color(p.muted));
+                    ui.label(RichText::new("Marked:").size(p.size.small).color(p.muted));
                     legend(ui, p, "only on this one");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -153,7 +152,7 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                         && ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Keep both").strong().color(Color32::WHITE),
+                                    RichText::new("Keep both").bold(p).color(p.on_fill),
                                 )
                                 .fill(p.accent)
                                 .min_size(egui::vec2(0.0, 36.0)),
@@ -200,7 +199,7 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                 )
                 .color(p.muted)
             };
-            ui.label(hint.size(12.0));
+            ui.label(hint.size(p.size.small));
         },
     );
     if modal.should_close() && choice.is_none() {
@@ -228,12 +227,12 @@ fn side(
             if in_use { 2.0 } else { 1.0 },
             if in_use { p.accent } else { p.line },
         ))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(p.corner.dialog)
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&v.name).strong());
+                ui.label(RichText::new(&v.name).bold(p));
                 ui.label(RichText::new(local_datetime(v.at)).color(p.muted));
                 let tag = match (newest, in_use) {
                     (true, true) => "Newest · in use",
@@ -242,7 +241,7 @@ fn side(
                     (false, false) => "",
                 };
                 if !tag.is_empty() {
-                    ui.label(RichText::new(tag).size(12.0).color(p.success));
+                    ui.label(RichText::new(tag).size(p.size.small).color(p.success));
                 }
             });
             ui.add_space(6.0);
@@ -250,7 +249,7 @@ fn side(
             ui.add_space(8.0);
             picked = ui
                 .add(
-                    egui::Button::new(RichText::new(button).strong())
+                    egui::Button::new(RichText::new(button).bold(p))
                         .min_size(egui::vec2(ui.available_width(), 38.0)),
                 )
                 .clicked();
@@ -262,7 +261,7 @@ fn fields(ui: &mut egui::Ui, p: &Palette, open: &[&Conflict], which: usize) {
     for c in open {
         ui.label(
             RichText::new(field_label(&c.field))
-                .size(12.0)
+                .size(p.size.small)
                 .color(p.muted),
         );
         let mine = show_value(&c.field, &c.versions[which].value);
@@ -275,7 +274,7 @@ fn fields(ui: &mut egui::Ui, p: &Palette, open: &[&Conflict], which: usize) {
                 &text,
                 0.0,
                 TextFormat {
-                    font_id: FontId::proportional(14.0),
+                    font_id: FontId::proportional(p.size.item),
                     color: p.text,
                     background: if changed {
                         highlight(p)
@@ -291,7 +290,7 @@ fn fields(ui: &mut egui::Ui, p: &Palette, open: &[&Conflict], which: usize) {
                 "(empty)",
                 0.0,
                 TextFormat {
-                    font_id: FontId::proportional(14.0),
+                    font_id: FontId::proportional(p.size.item),
                     color: p.muted,
                     ..Default::default()
                 },
@@ -313,10 +312,10 @@ fn highlight(p: &Palette) -> Color32 {
 fn legend(ui: &mut egui::Ui, p: &Palette, text: &str) {
     Frame::new()
         .fill(highlight(p))
-        .corner_radius(CornerRadius::same(3))
+        .corner_radius(p.corner.mark)
         .inner_margin(Margin::symmetric(4, 1))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(12.0));
+            ui.label(RichText::new(text).size(p.size.small));
         });
 }
 
