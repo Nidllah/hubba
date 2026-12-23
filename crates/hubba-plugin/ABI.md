@@ -101,7 +101,9 @@ sidebar.
 A plugin can only reach the hosts in its `info.net`, and each only after the user allowed
 it. hubba asks on the plugin's page in the window ("<name> wants to reach <host>",
 Allow / Don't allow), once per declared host, and the user can change the answer later
-under Settings (a switch per host in the plugin's section). The answers live in
+under Settings (a switch per host in the plugin's section). For a plugin installed from
+GitHub, all of them are shown before it is installed and Install allows them; an update that
+declares more asks about those first. The answers live in
 `<data>/my-plugins/permissions.json`, outside the plugin's folder. Requests run in the
 background and never block the window.
 
@@ -140,7 +142,9 @@ ask for a key or password on the plugin's own page.** Declared in `info`:
 ```
 
 - `key`: the plugin's name for it, written like an `id`. `name`, `secret` (what the server
-  calls its key) and `help` are shown to the user; `address` is only a suggestion.
+  calls its key) and `help` are shown to the user; `address` is only a suggestion. One at
+  home (`homeassistant.local`, `192.168.1.5`) is filled in for the user, one on the internet
+  is only shown as an example.
 - `header` is sent with every request. `first_message` is what hubba says first on every
   `ws_*` connection. `{secret}` stands once in each: that is where the key goes, and only
   there. One of the two is enough. The header must be one that is meant for a key

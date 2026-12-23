@@ -119,6 +119,8 @@ pub struct HubApp {
     settings_section: SettingsSection,
     theme_previews: crate::theme_ui::Previews,
     data_dir: std::path::PathBuf,
+    /// Installing, updating and logging in to the own plugins.
+    manager: hubba_wasm::manage::Manager,
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
     history: crate::history::History<Place>,
@@ -221,6 +223,7 @@ impl HubApp {
             fold_plugin_settings: true,
             unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
+            manager: hubba_wasm::manage::Manager::new(&ctx),
             uninstall_error: None,
             history: crate::history::History::default(),
             shortcuts_for: None,
@@ -517,6 +520,8 @@ impl HubApp {
                 self.crashed.insert(id, e);
             }
         }
+        let all: Vec<_> = self.plugins.iter().map(|p| (p.id(), p.name())).collect();
+        self.manager.dialogs(ui, &all, &self.own.about);
     }
 
     /// Clicking the logo or the name: back to the Tasks board, with no task open (T-58).
@@ -994,38 +999,68 @@ impl HubApp {
         let mut toggled = None;
         let plugins = &self.plugins;
         let settings = &self.settings;
-        hubba_core::theme::group(
+        let (own, manager) = (&self.own, &mut self.manager);
+        manager.look_for_updates(&own.about);
+        let mut add = false;
+        hubba_core::theme::group_with(
             ui,
             p,
             "⚙",
             "Plugins",
             "Switched-off plugins are hidden from the sidebar and search, and agents can't \
              use their tools. Their data is kept.",
+            |ui| add = hubba_wasm::manage::add_button(ui, p),
             |ui| {
                 for (i, plugin) in plugins.iter().enumerate() {
+                    let about = i.checked_sub(own.built_in).and_then(|i| own.about.get(i));
                     if i > 0 {
                         ui.separator();
                     }
                     let on = settings.get().is_enabled(plugin.id());
+                    // The text leaves room for the buttons beside it (as wide as they were
+                    // last time). In a narrow window they get a row of their own.
+                    let id = egui::Id::unique(("plugin-row", plugin.id()));
+                    let beside = ui.data(|d| d.get_temp(id)).unwrap_or(60.0);
+                    let narrow = about.is_some() && ui.available_width() < 380.0;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(plugin.icon()).size(p.size.icon));
+                        let icon = RichText::new(plugin.icon()).size(p.size.icon);
+                        ui.add_sized([20.0, p.size.icon], egui::Label::new(icon));
                         ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - beside - 8.0).max(60.0));
                             ui.label(RichText::new(plugin.name()).bold(p));
                             let d = plugin.description();
-                            if !d.is_empty() {
-                                ui.label(RichText::new(d).size(p.size.note).color(p.muted));
+                            let version = about.and_then(hubba_wasm::manage::About::version);
+                            for text in [Some(d.to_owned()), version].into_iter().flatten() {
+                                if !text.is_empty() {
+                                    ui.label(RichText::new(text).size(p.size.note).color(p.muted));
+                                }
                             }
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let mut v = on;
-                            if ui.checkbox(&mut v, if on { "On" } else { "Off" }).changed() {
+                            let toggle = hubba_core::theme::toggle(ui, &mut v)
+                                .on_hover_text(if on { "On" } else { "Off" });
+                            if toggle.changed() {
                                 toggled = Some((i, v));
                             }
+                            if let Some(about) = about.filter(|_| !narrow) {
+                                manager.buttons(ui, p, about);
+                            }
+                            ui.min_rect().width()
                         });
+                        ui.data_mut(|d| d.insert_temp(id, r.inner));
                     });
+                    if let Some(about) = about.filter(|_| narrow) {
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            manager.buttons(ui, p, about);
+                        });
+                    }
                 }
             },
         );
+        if add {
+            self.manager.add();
+        }
         if let Some((i, v)) = toggled {
             let id = self.plugins[i].id();
             self.settings.update(|s| s.set_enabled(id, v));

@@ -36,4 +36,6 @@ When the person wants something hubba can't do yet, you can build it for them as
 4. If it doesn't appear, hubba_list_plugins lists it under `not_started` with the reason.
 5. If a tool answers that it is waiting for the user to allow a host, ask the person to open the plugin's page in the hubba window and click Allow. Only the person can allow network access.
 
+The person can also install a plugin that somebody shares on GitHub: Settings → Plugins → + Add from GitHub, and paste the link. Only the person can install, update, log in to or remove one. You can use its tools once they switched on "Let my AI use it"; until then hubba_list_plugins shows `open_to_ai: false`. Never ask the person for a plugin's key or password: hubba asks for it in its own window.
+
 The full guide: examples/plugins/README.md in https://github.com/Nidllah/hubba.
