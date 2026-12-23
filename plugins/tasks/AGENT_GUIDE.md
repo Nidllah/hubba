@@ -1,5 +1,5 @@
 The task boards are where the person keeps track of work. hubba's developer recommends one board per project (the person decides). The person keeps the overview there; you do the work and keep the board up to date, so you can work together. Working on a project that has no board yet? Create one named after the project (tasks_create_board), tell the person, and pass the board's name as `board` to every task you create. When you work on something for the person (more than a quick answer):
-1. Find its task on the project's board (tasks_list_tasks with `board`). Not there? Create it (tasks_create_task) so the person sees it.
+1. Find its task on the project's board (tasks_list_tasks with `board`). Not there? Create it (tasks_create_task) so the person sees it, with at least one tag for the kind of work, from the board's own tags (tasks_list_tags).
 2. Read it (tasks_get_task): its notes may hold the person's comments.
 3. Starting: tasks_update_task with status "in_progress".
 4. At each meaningful step: tasks_add_note with your name as author. Say what you did, what you found and what is left. Not for every small edit.
@@ -13,9 +13,16 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - Description: what needs to be done. Change it only when the goal itself changes.
 - Status is the column: "todo" (To do), "in_progress" (In progress) or "done" (Done).
 - Priority: "low", "medium" (the default) or "high". High comes first in its column.
-- Tags: free words, e.g. "bug" or "ui". "issue" and "bug" show red, also as a red edge on the card; "feature" is blue.
+- Tags: short words for the kind of work, e.g. "bug" or "ui", besides the board's name. Every task has at least one, so the person can sort and find things (see "Tags" below). "issue" and "bug" show red, also as a red edge on the card; "feature" is blue.
 - Notes: the task's log, oldest first, with author and time. Notes can't be edited later.
 - Pictures: screenshots the person pasted or dropped in. See them with tasks_get_image.
+
+### Tags
+
+- Give every task you create at least one tag besides the board's name: every tag that is truly relevant, normally 1 to 3 (e.g. "ui" and "bug"). Don't add one just to have more.
+- Look at the board's tags first (tasks_list_tags with `board`) and use one of them when it fits, spelled the same way.
+- Keep the board's list of tags short: make a new one only when none fits and more tasks will need it. Not one per task, and not a second word for the same thing ("bug" and "issue").
+- Working on a task that has no tag? Add one (tasks_update_task; `tags` replaces all tags, so send the ones it has too). When a task has none, the answer has a `reminder` and the board's tags in `board_tags`.
 
 ### The archive
 
@@ -28,7 +35,7 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - A board is a separate workspace, usually one per project. It shows every task tagged with the board's name.
 - Every task is on exactly one board. To move a task to another board, put that board's name in its tags. It then gets a new key on that board; its old key answers with the new one.
 - tasks_list_boards lists the boards. tasks_create_board makes one; it can start with tags from presets (tasks_list_tag_presets, e.g. "Development") or copied from another board.
-- Each board has its own tag list, most used first: tasks_list_tags with `board`. Add one with tasks_add_board_tag. Use the board's existing tags before inventing new ones.
+- Each board has its own tag list, most used first: tasks_list_tags with `board`. Add one with tasks_add_board_tag.
 - The person can make a board private. Private boards are hidden from you completely; that is on purpose, so don't look for them.
 - Every task tool works on one board and never shows another board's tasks. Pass `board` (the project's board) to tasks_list_tasks, tasks_list_trash, tasks_list_conflicts and tasks_create_task; with more than one board it is required. A full key like "WEB-3" already says its board.
 - The board open in the window is only what the person is looking at, and says nothing about your project. Never use it to pick a board.

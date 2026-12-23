@@ -594,6 +594,33 @@ fn task_json(t: &Task, me: &str) -> Value {
     v
 }
 
+/// A task with no tag besides its board's is hard to sort and find: add a `reminder` to
+/// the answer `v`, with the board's tags to pick from. Never an error, so an AI or script
+/// that doesn't know the rule still gets its task. `b` is what the agent can see.
+fn remind_of_tags(b: &Board, t: &Task, v: &mut Value) {
+    if t.tags.iter().any(|x| !b.is_board(x)) {
+        return;
+    }
+    let tags: Vec<String> = b
+        .boards_of(t)
+        .next()
+        .map_or_default(|name| b.board_tags(name))
+        .into_iter()
+        .map(|x| x.name)
+        .take(TAGS_TO_PICK)
+        .collect();
+    let pick = if tags.is_empty() {
+        "The board has no tags yet: use a short, general word, e.g. \"bug\" or \"feature\"."
+    } else {
+        "Pick from `board_tags`; make a new one only if none fits."
+    };
+    v["reminder"] = json!(format!(
+        "{} has no tag for the kind of work. Add at least one with update_task (`tags` replaces them all, so send the board's name too). {pick}",
+        t.key()
+    ));
+    v["board_tags"] = json!(tags);
+}
+
 /// `{"title": "Laptop"}`: which of a task's fields came from which other device.
 fn from_devices(t: &Task, me: &str) -> Option<Value> {
     let from = sync::from_others(t, me);
@@ -680,6 +707,9 @@ fn view_json(v: &View) -> Value {
 
 /// How many settled conflicts `list_conflicts` shows.
 const RECENTLY_SETTLED: usize = 10;
+
+/// How many of a board's tags, most used first, an untagged task's reminder shows.
+const TAGS_TO_PICK: usize = 20;
 
 /// resolve_conflict's `id`: a task's key ("T-12") or a conflict's own id from
 /// list_conflicts (`conflict_id`), either works. Returns the task's inside number.
@@ -1018,7 +1048,7 @@ impl Plugin for TasksPlugin {
         let scope = json!({"type": "string", "description": "The board (a name from list_boards). Needed when there is more than one board, unless the task key already says it (\"WEB-3\")"});
         let version = json!({"type": "integer", "description": "A `version` from list_board_versions, e.g. 1798041600"});
         let tags = json!({"type": "array", "items": {"type": "string"},
-            "description": "All the task's tags: its board's name (see list_boards) plus any others, e.g. [\"myproject\", \"bug\"]"});
+            "description": "All the task's tags: its board's name (see list_boards) plus every one that is truly relevant to the work, normally 1 to 3, e.g. [\"myproject\", \"bug\"]. Use the board's existing tags (list_tags) when they fit, to keep the list short"});
         let title =
             json!({"type": "string", "description": "Short, e.g. \"Fix crash when saving\""});
         let description =
@@ -1044,7 +1074,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "create_task",
-                "Create a task, so the person sees the work on their board. Pass `board`: the project's board (see list_boards; create_board if the project has none). It is required when there is more than one board, and never guessed from the board open in the window. Starts in `todo` unless a status is given.",
+                "Create a task, so the person sees the work on their board. Pass `board`: the project's board (see list_boards; create_board if the project has none). It is required when there is more than one board, and never guessed from the board open in the window. Always give at least one fitting tag in `tags`, so the person can sort and find the task: pick from the board's existing tags (list_tags with `board`), and make a new one only when none fits. Starts in `todo` unless a status is given.",
                 json!({"type": "object", "properties": {
                     "title": title, "description": description,
                     "status": status, "priority": priority, "tags": tags,
@@ -1543,45 +1573,56 @@ impl TasksPlugin {
                 // what the person is looking at (an agent's task once landed on another
                 // project's board that way). Chosen among the boards the agent can see.
                 let home = new_task_board(self.board(), asked.as_deref(), &tags)?;
-                self.store.update(|b| {
-                    let id = b.create(&title).id;
-                    apply_fields(b.get_mut(id).expect("just made"), &a)?;
-                    let t = b.get_mut(id).expect("just made");
-                    if let Some(home) = home {
-                        t.tags
-                            .retain(|x| model::tag_key(x) != model::tag_key(&home));
-                        t.tags.insert(0, home);
-                    }
-                    // Its number on its board (T-158).
-                    b.give_key(id);
-                    Ok(task_json(b.get(id).expect("just made"), &me))
-                })
+                self.store
+                    .update(|b| {
+                        let id = b.create(&title).id;
+                        apply_fields(b.get_mut(id).expect("just made"), &a)?;
+                        let t = b.get_mut(id).expect("just made");
+                        if let Some(home) = home {
+                            t.tags
+                                .retain(|x| model::tag_key(x) != model::tag_key(&home));
+                            t.tags.insert(0, home);
+                        }
+                        // Its number on its board (T-158).
+                        b.give_key(id);
+                        Ok(b.get(id).expect("just made").clone())
+                    })
+                    .map(|t: Task| {
+                        let mut v = task_json(&t, &me);
+                        remind_of_tags(self.board(), &t, &mut v);
+                        v
+                    })
             }
             "update_task" => {
                 let id = task_arg(self.board(), &a, "id", false)?.id;
                 // Checked before anything is saved: `board` only says where to find it.
                 apply_fields(&mut self.board().get(id).expect("found").clone(), &a)?;
-                self.store.update(|b| {
-                    let t = b.get_mut(id).ok_or("the task is gone")?;
-                    let old = t.tags.clone();
-                    let before = t.key();
-                    apply_fields(t, &a)?;
-                    // The board tag is locked to the board (T-59): see board_locked_tags.
-                    let new = std::mem::take(&mut b.get_mut(id).expect("found").tags);
-                    let tags = b.board_locked_tags(&old, new);
-                    b.get_mut(id).expect("found").tags = tags;
-                    // Moved to another board: it gets a key there (T-158).
-                    b.give_key(id);
-                    let t = b.get(id).expect("found");
-                    let mut v = task_json(t, &me);
-                    if t.key() != before {
-                        v["note"] = json!(format!(
-                            "{before} moved to another board and is now {}: use the new key",
-                            t.key()
-                        ));
-                    }
-                    Ok(v)
-                })
+                self.store
+                    .update(|b| {
+                        let t = b.get_mut(id).ok_or("the task is gone")?;
+                        let old = t.tags.clone();
+                        let before = t.key();
+                        apply_fields(t, &a)?;
+                        // The board tag is locked to the board (T-59): see board_locked_tags.
+                        let new = std::mem::take(&mut b.get_mut(id).expect("found").tags);
+                        let tags = b.board_locked_tags(&old, new);
+                        b.get_mut(id).expect("found").tags = tags;
+                        // Moved to another board: it gets a key there (T-158).
+                        b.give_key(id);
+                        let t = b.get(id).expect("found").clone();
+                        let mut v = task_json(&t, &me);
+                        if t.key() != before {
+                            v["note"] = json!(format!(
+                                "{before} moved to another board and is now {}: use the new key",
+                                t.key()
+                            ));
+                        }
+                        Ok((t, v))
+                    })
+                    .map(|(t, mut v): (Task, Value)| {
+                        remind_of_tags(self.board(), &t, &mut v);
+                        v
+                    })
             }
             "add_note" => {
                 let id = task_arg(self.board(), &a, "id", false)?.id;
@@ -2581,6 +2622,47 @@ mod tests {
             )
             .unwrap();
         assert_eq!(r["key"], "TFM-3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-182: a task without a tag is made anyway, and the answer asks for one and shows
+    /// the board's own tags. A tagged task gets no reminder.
+    #[test]
+    fn an_untagged_task_gets_a_reminder() {
+        let dir = std::env::temp_dir().join(format!("hubba-untagged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        for name in ["app", "web"] {
+            p.call_tool("create_board", json!({"name": name})).unwrap();
+        }
+        let mut call = |tool: &str, a: Value| p.call_tool(tool, a).unwrap();
+        // No tags on the board yet.
+        let r = call("create_task", json!({"title": "A", "board": "app"}));
+        assert_eq!(r["key"], "APP-1");
+        assert_eq!(r["board_tags"], json!([]));
+        assert!(r["reminder"].as_str().unwrap().contains("no tags yet"));
+
+        let r = call(
+            "update_task",
+            json!({"id": "APP-1", "tags": ["app", "bug"]}),
+        );
+        assert!(r.get("reminder").is_none(), "{r}");
+        let r = call(
+            "create_task",
+            json!({"title": "B", "board": "web", "tags": ["seo"]}),
+        );
+        assert!(r.get("reminder").is_none(), "{r}");
+
+        // Naming only the board is no tag. Only this board's tags are offered.
+        let r = call("create_task", json!({"title": "C", "tags": ["app"]}));
+        assert_eq!(r["board_tags"], json!(["bug"]));
+        assert!(r["reminder"].as_str().unwrap().starts_with("APP-2 "), "{r}");
+        // An old task without tags gets it too, when someone works on it.
+        let r = call(
+            "update_task",
+            json!({"id": "APP-2", "status": "in_progress"}),
+        );
+        assert_eq!(r["board_tags"], json!(["bug"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
