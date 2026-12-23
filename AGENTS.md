@@ -381,9 +381,13 @@ enough:
 
 Every pull request and every push to `main` runs `.github/workflows/ci.yml`:
 
-- **Linux, Windows, macOS:** fmt, clippy (pedantic, no warnings), all tests, a release
+- **Linux, Windows:** fmt, clippy (pedantic, no warnings), all tests, a release
   build. Rust is pinned in `rust-toolchain.toml`, so a new Rust release can't change
   lints or numbers by surprise.
+- **macOS** is not part of it, because GitHub often has no Mac free. `macos.yml` runs the
+  same checks on `main` every morning; a red run there is fixed first thing. Code only for
+  macOS (`#[cfg(target_os = "macos")]`) is therefore not even compiled in the pull request:
+  start `gh workflow run macos.yml --ref main` after merging such a change.
 - **Dependencies:** `cargo deny` (known security holes, licences, sources; rules in
   `deny.toml`) and `cargo machete` (dependencies nothing uses).
 - **Resource budget** (Linux job): `ci/perf/measure.py` seeds 200 tasks through
@@ -409,8 +413,9 @@ and `PATCH` is the release number.
 **Releasing.** Merging to `main` does not publish anything. Small PRs are merged one at
 a time, each tested by CI against the current `main`. A version is published only with
 the maintainer's explicit consent: run the *Release* workflow on `main` (GitHub →
-Actions → Release → Run workflow, or `gh workflow run release.yml --ref main`). It builds all
-platforms and uses the version's `CHANGELOG.md` entry as the release notes (GitHub
+Actions → Release → Run workflow, or `gh workflow run release.yml --ref main`). It builds
+Windows and Linux (`macos.yml` adds the macOS file to the same release the next morning, or
+when started by hand; until then hubba on a Mac stays on its version) and uses the version's `CHANGELOG.md` entry as the release notes (GitHub
 release and Settings → What's new); without an entry it stops before building.
 Before releasing, add that entry (the version's last number is the Release workflow's
 next run number). Write it like a game's patch notes, in English: groups `### Features`,

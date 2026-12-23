@@ -51,7 +51,7 @@ jobs:
   # Your own plugins (.wasm files): builds the example in examples/plugins with the
   # current hubba-plugin crate, runs its own tests, then runs it in hubba's sandbox.
   # (The frozen old plugin files in crates/hubba-wasm/tests/fixtures run in every
-  # `cargo test` below, on all three systems.) ~2 min.
+  # `cargo test` below, and on macOS in macos.yml.) ~2 min.
   plugin-files:
     name: Plugin files
     runs-on: ubuntu-latest
@@ -78,12 +78,14 @@ jobs:
         env:
           HUBBA_JOT_WASM: ${{ github.workspace }}/examples/plugins/jot/target/wasm32-unknown-unknown/release/jot.wasm
 
+  # Linux and Windows. macOS is tested in the morning instead (macos.yml): GitHub often has
+  # no Mac free, and a pull request should not wait for one.
   build:
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -129,14 +131,8 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/perf/measure.py target/release/hubba
       - name: Size budget
-        if: runner.os != 'Linux'
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            python ci/perf/measure.py target/release/hubba.exe --size-only=binary_windows_mb
-          else
-            python3 ci/perf/measure.py target/release/hubba --size-only=binary_macos_mb
-          fi
+        if: runner.os == 'Windows'
+        run: python ci/perf/measure.py target/release/hubba.exe --size-only=binary_windows_mb
       - uses: actions/upload-artifact@v7
         with:
           name: hubba-${{ runner.os }}
