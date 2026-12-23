@@ -15,9 +15,11 @@ mod keys;
 mod model;
 mod pictures_ui;
 mod presets_ui;
+mod restore;
 mod safety_ui;
 mod sync;
 mod ui;
+mod versions_ui;
 mod view;
 
 use std::collections::{BTreeSet, HashMap};
@@ -987,6 +989,7 @@ impl Plugin for TasksPlugin {
 
     fn go_home(&mut self) {
         self.ui.archive_open = false;
+        self.ui.versions = None;
         self.ui.selected = None;
     }
 
@@ -1013,6 +1016,7 @@ impl Plugin for TasksPlugin {
         let id = json!({"type": ["string", "integer"], "description": "The task's key, e.g. \"T-12\" or \"WEB-3\" (every board numbers its own tasks). A bare number like 12 means that number on `board`"});
         // Every task tool works on one board (T-158).
         let scope = json!({"type": "string", "description": "The board (a name from list_boards). Needed when there is more than one board, unless the task key already says it (\"WEB-3\")"});
+        let version = json!({"type": "integer", "description": "A `version` from list_board_versions, e.g. 1798041600"});
         let tags = json!({"type": "array", "items": {"type": "string"},
             "description": "All the task's tags: its board's name (see list_boards) plus any others, e.g. [\"myproject\", \"bug\"]"});
         let title =
@@ -1244,6 +1248,21 @@ impl Plugin for TasksPlugin {
                 json!({"type": "object", "properties": {"name": {"type": "string", "description": "The deleted board's name, from list_trash's `boards`"}}, "required": ["name"]}),
             ),
             ToolSpec::new(
+                "list_board_versions",
+                "The older versions of a board that hubba kept, newest first: for when something went wrong (tasks deleted or overwritten by mistake). Each has `version` (pass it to look_at_board_version and restore_board_version) and `was` (local date and time).",
+                json!({"type": "object", "properties": {"board": scope}}),
+            ),
+            ToolSpec::new(
+                "look_at_board_version",
+                "See what restoring an older version of a board would do, without changing anything: `comes_back` = tasks that are gone today, `changes_back` = tasks that differ, with their values then and now, `newer_tasks_stay` = how many tasks made since are left as they are. `boards_missing_today` = other boards that were there then; restore_board_version can bring one back by its name.",
+                json!({"type": "object", "properties": {"board": scope, "version": version}, "required": ["version"]}),
+            ),
+            ToolSpec::new(
+                "restore_board_version",
+                "Take one board back to an older version: tasks deleted since come back and changed ones get their old contents. Newer tasks, notes and pictures stay, other boards are left alone. A big step: only do this when the person asks for it, and tell them first what look_at_board_version says.",
+                json!({"type": "object", "properties": {"board": scope, "version": version}, "required": ["version"]}),
+            ),
+            ToolSpec::new(
                 "help",
                 "Short explanations of a task's parts (description, notes, tags, priority, pictures, copy for Claude): the same text the task panel's ? shows.",
                 json!({"type": "object", "properties": {}}),
@@ -1297,7 +1316,38 @@ impl Plugin for TasksPlugin {
     }
 }
 
+/// The board a version tool is about: one there is today, or one that only the version
+/// `then` has.
+fn version_board(now: &Board, then: &Board, a: &Value) -> Result<String, String> {
+    if let Some(name) = args::str(a, "board") {
+        let key = model::tag_key(name);
+        let gone = restore::missing_boards(now, then);
+        if let Some(name) = gone.into_iter().find(|n| model::tag_key(n) == key) {
+            return Ok(name.to_owned());
+        }
+    }
+    scope_board(now, a, "")?.ok_or_else(|| "there are no boards yet: pass `board`".to_owned())
+}
+
 impl TasksPlugin {
+    /// The version named by `version`, without what an agent may not see.
+    fn version_for_agent(&mut self, a: &Value) -> Result<Board, String> {
+        let time = a
+            .get("version")
+            .and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()))
+            .ok_or("`version` must be a number from list_board_versions")?;
+        let copy = self
+            .store
+            .versions()
+            .into_iter()
+            .find(|c| c.time == time)
+            .ok_or_else(|| format!("there is no version {time} (see list_board_versions)"))?;
+        let mut then =
+            restore::load(&copy).map_err(|e| format!("version {time} can't be read: {e}"))?;
+        restore::hide_private(self.store.get(), &mut then);
+        Ok(then)
+    }
+
     /// One agent tool (see [`Plugin::call_tool`]).
     fn run_tool(&mut self, name: &str, a: Value) -> ToolResult {
         // To tell text from another device from ours (T-154). Without clocks nothing
@@ -1840,6 +1890,69 @@ let (n, archived) = b.board_counts(&d.name);
                 let (name, n) = self.store.update(|b| b.restore_deleted_board(&name))?;
                 Ok(json!({ "restored": name, "tasks": n }))
             }
+            "list_board_versions" => {
+                let board = scope_board(self.board(), &a, "")?.ok_or("there are no boards yet")?;
+                let versions: Vec<Value> = self
+                    .store
+                    .versions()
+                    .iter()
+                    .rev()
+                    .map(|c| json!({"version": c.time, "was": hubba_core::time::local_datetime(c.time)}))
+                    .collect();
+                Ok(json!({ "board": board, "versions": versions }))
+            }
+            "look_at_board_version" => {
+                let then = self.version_for_agent(&a)?;
+                let board = version_board(self.board(), &then, &a)?;
+                let now = self.board();
+                let c = restore::compare(now, &then, &board);
+                let back: Vec<Value> = c
+                    .back
+                    .iter()
+                    .map(|t| json!({"key": t.key(), "title": t.title, "status": t.status}))
+                    .collect();
+                let changed: Vec<Value> = c
+                    .changed
+                    .iter()
+                    .filter_map(|ch| {
+                        let t = now.get(ch.id)?;
+                        let mut v = json!({"key": t.key(), "title": t.title});
+                        for f in &ch.fields {
+                            v[f] = if *f == "images" {
+                                json!("a removed picture comes back")
+                            } else {
+                                json!({"then": sync::get(&ch.then, f), "now": sync::get(t, f)})
+                            };
+                        }
+                        Some(v)
+                    })
+                    .collect();
+                Ok(json!({
+                    "board": board,
+                    "comes_back": back,
+                    "changes_back": changed,
+                    "newer_tasks_stay": c.newer,
+                    "boards_missing_today": restore::missing_boards(now, &then),
+                }))
+            }
+            "restore_board_version" => {
+                let then = self.version_for_agent(&a)?;
+                let board = version_board(self.board(), &then, &a)?;
+                let c = restore::compare(self.board(), &then, &board);
+                self.store.keep_version().map_err(|e| {
+                    format!(
+                        "nothing was changed: could not keep the board as it is now first ({e})"
+                    )
+                })?;
+                self.store.update(|b| restore::restore(b, &then, &board));
+                self.ui.external_change = true;
+                Ok(json!({
+                    "restored": board,
+                    "came_back": c.back.iter().map(Task::key).collect::<Vec<_>>(),
+                    "changed_back": c.changed.iter().map(|ch| ch.then.key()).collect::<Vec<_>>(),
+                    "newer_tasks_stayed": c.newer,
+                }))
+            }
             "help" => Ok(json!({
                 "help": model::TASK_HELP
                     .iter()
@@ -2008,6 +2121,72 @@ let (n, archived) = b.board_counts(&d.name);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-178: an AI finds an older version, sees what it would bring back, and restores it.
+    /// Private boards stay hidden, in old versions too.
+    #[test]
+    fn an_agent_restores_an_older_version() {
+        let dir = std::env::temp_dir().join(format!("hubba-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        for board in ["Garden", "Diary", "Old"] {
+            p.call_tool("create_board", json!({"name": board})).unwrap();
+        }
+        for (board, title) in [("Garden", "Water"), ("Garden", "Seeds"), ("Diary", "Dear")] {
+            p.call_tool("create_task", json!({"board": board, "title": title}))
+                .unwrap();
+        }
+        // On a board that everyone could see then, on a private one today.
+        p.call_tool("create_task", json!({"board": "Garden", "title": "Secret"}))
+            .unwrap();
+        p.store.keep_version().unwrap();
+        p.store.update(|b| {
+            let secret = b.tasks.iter_mut().find(|t| t.title == "Secret").unwrap();
+            secret.tags = vec!["Diary".into()];
+            b.set_board_private("diary", true);
+            b.delete_board("Old").unwrap();
+            let water = b.tasks.iter().find(|t| t.title == "Water").unwrap().id;
+            b.remove(water);
+            let seeds = b.tasks.iter_mut().find(|t| t.title == "Seeds").unwrap();
+            seeds.description = "gone wrong".into();
+        });
+
+        let l = p
+            .call_tool("list_board_versions", json!({"board": "Garden"}))
+            .unwrap();
+        let version = l["versions"][0]["version"].clone();
+        let args = json!({"board": "Garden", "version": version});
+        let look = p.call_tool("look_at_board_version", args.clone()).unwrap();
+        assert_eq!(look["comes_back"][0]["title"], "Water");
+        assert_eq!(look["comes_back"].as_array().unwrap().len(), 1);
+        assert_eq!(look["changes_back"][0]["description"]["now"], "gone wrong");
+        assert_eq!(look["boards_missing_today"], json!(["Old"]));
+        for hidden in ["Secret", "Dear", "Diary"] {
+            assert!(!look.to_string().contains(hidden), "{look}");
+        }
+        let diary = json!({"board": "Diary", "version": version});
+        p.call_tool("look_at_board_version", diary.clone())
+            .unwrap_err();
+        p.call_tool("restore_board_version", diary).unwrap_err();
+
+        let kept = p.store.versions().len();
+        let r = p.call_tool("restore_board_version", args).unwrap();
+        assert_eq!(r["came_back"].as_array().unwrap().len(), 1);
+        assert!(p.store.versions().len() >= kept);
+        let b = p.board();
+        let find = |title: &str| b.tasks.iter().find(|t| t.title == title).unwrap();
+        find("Water");
+        assert_eq!(find("Seeds").description, "");
+        assert_eq!(find("Secret").tags, ["Diary"]);
+
+        let old = json!({"board": "old", "version": version});
+        p.call_tool("restore_board_version", old).unwrap();
+        assert!(p.board().find_board("Old").is_some());
+        let none = json!({"board": "Garden", "version": 5});
+        let e = p.call_tool("restore_board_version", none).unwrap_err();
+        assert!(e.contains("list_board_versions"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// T-177: the old versions of the board are compressed; one put back in place of
     /// tasks.json gives the board exactly as it was, tasks, notes and tags.

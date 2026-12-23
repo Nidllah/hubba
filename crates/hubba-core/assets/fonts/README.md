@@ -9,7 +9,7 @@ It is a subset of three Noto fonts (SIL Open Font License 1.1, see `OFL.txt`):
 | Source font | Symbols |
 |---|---|
 | Noto Sans Symbols 2 | `✕⏷✔✓⚠▶⬆✖☑☀●⏻⌘▾▴◂▸▼▲◀✎✚✗★☆⏴⏵⏶⬇■□○◆` |
-| Noto Sans Math | `⧉↻⟳⇅⇄←→↑↓↔` |
+| Noto Sans Math | `⧉↻⟳⟲⇅⇄←→↑↓↔` |
 | Noto Sans Symbols | `⚙` |
 
 ## Adding a symbol
