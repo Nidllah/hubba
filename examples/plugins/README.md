@@ -165,6 +165,85 @@ Rules:
 - Test your logic with plain `cargo test`: outside hubba, `JsonStore` keeps files in
   memory (see the test at the end of `jot/src/lib.rs`).
 
+### Talking to the user's own server
+
+Home Assistant, a NAS, a printer: only the user knows its address, and it wants a key. This is
+all it takes to log in and hear at once what happens there:
+
+```rust
+use hubba_plugin::{json, now_ms, serde_json, ws, Login};
+
+// In `Info`: hubba asks for the address and key, and says `first_message` for you.
+logins: &[Login {
+    key: "home",
+    name: "Home Assistant",
+    address: "http://homeassistant.local:8123",
+    secret: "Long-lived access token",
+    help: "In Home Assistant: your profile, Security, Long-lived access tokens.",
+    header: "Authorization: Bearer {secret}",
+    first_message: r#"{"type": "auth", "access_token": "{secret}"}"#,
+}],
+
+// In the struct: `live: Option<ws::Connection>, try_again: i64, error: Option<String>`.
+// Call this first in both `refresh` and `ui`.
+fn keep_up(&mut self) {
+    if self.live.is_none() && now_ms() > self.try_again {
+        self.live = Some(ws::connect("login:home/api/websocket"));
+    }
+    while let Some(event) = self.live.as_ref().and_then(|l| l.next()) {
+        match event {
+            ws::Event::Message(text) => self.heard(&text),
+            ws::Event::Closed(why) => {
+                self.live = None;
+                self.try_again = now_ms() + 10_000;
+                // Not logged in yet: hubba already shows a "Log in" card above your page.
+                if why.permission.is_none() && self.error.is_none() {
+                    self.error = Some(why.message);
+                }
+            }
+        }
+    }
+}
+
+fn heard(&mut self, text: &str) {
+    let v: Value = serde_json::from_str(text).unwrap_or_default();
+    match v["type"].as_str() {
+        Some("auth_ok") => {
+            self.error = None;
+            // Now ask for what you want to show, with `live.send_json(&json!({..}))`.
+        }
+        // Say it in your own words: what follows is only "the server closed the connection".
+        Some("auth_invalid") => {
+            self.error = Some("The key is wrong. Change it under Settings > Plugins > Login.".into());
+        }
+        _ => {}
+    }
+}
+```
+
+- In a tool call there may be no connection yet: call `keep_up`, then `live.wait(10_000)` for the
+  next event until you have what you need.
+- When the user changes the login, hubba starts the plugin again, so nothing of the old server
+  stays in memory.
+- Ask the server only for what you show. Every message that arrives redraws your page.
+- A slider returns `true` many times a second while it is dragged. Remember the last value, and
+  send it when 200 ms have passed since you last sent one:
+
+```rust
+if ui.slider_step("Brightness", &mut lamp.brightness, 1.0, 100.0, 1.0) {
+    self.unsent = Some(lamp.brightness);
+}
+if self.unsent.is_some() {
+    if now_ms() - self.sent_at > 200 {
+        self.sent_at = now_ms();
+        let brightness = self.unsent.take();
+        // … send it
+    } else {
+        hubba_plugin::request_repaint(); // come back for the rest
+    }
+}
+```
+
 ## 4. Build and install
 
 ```

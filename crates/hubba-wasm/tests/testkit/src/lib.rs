@@ -157,6 +157,12 @@ impl Plugin for Testkit {
                 self.live = None;
                 Ok(Value::Null)
             }
+            "level" => {
+                if let Some(to) = args["to"].as_f64() {
+                    self.level = to;
+                }
+                Ok(json!(self.level))
+            }
             "crash_ui" => {
                 self.crash_in_frame = true;
                 Ok(json!("armed"))
