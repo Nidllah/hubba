@@ -9,8 +9,8 @@ use hubba_core::egui::{
 };
 use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{
-    self, soft, BoardColors, Count, FilledButton, OpenCard, OpenNumber, Palette, Statuses,
-    ThemedText,
+    self, soft, Author, BoardColors, ColumnHead, Count, FilledButton, OpenCard, OpenNumber,
+    Palette, SideEdge, Statuses, Tag, ThemedText,
 };
 use hubba_core::time::{now_unix, relative};
 
@@ -260,10 +260,15 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .frame(
                 Frame::new()
                     .fill(p.side)
+                    .corner_radius(theme::side_corners(&p))
                     .inner_margin(Margin::same(20))
                     .stroke(p.panel_edge()),
             )
-            .show(ui, |ui| detail_panel(plugin, ui, &p));
+            .show_separator_line(p.style.side == SideEdge::Line)
+            .show(ui, |ui| {
+                theme::side_edge(ui.painter(), &p, ui.max_rect().expand(20.0));
+                detail_panel(plugin, ui, &p);
+            });
     }
 
     Frame::new()
@@ -299,6 +304,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .show(ui.ctx(), |ui| {
                 Frame::new()
                     .fill(p.side)
+                    .corner_radius(theme::side_corners(&p))
                     .inner_margin(Margin::same(20))
                     .stroke(Stroke::new(1.0, p.line))
                     .shadow(egui::Shadow {
@@ -308,6 +314,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         color: p.shadow,
                     })
                     .show(ui, |ui| {
+                        theme::side_edge(ui.painter(), &p, rect);
                         ui.set_width(w - 40.0);
                         ui.set_height(page.height() - 40.0);
                         detail_panel(plugin, ui, &p);
@@ -405,11 +412,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             return;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let add = ui.add(
-                egui::Button::new(RichText::new("+ New task").bold(p).color(p.on_fill))
-                    .filled(p, p.accent)
-                    .corner_radius(p.corner.main_button),
-            );
+            let add = theme::main_button(ui, p, "+ New task");
             let edit = ui.add(
                 TextEdit::singleline(&mut plugin.ui.new_title)
                     .hint_text(match &plugin.view.get().board {
@@ -570,13 +573,14 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     };
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let color = if hovered { p.text } else { p.muted };
     let b = ui
         .add(
             egui::Button::new(
                 RichText::new("···")
                     .size(p.size.icon)
                     .bold(p)
-                    .color(if hovered { p.text } else { p.muted }),
+                    .color(theme::more_text(p, color)),
             )
             .frame_when_inactive(false)
             .corner_radius(p.corner.button)
@@ -584,6 +588,7 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         )
         .on_hover_text("Rename the board, its settings, older versions, or delete it")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    theme::more_dots(ui.painter(), p, b.rect, color);
     let last = plugin.board().board_list().len() < 2;
     egui::Popup::menu(&b).show(|ui| {
         ui.set_min_width(190.0);
@@ -733,24 +738,26 @@ pub(crate) fn tag_chip(
     let c = rgb(color);
     // A tag you filter by is what you are looking at: never toned down.
     let seen = if active { 1.0 } else { p.detail.tags };
-    let (fill, fg) = (soft(p.tag_fill(c, false), seen), soft(p.tag_text(c), seen));
+    let look = p.tag_look(c, false, seen);
     let stroke = if active {
-        Stroke::new(1.5, fg)
+        Stroke::new(1.5, look.text)
     } else {
-        Stroke::NONE
+        look.stroke
     };
-    pill(
+    let rect = pill(
         ui,
         p,
         text,
         p.size.tag,
         TAG_MARGIN,
-        fill,
+        look.fill,
         stroke,
-        fg,
+        look.text,
         Sense::hover(),
     )
-    .rect
+    .rect;
+    theme::tag_line(ui.painter(), rect, look.under);
+    rect
 }
 
 const TAG_MARGIN: egui::Vec2 = egui::vec2(8.0, 2.0);
@@ -762,13 +769,9 @@ const TAG_ROWS: usize = 2;
 fn tag_chip_width(ui: &egui::Ui, p: &Palette, text: &str) -> f32 {
     let height = ui.spacing().interact_size.y;
     let w = ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            text.to_owned(),
-            egui::FontId::proportional(p.size.tag),
-            Color32::WHITE,
-        )
-        .size()
-        .x
+        f.layout_no_wrap(text.to_owned(), p.label_font(p.size.tag), Color32::WHITE)
+            .size()
+            .x
     });
     pill_width(w, TAG_MARGIN, height)
 }
@@ -825,11 +828,7 @@ fn pill(
 ) -> egui::Response {
     // The widest the text may be: a whole row of this layout, minus the padding.
     let max_text = (ui.max_rect().width() - 2.0 * margin.x).max(8.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        text.to_owned(),
-        egui::FontId::proportional(size),
-        fg,
-    );
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), p.label_font(size), fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_text);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let cut = galley.elided;
@@ -843,6 +842,12 @@ fn pill(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let corners = p.corner.tag(height);
+        let rect = if p.style.tag == Tag::Fill {
+            rect
+        } else {
+            // A line is stronger than a fill: smaller, so the tags don't take over.
+            rect.shrink2(egui::vec2(0.0, 3.0))
+        };
         painter.rect(rect, corners, fill, stroke, egui::StrokeKind::Inside);
         let text_pos = rect.center() - galley.size() / 2.0;
         painter.galley(text_pos, galley, fg);
@@ -986,9 +991,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     col.set_width(col_w);
                     let frame = Frame::new()
                         .fill(lk.columns[place(status)])
-                        .stroke(Stroke::new(1.0, p.line))
+                        .stroke(Stroke::new(1.0, lk.line))
                         .corner_radius(p.corner.column)
-                        .inner_margin(Margin::same(12));
+                        .inner_margin(Margin::symmetric(p.style.column_pad, 12));
                     let sort = view.sort(status);
                     let folded = view.collapsed(status);
                     let cards = board.column(status, sort, &shown);
@@ -996,8 +1001,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let mut prepared = frame.begin(col);
                     // Folded: how much of its cards shows, and how much there is.
                     let mut fold_sizes: Option<(f32, f32)> = None;
+                    let (back, head);
                     {
                         let ui = &mut prepared.content_ui;
+                        back = ui.painter().add(egui::Shape::Noop);
                         // A folded column is only as tall as its few cards (T-60).
                         if !folded {
                             ui.set_min_height(ui.available_height().max(200.0));
@@ -1006,13 +1013,23 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         if !one_column && top_bar(ui, p, status) {
                             actions.push(Action::Aside(status, true));
                         }
-                        ui.horizontal(|ui| {
-                            let (r, _) =
-                                ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-                            ui.painter()
-                                .circle_filled(r.center(), 4.0, status_color(p, status));
+                        let row = ui.horizontal(|ui| {
+                            // A column with a bar in its colour needs no dot of it.
+                            if !matches!(p.style.column, ColumnHead::Bar { .. }) {
+                                let size = egui::vec2(8.0, 8.0);
+                                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                                ui.painter().circle_filled(
+                                    r.center(),
+                                    4.0,
+                                    status_color(p, status),
+                                );
+                            }
                             let label = |text| egui::Label::new(text).selectable(false);
-                            ui.add(label(RichText::new(status.label()).bold(p)));
+                            let name = RichText::new(status.label());
+                            ui.add(label(match p.style.column_title {
+                                Some(size) => name.size(size).title(p),
+                                None => name.bold(p),
+                            }));
                             count_label(ui, p, status, cards.len());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // ⌃/⌄ folds the column to its first cards (T-60).
@@ -1029,7 +1046,11 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 // A small text button, so it fits narrow columns too.
                                 // Done has one more button (archive), so it runs out sooner.
                                 let can_archive = status == Status::Done && !cards.is_empty();
-                                let room = if can_archive { 172.0 } else { 120.0 };
+                                let room = match (can_archive, p.style.column_title) {
+                                    (true, None) => 172.0,
+                                    (true, Some(_)) => 200.0,
+                                    (false, _) => 120.0,
+                                };
                                 let text = if ui.available_width() < room {
                                     "⇅".to_owned()
                                 } else {
@@ -1074,6 +1095,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 }
                             });
                         });
+                        head = row.response.rect.bottom() + 6.0;
+                        if p.style.column != ColumnHead::Plain {
+                            ui.add_space(8.0);
+                        }
                         ui.add_space(2.0);
                         // "142 archived" in Done's bottom right corner (T-159).
                         let archived = if status == Status::Done { archived } else { 0 };
@@ -1164,6 +1189,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         prepared.frame.stroke = Stroke::new(1.5, p.accent);
                     }
                     prepared.paint(col);
+                    let band = theme::column_back(p, response.rect, head, status_color(p, status));
+                    col.painter().set(back, band);
                     if let Some(id) = response.dnd_release_payload::<u64>() {
                         actions.push(Action::Move(*id, status));
                     }
@@ -1768,35 +1795,84 @@ struct CardParts {
     chips: Vec<(egui::Rect, String)>,
 }
 
-/// The dot some themes put before the number of the open task.
-fn open_dot(ui: &mut egui::Ui, p: &Palette) {
-    if p.style.open_number == OpenNumber::Dot {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 3.0, p.accent);
+/// The number of the open task, on its card and in the panel, as the theme shows it.
+fn open_number(ui: &mut egui::Ui, p: &Palette, number: RichText) {
+    ui.spacing_mut().item_spacing.x = 5.0;
+    let number = number.number(p);
+    let mark = |ui: &mut egui::Ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+        (ui.painter().clone(), r.center())
+    };
+    match p.style.open_number {
+        OpenNumber::Plain => {
+            ui.label(number.color(p.muted));
+        }
+        OpenNumber::Accent => {
+            ui.label(number.color(p.accent));
+        }
+        OpenNumber::Dot => {
+            let (painter, at) = mark(ui);
+            painter.circle_filled(at, 3.0, p.accent);
+            ui.label(number.color(p.accent));
+        }
+        OpenNumber::Diamond => {
+            ui.label(number.color(p.accent));
+            let (painter, at) = mark(ui);
+            theme::diamond(&painter, at, 4.0, p.accent);
+        }
+        OpenNumber::Label => {
+            theme::badge(ui, p, number.color(p.on_fill), p.accent);
+        }
     }
 }
 
 /// How many cards a column has, beside its name.
 fn count_label(ui: &mut egui::Ui, p: &Palette, status: Status, n: usize) {
     let text = RichText::new(n.to_string());
-    match p.style.count {
-        Count::Plain => {
-            let text = text.color(soft(p.muted, p.detail.counts));
+    let color = status_color(p, status);
+    let seen = p.detail.counts;
+    let fill = match p.style.count {
+        Count::Plain | Count::Italic => {
+            let text = if p.style.count == Count::Italic {
+                let text = text.size(p.size.group).italic(p);
+                text.color(soft(color, seen))
+            } else {
+                text.color(soft(p.muted, seen))
+            };
             ui.add(egui::Label::new(text).selectable(false));
+            return;
         }
-        Count::Badge => {
-            let color = status_color(p, status);
-            let text = text.size(p.size.small).bold(p);
-            let text = text.color(soft(color, p.detail.counts));
-            let fill = color.gamma_multiply(0.14 * p.detail.counts);
-            theme::badge(ui, p, text, fill);
-        }
+        Count::Badge => color.gamma_multiply(0.14 * seen),
+        Count::Light => Color32::from_white_alpha(168),
+        Count::Disc => soft(color, seen),
+    };
+    let text = text.size(p.size.small).bold(p);
+    if p.style.count == Count::Disc && n < 100 {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 10.0, fill);
+        let font = p.bold_font(p.size.small);
+        let middle = egui::Align2::CENTER_CENTER;
+        ui.painter()
+            .text(r.center(), middle, n.to_string(), font, p.on_fill);
+        return;
     }
+    let text = text.color(if p.style.count == Count::Disc {
+        p.on_fill
+    } else {
+        soft(color, seen)
+    });
+    theme::badge(ui, p, text, fill);
 }
 
 /// A card's priority. "High" may have a label of its own colour behind it.
 fn priority_label(ui: &mut egui::Ui, p: &Palette, t: &Task) {
-    let text = RichText::new(t.priority.label()).size(p.size.small);
+    let loud = p.style.loud_high && t.priority == Priority::High;
+    let text = if loud {
+        RichText::new(t.priority.label().to_uppercase())
+    } else {
+        RichText::new(t.priority.label())
+    };
+    let text = text.size(p.size.small).family(p.label_font(1.0).family);
     let done = t.status == Status::Done && p.style.coloured;
     if t.priority != Priority::High || done {
         let color = if done {
@@ -1809,7 +1885,11 @@ fn priority_label(ui: &mut egui::Ui, p: &Palette, t: &Task) {
     }
     let text = text.color(p.high);
     if p.high_fill == Color32::TRANSPARENT {
-        ui.label(text);
+        ui.label(if p.style.coloured {
+            text.bold(p).color(p.high)
+        } else {
+            text
+        });
         return;
     }
     theme::badge(ui, p, text.bold(p), p.high_fill);
@@ -1842,7 +1922,6 @@ fn card_body(
         let (icon, color) = match (copied, hover) {
             (true, _) => (Some("✓"), p.accent),
             (false, true) => (Some("⧉"), p.accent),
-            _ if c.selected && p.style.open_number != OpenNumber::Plain => (None, p.accent),
             _ => (None, soft(p.muted, p.detail.numbers)),
         };
         key = Frame::new()
@@ -1862,15 +1941,12 @@ fn card_body(
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if c.selected {
-                    open_dot(ui, p);
+                let number = RichText::new(t.key()).size(p.size.small);
+                if c.selected && icon.is_none() && p.style.open_number != OpenNumber::Plain {
+                    open_number(ui, p, number);
+                    return;
                 }
-                ui.label(
-                    RichText::new(t.key())
-                        .number(p)
-                        .size(p.size.small)
-                        .color(color),
-                );
+                ui.label(number.number(p).color(color));
                 if let Some(icon) = icon {
                     // Not monospace: that font has no ⧉.
                     ui.label(RichText::new(icon).size(p.size.small).color(color));
@@ -1922,6 +1998,9 @@ fn card_body(
         .filter(|tag| own.as_ref().is_none_or(|b| tag_key(tag) != *b))
         .collect();
     if !tags.is_empty() {
+        if let Some(line) = p.style.tear_line {
+            tear_line(ui, p, t, line, c.selected);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = TAG_GAP;
             // At most two rows of tags; the rest become a "+N" chip (T-57).
@@ -2002,16 +2081,20 @@ pub(crate) fn column_switch(
 fn card_frame(
     p: &Palette,
     lk: &BoardColors,
-    pr: Priority,
+    t: &Task,
     selected: bool,
     hovered: bool,
     lifted: bool,
 ) -> Frame {
-    let pad = card_size(p, pr).0;
+    let pad = card_size(p, t.priority).0;
+    let done = t.status == Status::Done && !lifted;
+    let unboxed = done && p.style.done_unboxed && !hovered;
     Frame::new()
         .fill(match (hovered, selected) {
-            (true, _) => lk.card_hover,
+            (true, true) => lk.card_selected_hover,
+            (true, false) => lk.card_hover,
             (false, true) => lk.card_selected,
+            (false, false) if done => lk.card_done,
             (false, false) => lk.card,
         })
         .stroke(match (lifted, selected) {
@@ -2019,10 +2102,13 @@ fn card_frame(
             (false, true) => {
                 let width = match p.style.open_card {
                     OpenCard::Line => 1.5,
-                    OpenCard::Ring => 2.0,
+                    OpenCard::Ring(width) => width,
+                    OpenCard::Solid => 2.0,
+                    OpenCard::Edge | OpenCard::Brackets | OpenCard::Double => 1.0,
                 };
                 Stroke::new(width, lk.card_selected_line)
             }
+            (false, false) if unboxed => Stroke::new(1.0, Color32::TRANSPARENT),
             (false, false) => Stroke::new(1.0, lk.card_line),
         })
         .corner_radius(p.corner.card)
@@ -2039,9 +2125,74 @@ fn card_frame(
                 spread: 0,
                 color: lk.card_shadow.color.gamma_multiply(1.6),
             }
+        } else if done && p.style.coloured {
+            egui::Shadow::NONE
         } else {
             lk.card_shadow
         })
+}
+
+/// What a theme draws on the card of the open task, and under a done card without a box.
+fn paint_card_marks(ui: &egui::Ui, p: &Palette, t: &Task, rect: egui::Rect, selected: bool) {
+    let painter = ui.painter();
+    let line = p.board.card_selected_line;
+    if !selected {
+        if t.status == Status::Done && p.style.done_unboxed {
+            painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.muted));
+        }
+        return;
+    }
+    match p.style.open_card {
+        OpenCard::Line | OpenCard::Ring(_) | OpenCard::Solid => {}
+        OpenCard::Edge => {
+            let edge = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+            painter.rect_filled(edge, p.corner.card, line);
+        }
+        OpenCard::Brackets => {
+            let (long, thick) = (15.0, 3.0);
+            for (corner, x, y) in [(rect.min, 1.0, 1.0), (rect.max, -1.0, -1.0)] {
+                for size in [egui::vec2(long, thick), egui::vec2(thick, long)] {
+                    let to = corner + egui::vec2(size.x * x, size.y * y);
+                    painter.rect_filled(egui::Rect::from_two_pos(corner, to), 0, line);
+                }
+            }
+        }
+        OpenCard::Double => {
+            painter.rect_stroke(
+                rect.shrink(4.0),
+                p.corner.card.saturating_sub(3),
+                Stroke::new(1.0, line.gamma_multiply(0.35)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+/// Across a card, above its tags: a dashed line between two notches, like on a ticket.
+fn tear_line(ui: &mut egui::Ui, p: &Palette, t: &Task, line: Color32, selected: bool) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    let y = r.center().y;
+    let painter = ui.painter();
+    let ends = [egui::pos2(r.left(), y), egui::pos2(r.right(), y)];
+    painter.extend(egui::Shape::dashed_line(
+        &ends,
+        Stroke::new(1.0, line),
+        3.0,
+        3.0,
+    ));
+    // Out to the card's edges: its margins (see `card_frame`) and its line.
+    let (left, right) = (r.left() - 15.0, r.right() + 13.0);
+    let hole = p.board.columns[place(t.status)];
+    let edge = if selected {
+        p.board.card_selected_line
+    } else {
+        p.board.card_line
+    };
+    for x in [left, right] {
+        let card = egui::Rect::from_x_y_ranges(left..=right, r.y_range().expand(20.0));
+        let painter = ui.painter_at(card.intersect(ui.clip_rect()));
+        painter.circle(egui::pos2(x, y), 5.5, hole, Stroke::new(1.0, edge));
+    }
 }
 
 fn paint_stripe(ui: &egui::Ui, p: &Palette, board: &Board, t: &Task, rect: egui::Rect) {
@@ -2087,6 +2238,8 @@ fn card(
     // Under the mouse everything on the card is in full colour.
     let clear = p.clear();
     let p = if hovered { &clear } else { p };
+    let open = p.on_open_card();
+    let p = if c.selected { &open } else { p };
     let inner = ui.scope(|ui| {
         if dragging {
             // The card is "lifted" and follows the mouse; a faint copy marks where it was.
@@ -2094,12 +2247,17 @@ fn card(
         } else if t.status == Status::Done && !marked {
             ui.multiply_opacity(0.6);
         }
-        let inner =
-            card_frame(p, lk, t.priority, c.selected || marked, hovered, false).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                card_body(ui, p, board, view, t, c)
-            });
-        paint_stripe(ui, p, board, t, inner.response.rect);
+        let shadow = ui.painter().add(egui::Shape::Noop);
+        let inner = card_frame(p, lk, t, c.selected || marked, hovered, false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            card_body(ui, p, board, view, t, c)
+        });
+        let rect = inner.response.rect;
+        if c.selected {
+            ui.painter().set(shadow, theme::hard_shadow(p, rect));
+        }
+        paint_stripe(ui, p, board, t, rect);
+        paint_card_marks(ui, p, t, rect, c.selected);
         inner
     });
     let parts = inner.inner.inner;
@@ -2147,7 +2305,7 @@ fn card(
                 .fixed_pos(pos - grab)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
-                    let inner = card_frame(p, lk, t.priority, false, false, true).show(ui, |ui| {
+                    let inner = card_frame(p, lk, t, false, false, true).show(ui, |ui| {
                         // Frame margins: 14 + 12 and the 1.5 stroke on both sides.
                         ui.set_width(width - 29.0);
                         if t.status == Status::Done {
@@ -2379,20 +2537,20 @@ pub(crate) fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32)
     let id = ui.make_persistent_id(("tag-button", text));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let seen = if hovered { 1.0 } else { p.detail.tags };
-    let fill = soft(p.tag_fill(c, hovered), seen);
-    let fg = soft(p.tag_text(c), seen);
+    let look = p.tag_look(c, hovered, seen);
     let rect = pill(
         ui,
         p,
         text,
         p.size.small,
         egui::vec2(10.0, 3.0),
-        fill,
-        Stroke::NONE,
-        fg,
+        look.fill,
+        look.stroke,
+        look.text,
         Sense::hover(),
     )
     .rect;
+    theme::tag_line(ui.painter(), rect, look.under);
     let resp = ui.interact(rect, id, Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2424,14 +2582,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
     // The task number, title, Copy for Claude and ✕ stay put; only the rest scrolls (T-93).
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        open_dot(ui, p);
-        let color = if p.style.open_number == OpenNumber::Plain {
-            p.muted
-        } else {
-            p.accent
-        };
-        ui.label(RichText::new(task.key()).number(p).color(color));
+        open_number(ui, p, RichText::new(task.key()));
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let close = theme::quiet(ui, p.detail.panel, |ui| ui.button("✕"));
@@ -2444,7 +2595,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             } else {
                 "⧉ Copy for Claude"
             };
-            let copy_it = theme::quiet(ui, p.detail.panel, |ui| ui.button(label));
+            let copy_it = theme::quiet(ui, p.detail.panel, |ui| {
+                ui.button(RichText::new(label).button(p))
+            });
             if copy_it.on_hover_text(COPY_HINT).clicked() {
                 copy(ui, key, claude_prompt(&[&task]));
             }
@@ -2551,6 +2704,12 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let mut pr = task.priority;
                     let mut shown = RichText::new(pr.label());
                     if p.style.coloured && pr == Priority::High {
+                        shown = if p.style.loud_high {
+                            RichText::new(format!(" {} ", pr.label().to_uppercase()))
+                                .background_color(p.high_fill)
+                        } else {
+                            shown
+                        };
                         shown = shown.bold(p).color(p.high);
                     }
                     egui::ComboBox::from_id_salt("task-priority")
@@ -2653,7 +2812,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     }
                 });
             }
-            let add = theme::quiet(ui, p.detail.panel, |ui| ui.button("Add note"));
+            let add = theme::quiet(ui, p.detail.panel, |ui| {
+                ui.button(RichText::new("Add note").button(p))
+            });
             if (add.clicked() || add_keys) && !draft.new_note.trim().is_empty() {
                 let text = std::mem::take(&mut draft.new_note);
                 store.update(|b| b.add_my_note(id, &text, now_unix()));
@@ -2702,7 +2863,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
 /// To do / In progress / Done in the task panel. Returns the one that was clicked.
 fn status_row(ui: &mut egui::Ui, p: &Palette, now: Status) -> Option<Status> {
-    if p.style.statuses == Statuses::Switch {
+    if p.style.statuses != Statuses::Buttons {
         let names = Status::ALL.map(Status::label);
         let i = theme::switch(ui, p, &names, place(now), status_color(p, now))?;
         return Some(Status::ALL[i]);
@@ -2732,27 +2893,27 @@ fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
     let mine = n.author == "me";
     let who = if mine { "You" } else { &n.author };
     let i = usize::from(mine);
-    Frame::new()
-        .fill(p.note.fill[i])
-        .stroke(match p.note.line {
-            Color32::TRANSPARENT => Stroke::NONE,
-            line => Stroke::new(1.0, line),
-        })
-        .corner_radius(p.corner.card)
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let small = |t: String| RichText::new(t).size(p.size.small);
-            let when = relative(n.at);
-            if p.style.coloured {
-                let name = small(who.to_owned()).bold(p).color(p.note.name[i]);
-                let when = small(format!(" · {when}")).color(p.muted);
-                ui.label(theme::texts(ui, [name, when]));
-            } else {
+    let note = theme::note_frame(p, mine).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let small = |t: String| RichText::new(t).size(p.size.small);
+        let when = relative(n.at);
+        let name = small(who.to_owned()).color(p.note.name[i]);
+        let name = match p.style.author {
+            Author::Plain => {
                 ui.label(small(format!("{who} · {when}")).color(p.muted));
+                None
             }
-            ui.add(egui::Label::new(&n.text).wrap());
-        });
+            Author::Bold => Some(name.bold(p)),
+            Author::Italic => Some(name.size(p.size.pane).italic(p)),
+            Author::Marked(color) => Some(name.bold(p).background_color(color)),
+        };
+        if let Some(name) = name {
+            let when = small(format!(" · {when}")).color(p.muted);
+            ui.label(theme::texts(ui, [name, when]));
+        }
+        ui.add(egui::Label::new(&n.text).wrap());
+    });
+    theme::note_edge(ui.painter(), p, note.response.rect);
     ui.add_space(4.0);
 }
 

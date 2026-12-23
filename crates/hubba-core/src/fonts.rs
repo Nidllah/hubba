@@ -45,6 +45,18 @@ pub(crate) fn card() -> FontFamily {
     FontFamily::Name("hubba-card".into())
 }
 
+/// The font family for text with a voice of its own. Use it through
+/// [`crate::theme::ThemedText::italic`].
+pub(crate) fn italic() -> FontFamily {
+    FontFamily::Name("hubba-italic".into())
+}
+
+/// The font family for buttons, tags and the sidebar. Use it through
+/// [`crate::theme::Palette::label_font`]; buttons have it by themselves.
+pub(crate) fn label() -> FontFamily {
+    FontFamily::Name("hubba-label".into())
+}
+
 /// The font family for one theme's name in Settings. It has only those letters.
 pub fn theme_name(theme: &Theme) -> FontFamily {
     match theme.name_font {
@@ -73,6 +85,7 @@ fn definitions(theme: &Fonts) -> FontDefinitions {
     let mut own = |font: Option<Font>| font.map(|f| add(f.name, data(&f)));
     let (body, heading_font, bold_font) = (own(theme.body), own(theme.heading), own(theme.bold));
     let (card_font, mono) = (own(theme.card), own(theme.mono));
+    let (italic_font, label_font) = (own(theme.italic), own(theme.label));
 
     for (family, first) in [
         (FontFamily::Proportional, body),
@@ -88,6 +101,8 @@ fn definitions(theme: &Fonts) -> FontDefinitions {
         (heading(), heading_font),
         (bold(), bold_font),
         (card(), card_font),
+        (italic(), italic_font),
+        (label(), label_font),
     ] {
         let list = first.into_iter().chain(text.iter().cloned()).collect();
         defs.families.insert(family, list);

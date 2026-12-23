@@ -12,7 +12,7 @@ use egui::{Color32, CornerRadius, FontId, RichText, Shadow, Stroke};
 
 use super::hex;
 use super::ink::Ink;
-use super::style::Style;
+use super::style::{OpenCard, OpenNumber, Style, Tag};
 
 /// A whole look for the app. The two hubba comes with are [`HUBBA_DARK`] and [`HUBBA_LIGHT`].
 #[derive(Debug)]
@@ -48,6 +48,7 @@ impl Theme {
             own_heading: self.fonts.heading.is_some(),
             own_bold: self.fonts.bold.is_some(),
             own_mono: self.fonts.mono.is_some(),
+            own_italic: self.fonts.italic.is_some(),
             ..(self.palette)(accent)
         }
     }
@@ -175,7 +176,10 @@ pub struct Palette {
     /// Headings and other bold text without a colour of its own.
     pub bold: Color32,
     pub muted: Color32,
+    /// Behind small labels and icons on a card, and a row under the mouse.
     pub chip: Color32,
+    /// A plain button.
+    pub button: Color32,
     pub accent: Color32,
     pub success: Color32,
     pub warning: Color32,
@@ -187,6 +191,10 @@ pub struct Palette {
     pub field: Color32,
     /// Behind the search field at the top.
     pub search: Color32,
+    /// Small headings ("DESCRIPTION").
+    pub label: Color32,
+    /// Pages in the sidebar you are not on.
+    pub nav_text: Color32,
     /// The line around fields and grey buttons. Transparent = none.
     pub outline: Color32,
     /// A grey button under the mouse.
@@ -216,6 +224,17 @@ pub struct Palette {
     pub(super) own_heading: bool,
     pub(super) own_bold: bool,
     pub(super) own_mono: bool,
+    pub(super) own_italic: bool,
+}
+
+/// See [`Palette::tag_look`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TagLook {
+    pub fill: Color32,
+    pub stroke: Stroke,
+    pub text: Color32,
+    /// A thick line under it ([`super::draw::tag_line`]).
+    pub under: Color32,
 }
 
 /// Notes in the task panel: `[from an AI or another person, your own]`.
@@ -232,6 +251,8 @@ pub struct NoteColors {
 pub struct BoardColors {
     /// To do, In progress, Done.
     pub columns: [Color32; 3],
+    /// The line around a column (transparent = none).
+    pub line: Color32,
     /// The dot, count and chosen button of each column.
     pub status: [Color32; 3],
     /// The "New task" field.
@@ -239,9 +260,13 @@ pub struct BoardColors {
     pub card: Color32,
     pub card_hover: Color32,
     pub card_line: Color32,
+    /// A done card, if it looks different from [`Self::card`].
+    pub card_done: Color32,
     /// The open task's card, and the line around it.
     pub card_selected: Color32,
     pub card_selected_line: Color32,
+    /// The same under the mouse.
+    pub card_selected_hover: Color32,
     /// The title on it.
     pub open_text: Color32,
     /// Under a card at rest. A dragged card casts a bigger one in the same colour.
@@ -264,7 +289,11 @@ pub struct Corners {
     /// The network's row in the sidebar, and a time in the list of a board's older versions.
     pub sign: u8,
     /// Buttons and the fields you write in.
-    pub button: u8,
+    pub button: CornerRadius,
+    /// To do / In progress / Done in the task panel.
+    pub choices: CornerRadius,
+    /// The search field at the top, in the themes where it differs ([`Search`]).
+    pub search: u8,
     /// The page's main button ("+ New task").
     pub main_button: u8,
     /// A box you pick by clicking it, and the "Delete board" box.
@@ -272,13 +301,15 @@ pub struct Corners {
     pub menu: u8,
     /// Boxes on a page: cards, groups of settings, notes.
     pub card: u8,
+    /// Notes in the task panel.
+    pub note: CornerRadius,
     pub column: u8,
     /// Dialogs and other windows on top of the page.
     pub dialog: u8,
     /// Coloured tags and other small labels with a fill ([`Self::tag`] gives the shape).
-    pub tag: u8,
+    pub tag: CornerRadius,
     /// Other round-ended labels and buttons.
-    pub pill: u8,
+    pub pill: CornerRadius,
 }
 
 /// Text sizes, in points, by what the text is.
@@ -340,6 +371,10 @@ pub struct Fonts {
     pub bold: Option<Font>,
     /// Titles of the cards on the board.
     pub card: Option<Font>,
+    /// Text with a voice of its own: who wrote a note, "Tasks:" before a board's name.
+    pub italic: Option<Font>,
+    /// Buttons, tags and the sidebar.
+    pub label: Option<Font>,
     /// Task numbers, and text where every letter must be as wide.
     pub mono: Option<Font>,
 }
@@ -350,6 +385,8 @@ impl Fonts {
         heading: None,
         bold: None,
         card: None,
+        italic: None,
+        label: None,
         mono: None,
     };
 }
@@ -365,6 +402,29 @@ pub struct Font {
     pub weight: Option<f32>,
     /// 1.0, unless the font looks bigger or smaller than others at the same size.
     pub scale: f32,
+}
+
+impl Font {
+    pub const fn new(name: &'static str, file: &'static [u8]) -> Self {
+        Self {
+            name,
+            file,
+            weight: None,
+            scale: 1.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn weight(mut self, weight: f32) -> Self {
+        self.weight = Some(weight);
+        self
+    }
+
+    #[must_use]
+    pub const fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self
+    }
 }
 
 /// The pictures a theme brings: PNG files built into the app, drawn at a fixed size (so
@@ -417,6 +477,7 @@ impl Palette {
             bold: Color32::WHITE,
             muted,
             chip: hex(0x232834),
+            button: hex(0x232834),
             accent,
             success,
             warning,
@@ -426,6 +487,8 @@ impl Palette {
             search: hex(0x1a1e26),
             outline: Color32::TRANSPARENT,
             hover: hex(0x2a2f3a),
+            label: muted,
+            nav_text: muted,
             nav_on: hex(0x232834),
             nav_on_text: hex(0xe8eaf0),
             side: hex(0x0f1115),
@@ -440,13 +503,16 @@ impl Palette {
             shadow: Color32::from_black_alpha(90),
             board: BoardColors {
                 columns: [hex(0x111318); 3],
+                line: hex(0x2a2f3a),
                 status: [muted, accent, success],
                 new_task: hex(0x1a1e26),
                 card: hex(0x1e232d),
                 card_hover: hex(0x252b37),
                 card_line: hex(0x343b4a),
+                card_done: hex(0x1e232d),
                 card_selected: hex(0x1e232d),
                 card_selected_line: accent,
+                card_selected_hover: hex(0x252b37),
                 open_text: hex(0xe8eaf0),
                 card_shadow: card_shadow(110),
             },
@@ -458,6 +524,7 @@ impl Palette {
             own_heading: false,
             own_bold: false,
             own_mono: false,
+            own_italic: false,
         }
     }
 
@@ -474,12 +541,15 @@ impl Palette {
             bold: Color32::BLACK,
             muted,
             chip: hex(0xe6e9ef),
+            button: hex(0xe6e9ef),
             accent,
             success,
             warning,
             field: hex(0xffffff),
             search: hex(0xffffff),
             hover: hex(0xdde1e8),
+            label: muted,
+            nav_text: muted,
             nav_on: hex(0xe6e9ef),
             nav_on_text: hex(0x161a22),
             side: hex(0xf6f7f9),
@@ -492,13 +562,16 @@ impl Palette {
             },
             board: BoardColors {
                 columns: [hex(0xe8ebf0); 3],
+                line: hex(0xdde1e8),
                 status: [muted, accent, success],
                 new_task: hex(0xffffff),
                 card: Color32::WHITE,
                 card_hover: hex(0xfafbfd),
                 card_line: hex(0xd3d8e0),
+                card_done: Color32::WHITE,
                 card_selected: Color32::WHITE,
                 card_selected_line: accent,
+                card_selected_hover: hex(0xfafbfd),
                 open_text: hex(0x161a22),
                 card_shadow: card_shadow(28),
             },
@@ -529,6 +602,35 @@ impl Palette {
             tag.lerp_to_gamma(Color32::WHITE, 0.35)
         } else {
             tag.lerp_to_gamma(Color32::BLACK, 0.3)
+        }
+    }
+
+    /// How to draw one of the user's tags. `hot`: the mouse is over it. `seen`: how visible
+    /// it is, from [`Details::tags`].
+    pub fn tag_look(&self, tag: Color32, hot: bool, seen: f32) -> TagLook {
+        let (fill, text) = (self.tag_fill(tag, hot), self.tag_text(tag));
+        let none = TagLook {
+            fill: Color32::TRANSPARENT,
+            stroke: Stroke::NONE,
+            text: soft(text, seen),
+            under: Color32::TRANSPARENT,
+        };
+        match self.style.tag {
+            Tag::Fill => TagLook {
+                fill: soft(fill, seen),
+                ..none
+            },
+            Tag::Outline => TagLook {
+                fill: if hot { fill } else { none.fill },
+                stroke: Stroke::new(1.0, soft(text, 0.55 * seen)),
+                ..none
+            },
+            Tag::Underline => TagLook {
+                fill: if hot { fill } else { none.fill },
+                text: soft(self.text, (seen + 0.15).min(1.0)),
+                under: soft(text, seen),
+                ..none
+            },
         }
     }
 
@@ -573,6 +675,69 @@ impl Palette {
         }
     }
 
+    /// Font for tags and rows in the sidebar.
+    #[expect(clippy::unused_self, reason = "like the other fonts")]
+    pub fn label_font(&self, size: f32) -> FontId {
+        FontId::new(size, crate::fonts::label())
+    }
+
+    /// Behind a row of the sidebar under the mouse.
+    pub fn nav_hover(&self) -> Color32 {
+        if self.style.coloured {
+            self.nav_on.lerp_to_gamma(self.sidebar, 0.55)
+        } else {
+            self.chip.gamma_multiply(0.6)
+        }
+    }
+
+    /// The text on a button in the accent colour. One that can't be pressed is faded,
+    /// and then a new theme's [`Self::on_fill`] could not be read.
+    pub fn on_accent(&self, enabled: bool) -> Color32 {
+        if enabled || !self.style.coloured {
+            self.on_fill
+        } else {
+            self.text
+        }
+    }
+
+    /// Behind a small icon in the sidebar under the mouse.
+    pub fn sidebar_icon_hover(&self) -> Color32 {
+        if self.style.coloured {
+            self.nav_hover()
+        } else {
+            self.chip
+        }
+    }
+
+    /// The colours for what is on the open card.
+    pub fn on_open_card(&self) -> Self {
+        if self.style.open_card != OpenCard::Solid {
+            return *self;
+        }
+        let quiet = self.on_fill.gamma_multiply(0.75);
+        Self {
+            text: self.on_fill,
+            bold: self.on_fill,
+            muted: quiet,
+            accent: self.on_fill,
+            on_fill: self.accent,
+            high: self.text,
+            high_fill: self.sidebar,
+            line: quiet,
+            style: Style {
+                open_number: OpenNumber::Accent,
+                ..self.style
+            },
+            // Every tag light: colours don't show on the accent.
+            ink: self.ink.map(|ink| Ink {
+                lightness: 0.95,
+                chroma: 0.0,
+                ..ink
+            }),
+            ..*self
+        }
+    }
+
     /// Font for a title in a text field.
     pub fn title_font(&self, size: f32) -> FontId {
         if self.own_heading {
@@ -600,15 +765,18 @@ impl Corners {
         small: 6,
         nav: 8,
         sign: 7,
-        button: 8,
+        button: CornerRadius::same(8),
+        choices: CornerRadius::same(8),
+        search: 8,
         main_button: 10,
         choice: 9,
         menu: 10,
         card: 10,
+        note: CornerRadius::same(10),
         column: 12,
         dialog: 12,
-        tag: 99,
-        pill: 99,
+        tag: CornerRadius::same(99),
+        pill: CornerRadius::same(99),
     };
 
     /// A tag `height` high. One point less than half of it at most, so the left and right
@@ -616,7 +784,13 @@ impl Corners {
     /// Windows (T-49).
     pub fn tag(&self, height: f32) -> CornerRadius {
         let round = (height / 2.0 - 1.0).floor().clamp(0.0, 255.0) as u8;
-        CornerRadius::same(self.tag.min(round))
+        let CornerRadius { nw, ne, sw, se } = self.tag;
+        CornerRadius {
+            nw: nw.min(round),
+            ne: ne.min(round),
+            sw: sw.min(round),
+            se: se.min(round),
+        }
     }
 }
 
@@ -681,6 +855,10 @@ pub trait ThemedText {
     fn bold(self, p: &Palette) -> RichText;
     /// The title of a card on the board.
     fn card_title(self, p: &Palette) -> RichText;
+    /// The words on a grey button.
+    fn button(self, p: &Palette) -> RichText;
+    /// Text in the theme's italic font, or bold if it has none.
+    fn italic(self, p: &Palette) -> RichText;
     /// A task's number ("WEB-3").
     fn number(self, p: &Palette) -> RichText;
 }
@@ -706,6 +884,18 @@ impl ThemedText for RichText {
 
     fn card_title(self, _p: &Palette) -> RichText {
         self.family(crate::fonts::card())
+    }
+
+    fn button(self, p: &Palette) -> RichText {
+        self.family(p.label_font(1.0).family)
+    }
+
+    fn italic(self, p: &Palette) -> RichText {
+        if p.own_italic {
+            self.family(crate::fonts::italic())
+        } else {
+            self.bold(p)
+        }
     }
 
     fn number(self, p: &Palette) -> RichText {
@@ -738,7 +928,10 @@ mod tests {
     fn a_tag_keeps_a_short_straight_edge() {
         let round = Corners::HUBBA;
         assert_eq!(round.tag(20.0), CornerRadius::same(9));
-        let square = Corners { tag: 3, ..round };
+        let square = Corners {
+            tag: CornerRadius::same(3),
+            ..round
+        };
         assert_eq!(square.tag(20.0), CornerRadius::same(3));
     }
 }

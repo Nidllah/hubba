@@ -869,9 +869,15 @@ enum More {
 /// "⋯": the device's name, browse its files, open a link there, then lock, sleep, restart,
 /// shut down and that computer's own commands.
 fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
+    let mut text = RichText::new("···").bold(p);
+    if p.style.coloured {
+        text = text.color(theme::more_text(p, p.text));
+    }
     let b = ui
-        .add_enabled(d.connected, Button::new(RichText::new("···").bold(p)))
+        .add_enabled(d.connected, Button::new(text))
         .on_hover_text("Browse its files, open a link there, lock, sleep, restart, shut down");
+    let color = if d.connected { p.text } else { p.muted };
+    theme::more_dots(ui.painter(), p, b.rect, color);
     let mut picked = None;
     egui::Popup::menu(&b).show(|ui| {
         ui.set_min_width(190.0);

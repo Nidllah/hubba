@@ -1,24 +1,19 @@
 //! Fjord: dark blue and still, with one light blue for what you are working on.
 
-use egui::{Color32, Shadow};
+use egui::{Color32, CornerRadius, Shadow};
 
 use super::look::{
     BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
     TextSizes, Theme, Wordmark,
 };
-use super::style::{Count, Label, Nav, OpenCard, OpenNumber, Statuses, Style};
+use super::style::{Author, Count, Label, Nav, OpenCard, OpenNumber, Statuses, Style};
 use super::{hex, Ink};
 
 /// DM Sans (SIL OFL 1.1, see `OFL.txt` beside it), every weight in one file.
 const DM_SANS: &[u8] = include_bytes!("../../assets/themes/fjord/dm-sans.ttf");
 
-const fn dm_sans(name: &'static str, weight: f32) -> Option<Font> {
-    Some(Font {
-        name,
-        file: DM_SANS,
-        weight: Some(weight),
-        scale: 1.0,
-    })
+const fn dm_sans(name: &'static str, weight: f32) -> Font {
+    Font::new(name, DM_SANS).weight(weight)
 }
 
 pub static FJORD: Theme = Theme {
@@ -32,11 +27,11 @@ pub static FJORD: Theme = Theme {
         Details::tuned(0.37, 0.30, 0.26, 0.36),
     ],
     fonts: Fonts {
-        body: dm_sans("fjord-body", 450.0),
-        heading: dm_sans("fjord-heading", 700.0),
-        bold: dm_sans("fjord-bold", 650.0),
-        card: dm_sans("fjord-card", 560.0),
-        mono: None,
+        body: Some(dm_sans("fjord-body", 450.0)),
+        heading: Some(dm_sans("fjord-heading", 700.0)),
+        bold: Some(dm_sans("fjord-bold", 650.0)),
+        card: Some(dm_sans("fjord-card", 560.0)),
+        ..Fonts::HUBBA
     },
     pictures: Pictures {
         logo: Some(include_bytes!("../../assets/themes/fjord/logo.png")),
@@ -67,6 +62,7 @@ fn palette(_: Color32) -> Palette {
         bold: text,
         muted,
         chip: hex(0x213242),
+        button: hex(0x213242),
         success,
         warning,
         danger: hex(0xFF8A85),
@@ -78,6 +74,8 @@ fn palette(_: Color32) -> Palette {
         nav_on: hex(0x203D50),
         nav_on_text: accent,
         side: hex(0x14212E),
+        label: muted,
+        nav_text: muted,
         title_start: muted,
         high: warning,
         high_fill: hex(0x3C3030),
@@ -88,12 +86,16 @@ fn palette(_: Color32) -> Palette {
         },
         board: BoardColors {
             columns: [hex(0x14202C); 3],
+            line,
             status: [muted, accent, success],
             new_task: panel,
             card: panel,
             card_hover: hex(0x213343),
             card_line: line,
+            card_done: panel,
             card_selected: hex(0x1B3546),
+            card_selected_hover: hex(0x20405A),
+
             card_selected_line: accent,
             open_text: text,
             card_shadow: Shadow {
@@ -109,20 +111,23 @@ fn palette(_: Color32) -> Palette {
             card: 12,
             column: 16,
             dialog: 14,
-            tag: 5,
-            pill: 8,
+            tag: CornerRadius::same(5),
+            note: CornerRadius::same(12),
+            pill: CornerRadius::same(8),
             ..Corners::HUBBA
         },
         size: TextSizes::ROOMY,
         style: Style {
-            open_card: OpenCard::Ring,
+            open_card: OpenCard::Ring(2.0),
             open_number: OpenNumber::Dot,
             count: Count::Badge,
             label: Label::Line,
-            statuses: Statuses::Switch,
+            statuses: Statuses::Switch(4),
             nav: Nav::Outlined(hex(0x355466)),
             title_spacing: -0.5,
             coloured: true,
+            author: Author::Bold,
+            ..Style::PLAIN
         },
         ink: Some(Ink {
             lightness: 0.82,

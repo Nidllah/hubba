@@ -6,20 +6,41 @@
 //! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`, how it
 //! draws things in `style.rs`, and each theme has a file of its own (`fjord.rs`).
 
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{Color32, Frame, Margin, RichText, Stroke, Ui};
 
+mod cabaret;
+mod draw;
 mod fjord;
+mod folio;
 mod ink;
 mod look;
+mod offset;
+mod relay;
+mod sorbet;
 mod style;
 
+pub use cabaret::CABARET;
+pub use draw::*;
 pub use fjord::FJORD;
+pub use folio::FOLIO;
 pub use ink::Ink;
 pub use look::*;
+pub use offset::OFFSET;
+pub use relay::RELAY;
+pub use sorbet::SORBET;
 pub use style::*;
 
 /// Every theme, in the order Settings shows them.
-pub static THEMES: [&Theme; 3] = [&HUBBA_DARK, &FJORD, &HUBBA_LIGHT];
+pub static THEMES: [&Theme; 8] = [
+    &HUBBA_DARK,
+    &FJORD,
+    &RELAY,
+    &CABARET,
+    &HUBBA_LIGHT,
+    &FOLIO,
+    &SORBET,
+    &OFFSET,
+];
 
 /// The theme with this [`Theme::id`].
 pub fn find(id: &str) -> Option<&'static Theme> {
@@ -34,7 +55,7 @@ impl Palette {
         } else {
             egui::Visuals::light()
         };
-        let r = CornerRadius::same(self.corner.button);
+        let r = self.corner.button;
         v.override_text_color = Some(self.text);
         v.panel_fill = self.bg;
         v.window_fill = self.panel;
@@ -48,10 +69,10 @@ impl Palette {
         v.selection.stroke = Stroke::new(1.0, self.accent);
         for (w, fill) in [
             (&mut v.widgets.noninteractive, self.panel),
-            (&mut v.widgets.inactive, self.chip),
+            (&mut v.widgets.inactive, self.button),
             (&mut v.widgets.hovered, self.hover),
             (&mut v.widgets.active, self.hover),
-            (&mut v.widgets.open, self.chip),
+            (&mut v.widgets.open, self.button),
         ] {
             w.corner_radius = r;
             w.bg_fill = fill;
@@ -59,7 +80,11 @@ impl Palette {
         }
         if self.style.coloured {
             // An empty checkbox, which would be hard to see on a card.
-            v.widgets.inactive.bg_fill = self.field;
+            v.widgets.inactive.bg_fill = if self.outline == Color32::TRANSPARENT {
+                self.line
+            } else {
+                self.field
+            };
         }
         // What `RichText::strong` is drawn in.
         v.widgets.active.fg_stroke.color = self.bold;
@@ -163,8 +188,13 @@ pub fn page_title(ui: &Ui, p: &Palette, start: &str, rest: &str) -> egui::Widget
     let color = soft(p.title_start, p.detail.nav);
     let start = RichText::new(format!("{start} "))
         .size(size)
-        .extra_letter_spacing(p.style.title_spacing)
-        .color(color);
+        .extra_letter_spacing(p.style.title_spacing);
+    let start = match p.style.title_start {
+        TitleStart::Quiet => start,
+        TitleStart::Italic => start.italic(p),
+        TitleStart::Title => start.title(p),
+    }
+    .color(color);
     let rest = RichText::new(rest).size(size).title(p).color(p.bold);
     texts(ui, [start, rest])
 }
@@ -183,37 +213,6 @@ pub fn texts(ui: &Ui, texts: impl IntoIterator<Item = RichText>) -> egui::Widget
     job.into()
 }
 
-/// Small uppercase grey heading, e.g. "DESCRIPTION".
-pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
-    let mut text = RichText::new(text.to_uppercase())
-        .size(p.size.label)
-        .bold(p)
-        .color(soft(p.muted, p.detail.labels));
-    if p.style.label != Label::Plain {
-        text = text.extra_letter_spacing(1.2);
-    }
-    ui.label(text);
-}
-
-/// The same, for a part of a page: some themes draw a line from it to the right edge.
-pub fn section_heading(ui: &mut Ui, p: &Palette, text: &str) {
-    if p.style.label == Label::Plain {
-        section_label(ui, p, text);
-        return;
-    }
-    ui.horizontal(|ui| {
-        ui.set_min_height(20.0);
-        section_label(ui, p, text);
-        let line = ui.available_rect_before_wrap();
-        let y = ui.min_rect().center().y;
-        ui.painter().hline(
-            line.left() + 4.0..=line.right(),
-            y,
-            Stroke::new(1.0, soft(p.line, 0.8)),
-        );
-    });
-}
-
 /// A button filled with a strong colour: the accent, or a warning for what can't be undone.
 pub trait FilledButton {
     #[must_use]
@@ -230,71 +229,6 @@ impl FilledButton for egui::Button<'_> {
             button.stroke(Stroke::new(1.0, fill))
         }
     }
-}
-
-/// A few choices of which one is on, in one row. Returns the one that was clicked. As wide
-/// as there is room for, with the same air around every word; `fill` is behind the chosen
-/// one.
-pub fn switch(ui: &mut Ui, p: &Palette, names: &[&str], on: usize, fill: Color32) -> Option<usize> {
-    const HEIGHT: f32 = 30.0;
-    let pad = 4.0;
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), HEIGHT + 2.0 * pad),
-        egui::Sense::hover(),
-    );
-    let outer = p.corner.button.saturating_add(pad as u8);
-    ui.painter().rect(
-        rect,
-        outer,
-        p.field,
-        Stroke::new(1.0, p.line),
-        egui::StrokeKind::Inside,
-    );
-    let font = p.bold_font(p.size.body);
-    let galleys: Vec<_> = names
-        .iter()
-        .map(|n| {
-            ui.painter()
-                .layout_no_wrap((*n).to_owned(), font.clone(), Color32::PLACEHOLDER)
-        })
-        .collect();
-    let gap = 4.0;
-    let words: f32 = galleys.iter().map(|g| g.size().x).sum();
-    let room = rect.width() - 2.0 * pad - gap * (names.len() as f32 - 1.0) - words;
-    let air = (room / names.len() as f32).max(0.0);
-    let mut clicked = None;
-    let mut x = rect.left() + pad;
-    for (i, galley) in galleys.into_iter().enumerate() {
-        let w = galley.size().x + air;
-        let part =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top() + pad), egui::vec2(w, HEIGHT));
-        x += w + gap;
-        let r = ui
-            .interact(
-                part,
-                ui.scope_id().with(("switch", names[i])),
-                egui::Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        r.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), i == on, names[i])
-        });
-        let hot = r.hovered() || r.has_focus();
-        let (behind, text) = if i == on {
-            (fill, p.on_fill)
-        } else if hot {
-            (p.chip, p.text)
-        } else {
-            (Color32::TRANSPARENT, soft(p.muted, p.detail.nav))
-        };
-        ui.painter().rect_filled(part, p.corner.button, behind);
-        let at = part.center() - galley.size() / 2.0;
-        ui.painter().galley(at, galley, text);
-        if r.clicked() && i != on {
-            clicked = Some(i);
-        }
-    }
-    clicked
 }
 
 /// Something small and grey that a theme may tone down (`amount`, from [`Palette::detail`]):
@@ -448,12 +382,17 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, ""));
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(r.id, *on);
-        let off = if r.hovered() { p.muted } else { p.line };
+        let (off, off_knob) = match (p.style.coloured, r.hovered()) {
+            (true, true) => (p.muted, p.panel),
+            (true, false) => (p.muted.lerp_to_gamma(p.panel, 0.4), p.panel),
+            (false, true) => (p.muted, p.text),
+            (false, false) => (p.line, p.text),
+        };
         let track = if *on { p.accent } else { off };
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, track);
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
-        let knob = if *on { p.on_fill } else { p.text };
+        let knob = if *on { p.on_fill } else { off_knob };
         ui.painter()
             .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, knob);
     }

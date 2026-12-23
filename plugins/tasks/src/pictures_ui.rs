@@ -14,7 +14,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use hubba_core::egui::{self, Color32, RichText, Sense, Stroke, TextureHandle};
-use hubba_core::theme::{self, soft, Palette};
+use hubba_core::theme::{self, soft, Palette, ThemedText};
 
 use crate::images::Images;
 use crate::model::{Image, Task};
@@ -220,7 +220,9 @@ impl Pictures {
             ui.add_space(6.0);
         }
         ui.horizontal(|ui| {
-            let paste = theme::quiet(ui, p.detail.panel, |ui| ui.button("📋 Paste picture"));
+            let paste = theme::quiet(ui, p.detail.panel, |ui| {
+                ui.button(RichText::new("📋 Paste picture").button(p))
+            });
             if paste
                 .on_hover_text("Adds the picture on your clipboard, e.g. a screenshot")
                 .clicked()
@@ -232,11 +234,10 @@ impl Pictures {
             } else {
                 "or press Ctrl+V, or drop a picture here"
             };
-            ui.label(
-                RichText::new(hint)
-                    .size(p.size.small)
-                    .color(soft(p.muted, p.detail.panel)),
-            );
+            let hint = RichText::new(hint)
+                .size(p.size.small)
+                .color(soft(p.muted, p.detail.panel));
+            ui.add(egui::Label::new(hint).wrap());
         });
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).size(p.size.small).color(p.warning));

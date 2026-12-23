@@ -229,6 +229,9 @@ impl HubApp {
         let (theme, p) = (settings.theme(), settings.palette());
         if self.applied_palette != Some(p) {
             p.apply(ctx);
+            // This frame has already begun in the old style. Without another one, a
+            // theme changed from outside (an AI) would stay half drawn.
+            ctx.request_repaint();
             self.applied_palette = Some(p);
         }
         if self.applied_theme != theme.id {
@@ -767,7 +770,11 @@ impl HubApp {
         let k = size.y / 20.0;
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let hot = resp.hovered();
-        let bg = if hot { p.chip } else { p.sidebar };
+        let bg = if hot {
+            p.sidebar_icon_hover()
+        } else {
+            p.sidebar
+        };
         let fg = if hot { p.text } else { p.muted };
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
@@ -854,7 +861,7 @@ impl HubApp {
             }
             SettingsSection::Appearance => {
                 group(ui, p, "☀", "Theme", "", |ui| {
-                    crate::theme_ui::chooser(ui, p, &mut self.settings)
+                    crate::theme_ui::chooser(ui, p, &mut self.settings);
                 });
                 crate::theme_ui::strength(ui, p, &mut self.settings);
                 // Plugin sections start folded every time the section is
@@ -1171,14 +1178,17 @@ impl HubApp {
             Some(keys) => format!("Search everything…   ({keys})"),
             None => "Search everything…".to_owned(),
         };
-        let resp = ui.add(
-            TextEdit::singleline(&mut self.query)
-                .id(search_id)
-                .background_color(p.search)
-                .hint_text(hint)
-                .desired_width(ui.available_width().min(560.0))
-                .margin(Margin::symmetric(12, 9)),
-        );
+        let mut field = TextEdit::singleline(&mut self.query)
+            .id(search_id)
+            .background_color(p.search)
+            .hint_text(hint)
+            .desired_width(ui.available_width().min(560.0))
+            .margin(Margin::symmetric(12, 9));
+        if let Some(frame) = theme::search_frame(p, focused) {
+            field = field.frame(frame);
+        }
+        let resp = ui.add(field);
+        theme::search_line(ui.painter(), p, resp.rect, focused);
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.query.clear();
         }
@@ -1470,7 +1480,11 @@ fn mark_row(ui: &mut egui::Ui, p: &Palette, m: &Mark, with_text: bool) -> bool {
     };
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let bg = if resp.hovered() { p.chip } else { p.sidebar };
+        let bg = if resp.hovered() {
+            p.sidebar_icon_hover()
+        } else {
+            p.sidebar
+        };
         let color = banner_color(p, m.tone);
         ui.painter().rect_filled(rect, p.corner.sign, bg);
         // Under the other icons.
@@ -1581,7 +1595,7 @@ fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> b
 /// Text colour of a sidebar entry: faint green while a plugin is [`NavStatus::Active`] (T-53).
 fn nav_fg(p: &Palette, status: NavStatus, on: bool, hot: bool) -> Color32 {
     let own = p.style.nav != Nav::Fill;
-    let base = if on { p.nav_on_text } else { p.muted };
+    let base = if on { p.nav_on_text } else { p.nav_text };
     if on && own {
         return base;
     }
@@ -1595,39 +1609,12 @@ fn nav_fg(p: &Palette, status: NavStatus, on: bool, hot: bool) -> Color32 {
     }
 }
 
-/// Behind a row or icon of the sidebar, or of Settings' menu.
-fn nav_back(
-    painter: &egui::Painter,
-    p: &Palette,
-    rect: egui::Rect,
-    corner: u8,
-    on: bool,
-    hot: bool,
-) {
-    let fill = if on {
-        p.nav_on
-    } else if hot {
-        p.chip.gamma_multiply(0.6)
-    } else {
-        Color32::TRANSPARENT
-    };
-    painter.rect_filled(rect, corner, fill);
-    if let (true, Nav::Outlined(line)) = (on, p.style.nav) {
-        painter.rect_stroke(
-            rect,
-            corner,
-            Stroke::new(1.0, line),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
-
 /// The font of a row in the sidebar or in Settings' menu.
 fn nav_font(p: &Palette, size: f32, on: bool) -> egui::FontId {
     if on {
         p.bold_font(size)
     } else {
-        egui::FontId::proportional(size)
+        p.label_font(size)
     }
 }
 
@@ -1674,7 +1661,14 @@ fn nav_row(
 ) -> bool {
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
-    nav_back(ui.painter(), p, rect, p.corner.nav, on, resp.hovered());
+    theme::nav_back(
+        ui.painter(),
+        p,
+        rect,
+        p.corner.nav.into(),
+        (on, resp.hovered()),
+        true,
+    );
     let fg = nav_fg(p, status, on, resp.hovered());
     let left = rect.left_center() + egui::vec2(12.0, 0.0);
     let painter = ui.painter();
@@ -1732,7 +1726,14 @@ fn nav_icon(
     on: bool,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
-    nav_back(ui.painter(), p, rect, p.corner.nav, on, resp.hovered());
+    theme::nav_back(
+        ui.painter(),
+        p,
+        rect,
+        p.corner.nav.into(),
+        (on, resp.hovered()),
+        false,
+    );
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -1841,7 +1842,7 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
     } else {
         p.corner.nav
     };
-    nav_back(painter, p, rect, corner, on, resp.hovered());
+    theme::nav_back(painter, p, rect, corner.into(), (on, resp.hovered()), true);
     if on && p.style.nav == Nav::Fill {
         let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
         painter.rect_filled(bar, CornerRadius::same(2), p.accent);

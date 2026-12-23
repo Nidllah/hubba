@@ -598,7 +598,7 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(14.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ok = !st.name.trim().is_empty() && key_problem.is_none();
-                let b = egui::Button::new(RichText::new("Create board").color(p.on_fill))
+                let b = egui::Button::new(RichText::new("Create board").color(p.on_accent(ok)))
                     .fill(if ok {
                         p.accent
                     } else {

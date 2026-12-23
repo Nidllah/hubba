@@ -186,7 +186,7 @@ pub fn strength(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Setting
         return;
     }
     let about = "Tones down tags, numbers and small tools.";
-    theme::group(ui, p, "◇", "Quieter details", about, |ui| {
+    theme::group(ui, p, "◆", "Quieter details", about, |ui| {
         let now = settings.get().strength;
         let names = Strength::ALL.map(Strength::name);
         ui.scope(|ui| {
