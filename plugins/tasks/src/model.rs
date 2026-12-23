@@ -88,7 +88,7 @@ impl Priority {
     }
 }
 
-/// One entry in a task's note log (like comments in Jira).
+/// One entry in a task's note log.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Note {
     pub at: i64,

@@ -66,7 +66,7 @@ crates/hubba-app/      The binary `hubba`
   src/uninstall.rs       `hubba uninstall`: what is removed, Windows "Installed apps" entry
   src/uninstall_ui.rs    The small "Uninstall hubba" window (asks first)
   assets/                App icon (PNG) for the window and the tray
-plugins/tasks/         The first plugin: Jira-style task board
+plugins/tasks/         The first plugin: a task board
   AGENT_GUIDE.md         How an AI should use the boards and keep the person in the loop
   src/model.rs           Data and rules, no UI (easy to test)
   src/images.rs          Picture files (pasted screenshots), synced only to devices that ask
