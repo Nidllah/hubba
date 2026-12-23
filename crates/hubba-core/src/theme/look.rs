@@ -175,7 +175,7 @@ pub struct Corners {
     pub small: u8,
     /// Sidebar and menu rows.
     pub nav: u8,
-    /// The network's row in the sidebar.
+    /// The network's row in the sidebar, and a time in the list of a board's older versions.
     pub sign: u8,
     /// Buttons and the fields you write in.
     pub button: u8,

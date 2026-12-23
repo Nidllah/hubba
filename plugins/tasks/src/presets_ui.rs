@@ -2,8 +2,8 @@
 //! all boards. Opens on top of Board settings, from "+ From a preset" → "Edit presets…".
 
 use hubba_core::edit::{self, Left};
-use hubba_core::egui::{self, Align, Color32, Layout, RichText};
-use hubba_core::theme;
+use hubba_core::egui::{self, Align, Layout, RichText};
+use hubba_core::theme::{self, ThemedText};
 
 use crate::model::tag_key;
 use crate::TasksPlugin;
@@ -24,13 +24,13 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
             ui.set_width(WIDTH);
             ui.label(
                 RichText::new("Tag presets")
-                    .size(17.0)
-                    .strong()
+                    .size(p.size.dialog)
+                    .title(p)
                     .color(p.text),
             );
             ui.label(
                 RichText::new("Shared by all boards. A board keeps its own copy.")
-                    .size(12.5)
+                    .size(p.size.note)
                     .color(p.muted),
             );
             ui.add_space(12.0);
@@ -66,7 +66,7 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
         egui::Frame::new()
             .fill(p.column)
             .stroke(egui::Stroke::new(1.0, p.line))
-            .corner_radius(egui::CornerRadius::same(8))
+            .corner_radius(p.corner.button)
             .inner_margin(egui::Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -93,7 +93,7 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                         let head = theme::text_button(
                             ui,
                             &format!("{arrow}  {}", preset.name),
-                            13.5,
+                            p.size.row,
                             theme::Tone::Quiet,
                         )
                         .on_hover_text(if open {
@@ -109,7 +109,7 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                                 1 => "1 tag".to_owned(),
                                 n => format!("{n} tags"),
                             })
-                            .size(12.0)
+                            .size(p.size.small)
                             .color(p.muted),
                         );
                     }
@@ -123,21 +123,20 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                             if ui.button("Cancel").clicked() {
                                 plugin.ui.confirm_preset_delete = None;
                             }
-                            let btn =
-                                egui::Button::new(RichText::new("Delete").color(Color32::WHITE))
-                                    .fill(p.warning);
+                            let btn = egui::Button::new(RichText::new("Delete").color(p.on_fill))
+                                .fill(p.warning);
                             if ui.add(btn).clicked() {
                                 delete = Some(preset.name.clone());
                             }
-                            ui.label(RichText::new("Delete this preset?").size(12.5));
+                            ui.label(RichText::new("Delete this preset?").size(p.size.note));
                         } else {
-                            if theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                            if theme::text_button(ui, "✕", p.size.item, theme::Tone::Remove)
                                 .on_hover_text("Delete this preset (boards keep their tags)")
                                 .clicked()
                             {
                                 plugin.ui.confirm_preset_delete = Some(preset.name.clone());
                             }
-                            if theme::text_button(ui, "✎", 13.0, theme::Tone::Quiet)
+                            if theme::text_button(ui, "✎", p.size.body, theme::Tone::Quiet)
                                 .on_hover_text("Rename")
                                 .clicked()
                             {
@@ -156,7 +155,7 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                             let text = format!("{tag}  ✕");
                             let r = crate::ui::tag_button(ui, p, &text, color);
                             if r.hovered() {
-                                crate::ui::red_cross(ui, &r, &text);
+                                crate::ui::red_cross(ui, p, &r, &text);
                             }
                             if r.on_hover_text("Click to remove").clicked() {
                                 let mut tags = preset.tags.clone();
@@ -205,7 +204,7 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
             }
         }
         if let Some(e) = &plugin.ui.preset_error {
-            ui.label(RichText::new(e).size(12.0).color(p.warning));
+            ui.label(RichText::new(e).size(p.size.small).color(p.warning));
         }
     });
     if let Some((old, name, tags)) = save {

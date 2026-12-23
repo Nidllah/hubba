@@ -4,10 +4,8 @@
 //! the ⚙ by a task's tags. A click on a tag there renames or recolours it (T-174).
 
 use hubba_core::edit::{self, Left};
-use hubba_core::egui::{
-    self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke,
-};
-use hubba_core::theme::{self, Palette};
+use hubba_core::egui::{self, Align, Color32, Frame, Key, Layout, Margin, RichText, Sense, Stroke};
+use hubba_core::theme::{Palette, ThemedText};
 
 use crate::archive_ui;
 use crate::model::{tag_key, TagInfo};
@@ -111,14 +109,16 @@ fn tile(ui: &mut egui::Ui, p: &Palette, on: bool, title: &str, sub: &str, width:
     let r = Frame::new()
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(9))
+        .corner_radius(p.corner.choice)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(width);
             ui.set_min_height(46.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new(title).strong().color(p.text));
-                ui.add(egui::Label::new(RichText::new(sub).size(11.5).color(p.muted)).wrap());
+                ui.label(RichText::new(title).bold(p).color(p.text));
+                ui.add(
+                    egui::Label::new(RichText::new(sub).size(p.size.caption).color(p.muted)).wrap(),
+                );
             });
         })
         .response;
@@ -158,22 +158,22 @@ fn who_works_here(ui: &mut egui::Ui, p: &Palette, private: bool, width: f32) -> 
 }
 
 fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    ui.label(RichText::new(text).size(10.5).color(p.muted));
+    ui.label(RichText::new(text).size(p.size.fine).color(p.muted));
 }
 
 pub(crate) fn modal_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(p.corner.dialog)
         .inner_margin(Margin::same(20))
 }
 
 /// The blue "Done" that closes a window (everything is saved already).
 pub(crate) fn done_button(ui: &mut egui::Ui, p: &Palette) -> bool {
-    let b = egui::Button::new(RichText::new("Done").color(Color32::WHITE))
+    let b = egui::Button::new(RichText::new("Done").color(p.on_fill))
         .fill(p.accent)
-        .corner_radius(CornerRadius::same(8));
+        .corner_radius(p.corner.button);
     ui.add(b)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
@@ -199,13 +199,13 @@ fn tag_chips(
             .or(r.hover_pos())
             .is_some_and(|q| q.x > r.rect.right() - CROSS_W);
         if r.hovered() && on_cross {
-            crate::ui::red_cross(ui, &r, &text);
+            crate::ui::red_cross(ui, p, &r, &text);
         }
         let is_open = edit.is_some_and(|e| tag_key(&e.old) == tag_key(&t.name));
         if is_open || (r.hovered() && !on_cross) {
             ui.painter().rect_stroke(
                 r.rect,
-                CornerRadius::same(14),
+                p.corner.tag(r.rect.height()),
                 Stroke::new(1.5, crate::ui::rgb(t.color)),
                 egui::StrokeKind::Inside,
             );
@@ -301,13 +301,12 @@ fn tag_window(
             Some(how) => change = Some(TagChange::Rename(e.new.clone(), how)),
         }
         if let Some(err) = &e.error {
-            ui.label(RichText::new(err).size(12.0).color(p.warning));
+            ui.label(RichText::new(err).size(p.size.small).color(p.warning));
         }
         if e.ask_join {
             ui.label(format!("“{}” already exists. Join them?", e.new.trim()));
             ui.horizontal(|ui| {
-                let b =
-                    egui::Button::new(RichText::new("Join").color(Color32::WHITE)).fill(p.accent);
+                let b = egui::Button::new(RichText::new("Join").color(p.on_fill)).fill(p.accent);
                 if ui.add(b).clicked() {
                     change = Some(TagChange::Join(e.new.clone()));
                 }
@@ -326,7 +325,7 @@ fn tag_window(
                 "{}. The colour is the same on every board.",
                 uses(t.count)
             ))
-            .size(12.0)
+            .size(p.size.small)
             .color(p.muted),
         );
     });
@@ -411,10 +410,15 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .frame(modal_frame(p))
         .show(ui.ctx(), |ui| {
             ui.set_width(WIDTH);
-            ui.label(RichText::new("New board").size(17.0).strong().color(p.text));
+            ui.label(
+                RichText::new("New board")
+                    .size(p.size.dialog)
+                    .title(p)
+                    .color(p.text),
+            );
             ui.label(
                 RichText::new("A separate workspace, e.g. one per project.")
-                    .size(12.5)
+                    .size(p.size.note)
                     .color(p.muted),
             );
             ui.add_space(12.0);
@@ -484,12 +488,12 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 })
                 .flatten();
             if let Some(err) = st.error.as_ref().or(key_problem.as_ref()) {
-                ui.label(RichText::new(err).size(12.0).color(p.warning));
+                ui.label(RichText::new(err).size(p.size.small).color(p.warning));
             } else if !st.prefix.trim().is_empty() {
                 let x = st.prefix.trim();
                 ui.label(
                     RichText::new(format!("Tasks here are numbered {x}-1, {x}-2, {x}-3 …"))
-                        .size(12.0)
+                        .size(p.size.small)
                         .color(p.muted),
                 );
             }
@@ -562,7 +566,11 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
             if let Some(from) = st.copy_from.clone() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Copy the tags of").size(12.5).color(p.muted));
+                    ui.label(
+                        RichText::new("Copy the tags of")
+                            .size(p.size.note)
+                            .color(p.muted),
+                    );
                     let mut pick = from.clone();
                     egui::ComboBox::from_id_salt("hubba-tasks-copy-board")
                         .selected_text(&pick)
@@ -583,19 +591,19 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
             ui.label(
                 RichText::new("You can change this and add single tags later in Board settings.")
-                    .size(12.0)
+                    .size(p.size.small)
                     .color(p.muted),
             );
             ui.add_space(14.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ok = !st.name.trim().is_empty() && key_problem.is_none();
-                let b = egui::Button::new(RichText::new("Create board").color(Color32::WHITE))
+                let b = egui::Button::new(RichText::new("Create board").color(p.on_fill))
                     .fill(if ok {
                         p.accent
                     } else {
                         p.accent.gamma_multiply(0.4)
                     })
-                    .corner_radius(CornerRadius::same(8));
+                    .corner_radius(p.corner.button);
                 if ui
                     .add_enabled(ok, b)
                     .on_disabled_hover_text(if st.name.trim().is_empty() {
@@ -609,7 +617,7 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     create = true;
                 }
                 if ui
-                    .add(egui::Button::new("Cancel").corner_radius(CornerRadius::same(8)))
+                    .add(egui::Button::new("Cancel").corner_radius(p.corner.button))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -694,13 +702,13 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .frame(modal_frame(p))
         .show(ui.ctx(), |ui| {
             ui.set_width(WIDTH);
-            ui.label(RichText::new("Board settings").size(17.0).strong().color(p.text));
+            ui.label(RichText::new("Board settings").size(p.size.dialog).title(p).color(p.text));
             ui.label(
                 RichText::new(match count {
                     1 => format!("{} · 1 task", def.name),
                     n => format!("{} · {n} tasks", def.name),
                 })
-                .size(12.5)
+                .size(p.size.note)
                 .color(p.muted),
             );
             ui.add_space(12.0);
@@ -716,7 +724,7 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
             name_left = edit::left(&e).map(|how| (how, e.id));
             if let Some(err) = &st.error {
-                ui.label(RichText::new(err).size(12.0).color(p.warning));
+                ui.label(RichText::new(err).size(p.size.small).color(p.warning));
             }
             ui.add_space(12.0);
             label(ui, p, "TAGS ON THIS BOARD · MOST USED FIRST");
@@ -748,10 +756,10 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
                 let more = ui
                     .add(
-                        egui::Button::new(RichText::new("+ From a preset").size(12.0).color(p.accent))
+                        egui::Button::new(RichText::new("+ From a preset").size(p.size.small).color(p.accent))
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::new(1.0, p.line))
-                            .corner_radius(CornerRadius::same(99)),
+                            .corner_radius(p.corner.pill),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Add all the tags of a preset");
@@ -779,7 +787,7 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 });
             });
             if let Some(err) = &st.tag_error {
-                ui.label(RichText::new(err).size(12.0).color(p.warning));
+                ui.label(RichText::new(err).size(p.size.small).color(p.warning));
             }
             if let Some(e) = st.tag.as_mut() {
                 let info = tags.iter().find(|t| tag_key(&t.name) == tag_key(&e.old));
@@ -805,7 +813,7 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.label(
                     RichText::new("Keeps Done short. Nothing is deleted.")
-                        .size(12.0)
+                        .size(p.size.small)
                         .color(p.muted),
                 );
             });
@@ -815,13 +823,13 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(14.0);
             // Deleting: one step further away, in red, with its own warning.
             Frame::new()
-                .fill(theme::DANGER.gamma_multiply(0.08))
-                .stroke(Stroke::new(1.0, theme::DANGER.gamma_multiply(0.45)))
-                .corner_radius(CornerRadius::same(9))
+                .fill(p.danger.gamma_multiply(0.08))
+                .stroke(Stroke::new(1.0, p.danger.gamma_multiply(0.45)))
+                .corner_radius(p.corner.choice)
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Delete board").strong().color(theme::DANGER));
+                    ui.label(RichText::new("Delete board").bold(p).color(p.danger));
                     ui.label(
                         RichText::new(match count {
                             0 => "The board goes to the trash. You can restore it for 30 days."
@@ -832,15 +840,15 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 "The board and its {n} tasks go to the trash. You can restore them for 30 days."
                             ),
                         })
-                        .size(12.0)
+                        .size(p.size.small)
                         .color(p.muted),
                     );
                     ui.add_space(4.0);
                     let b = egui::Button::new(
-                        RichText::new("🗑  Delete board…").color(theme::DANGER),
+                        RichText::new("🗑  Delete board…").color(p.danger),
                     )
-                    .fill(theme::DANGER.gamma_multiply(0.15))
-                    .corner_radius(CornerRadius::same(8));
+                    .fill(p.danger.gamma_multiply(0.15))
+                    .corner_radius(p.corner.button);
                     if ui
                         .add_enabled(!last, b)
                         .on_disabled_hover_text("The last board can't be deleted (make another one first)")

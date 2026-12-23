@@ -4,17 +4,15 @@
 
 use std::collections::HashMap;
 
-use hubba_core::egui::{
-    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke,
-};
+use hubba_core::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, ScrollArea, Stroke};
 use hubba_core::history::Copy;
-use hubba_core::theme::{self, Palette};
+use hubba_core::theme::{self, soft, Palette, ThemedText};
 use hubba_core::time::{days_ago, local_clock, local_datetime};
 
 use crate::model::{Board, Status, Task};
 use crate::restore::{self, Changed, Comparison};
 use crate::ui::Mark;
-use crate::view::View;
+use crate::view::{place, View};
 use crate::TasksPlugin;
 
 /// Width of the list of times.
@@ -232,7 +230,7 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 .color(p.muted),
         );
         ui.add_space(6.0);
-        if theme::text_button(ui, "Back to the board", 14.0, theme::Tone::Link).clicked() {
+        if theme::text_button(ui, "Back to the board", p.size.item, theme::Tone::Link).clicked() {
             return;
         }
         plugin.ui.versions = Some(v);
@@ -328,7 +326,7 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
     Frame::new()
         .fill(p.accent.gamma_multiply(0.16))
         .stroke(Stroke::new(1.0, p.accent))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(14, 9))
         .show(ui, |ui| {
             // As tall as its two lines, not as the page.
@@ -336,11 +334,11 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
             ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                 let button = |text: RichText| {
                     egui::Button::new(text)
-                        .corner_radius(CornerRadius::same(8))
+                        .corner_radius(p.corner.button)
                         .min_size(egui::vec2(0.0, 30.0))
                 };
                 let can = shown.then.is_ok() && !shown.changes.is_empty();
-                let restore = button(RichText::new("Restore").strong().color(Color32::WHITE));
+                let restore = button(RichText::new("Restore").bold(p).color(p.on_fill));
                 if ui
                     .add_enabled(can, restore.fill(p.accent))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -361,12 +359,12 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let title = format!("The board {}", when(time));
-                        ui.label(RichText::new(title).strong().color(p.text));
+                        ui.label(RichText::new(title).bold(p).color(p.text));
                         let text = match &shown.then {
                             Ok(_) => summary(&shown.changes),
                             Err(e) => format!("This version can't be read ({e})."),
                         };
-                        ui.label(RichText::new(text).size(12.5).color(p.muted));
+                        ui.label(RichText::new(text).size(p.size.note).color(p.muted));
                     });
                 });
             });
@@ -375,8 +373,8 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let text = format!("The board “{name}” was there then, but not today.");
-            ui.label(RichText::new(text).size(12.5).color(p.muted));
-            if theme::text_button(ui, "Bring it back", 13.0, theme::Tone::Link)
+            ui.label(RichText::new(text).size(p.size.note).color(p.muted));
+            if theme::text_button(ui, "Bring it back", p.size.body, theme::Tone::Link)
                 .on_hover_text("The board and its tasks, as they were then")
                 .clicked()
             {
@@ -390,33 +388,40 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
 /// The times, newest first, under "Today", "Yesterday" and "Earlier".
 fn time_list(ui: &mut egui::Ui, p: &Palette, v: &Versions, height: f32) -> Option<usize> {
     let mut clicked = None;
-    panel(ui, p, egui::vec2(LIST_W, height), 8, |ui| {
-        ScrollArea::vertical()
-            .id_salt("hubba-tasks-versions")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let mut last = "";
-                for (i, c) in v.list.iter().enumerate() {
-                    let h = heading(c.time);
-                    if h != last {
-                        ui.add_space(if last.is_empty() { 2.0 } else { 10.0 });
-                        theme::section_label(ui, p, h);
-                        last = h;
+    panel(
+        ui,
+        p,
+        p.board.columns[0],
+        egui::vec2(LIST_W, height),
+        8,
+        |ui| {
+            ScrollArea::vertical()
+                .id_salt("hubba-tasks-versions")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let mut last = "";
+                    for (i, c) in v.list.iter().enumerate() {
+                        let h = heading(c.time);
+                        if h != last {
+                            ui.add_space(if last.is_empty() { 2.0 } else { 10.0 });
+                            theme::section_label(ui, p, h);
+                            last = h;
+                        }
+                        let row = egui::Button::selectable(i == v.picked, row_label(c.time))
+                            .corner_radius(p.corner.sign)
+                            .min_size(egui::vec2(ui.available_width(), 30.0));
+                        if ui
+                            .add(row)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            clicked = Some(i);
+                        }
                     }
-                    let row = egui::Button::selectable(i == v.picked, row_label(c.time))
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(egui::vec2(ui.available_width(), 30.0));
-                    if ui
-                        .add(row)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        clicked = Some(i);
-                    }
-                }
-            });
-    });
+                });
+        },
+    );
     clicked
 }
 
@@ -444,15 +449,16 @@ fn time_picker(ui: &mut egui::Ui, v: &Versions) -> Option<usize> {
 fn panel(
     ui: &mut egui::Ui,
     p: &Palette,
+    fill: Color32,
     size: egui::Vec2,
     pad: i8,
     add: impl FnOnce(&mut egui::Ui),
 ) {
     ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
         Frame::new()
-            .fill(crate::ui::look(p).column)
+            .fill(fill)
             .stroke(Stroke::new(1.0, p.line))
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(p.corner.column)
             .inner_margin(Margin::same(pad))
             .show(ui, |ui| {
                 let pad = f32::from(pad) * 2.0 + 2.0;
@@ -472,13 +478,14 @@ fn column(
     size: egui::Vec2,
 ) {
     let cards = shown.column(status, view);
-    panel(ui, p, size, 12, |ui| {
+    let fill = p.board.columns[place(status)];
+    panel(ui, p, fill, size, 12, |ui| {
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 20.0), egui::Sense::hover());
             ui.painter()
                 .circle_filled(dot.center(), 4.5, crate::ui::status_color(p, status));
-            ui.label(RichText::new(status.label()).strong().color(p.text));
-            ui.label(RichText::new(cards.len().to_string()).color(p.muted));
+            ui.label(RichText::new(status.label()).bold(p).color(p.text));
+            ui.label(RichText::new(cards.len().to_string()).color(soft(p.muted, p.detail.counts)));
         });
         ui.add_space(6.0);
         ScrollArea::vertical()
@@ -488,7 +495,7 @@ fn column(
                 crate::ui::card_list(
                     ui,
                     p,
-                    &crate::ui::look(p),
+                    &p.board,
                     &shown.preview,
                     view,
                     &cards,
