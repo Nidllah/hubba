@@ -59,12 +59,13 @@ impl Pictures {
     }
 
     /// The sidebar's picture, as wide as the sidebar. `free`: where the rows at the top
-    /// end. In a low window the picture would lie behind them, so it fades away there.
+    /// end. In a low window the picture would lie behind them and make them hard to read,
+    /// so it is gone before it gets there.
     pub fn sidebar(&self, sidebar: Rect, free: f32) -> Option<egui::Shape> {
         let (art, above_bottom) = self.sidebar.as_ref()?;
         let height = sidebar.width() / art.aspect_ratio();
         let top = sidebar.bottom() - above_bottom - height;
-        let seen = 1.0 - ((free - top) / FADE).clamp(0.0, 1.0);
+        let seen = ((top - (free - ROW_GAP)) / FADE).clamp(0.0, 1.0);
         if seen <= 0.0 {
             return None;
         }
@@ -76,8 +77,10 @@ impl Pictures {
     }
 }
 
-/// How far the rows may reach over the top of the sidebar's picture before it is gone.
-const FADE: f32 = 80.0;
+/// The empty space under the last row, which `free` includes.
+const ROW_GAP: f32 = 18.0;
+/// The sidebar's picture fades away over this distance as it comes closer to the rows.
+const FADE: f32 = 12.0;
 
 fn paint(painter: &Painter, texture: &TextureHandle, rect: Rect) {
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -125,5 +128,12 @@ mod tests {
         assert!(p.logo.is_none(), "a broken file falls back to hubba's own");
         assert_eq!(p.wordmark_size(), Some(vec2(20.0, 20.0)));
         assert!(p.sidebar.is_some());
+        // 200 wide and high, so its top is at 300.
+        let sidebar = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 600.0));
+        assert!(p.sidebar(sidebar, 300.0).is_some());
+        assert!(
+            p.sidebar(sidebar, 300.0 + ROW_GAP).is_none(),
+            "never behind the rows"
+        );
     }
 }
