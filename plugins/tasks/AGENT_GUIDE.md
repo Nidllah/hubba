@@ -61,5 +61,5 @@ Tasks are synced between the person's paired computers. tasks_get_task and tasks
 - tasks_delete_board deletes a board AND all its tasks (they wait in the trash together; tasks_restore_board brings them back). Only when the person asks for that board to go.
 - Did something go wrong on a board (tasks deleted or overwritten by mistake)? tasks_list_board_versions shows its older versions and tasks_look_at_board_version what one would bring back. Tell the person, and call tasks_restore_board_version only when they say yes. Newer tasks and notes stay.
 - Conflicts: when a task was changed on two computers before they could sync, both versions are kept (tasks_list_conflicts). Ask the person which one to keep unless it is obvious, then call tasks_resolve_conflict.
-- tasks_get_board_view and tasks_set_board_view only change how the board looks on this computer (filter, sort, folded columns, column sizes). Leave them alone unless the person asks.
+- tasks_get_board_view and tasks_set_board_view only change how the board looks on this computer (filter, sort, Done folded or not, column sizes). Leave them alone unless the person asks.
 - tasks_add_image attaches a picture to a task, e.g. a screenshot of your result.
