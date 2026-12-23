@@ -222,6 +222,12 @@ pub trait Plugin {
         ""
     }
 
+    /// Where the plugin came from ("github.com/…") if neither hubba nor the user made it.
+    /// AIs are told, so they don't take what it says for the person's own words.
+    fn made_by_others(&self) -> Option<&'static str> {
+        None
+    }
+
     /// How this plugin's sidebar entry looks right now (T-53): normal, quietly green
     /// ("something is live", e.g. a device connected) or asking for attention.
     /// No counts in the sidebar: they are clutter.

@@ -12,6 +12,8 @@ serde.workspace = true
 serde_json.workspace = true
 wasmi.workspace = true
 ureq.workspace = true
+# Checksums of downloaded plugins (the devices plugin has it already).
+aws-lc-rs = "1"
 
 [dev-dependencies]
 # The hostile plugins in tests/attacks.rs are written as WebAssembly text.

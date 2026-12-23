@@ -14,7 +14,9 @@
 //! and the MCP server treat it exactly like a built-in plugin.
 
 mod clean;
+pub mod github;
 mod http;
+pub mod install;
 mod limits;
 pub mod permissions;
 mod runtime;
@@ -48,8 +50,8 @@ pub fn folder(data_dir: &Path) -> PathBuf {
     data_dir.join(FOLDER)
 }
 
-/// A fingerprint of the plugin files (names, sizes, change times): changes whenever a
-/// file is added, replaced or removed. A handful of `stat` calls.
+/// A fingerprint of the plugin files and the list of installed ones (names, sizes, change
+/// times): changes whenever a file is added, replaced or removed. A handful of `stat` calls.
 pub fn stamp(data_dir: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut entries: Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)> =
@@ -61,6 +63,7 @@ pub fn stamp(data_dir: &Path) -> u64 {
                 Path::new(&e.file_name())
                     .extension()
                     .is_some_and(|x| x.eq_ignore_ascii_case("wasm"))
+                    || e.file_name() == "installed.json"
             })
             .filter_map(|e| {
                 let m = e.metadata().ok()?;
@@ -104,8 +107,16 @@ pub fn load_all(ctx: &PluginContext, taken: &[&str]) -> (Vec<WasmPlugin>, Vec<Lo
         .collect();
     files.sort();
     let (mut loaded, mut errors) = (Vec::new(), Vec::new());
+    let installed = install::installed(ctx.data_dir());
     for file in files {
-        match WasmPlugin::load(&file, ctx) {
+        let known = |mut p: WasmPlugin| {
+            if let Some(i) = installed.get(p.id) {
+                i.check(p.id, &file, &p.sha256)?;
+                p.from = Some(intern(&format!("github.com/{}", i.repo.name)));
+            }
+            Ok(p)
+        };
+        match WasmPlugin::load(&file, ctx).and_then(known) {
             Ok(p) => loaded.push(p),
             Err(error) => errors.push(LoadError { file, error }),
         }
@@ -263,6 +274,10 @@ const SLOW_FRAMES: u32 = 20;
 /// One plugin file, running.
 pub struct WasmPlugin {
     file: PathBuf,
+    /// Of the file.
+    sha256: String,
+    /// Where it was installed from ("github.com/…"); `None` for a file of the user's own.
+    from: Option<&'static str>,
     module: Module,
     ctx: PluginContext,
     /// The running instance and its last crash. A `RefCell` because the [`Plugin`] trait
@@ -290,15 +305,10 @@ pub struct WasmPlugin {
 }
 
 impl WasmPlugin {
-    /// Read and check one plugin file. It is asked who it is and what tools it has, sealed
+    /// Read and check one plugin file. (Which one to trust with its id is up to
+    /// [`load_all`].) It is asked who it is and what tools it has, sealed
     /// off from everything; it only starts for real when it's first used.
     pub fn load(file: &Path, ctx: &PluginContext) -> Result<Self, String> {
-        // hubba must start even if a file finds a bug in the engine.
-        std::panic::catch_unwind(AssertUnwindSafe(|| Self::describe(file, ctx)))
-            .unwrap_or_else(|_| Err("hubba could not read this file".into()))
-    }
-
-    fn describe(file: &Path, ctx: &PluginContext) -> Result<Self, String> {
         let mut bytes = Vec::new();
         std::fs::File::open(file)
             .and_then(|f| f.take(limits::PLUGIN_FILE + 1).read_to_end(&mut bytes))
@@ -309,7 +319,18 @@ impl WasmPlugin {
                 limits::PLUGIN_FILE >> 20
             ));
         }
-        let module = Module::new(runtime::engine(), &bytes[..])
+        Self::read(&bytes, file, ctx)
+    }
+
+    /// The same for a file already in memory.
+    pub(crate) fn read(bytes: &[u8], file: &Path, ctx: &PluginContext) -> Result<Self, String> {
+        // hubba must start even if a file finds a bug in the engine.
+        std::panic::catch_unwind(AssertUnwindSafe(|| Self::describe(bytes, file, ctx)))
+            .unwrap_or_else(|_| Err("hubba could not read this file".into()))
+    }
+
+    fn describe(bytes: &[u8], file: &Path, ctx: &PluginContext) -> Result<Self, String> {
+        let module = Module::new(runtime::engine(), bytes)
             .map_err(|e| format!("not a valid WebAssembly file: {e}"))?;
         let mut host = Host::new(ctx.clone());
         host.sealed = true;
@@ -357,6 +378,8 @@ impl WasmPlugin {
         let icon = clean::line(&info.icon, 8);
         Ok(Self {
             file: file.to_owned(),
+            sha256: github::sha256(bytes),
+            from: None,
             module,
             ctx: ctx.clone(),
             state: RefCell::default(),
@@ -722,6 +745,10 @@ impl Plugin for WasmPlugin {
 
     fn agent_guide(&self) -> &'static str {
         self.guide
+    }
+
+    fn made_by_others(&self) -> Option<&'static str> {
+        self.from
     }
 
     fn nav_status(&self) -> NavStatus {

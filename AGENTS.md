@@ -35,6 +35,8 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
                            fonts a theme brings
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
+  src/github.rs          Find and download a plugin from its own GitHub repository
+  src/install.rs         What is installed from where, checked at every start; update, remove
   src/limits.rs          What a plugin may use: memory, work, files, text
   src/clean.rs           Makes a plugin's own texts safe to show and to give an AI
   tests/attacks.rs       Hostile plugins that try to get out; add yours here
@@ -180,7 +182,8 @@ Rules for the plugin file API (`crates/hubba-plugin`, `crates/hubba-wasm`):
   import that the user must be able to allow or refuse per plugin.
 - **Plugin files are other people's code.** Every import charges for the work it causes and
   caps what it is given (`limits.rs`); text a plugin shows or tells an AI goes through
-  `clean.rs`. A new import or field gets an attack in `crates/hubba-wasm/tests/attacks.rs`.
+  `clean.rs`. An installed plugin's id belongs to its GitHub repository (by number), and its
+  file is checked before it starts (`install.rs`). A new import or field gets an attack in `crates/hubba-wasm/tests/attacks.rs`.
 
 ## Adding a built-in plugin, step by step
 
