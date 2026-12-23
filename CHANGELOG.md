@@ -20,6 +20,44 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.27 (2026-12-23)
+
+### Features
+
+- **Six new themes.** Pick Fjord, Relay, Cabaret, Folio, Sorbet or Offset under Settings → Appearance.
+  - Fjord, Relay and Cabaret are dark. Folio, Sorbet and Offset are light.
+  - Each has its own colours, fonts and pictures. Information and buttons stay where they are in every theme.
+  - The look you have today is still there, dark and light, and stays on until you pick another.
+  - Your AI can change the theme for you too.
+- **Quieter details.** Choose how much the new themes tone down small details: a little, medium or a lot.
+- **Go back to an older version of a board.** Choose "Older versions…" in the board's ⋯ menu to see the board as it was.
+  - Click a time to look around. The cards that would change are marked.
+  - Restoring changes only that board, and newer tasks and notes stay. Undo takes it back.
+  - A deleted board can be brought back too, if it is in an older version.
+  - Your AI can look at older versions, and restore one when you say yes.
+- **Move a task to another board.** Right-click a card and choose "Move to board".
+  - Undo brings it back with its old number.
+  - Your AI can move tasks between boards too.
+
+### Improvements
+
+- **The moon icon remembers your themes.** It switches between the dark and the light theme you used last.
+- **Your AI tags every task.** It picks 1 to 3 fitting tags, from the board's own tags first.
+- **Tags are changed in Board settings.** Click a tag there to rename it or give it another colour.
+  - The gear next to a task's tags takes you there. The tag part of the Settings page is gone.
+  - Tag presets are under "+ From a preset" → "Edit presets…".
+- **Board names are no longer shown as tags.** They are gone from open tasks and from the tag suggestions.
+- **Backup copies take almost no space.** On a big board they went from 92 MB to about 2 MB, and they reach further back.
+  - hubba keeps one copy an hour for a day, one a day for two weeks and one a week for eight weeks.
+  - The old copies shrink by themselves the next time something on the board changes.
+
+### Bug fixes
+
+- **Settings fit in a small window.** The page was cut off at the right, but now everything shows.
+- **New tasks stay on the right board.** A task could end up on the wrong board if another device had just renamed it.
+- **Empty columns say the right thing.** They said "No cards with these tags" even without a filter, but not anymore.
+- **Backups work after a wrong clock.** A copy dated in the future stopped all new copies, but not anymore.
+
 ## 0.2.26 (2026-12-23)
 
 ### Features
