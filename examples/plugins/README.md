@@ -181,6 +181,36 @@ prints the data folder: usually `%APPDATA%\hubba\data` on Windows,
 If the plugin doesn't appear, `hubba install-plugin` or the AI tool `hubba_list_plugins`
 (`not_started`) says why.
 
+## 5. Share it on GitHub
+
+Others install your plugin by pasting the link to its repository in
+**Settings → Plugins → + Add from GitHub**. For that it needs:
+
+- a **public repository** of its own, one plugin in each;
+- a **release** (not a draft or pre-release) with **exactly one `.wasm` file** in it.
+
+```
+git tag v1.0.0
+git push origin v1.0.0
+gh release create v1.0.0 target/wasm32-unknown-unknown/release/weather.wasm --notes "First version"
+```
+
+An update is a new release with a new tag, and the notes are what people read under "What's
+new". People press **Update** themselves; nothing updates on its own.
+
+- Never change the plugin's `id` between releases: its saved data and permissions belong to it.
+- Declare only the hosts it needs. People see all of them before they install, and an update
+  that wants more asks them again.
+- Need a key or the address of the user's own server? Declare it in `Info.logins`. hubba asks
+  for it and keeps it; never ask for one on your own page, and never put one in the code.
+- An AI can't use an installed plugin until its user switches that on, so the page must be
+  useful without one.
+- hubba compares the file with GitHub's checksum. Don't replace a file in a release: make a
+  new release.
+
+To try it as others get it, first remove the copy you put in `my-plugins` yourself (hubba
+never overwrites a file of your own), then add it from GitHub.
+
 ## What hubba protects you from
 
 A plugin can't take hubba down. If it crashes, runs forever (an endless loop) or uses

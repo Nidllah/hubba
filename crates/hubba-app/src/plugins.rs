@@ -9,6 +9,7 @@
 //! loaded again as soon as a file there changes (no restart needed).
 
 use hubba_core::{Plugin, PluginContext};
+use hubba_wasm::manage::About;
 pub use hubba_wasm::LoadError;
 
 fn built_in(ctx: &PluginContext) -> Vec<Box<dyn Plugin>> {
@@ -28,6 +29,8 @@ pub struct Own {
     stamp: u64,
     /// Files that could not be started, and why.
     pub errors: Vec<LoadError>,
+    /// The own plugins, in the order of the list, for Settings.
+    pub about: Vec<About>,
 }
 
 /// Every plugin: built-in ones, then the user's own.
@@ -37,6 +40,7 @@ pub fn all(ctx: &PluginContext) -> (Vec<Box<dyn Plugin>>, Own) {
         built_in: plugins.len(),
         stamp: hubba_wasm::stamp(ctx.data_dir()),
         errors: Vec::new(),
+        about: Vec::new(),
     };
     load_own(ctx, &mut plugins, &mut own);
     (plugins, own)
@@ -53,6 +57,7 @@ fn load_own(ctx: &PluginContext, plugins: &mut Vec<Box<dyn Plugin>>, own: &mut O
         );
     }
     own.errors = errors;
+    own.about = mine.iter().map(hubba_wasm::WasmPlugin::about).collect();
     plugins.extend(mine.into_iter().map(|p| Box::new(p) as Box<dyn Plugin>));
 }
 

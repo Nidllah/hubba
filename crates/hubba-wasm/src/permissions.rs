@@ -21,6 +21,9 @@ pub struct PluginDecisions {
     pub refused_hosts: Vec<String>,
     /// Hosts it tried to reach over plain `http://`: the question says so.
     pub wants_http: Vec<String>,
+    /// The user lets their AI use it. Only asked about plugins from others: a file of the
+    /// user's own is open to it.
+    pub ai: bool,
 }
 
 /// The entry for reaching `host` without encryption.
@@ -125,6 +128,19 @@ impl Permissions {
             }
             d.set(entry, allow);
         });
+    }
+
+    /// Did the user let their AI use plugin `id`?
+    pub fn ai_may_use(&mut self, id: &str) -> bool {
+        self.store.reload_if_changed();
+        self.store.get().plugins.get(id).is_some_and(|d| d.ai)
+    }
+
+    pub fn let_ai_use(&mut self, id: &str, yes: bool) {
+        if self.ai_may_use(id) != yes {
+            self.store
+                .update(|s| s.plugins.entry(id.to_owned()).or_default().ai = yes);
+        }
     }
 
     /// The plugin is gone: whoever gets its id next is asked about from the start.

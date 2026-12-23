@@ -19,6 +19,7 @@ mod http;
 pub mod install;
 mod limits;
 pub mod login;
+pub mod manage;
 pub mod permissions;
 mod runtime;
 mod ui;
@@ -517,6 +518,15 @@ impl WasmPlugin {
         f(slot.get_or_insert_with(|| permissions::Permissions::open(self.ctx.data_dir())))
     }
 
+    /// What the list in Settings needs to know about it.
+    pub fn about(&self) -> manage::About {
+        let installed = self.from.and_then(|_| {
+            let mut all = install::installed(self.ctx.data_dir());
+            all.remove(self.id)
+        });
+        manage::About::new(self, installed)
+    }
+
     /// The file this plugin was loaded from.
     pub fn file(&self) -> &Path {
         &self.file
@@ -662,6 +672,34 @@ impl WasmPlugin {
         });
     }
 
+    /// Says that the plugin waits for a login, above its page.
+    fn login_card(&self, ui: &mut egui::Ui) {
+        let missing = self.missing_logins();
+        let Some(login) = missing.first() else {
+            return;
+        };
+        let p = theme::palette(ui.ctx());
+        theme::card(&p, false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!("Log in to {}", login.name))
+                    .size(p.size.group)
+                    .title(&p),
+            );
+            ui.label(RichText::new(format!("{} needs it to work.", self.name)).color(p.muted));
+            ui.add_space(6.0);
+            let b = egui::Button::new(RichText::new("Log in…").color(p.on_fill).bold(&p));
+            if ui
+                .add(b.filled(&p, p.accent))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                manage::ask_to_log_in(ui.ctx(), self.id);
+            }
+        });
+        ui.add_space(12.0);
+    }
+
     /// Asks once per declared host the user hasn't answered yet, above the plugin's page.
     fn network_cards(&self, ui: &mut egui::Ui) {
         let hosts = self.undecided_hosts();
@@ -771,7 +809,17 @@ impl WasmPlugin {
             }
             if !tools.is_empty() {
                 ui.add_space(8.0);
-                theme::section_label(ui, &p, "Tools your AI can use");
+                let open = self.open_to_ai();
+                let title = if open {
+                    "Tools your AI can use"
+                } else {
+                    "Tools for your AI"
+                };
+                theme::section_label(ui, &p, title);
+                if !open {
+                    let off = "Switched off. You can let your AI use them in Settings > Plugins.";
+                    ui.label(RichText::new(off).color(p.muted));
+                }
                 for t in &tools {
                     ui.label(RichText::new(format!("{}_{}", self.id, t.name)).monospace());
                     ui.label(RichText::new(&t.description).color(p.muted));
@@ -779,9 +827,12 @@ impl WasmPlugin {
             }
             ui.add_space(8.0);
             ui.label(
-                RichText::new(format!("Your plugin · {}", self.file.display()))
-                    .small()
-                    .color(p.muted),
+                RichText::new(match self.from {
+                    Some(from) => format!("From {from}"),
+                    None => format!("Your plugin · {}", self.file.display()),
+                })
+                .small()
+                .color(p.muted),
             );
         });
     }
@@ -810,6 +861,10 @@ impl Plugin for WasmPlugin {
 
     fn made_by_others(&self) -> Option<&'static str> {
         self.from
+    }
+
+    fn open_to_ai(&self) -> bool {
+        self.from.is_none() || self.with_permissions(|p| p.ai_may_use(self.id))
     }
 
     fn nav_status(&self) -> NavStatus {
@@ -912,6 +967,7 @@ impl Plugin for WasmPlugin {
                             self.crash_card(ui, &err);
                             return;
                         }
+                        self.login_card(ui);
                         self.network_cards(ui);
                         if self.draw(ui, "ui") == Some(0) {
                             self.info_card(ui);
