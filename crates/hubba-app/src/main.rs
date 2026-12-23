@@ -34,6 +34,7 @@ mod pictures;
 mod plugins;
 mod settings;
 mod shortcuts_ui;
+mod theme_ui;
 mod tray;
 mod uninstall;
 mod uninstall_ui;

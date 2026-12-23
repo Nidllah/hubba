@@ -25,7 +25,7 @@ use std::sync::Mutex;
 
 use hubba_core::egui::{self, RichText};
 use hubba_core::serde_json::{json, Value};
-use hubba_core::theme::{self, ThemedText};
+use hubba_core::theme::{self, FilledButton, ThemedText};
 use hubba_core::{NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 use serde::Deserialize;
 use wasmi::Module;
@@ -468,7 +468,7 @@ impl WasmPlugin {
                             egui::Button::new(
                                 RichText::new("Allow").color(ui::text_on(p.accent)).bold(&p),
                             )
-                            .fill(p.accent),
+                            .filled(&p, p.accent),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if allow.clicked() {

@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, RichText, Sense, Stroke,
 };
 use hubba_core::shortcuts::{self, Bindings, Captured, Keys, Saved, Shortcut};
-use hubba_core::theme::{text_button, Palette, ThemedText, Tone};
+use hubba_core::theme::{text_button, FilledButton, Palette, ThemedText, Tone};
 use hubba_core::JsonStore;
 
 use crate::settings::Settings;
@@ -229,7 +229,7 @@ fn window(
                 };
                 if let Some(Tried::Clash(wanted, _)) = &edit.tried {
                     let text = RichText::new("Use here").color(p.on_fill);
-                    if button(ui, egui::Button::new(text).fill(p.accent)) {
+                    if button(ui, egui::Button::new(text).filled(p, p.accent)) {
                         done = Some(save(all, &saved, &s, *wanted));
                     }
                 }

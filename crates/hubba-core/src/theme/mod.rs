@@ -3,13 +3,28 @@
 //! In a plugin: `let p = theme::palette(ui.ctx());` and use its colours (`p.muted`), text
 //! sizes (`p.size.note`) and corners (`p.corner.button`), or the helpers below (`card`,
 //! `chip`, `section_label`, `group`). Never write a colour, size or corner of your own: a
-//! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`.
+//! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`, how it
+//! draws things in `style.rs`, and each theme has a file of its own (`fjord.rs`).
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 
+mod fjord;
+mod ink;
 mod look;
+mod style;
 
+pub use fjord::FJORD;
+pub use ink::Ink;
 pub use look::*;
+pub use style::*;
+
+/// Every theme, in the order Settings shows them.
+pub static THEMES: [&Theme; 3] = [&HUBBA_DARK, &FJORD, &HUBBA_LIGHT];
+
+/// The theme with this [`Theme::id`].
+pub fn find(id: &str) -> Option<&'static Theme> {
+    THEMES.iter().find(|t| t.id == id).copied()
+}
 
 impl Palette {
     /// Turn this palette into egui's global style.
@@ -34,18 +49,22 @@ impl Palette {
         for (w, fill) in [
             (&mut v.widgets.noninteractive, self.panel),
             (&mut v.widgets.inactive, self.chip),
-            (&mut v.widgets.hovered, self.line),
-            (&mut v.widgets.active, self.line),
+            (&mut v.widgets.hovered, self.hover),
+            (&mut v.widgets.active, self.hover),
             (&mut v.widgets.open, self.chip),
         ] {
             w.corner_radius = r;
             w.bg_fill = fill;
             w.weak_bg_fill = fill;
         }
+        if self.style.coloured {
+            // An empty checkbox, which would be hard to see on a card.
+            v.widgets.inactive.bg_fill = self.field;
+        }
         // What `RichText::strong` is drawn in.
         v.widgets.active.fg_stroke.color = self.bold;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.line);
-        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.inactive.bg_stroke = Stroke::new(outline_width(self), self.outline);
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, self.line);
         v.widgets.active.bg_stroke = Stroke::new(1.0, self.accent);
         // Every button shows a pointing hand on hover, so clickable things feel
@@ -67,6 +86,14 @@ impl Palette {
             }
         });
         ctx.data_mut(|d| d.insert_temp(palette_id(), *self));
+    }
+}
+
+fn outline_width(p: &Palette) -> f32 {
+    if p.outline == Color32::TRANSPARENT {
+        0.0
+    } else {
+        1.0
     }
 }
 
@@ -104,14 +131,196 @@ pub fn chip(ui: &mut Ui, p: &Palette, text: &str) {
         });
 }
 
+/// A short text on a small label of a colour. No taller than the text itself to the layout,
+/// so a row is as high in a theme with these as in one without.
+pub fn badge(ui: &mut Ui, p: &Palette, text: RichText, fill: Color32) -> egui::Response {
+    let text: egui::WidgetText = text.into();
+    let galley = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(galley.size() + egui::vec2(12.0, 0.0), egui::Sense::hover());
+    let back = rect.expand2(egui::vec2(0.0, 2.0));
+    ui.painter()
+        .rect_filled(back, p.corner.tag(back.height()), fill);
+    ui.painter()
+        .galley(rect.min + egui::vec2(6.0, 0.0), galley, p.text);
+    response
+}
+
+/// A page's title with a first word some themes tone down: "Tasks: Garden app".
+pub fn page_title(ui: &Ui, p: &Palette, start: &str, rest: &str) -> egui::WidgetText {
+    let size = p.size.page;
+    if p.title_start == p.bold {
+        return RichText::new(format!("{start} {rest}"))
+            .size(size)
+            .title(p)
+            .into();
+    }
+    let color = soft(p.title_start, p.detail.nav);
+    let start = RichText::new(format!("{start} "))
+        .size(size)
+        .extra_letter_spacing(p.style.title_spacing)
+        .color(color);
+    let rest = RichText::new(rest).size(size).title(p).color(p.bold);
+    texts(ui, [start, rest])
+}
+
+/// Texts that look different, as one line of text.
+pub fn texts(ui: &Ui, texts: impl IntoIterator<Item = RichText>) -> egui::WidgetText {
+    let mut job = egui::text::LayoutJob::default();
+    for text in texts {
+        text.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    }
+    job.into()
+}
+
 /// Small uppercase grey heading, e.g. "DESCRIPTION".
 pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .size(p.size.label)
-            .bold(p)
-            .color(soft(p.muted, p.detail.labels)),
+    let mut text = RichText::new(text.to_uppercase())
+        .size(p.size.label)
+        .bold(p)
+        .color(soft(p.muted, p.detail.labels));
+    if p.style.label != Label::Plain {
+        text = text.extra_letter_spacing(1.2);
+    }
+    ui.label(text);
+}
+
+/// The same, for a part of a page: some themes draw a line from it to the right edge.
+pub fn section_heading(ui: &mut Ui, p: &Palette, text: &str) {
+    if p.style.label == Label::Plain {
+        section_label(ui, p, text);
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.set_min_height(20.0);
+        section_label(ui, p, text);
+        let line = ui.available_rect_before_wrap();
+        let y = ui.min_rect().center().y;
+        ui.painter().hline(
+            line.left() + 4.0..=line.right(),
+            y,
+            Stroke::new(1.0, soft(p.line, 0.8)),
+        );
+    });
+}
+
+/// A button filled with a strong colour: the accent, or a warning for what can't be undone.
+pub trait FilledButton {
+    #[must_use]
+    fn filled(self, p: &Palette, fill: Color32) -> Self;
+}
+
+impl FilledButton for egui::Button<'_> {
+    fn filled(self, p: &Palette, fill: Color32) -> Self {
+        let button = self.fill(fill);
+        if p.outline == Color32::TRANSPARENT {
+            button
+        } else {
+            // Not the grey line other buttons have in this theme.
+            button.stroke(Stroke::new(1.0, fill))
+        }
+    }
+}
+
+/// A few choices of which one is on, in one row. Returns the one that was clicked. As wide
+/// as there is room for, with the same air around every word; `fill` is behind the chosen
+/// one.
+pub fn switch(ui: &mut Ui, p: &Palette, names: &[&str], on: usize, fill: Color32) -> Option<usize> {
+    const HEIGHT: f32 = 30.0;
+    let pad = 4.0;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), HEIGHT + 2.0 * pad),
+        egui::Sense::hover(),
     );
+    let outer = p.corner.button.saturating_add(pad as u8);
+    ui.painter().rect(
+        rect,
+        outer,
+        p.field,
+        Stroke::new(1.0, p.line),
+        egui::StrokeKind::Inside,
+    );
+    let font = p.bold_font(p.size.body);
+    let galleys: Vec<_> = names
+        .iter()
+        .map(|n| {
+            ui.painter()
+                .layout_no_wrap((*n).to_owned(), font.clone(), Color32::PLACEHOLDER)
+        })
+        .collect();
+    let gap = 4.0;
+    let words: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let room = rect.width() - 2.0 * pad - gap * (names.len() as f32 - 1.0) - words;
+    let air = (room / names.len() as f32).max(0.0);
+    let mut clicked = None;
+    let mut x = rect.left() + pad;
+    for (i, galley) in galleys.into_iter().enumerate() {
+        let w = galley.size().x + air;
+        let part =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top() + pad), egui::vec2(w, HEIGHT));
+        x += w + gap;
+        let r = ui
+            .interact(
+                part,
+                ui.scope_id().with(("switch", names[i])),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        r.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), i == on, names[i])
+        });
+        let hot = r.hovered() || r.has_focus();
+        let (behind, text) = if i == on {
+            (fill, p.on_fill)
+        } else if hot {
+            (p.chip, p.text)
+        } else {
+            (Color32::TRANSPARENT, soft(p.muted, p.detail.nav))
+        };
+        ui.painter().rect_filled(part, p.corner.button, behind);
+        let at = part.center() - galley.size() / 2.0;
+        ui.painter().galley(at, galley, text);
+        if r.clicked() && i != on {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// Something small and grey that a theme may tone down (`amount`, from [`Palette::detail`]):
+/// drawn in full while the mouse is over it or the keyboard is on it.
+pub fn quiet(
+    ui: &mut Ui,
+    amount: f32,
+    add: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    if amount >= 1.0 {
+        return add(ui);
+    }
+    let id = ui.next_auto_id().with("quiet");
+    let lit = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let before = ui.opacity();
+    if !lit {
+        ui.multiply_opacity(amount);
+    }
+    let r = add(ui);
+    ui.set_opacity(before);
+    let now = r.hovered() || r.has_focus();
+    if now != lit {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.request_repaint();
+    }
+    r
 }
 
 /// One group of settings in its own card: an accent icon, a bold title, an optional

@@ -11,7 +11,7 @@ use hubba_core::egui::{
     self, containers::frame::Prepared, Align, Color32, CursorIcon, Frame, Key, Layout, Margin,
     RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
 };
-use hubba_core::theme::{self, Palette, ThemedText, Tone};
+use hubba_core::theme::{self, FilledButton, Palette, ThemedText, Tone};
 use wasmi::{Caller, Linker};
 
 use crate::runtime::{read_str, Host, Res};
@@ -190,7 +190,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let r = match s {
                 1 => ui.add(
                     egui::Button::new(RichText::new(&text).color(text_on(p.accent)).bold(&p))
-                        .fill(p.accent),
+                        .filled(&p, p.accent),
                 ),
                 2 => theme::text_button(ui, &text, p.size.body, Tone::Quiet),
                 3 => theme::text_button(ui, &text, p.size.body, Tone::Link),

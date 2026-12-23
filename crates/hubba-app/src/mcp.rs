@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use hubba_core::plugin::args;
 use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Keys};
+use hubba_core::theme::{self, Strength, THEMES};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
@@ -24,9 +25,21 @@ use crate::settings::{all_shortcuts, Settings, ACCENTS};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// A [`Strength`] as the tools call it.
+fn quieter(s: Strength) -> &'static str {
+    match s {
+        Strength::Light => "a_little",
+        Strength::Medium => "medium",
+        Strength::Strong => "a_lot",
+    }
+}
+
 /// The app's own tools (not from a plugin), in MCP's `tools/list` shape.
 fn hub_tools() -> Vec<Value> {
     let accents: Vec<&str> = ACCENTS.iter().map(|a| a.1).collect();
+    let themes: Vec<&str> = (["dark", "light"].into_iter())
+        .chain(THEMES.iter().map(|t| t.id))
+        .collect();
     vec![
         json!({
             "name": "hubba_guide",
@@ -56,15 +69,16 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (dark/light), accent colour, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), how much a theme tones down details (`quieter_details`; hubba's own two themes don't), accent colour (only hubba's own two themes use it), automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
             "name": "hubba_update_settings",
             "description": "Change app settings. Only the fields you pass are changed. The open window picks it up within a second.",
             "inputSchema": {"type": "object", "properties": {
-                "theme": {"type": "string", "enum": ["dark", "light"]},
-                "accent": {"type": "string", "enum": accents},
+                "theme": {"type": "string", "enum": themes, "description": "A theme by its id, or \"dark\" / \"light\" for the dark or light theme the user picked last"},
+                "quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "How much the theme tones down tags, task numbers and buttons. Shown only in themes other than hubba's own two"},
+                "accent": {"type": "string", "enum": accents, "description": "Accent colour of hubba's own two themes; the others have their own"},
                 "check_updates": {"type": "boolean", "description": "Look for new versions automatically"},
                 "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"},
                 "start_at_login": {"type": "boolean", "description": "Start hubba hidden in the tray when the user logs in to this computer (only this computer)"}
@@ -343,7 +357,13 @@ impl Server {
             .find(|a| a.0 == s.accent)
             .map_or("Custom", |a| a.1);
         json!({
-            "theme": if s.dark { "dark" } else { "light" },
+            "theme": s.theme().id,
+            "dark": s.dark,
+            "themes": THEMES
+                .iter()
+                .map(|t| json!({"id": t.id, "name": t.name, "dark": t.dark}))
+                .collect::<Vec<_>>(),
+            "quieter_details": quieter(s.strength),
             "accent": accent,
             "check_updates": s.check_updates,
             "close_to_tray": s.close_to_tray,
@@ -369,12 +389,22 @@ impl Server {
     }
 
     fn update_settings(&mut self, a: &Value) -> Result<Value, String> {
-        let dark = match args::str(a, "theme") {
-            Some("dark") => Some(true),
-            Some("light") => Some(false),
-            Some(t) => return Err(format!("theme must be \"dark\" or \"light\", not `{t}`")),
-            None => None,
-        };
+        let mut look = self.settings.get().clone();
+        match args::str(a, "theme") {
+            Some("dark") => look.dark = true,
+            Some("light") => look.dark = false,
+            Some(id) => look.set_theme(theme::find(id).ok_or_else(|| {
+                let ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
+                format!("no theme `{id}`. Themes: {}", ids.join(", "))
+            })?),
+            None => {}
+        }
+        if let Some(name) = args::str(a, "quieter_details") {
+            look.strength = Strength::ALL
+                .into_iter()
+                .find(|s| quieter(*s) == name)
+                .ok_or_else(|| format!("unknown quieter_details `{name}`"))?;
+        }
         let accent = match args::str(a, "accent") {
             Some(name) => Some(
                 ACCENTS
@@ -394,9 +424,10 @@ impl Server {
             if let Some(t) = tray {
                 s.close_to_tray = t;
             }
-            if let Some(d) = dark {
-                s.dark = d;
-            }
+            s.dark = look.dark;
+            s.dark_theme = look.dark_theme;
+            s.light_theme = look.light_theme;
+            s.strength = look.strength;
             if let Some(c) = accent {
                 s.accent = c;
             }
@@ -860,7 +891,7 @@ mod tests {
         let dir = temp("settings");
         let mut server = Server::new(&PluginContext::new(&dir));
         let r = tool(&mut server, "hubba_get_settings", json!({}));
-        assert_eq!(r["structuredContent"]["theme"], "dark");
+        assert_eq!(r["structuredContent"]["theme"], "hubba-dark");
         assert_eq!(
             r["structuredContent"]["github"],
             "https://github.com/Nidllah/hubba"
@@ -871,9 +902,24 @@ mod tests {
             json!({"theme": "light", "accent": "teal", "check_updates": false}),
         );
         let s = &r["structuredContent"];
-        assert_eq!(s["theme"], "light");
+        assert_eq!(s["theme"], "hubba-light");
         assert_eq!(s["accent"], "Teal");
         assert_eq!(s["check_updates"], false);
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"theme": "fjord", "quieter_details": "a_lot"}),
+        );
+        assert_eq!(r["structuredContent"]["theme"], "fjord");
+        assert_eq!(r["structuredContent"]["dark"], true);
+        assert_eq!(r["structuredContent"]["quieter_details"], "a_lot");
+        let mut theme = |id: &str| {
+            let r = tool(&mut server, "hubba_update_settings", json!({"theme": id}));
+            r["structuredContent"]["theme"].clone()
+        };
+        assert_eq!(theme("light"), "hubba-light");
+        assert_eq!(theme("dark"), "fjord", "the dark theme picked last");
+        assert_eq!(theme("banana"), Value::Null);
         let r = tool(
             &mut server,
             "hubba_update_settings",

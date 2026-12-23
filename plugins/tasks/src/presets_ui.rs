@@ -3,7 +3,7 @@
 
 use hubba_core::edit::{self, Left};
 use hubba_core::egui::{self, Align, Layout, RichText};
-use hubba_core::theme::{self, ThemedText};
+use hubba_core::theme::{self, FilledButton, ThemedText};
 
 use crate::model::tag_key;
 use crate::TasksPlugin;
@@ -124,7 +124,7 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                                 plugin.ui.confirm_preset_delete = None;
                             }
                             let btn = egui::Button::new(RichText::new("Delete").color(p.on_fill))
-                                .fill(p.warning);
+                                .filled(p, p.warning);
                             if ui.add(btn).clicked() {
                                 delete = Some(preset.name.clone());
                             }

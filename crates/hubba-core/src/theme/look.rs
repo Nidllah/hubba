@@ -8,9 +8,11 @@
 //! To make a theme: a function that returns a [`Palette`] (start from [`Palette::dark`] or
 //! [`Palette::light`] and change what differs) and a `static` [`Theme`] that points to it.
 
-use egui::{Color32, CornerRadius, FontFamily, RichText, Shadow};
+use egui::{Color32, CornerRadius, FontId, RichText, Shadow, Stroke};
 
 use super::hex;
+use super::ink::Ink;
+use super::style::Style;
 
 /// A whole look for the app. The two hubba comes with are [`HUBBA_DARK`] and [`HUBBA_LIGHT`].
 #[derive(Debug)]
@@ -18,6 +20,8 @@ pub struct Theme {
     /// Never changes once released: the settings file remembers it.
     pub id: &'static str,
     pub name: &'static str,
+    /// Which row it has in Settings, and what the moon or sun in the sidebar switches from.
+    pub dark: bool,
     /// Its colours, corners and text sizes, given the accent colour picked in Settings.
     /// A theme with an accent of its own ignores that one.
     pub palette: fn(Color32) -> Palette,
@@ -25,15 +29,25 @@ pub struct Theme {
     pub details: [Details; 3],
     pub fonts: Fonts,
     pub pictures: Pictures,
+    /// A font with only the letters of [`Self::name`], for that name in Settings. The
+    /// theme's other fonts are only loaded while it is used.
+    pub name_font: Option<&'static [u8]>,
 }
 
 impl Theme {
+    /// One of hubba's own two, which take the accent colour picked in Settings and have no
+    /// details to tone down.
+    pub fn is_hubbas_own(&self) -> bool {
+        std::ptr::eq(self, &raw const HUBBA_DARK) || std::ptr::eq(self, &raw const HUBBA_LIGHT)
+    }
+
     /// What to draw with, ready for [`Palette::apply`].
     pub fn palette(&self, accent: Color32, strength: Strength) -> Palette {
         Palette {
             detail: self.details[strength as usize],
             own_heading: self.fonts.heading.is_some(),
             own_bold: self.fonts.bold.is_some(),
+            own_mono: self.fonts.mono.is_some(),
             ..(self.palette)(accent)
         }
     }
@@ -43,20 +57,24 @@ impl Theme {
 pub static HUBBA_DARK: Theme = Theme {
     id: "hubba-dark",
     name: "hubba dark",
+    dark: true,
     palette: Palette::dark,
     details: [Details::FULL; 3],
     fonts: Fonts::HUBBA,
     pictures: Pictures::HUBBA,
+    name_font: None,
 };
 
 /// hubba's own look, light.
 pub static HUBBA_LIGHT: Theme = Theme {
     id: "hubba-light",
     name: "hubba light",
+    dark: false,
     palette: Palette::light,
     details: [Details::FULL; 3],
     fonts: Fonts::HUBBA,
     pictures: Pictures::HUBBA,
+    name_font: None,
 };
 
 /// How much a theme tones down the details, so the eye goes to what matters. One value for
@@ -68,6 +86,19 @@ pub enum Strength {
     #[default]
     Medium,
     Strong,
+}
+
+impl Strength {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Medium, Self::Strong];
+
+    /// What it is called in Settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Light => "A little",
+            Self::Medium => "Medium",
+            Self::Strong => "A lot",
+        }
+    }
 }
 
 /// How visible each kind of detail is, from 0 (gone) to 1 (nothing toned down). They are
@@ -86,6 +117,10 @@ pub struct Details {
     pub labels: f32,
     /// "Medium" and "Low" ("High" is never toned down).
     pub priority: f32,
+    /// Pages in the sidebar you are not on, and the "Tasks:" before a board's name.
+    pub nav: f32,
+    /// Buttons and hints in the task panel.
+    pub panel: f32,
 }
 
 impl Details {
@@ -97,7 +132,24 @@ impl Details {
         counts: 1.0,
         labels: 1.0,
         priority: 1.0,
+        nav: 1.0,
+        panel: 1.0,
     };
+
+    /// All of them from the four a theme is tuned with: tags, numbers, tools and panel. The
+    /// rest follow along, never as faint as those.
+    pub const fn tuned(tags: f32, numbers: f32, tools: f32, panel: f32) -> Self {
+        Self {
+            tags,
+            numbers,
+            tools,
+            counts: 0.29 + 0.71 * tools,
+            labels: 0.41 + 0.59 * panel,
+            priority: 0.48 + 0.52 * numbers,
+            nav: 0.29 + 0.71 * tools,
+            panel,
+        }
+    }
 }
 
 /// `color` toned down to `amount` (see [`Details`]).
@@ -133,18 +185,46 @@ pub struct Palette {
     pub on_fill: Color32,
     /// Behind the text you write in a field.
     pub field: Color32,
+    /// Behind the search field at the top.
+    pub search: Color32,
+    /// The line around fields and grey buttons. Transparent = none.
+    pub outline: Color32,
+    /// A grey button under the mouse.
+    pub hover: Color32,
     /// The page you are on, in the sidebar and in Settings' menu.
     pub nav_on: Color32,
     pub nav_on_text: Color32,
+    /// The panel with the open task.
+    pub side: Color32,
+    /// The first word of a page's title when something follows it ("Tasks:").
+    pub title_start: Color32,
+    /// "High", and the label behind it (transparent = none).
+    pub high: Color32,
+    pub high_fill: Color32,
+    pub note: NoteColors,
     /// The shadow under panels and notices that lie on top of a page.
     pub shadow: Color32,
     pub board: BoardColors,
     pub corner: Corners,
     pub size: TextSizes,
     pub detail: Details,
-    /// The theme has its own font for headings / for bold text (see [`Fonts`]).
+    /// How things are drawn, beyond colours and corners.
+    pub style: Style,
+    /// How the user's tag colours are fitted to the theme. `None` = hubba's way.
+    pub ink: Option<Ink>,
+    /// The theme has its own font for headings, bold text and task numbers (see [`Fonts`]).
     pub(super) own_heading: bool,
     pub(super) own_bold: bool,
+    pub(super) own_mono: bool,
+}
+
+/// Notes in the task panel: `[from an AI or another person, your own]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteColors {
+    pub fill: [Color32; 2],
+    pub name: [Color32; 2],
+    /// The line around (or beside) a note.
+    pub line: Color32,
 }
 
 /// The task board: columns and the cards on them.
@@ -152,12 +232,18 @@ pub struct Palette {
 pub struct BoardColors {
     /// To do, In progress, Done.
     pub columns: [Color32; 3],
+    /// The dot, count and chosen button of each column.
+    pub status: [Color32; 3],
+    /// The "New task" field.
+    pub new_task: Color32,
     pub card: Color32,
     pub card_hover: Color32,
     pub card_line: Color32,
     /// The open task's card, and the line around it.
     pub card_selected: Color32,
     pub card_selected_line: Color32,
+    /// The title on it.
+    pub open_text: Color32,
     /// Under a card at rest. A dragged card casts a bigger one in the same colour.
     pub card_shadow: Shadow,
 }
@@ -252,6 +338,9 @@ pub struct Fonts {
     pub heading: Option<Font>,
     /// Bold text that isn't a title.
     pub bold: Option<Font>,
+    /// Titles of the cards on the board.
+    pub card: Option<Font>,
+    /// Task numbers, and text where every letter must be as wide.
     pub mono: Option<Font>,
 }
 
@@ -260,6 +349,7 @@ impl Fonts {
         body: None,
         heading: None,
         bold: None,
+        card: None,
         mono: None,
     };
 }
@@ -281,7 +371,7 @@ pub struct Font {
 /// twice as big as that, to be sharp on every screen). `None` = hubba's own, if it has one.
 #[derive(Clone, Copy, Debug)]
 pub struct Pictures {
-    /// Instead of the "h" at the top of the sidebar. As high as that one, never wider.
+    /// Instead of the "h" at the top of the sidebar, drawn over its place.
     pub logo: Option<&'static [u8]>,
     /// Instead of the word "hubba" beside it.
     pub wordmark: Option<Wordmark>,
@@ -315,6 +405,7 @@ impl Pictures {
 
 impl Palette {
     pub fn dark(accent: Color32) -> Self {
+        let (muted, success, warning) = (hex(0x9aa3b2), hex(0x22a06b), hex(0xe8734a));
         Self {
             dark: true,
             bg: hex(0x0f1115),
@@ -324,35 +415,54 @@ impl Palette {
             line: hex(0x2a2f3a),
             text: hex(0xe8eaf0),
             bold: Color32::WHITE,
-            muted: hex(0x9aa3b2),
+            muted,
             chip: hex(0x232834),
             accent,
-            success: hex(0x22a06b),
-            warning: hex(0xe8734a),
+            success,
+            warning,
             danger: hex(0xe5484d),
             on_fill: Color32::WHITE,
             field: hex(0x1a1e26),
+            search: hex(0x1a1e26),
+            outline: Color32::TRANSPARENT,
+            hover: hex(0x2a2f3a),
             nav_on: hex(0x232834),
             nav_on_text: hex(0xe8eaf0),
+            side: hex(0x0f1115),
+            title_start: Color32::WHITE,
+            high: warning,
+            high_fill: Color32::TRANSPARENT,
+            note: NoteColors {
+                fill: [hex(0x151920); 2],
+                name: [muted; 2],
+                line: Color32::TRANSPARENT,
+            },
             shadow: Color32::from_black_alpha(90),
             board: BoardColors {
                 columns: [hex(0x111318); 3],
+                status: [muted, accent, success],
+                new_task: hex(0x1a1e26),
                 card: hex(0x1e232d),
                 card_hover: hex(0x252b37),
                 card_line: hex(0x343b4a),
                 card_selected: hex(0x1e232d),
                 card_selected_line: accent,
+                open_text: hex(0xe8eaf0),
                 card_shadow: card_shadow(110),
             },
             corner: Corners::HUBBA,
             size: TextSizes::HUBBA,
             detail: Details::FULL,
+            style: Style::PLAIN,
+            ink: None,
             own_heading: false,
             own_bold: false,
+            own_mono: false,
         }
     }
 
     pub fn light(accent: Color32) -> Self {
+        let (muted, success, warning) = (hex(0x5c6575), hex(0x1a8a5a), hex(0xc4552b));
         Self {
             dark: false,
             bg: hex(0xf6f7f9),
@@ -362,33 +472,46 @@ impl Palette {
             line: hex(0xdde1e8),
             text: hex(0x161a22),
             bold: Color32::BLACK,
-            muted: hex(0x5c6575),
+            muted,
             chip: hex(0xe6e9ef),
             accent,
-            success: hex(0x1a8a5a),
-            warning: hex(0xc4552b),
+            success,
+            warning,
             field: hex(0xffffff),
+            search: hex(0xffffff),
+            hover: hex(0xdde1e8),
             nav_on: hex(0xe6e9ef),
             nav_on_text: hex(0x161a22),
+            side: hex(0xf6f7f9),
+            title_start: Color32::BLACK,
+            high: warning,
+            note: NoteColors {
+                fill: [hex(0xeef0f4); 2],
+                name: [muted; 2],
+                line: Color32::TRANSPARENT,
+            },
             board: BoardColors {
                 columns: [hex(0xe8ebf0); 3],
+                status: [muted, accent, success],
+                new_task: hex(0xffffff),
                 card: Color32::WHITE,
                 card_hover: hex(0xfafbfd),
                 card_line: hex(0xd3d8e0),
                 card_selected: Color32::WHITE,
                 card_selected_line: accent,
+                open_text: hex(0x161a22),
                 card_shadow: card_shadow(28),
             },
             ..Self::dark(accent)
         }
     }
 
-    fn heading_family(&self) -> Option<FontFamily> {
-        self.own_heading.then(crate::fonts::heading)
-    }
-
     /// A tag's fill for one of the user's tag colours. `hot`: the mouse is over it.
     pub fn tag_fill(&self, tag: Color32, hot: bool) -> Color32 {
+        if let Some(ink) = self.ink {
+            let strength = if hot { ink.fill * 2.0 } else { ink.fill };
+            return ink.fit(tag).gamma_multiply(strength);
+        }
         let alpha = match (self.dark, hot) {
             (true, false) => 50,
             (true, true) => 85,
@@ -400,10 +523,62 @@ impl Palette {
 
     /// A tag's text: lighter than the tag colour in dark mode, darker in light mode.
     pub fn tag_text(&self, tag: Color32) -> Color32 {
-        if self.dark {
+        if let Some(ink) = self.ink {
+            ink.fit(tag)
+        } else if self.dark {
             tag.lerp_to_gamma(Color32::WHITE, 0.35)
         } else {
             tag.lerp_to_gamma(Color32::BLACK, 0.3)
+        }
+    }
+
+    /// The edge of a card with a bug tag in this colour.
+    pub fn stripe(&self, tag: Color32) -> Color32 {
+        let Some(mut ink) = self.ink else {
+            return tag;
+        };
+        if self.dark {
+            // Deeper than the text on a tag: there is more of it.
+            ink.lightness -= 0.06;
+            ink.chroma *= 1.3;
+        }
+        ink.fit(tag)
+    }
+
+    /// The line around the sidebar and the bar at the top. The themes leave it to the single
+    /// line between them and the page; its place is kept, so nothing moves.
+    pub fn panel_edge(&self) -> Stroke {
+        let line = if self.style.coloured {
+            Color32::TRANSPARENT
+        } else {
+            self.line
+        };
+        Stroke::new(1.0, line)
+    }
+
+    /// The same, with nothing toned down: for what the mouse is over.
+    pub fn clear(&self) -> Self {
+        Self {
+            detail: Details::FULL,
+            ..*self
+        }
+    }
+
+    /// Font for text painted by hand. In a [`RichText`], use [`ThemedText`].
+    pub fn bold_font(&self, size: f32) -> FontId {
+        if self.own_bold {
+            FontId::new(size, crate::fonts::bold())
+        } else {
+            FontId::proportional(size)
+        }
+    }
+
+    /// Font for a title in a text field.
+    pub fn title_font(&self, size: f32) -> FontId {
+        if self.own_heading {
+            FontId::new(size, crate::fonts::heading())
+        } else {
+            FontId::proportional(size)
         }
     }
 }
@@ -470,21 +645,54 @@ impl TextSizes {
         page: 22.0,
         code: 30.0,
     };
+
+    /// A little bigger, for the themes with fonts of their own.
+    pub const ROOMY: Self = Self {
+        fine: 11.0,
+        label: 12.0,
+        tag: 12.5,
+        caption: 12.0,
+        small: 12.5,
+        note: 13.0,
+        body: 14.0,
+        row: 14.0,
+        item: 15.0,
+        nav: 15.5,
+        nav_icon: 17.0,
+        icon: 18.0,
+        card: [16.0, 15.5, 15.0],
+        pane: 15.0,
+        group: 17.0,
+        question: 17.0,
+        dialog: 19.0,
+        section: 19.0,
+        task: 23.0,
+        big: 21.0,
+        page: 27.0,
+        code: 30.0,
+    };
 }
 
-/// Text in the theme's own fonts. Use these instead of `RichText::strong`.
+/// Text in the theme's own fonts. Use these instead of `RichText::strong` and `monospace`.
 pub trait ThemedText {
     /// A title: the theme's heading font, in the bold text colour.
     fn title(self, p: &Palette) -> RichText;
     /// Bold text that isn't a title.
     fn bold(self, p: &Palette) -> RichText;
+    /// The title of a card on the board.
+    fn card_title(self, p: &Palette) -> RichText;
+    /// A task's number ("WEB-3").
+    fn number(self, p: &Palette) -> RichText;
 }
 
 impl ThemedText for RichText {
     fn title(self, p: &Palette) -> RichText {
-        match p.heading_family() {
-            Some(family) => self.strong().family(family),
-            None => self.strong(),
+        let text = self.strong();
+        if p.own_heading {
+            text.family(crate::fonts::heading())
+                .extra_letter_spacing(p.style.title_spacing)
+        } else {
+            text
         }
     }
 
@@ -493,6 +701,18 @@ impl ThemedText for RichText {
             self.strong().family(crate::fonts::bold())
         } else {
             self.strong()
+        }
+    }
+
+    fn card_title(self, _p: &Palette) -> RichText {
+        self.family(crate::fonts::card())
+    }
+
+    fn number(self, p: &Palette) -> RichText {
+        if p.own_bold && !p.own_mono {
+            self.family(crate::fonts::bold())
+        } else {
+            self.monospace()
         }
     }
 }

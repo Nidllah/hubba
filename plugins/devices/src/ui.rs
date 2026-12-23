@@ -10,7 +10,7 @@ use hubba_core::egui::{
     self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, ProgressBar, Rect, RichText,
     ScrollArea, Sense, Stroke, TextEdit, UiBuilder,
 };
-use hubba_core::theme::{self, Palette, ThemedText};
+use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::relative;
 
 use crate::battery::Battery;
@@ -848,7 +848,7 @@ fn quick_actions(
             .color(p.on_fill)
             .bold(p),
     )
-    .fill(p.accent);
+    .filled(p, p.accent);
     if ui
         .add_enabled(d.connected, files)
         .on_hover_text("Pick files to send, or drop them on this card")
@@ -968,7 +968,7 @@ fn run_dialog(
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let yes = Button::new(RichText::new(run.label()).color(p.on_fill))
-                    .fill(p.accent)
+                    .filled(p, p.accent)
                     .corner_radius(p.corner.button);
                 if ui.add(yes).clicked() {
                     answer = Some(true);
@@ -1239,7 +1239,7 @@ fn remove_dialog(
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let b = if lost {
                                     Button::new(RichText::new(label).color(p.on_fill))
-                                        .fill(red)
+                                        .filled(p, red)
                                 } else {
                                     Button::new(label)
                                 };
@@ -1890,7 +1890,8 @@ fn arrange_dialog(
         desk_list(ui, p, st);
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let done = Button::new(RichText::new("Done").color(p.on_fill).bold(p)).fill(p.accent);
+            let done =
+                Button::new(RichText::new("Done").color(p.on_fill).bold(p)).filled(p, p.accent);
             close |= ui.add(done).clicked();
         });
     });
@@ -2387,7 +2388,7 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                             .color(p.on_fill)
                             .bold(p),
                     )
-                    .fill(p.accent);
+                    .filled(p, p.accent);
                     if ui
                         .add(ok)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)

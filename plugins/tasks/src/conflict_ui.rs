@@ -5,7 +5,7 @@ use hubba_core::egui::{
     self, text::LayoutJob, Color32, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextFormat,
 };
 use hubba_core::serde_json::Value;
-use hubba_core::theme::{Palette, ThemedText};
+use hubba_core::theme::{FilledButton, Palette, ThemedText};
 use hubba_core::time::local_datetime;
 
 use crate::model::{Board, Conflict, Priority, Status, Task};
@@ -87,7 +87,7 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                     .show(ui, |ui| {
                         ui.label(RichText::new("Conflict").size(p.size.small).color(p.on_fill));
                     });
-                ui.label(RichText::new(task.key()).monospace().color(p.muted));
+                ui.label(RichText::new(task.key()).number(p).color(p.muted));
                 ui.label(RichText::new(&task.title).size(p.size.task).title(p));
             });
             ui.add_space(6.0);
@@ -154,7 +154,7 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                                 egui::Button::new(
                                     RichText::new("Keep both").bold(p).color(p.on_fill),
                                 )
-                                .fill(p.accent)
+                                .filled(p, p.accent)
                                 .min_size(egui::vec2(0.0, 36.0)),
                             )
                             .on_hover_text("The other version becomes a new task")

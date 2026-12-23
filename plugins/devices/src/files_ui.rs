@@ -14,7 +14,7 @@ use hubba_core::egui::{
     FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder,
 };
 use hubba_core::shortcuts::{self, Shortcut};
-use hubba_core::theme::{self, Palette, ThemedText};
+use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::local_datetime;
 
 use crate::browse::{self, Entry};
@@ -1008,7 +1008,8 @@ impl PaneCtx<'_> {
                         "Into the folder shown on the left (or drag them there)",
                     ),
                 };
-                let b = Button::new(RichText::new(label).color(p.on_fill).bold(p)).fill(p.accent);
+                let b =
+                    Button::new(RichText::new(label).color(p.on_fill).bold(p)).filled(p, p.accent);
                 let can = side == Side::There || d.connected;
                 if ui.add_enabled(can, b).on_hover_text(tip).clicked() {
                     copy_picked(fs, side, d, self.send);

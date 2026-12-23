@@ -10,7 +10,7 @@ use hubba_core::egui::{
     self, Align, Align2, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke,
 };
 use hubba_core::shortcuts::{self, Shortcut};
-use hubba_core::theme::{self, Palette, ThemedText};
+use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::{now_unix, relative};
 
 use crate::model::{deleted_at, tag_key, Note, Status, Task, TRASH_DAYS};
@@ -376,7 +376,7 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let yes = egui::Button::new(RichText::new(button).color(p.on_fill))
-                    .fill(p.warning)
+                    .filled(p, p.warning)
                     .corner_radius(p.corner.button);
                 if ui.add(yes).clicked() {
                     answer = Some(true);
@@ -757,7 +757,7 @@ pub fn trash(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let add = |ui: &mut egui::Ui| {
                 ui.label(
                     RichText::new(key)
-                        .monospace()
+                        .number(p)
                         .size(p.size.label)
                         .color(p.muted),
                 );

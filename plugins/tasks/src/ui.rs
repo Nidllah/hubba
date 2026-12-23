@@ -8,7 +8,10 @@ use hubba_core::egui::{
     Stroke, TextEdit,
 };
 use hubba_core::shortcuts::{self, Shortcut};
-use hubba_core::theme::{self, soft, BoardColors, Palette, ThemedText};
+use hubba_core::theme::{
+    self, soft, BoardColors, Count, FilledButton, OpenCard, OpenNumber, Palette, Statuses,
+    ThemedText,
+};
 use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
@@ -181,11 +184,7 @@ pub(crate) fn reopen_with_note(plugin: &mut TasksPlugin, id: u64, text: &str) {
 }
 
 pub(crate) fn status_color(p: &Palette, s: Status) -> Color32 {
-    match s {
-        Status::Todo => p.muted,
-        Status::InProgress => p.accent,
-        Status::Done => p.success,
-    }
+    p.board.status[place(s)]
 }
 
 /// Lower priority = a slightly tighter card: (top/bottom padding, title size).
@@ -201,7 +200,7 @@ fn card_size(p: &Palette, pr: Priority) -> (i8, f32) {
 
 fn priority_color(p: &Palette, pr: Priority) -> Color32 {
     match pr {
-        Priority::High => p.warning,
+        Priority::High => p.high,
         _ => soft(p.muted, p.detail.priority),
     }
 }
@@ -260,9 +259,9 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .size_range(300.0..=(ui.available_width() * 0.45).clamp(300.0, 600.0))
             .frame(
                 Frame::new()
-                    .fill(p.bg)
+                    .fill(p.side)
                     .inner_margin(Margin::same(20))
-                    .stroke(Stroke::new(1.0, p.line)),
+                    .stroke(p.panel_edge()),
             )
             .show(ui, |ui| detail_panel(plugin, ui, &p));
     }
@@ -299,7 +298,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .constrain(false)
             .show(ui.ctx(), |ui| {
                 Frame::new()
-                    .fill(p.bg)
+                    .fill(p.side)
                     .inner_margin(Margin::same(20))
                     .stroke(Stroke::new(1.0, p.line))
                     .shadow(egui::Shadow {
@@ -382,7 +381,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 format!("⚠ {} tasks changed on two devices", first.len())
             };
             let b = egui::Button::new(RichText::new(text).color(p.on_fill))
-                .fill(p.warning)
+                .filled(p, p.warning)
                 .corner_radius(p.corner.pill);
             if ui
                 .add(b)
@@ -408,7 +407,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = ui.add(
                 egui::Button::new(RichText::new("+ New task").bold(p).color(p.on_fill))
-                    .fill(p.accent)
+                    .filled(p, p.accent)
                     .corner_radius(p.corner.main_button),
             );
             let edit = ui.add(
@@ -417,6 +416,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         Some(b) => format!("New task in {b}…"),
                         None => "New task title…".to_owned(),
                     })
+                    .background_color(p.board.new_task)
                     .desired_width(260.0)
                     .margin(Margin::symmetric(10, 6)),
             );
@@ -450,16 +450,21 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let current = plugin.view.get().board.clone();
     let title = match &current {
-        _ if plugin.ui.safety.trash_open => "Tasks: Trash ⏷".to_owned(),
-        Some(b) if plugin.ui.archive_open => format!("Tasks: {b} · Archive ⏷"),
-        Some(b) if plugin.ui.versions.is_some() => format!("Tasks: {b} · Older versions ⏷"),
-        Some(b) => format!("Tasks: {b} ⏷"),
+        _ if plugin.ui.safety.trash_open => "Trash ⏷".to_owned(),
+        Some(b) if plugin.ui.archive_open => format!("{b} · Archive ⏷"),
+        Some(b) if plugin.ui.versions.is_some() => format!("{b} · Older versions ⏷"),
+        Some(b) => format!("{b} ⏷"),
         // No board yet (no tasks either): the first task makes one.
-        None => "Tasks ⏷".to_owned(),
+        None => String::new(),
+    };
+    let title = if title.is_empty() {
+        RichText::new("Tasks ⏷").size(p.size.page).title(p).into()
+    } else {
+        theme::page_title(ui, p, "Tasks:", &title)
     };
     let btn = ui
         .add(
-            egui::Button::new(RichText::new(title).size(p.size.page).title(p))
+            egui::Button::new(title)
                 .frame_when_inactive(false)
                 .corner_radius(p.corner.button),
         )
@@ -1008,8 +1013,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 .circle_filled(r.center(), 4.0, status_color(p, status));
                             let label = |text| egui::Label::new(text).selectable(false);
                             ui.add(label(RichText::new(status.label()).bold(p)));
-                            let count = RichText::new(cards.len().to_string());
-                            ui.add(label(count.color(soft(p.muted, p.detail.counts))));
+                            count_label(ui, p, status, cards.len());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // ⌃/⌄ folds the column to its first cards (T-60).
                                 let b =
@@ -1764,6 +1768,53 @@ struct CardParts {
     chips: Vec<(egui::Rect, String)>,
 }
 
+/// The dot some themes put before the number of the open task.
+fn open_dot(ui: &mut egui::Ui, p: &Palette) {
+    if p.style.open_number == OpenNumber::Dot {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 3.0, p.accent);
+    }
+}
+
+/// How many cards a column has, beside its name.
+fn count_label(ui: &mut egui::Ui, p: &Palette, status: Status, n: usize) {
+    let text = RichText::new(n.to_string());
+    match p.style.count {
+        Count::Plain => {
+            let text = text.color(soft(p.muted, p.detail.counts));
+            ui.add(egui::Label::new(text).selectable(false));
+        }
+        Count::Badge => {
+            let color = status_color(p, status);
+            let text = text.size(p.size.small).bold(p);
+            let text = text.color(soft(color, p.detail.counts));
+            let fill = color.gamma_multiply(0.14 * p.detail.counts);
+            theme::badge(ui, p, text, fill);
+        }
+    }
+}
+
+/// A card's priority. "High" may have a label of its own colour behind it.
+fn priority_label(ui: &mut egui::Ui, p: &Palette, t: &Task) {
+    let text = RichText::new(t.priority.label()).size(p.size.small);
+    let done = t.status == Status::Done && p.style.coloured;
+    if t.priority != Priority::High || done {
+        let color = if done {
+            p.muted
+        } else {
+            priority_color(p, t.priority)
+        };
+        ui.label(text.color(color));
+        return;
+    }
+    let text = text.color(p.high);
+    if p.high_fill == Color32::TRANSPARENT {
+        ui.label(text);
+        return;
+    }
+    theme::badge(ui, p, text.bold(p), p.high_fill);
+}
+
 /// The id under which "Copy for Claude" remembers it just copied this task.
 fn copy_key(t: &Task) -> egui::Id {
     egui::Id::unique(("tasks-copy", t.id))
@@ -1791,6 +1842,7 @@ fn card_body(
         let (icon, color) = match (copied, hover) {
             (true, _) => (Some("✓"), p.accent),
             (false, true) => (Some("⧉"), p.accent),
+            _ if c.selected && p.style.open_number != OpenNumber::Plain => (None, p.accent),
             _ => (None, soft(p.muted, p.detail.numbers)),
         };
         key = Frame::new()
@@ -1810,9 +1862,12 @@ fn card_body(
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                if c.selected {
+                    open_dot(ui, p);
+                }
                 ui.label(
                     RichText::new(t.key())
-                        .monospace()
+                        .number(p)
                         .size(p.size.small)
                         .color(color),
                 );
@@ -1831,11 +1886,7 @@ fn card_body(
                     ui, p, m.text, p.size.tag, TAG_MARGIN, fill, none, p.text, look,
                 );
             } else {
-                ui.label(
-                    RichText::new(t.priority.label())
-                        .size(p.size.small)
-                        .color(priority_color(p, t.priority)),
-                );
+                priority_label(ui, p, t);
             }
             if c.conflict {
                 ui.label(RichText::new("⚠").color(p.warning))
@@ -1852,7 +1903,12 @@ fn card_body(
     });
     // Columns use a "justified" layout; switch to a plain one so wrapped text isn't stretched.
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-        let mut title = RichText::new(&t.title).size(card_size(p, t.priority).1);
+        let mut title = RichText::new(&t.title)
+            .size(card_size(p, t.priority).1)
+            .card_title(p);
+        if c.selected {
+            title = title.color(p.board.open_text);
+        }
         if t.status == Status::Done {
             title = title.strikethrough();
         }
@@ -1960,7 +2016,13 @@ fn card_frame(
         })
         .stroke(match (lifted, selected) {
             (true, _) => Stroke::new(1.5, p.accent),
-            (false, true) => Stroke::new(1.5, lk.card_selected_line),
+            (false, true) => {
+                let width = match p.style.open_card {
+                    OpenCard::Line => 1.5,
+                    OpenCard::Ring => 2.0,
+                };
+                Stroke::new(width, lk.card_selected_line)
+            }
             (false, false) => Stroke::new(1.0, lk.card_line),
         })
         .corner_radius(p.corner.card)
@@ -1984,15 +2046,21 @@ fn card_frame(
 
 fn paint_stripe(ui: &egui::Ui, p: &Palette, board: &Board, t: &Task, rect: egui::Rect) {
     if let Some(kind @ Kind::Issue) = t.kind() {
+        let color = p.stripe(rgb(board.tag_color(kind.tag())));
         let stripe = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 4.0, rect.max.y));
+        if p.style.coloured {
+            // Follows a corner that is rounder than the edge is wide.
+            let clip = ui.clip_rect().intersect(stripe);
+            ui.painter_at(clip).rect_filled(rect, p.corner.card, color);
+            return;
+        }
         let r = CornerRadius {
             nw: p.corner.card,
             sw: p.corner.card,
             ne: 0,
             se: 0,
         };
-        ui.painter()
-            .rect_filled(stripe, r, rgb(board.tag_color(kind.tag())));
+        ui.painter().rect_filled(stripe, r, color);
     }
 }
 
@@ -2016,6 +2084,9 @@ fn card(
         .unwrap_or(false)
         && !c.old;
     let marked = c.mark.is_some();
+    // Under the mouse everything on the card is in full colour.
+    let clear = p.clear();
+    let p = if hovered { &clear } else { p };
     let inner = ui.scope(|ui| {
         if dragging {
             // The card is "lifted" and follows the mouse; a faint copy marks where it was.
@@ -2216,7 +2287,7 @@ fn tag_picker(
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::new(1.0, p.line))
             .corner_radius(p.corner.pill);
-        let add = ui.add(add).on_hover_text("Add a tag");
+        let add = theme::quiet(ui, p.detail.panel, |ui| ui.add(add)).on_hover_text("Add a tag");
         // A fixed id, so the list stays open when a tag is added and the button moves.
         egui::Popup::menu(&add)
             .id(egui::Id::unique("hubba-tasks-add-tag"))
@@ -2267,9 +2338,11 @@ fn tag_picker(
                 }
             });
         if !on_boards.is_empty()
-            && theme::text_button(ui, "⚙", p.size.small, theme::Tone::Quiet)
-                .on_hover_text("Board settings: rename, colour or remove tags")
-                .clicked()
+            && theme::quiet(ui, p.detail.panel, |ui| {
+                theme::text_button(ui, "⚙", p.size.small, theme::Tone::Quiet)
+            })
+            .on_hover_text("Board settings: rename, colour or remove tags")
+            .clicked()
         {
             *open_settings = true;
         }
@@ -2351,9 +2424,18 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
     // The task number, title, Copy for Claude and ✕ stay put; only the rest scrolls (T-93).
     ui.horizontal(|ui| {
-        ui.label(RichText::new(task.key()).monospace().color(p.muted));
+        ui.spacing_mut().item_spacing.x = 5.0;
+        open_dot(ui, p);
+        let color = if p.style.open_number == OpenNumber::Plain {
+            p.muted
+        } else {
+            p.accent
+        };
+        ui.label(RichText::new(task.key()).number(p).color(color));
+        ui.spacing_mut().item_spacing.x = 8.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("✕").on_hover_text("Close (Esc)").clicked() {
+            let close = theme::quiet(ui, p.detail.panel, |ui| ui.button("✕"));
+            if close.on_hover_text("Close (Esc)").clicked() {
                 plugin.ui.selected = None;
             }
             let key = egui::Id::unique(("tasks-copy", id));
@@ -2362,7 +2444,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             } else {
                 "⧉ Copy for Claude"
             };
-            if ui.button(label).on_hover_text(COPY_HINT).clicked() {
+            let copy_it = theme::quiet(ui, p.detail.panel, |ui| ui.button(label));
+            if copy_it.on_hover_text(COPY_HINT).clicked() {
                 copy(ui, key, claude_prompt(&[&task]));
             }
         });
@@ -2374,7 +2457,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .id_salt(("task-title", id))
             .desired_rows(1)
             .return_key(None)
-            .font(egui::FontId::proportional(p.size.task))
+            .font(p.title_font(p.size.task))
             .frame(Frame::NONE)
             .desired_width(f32::INFINITY),
     );
@@ -2432,35 +2515,15 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 ui.add_space(8.0);
             }
 
-            ui.horizontal_wrapped(|ui| {
-                for s in Status::ALL {
-                    let on = task.status == s;
-                    let btn = egui::Button::new(RichText::new(s.label()).color(if on {
-                        p.on_fill
-                    } else {
-                        p.text
-                    }))
-                    .fill(if on {
-                        status_color(p, s)
-                    } else {
-                        Color32::TRANSPARENT
+            if let Some(to) = status_row(ui, p, task.status) {
+                store.update(|b| {
+                    b.get_mut(id).map(|t| {
+                        t.set_status(to);
+                        t.touch();
                     })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if on { status_color(p, s) } else { p.line },
-                    ))
-                    .corner_radius(p.corner.pill);
-                    if ui.add(btn).clicked() && !on {
-                        store.update(|b| {
-                            b.get_mut(id).map(|t| {
-                                t.set_status(s);
-                                t.touch();
-                            })
-                        });
-                        safety.record_move(id, task.status, s);
-                    }
-                }
-            });
+                });
+                safety.record_move(id, task.status, to);
+            }
 
             if task.is_archived() {
                 ui.add_space(4.0);
@@ -2486,8 +2549,12 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 .show(ui, |ui| {
                     ui.label(RichText::new("Priority").color(p.muted));
                     let mut pr = task.priority;
+                    let mut shown = RichText::new(pr.label());
+                    if p.style.coloured && pr == Priority::High {
+                        shown = shown.bold(p).color(p.high);
+                    }
                     egui::ComboBox::from_id_salt("task-priority")
-                        .selected_text(pr.label())
+                        .selected_text(shown)
                         .show_ui(ui, |ui| {
                             for x in Priority::ALL {
                                 ui.selectable_value(&mut pr, x, x.label());
@@ -2531,7 +2598,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
 
             ui.add_space(12.0);
-            theme::section_label(ui, p, "Description");
+            theme::section_heading(ui, p, "Description");
             let desc = ui.add(
                 TextEdit::multiline(&mut draft.description)
                     .id_salt(("task-description", id))
@@ -2550,13 +2617,13 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
 
             ui.add_space(12.0);
-            theme::section_label(ui, p, "Pictures");
+            theme::section_heading(ui, p, "Pictures");
             if let Some(pic) = pictures.section(ui, p, images, &task) {
                 safety.request(crate::safety_ui::Removal::Picture(id, pic));
             }
 
             ui.add_space(12.0);
-            theme::section_label(ui, p, &format!("Notes ({})", task.notes.len()));
+            theme::section_heading(ui, p, &format!("Notes ({})", task.notes.len()));
             for n in task.notes.iter().rev() {
                 note_view(ui, p, n);
             }
@@ -2586,7 +2653,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     }
                 });
             }
-            if (ui.button("Add note").clicked() || add_keys) && !draft.new_note.trim().is_empty() {
+            let add = theme::quiet(ui, p.detail.panel, |ui| ui.button("Add note"));
+            if (add.clicked() || add_keys) && !draft.new_note.trim().is_empty() {
                 let text = std::mem::take(&mut draft.new_note);
                 store.update(|b| b.add_my_note(id, &text, now_unix()));
                 plugin.view.update(|v| v.note_drafts.remove(&id));
@@ -2601,7 +2669,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         relative(task.updated_at)
                     ))
                     .size(p.size.small)
-                    .color(p.muted),
+                    .color(soft(p.muted, p.detail.panel)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let seen = plugin.view.get().help_seen.iter().any(|s| s == HELP_TASK);
@@ -2632,23 +2700,57 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
+/// To do / In progress / Done in the task panel. Returns the one that was clicked.
+fn status_row(ui: &mut egui::Ui, p: &Palette, now: Status) -> Option<Status> {
+    if p.style.statuses == Statuses::Switch {
+        let names = Status::ALL.map(Status::label);
+        let i = theme::switch(ui, p, &names, place(now), status_color(p, now))?;
+        return Some(Status::ALL[i]);
+    }
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        for s in Status::ALL {
+            let on = now == s;
+            let (fill, text, line) = if on {
+                (status_color(p, s), p.on_fill, status_color(p, s))
+            } else {
+                (Color32::TRANSPARENT, p.text, p.line)
+            };
+            let btn = egui::Button::new(RichText::new(s.label()).color(text))
+                .fill(fill)
+                .stroke(Stroke::new(1.0, line))
+                .corner_radius(p.corner.pill);
+            if ui.add(btn).clicked() && !on {
+                clicked = Some(s);
+            }
+        }
+    });
+    clicked
+}
+
 fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
+    let mine = n.author == "me";
+    let who = if mine { "You" } else { &n.author };
+    let i = usize::from(mine);
     Frame::new()
-        .fill(p.column)
+        .fill(p.note.fill[i])
+        .stroke(match p.note.line {
+            Color32::TRANSPARENT => Stroke::NONE,
+            line => Stroke::new(1.0, line),
+        })
         .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let who = if n.author == "me" {
-                "You".to_owned()
+            let small = |t: String| RichText::new(t).size(p.size.small);
+            let when = relative(n.at);
+            if p.style.coloured {
+                let name = small(who.to_owned()).bold(p).color(p.note.name[i]);
+                let when = small(format!(" · {when}")).color(p.muted);
+                ui.label(theme::texts(ui, [name, when]));
             } else {
-                n.author.clone()
-            };
-            ui.label(
-                RichText::new(format!("{who} · {}", relative(n.at)))
-                    .size(p.size.small)
-                    .color(p.muted),
-            );
+                ui.label(small(format!("{who} · {when}")).color(p.muted));
+            }
             ui.add(egui::Label::new(&n.text).wrap());
         });
     ui.add_space(4.0);

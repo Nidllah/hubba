@@ -25,7 +25,10 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/history.rs         Old versions of those files: which ones are kept, compressed
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme/look.rs      What a theme is: colours, corners, text sizes, fonts, pictures
-  src/theme/mod.rs       Small widgets drawn with it (card, chip, section_label, group)
+  src/theme/style.rs     How it draws a tag, the open card, a heading… (when colours aren't enough)
+  src/theme/ink.rs       Fits the user's own tag colours to a theme
+  src/theme/fjord.rs     A theme (one file each; its fonts and pictures are in assets/themes/)
+  src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the
                            fonts a theme brings
@@ -42,6 +45,7 @@ crates/hubba-app/      The binary `hubba`
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/pictures.rs        The logo and sidebar picture a theme brings
+  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
@@ -130,6 +134,10 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    instead of `.strong()` (`use theme::ThemedText`). Is what you need missing? Add it to
    `theme/look.rs`, named after what it is for. A theme changes how things look, never
    where information or buttons are.
+   A new theme = one file like `theme/fjord.rs` plus its line in `theme::THEMES`; Settings
+   and the agents' tool list it from there. Its fonts must allow being shipped (keep the
+   licence beside the file). hubba's own two themes are what everything defaults to
+   (`Style::PLAIN`, `Details::FULL`): add a style there first, so they never change.
    Editing works the same everywhere: no Save buttons. A field is saved when it is left
    (Enter or a click elsewhere), Esc puts the old value back, an empty name changes
    nothing; use `edit::left(&response)`. What Esc closes asks `edit::esc_closes(ctx)`.
