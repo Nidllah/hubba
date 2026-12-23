@@ -1,6 +1,7 @@
 //! App-wide settings, saved in `<data>/settings.json`. Shared by the window and `hubba mcp`.
 
 use hubba_core::shortcuts::{self, Shortcut};
+use hubba_core::theme::{self, Palette, Strength, Theme};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 
 pub const ACCENTS: [(u32, &str); 4] = [
@@ -76,6 +77,8 @@ pub fn all_shortcuts(plugins: &[Box<dyn Plugin>]) -> Vec<Shortcut> {
 pub struct Settings {
     pub dark: bool,
     pub accent: u32,
+    /// How much the theme tones down the details. The same for every theme.
+    pub strength: Strength,
     pub last_plugin: String,
     /// Ids of plugins the user switched off. A switched-off plugin is hidden from the
     /// sidebar and search, and its tools are not offered to agents. Its data is kept.
@@ -133,6 +136,7 @@ impl Default for Settings {
         Self {
             dark: true,
             accent: ACCENTS[0].0,
+            strength: Strength::default(),
             last_plugin: String::new(),
             disabled: Vec::new(),
             check_updates: true,
@@ -145,6 +149,19 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The theme to draw with.
+    pub fn theme(&self) -> &'static Theme {
+        if self.dark {
+            &theme::HUBBA_DARK
+        } else {
+            &theme::HUBBA_LIGHT
+        }
+    }
+
+    pub fn palette(&self) -> Palette {
+        self.theme().palette(theme::hex(self.accent), self.strength)
+    }
+
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
         !self.disabled.iter().any(|d| d == plugin_id)
     }

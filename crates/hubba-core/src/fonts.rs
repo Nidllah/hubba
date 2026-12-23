@@ -1,4 +1,4 @@
-//! The symbol font bundled with hubba.
+//! The fonts: hubba's bundled symbols, and those a theme brings.
 //!
 //! egui's own fonts cover letters but not the small symbols hubba uses as icons
 //! (`⏷ ✕ ⧉ ⚠ ⏻ …`). Without a font of our own, egui falls back to the system fonts:
@@ -11,8 +11,11 @@
 //! Using a new symbol in the UI? The `every_ui_symbol_has_a_glyph` test fails until it
 //! is in the font; `assets/fonts/README.md` says how to rebuild it.
 
-use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{FontData, FontFamily};
+use std::sync::Arc;
+
+use egui::{FontData, FontDefinitions, FontFamily};
+
+use crate::theme::{Font, Fonts};
 
 /// The bundled symbol font (a TrueType file).
 pub const SYMBOLS_TTF: &[u8] = include_bytes!("../assets/fonts/hubba-symbols.ttf");
@@ -26,29 +29,62 @@ pub fn wordmark() -> FontFamily {
     FontFamily::Name("hubba-wordmark".into())
 }
 
-/// Add the symbol font to `ctx`, after egui's own fonts and before the system fonts.
-/// Call once per window, when it is created.
-pub fn install(ctx: &egui::Context) {
-    let families = [FontFamily::Proportional, FontFamily::Monospace]
-        .into_iter()
-        .map(|family| InsertFontFamily {
-            family,
-            priority: FontPriority::Lowest,
-        })
-        .collect();
-    ctx.add_font(FontInsert::new(
-        "hubba-symbols",
-        FontData::from_static(SYMBOLS_TTF),
-        families,
-    ));
-    ctx.add_font(FontInsert::new(
-        "hubba-wordmark",
-        FontData::from_static(WORDMARK_TTF),
-        vec![InsertFontFamily {
-            family: wordmark(),
-            priority: FontPriority::Highest,
-        }],
-    ));
+/// The font family for titles. Use it through [`crate::theme::ThemedText::title`].
+pub(crate) fn heading() -> FontFamily {
+    FontFamily::Name("hubba-heading".into())
+}
+
+/// The font family for bold text. Use it through [`crate::theme::ThemedText::bold`].
+pub(crate) fn bold() -> FontFamily {
+    FontFamily::Name("hubba-bold".into())
+}
+
+/// Give `ctx` the fonts of a theme. Call it when a window is created ([`Fonts::HUBBA`]) and
+/// when the theme changes; the new fonts are there from the next frame.
+pub fn install(ctx: &egui::Context, theme: &Fonts) {
+    ctx.set_fonts(definitions(theme));
+}
+
+/// The theme's fonts first, then egui's own letters, then hubba's symbols (and after those
+/// the system's fonts). Every family always exists, whatever the theme: egui panics on text
+/// in a family it doesn't know.
+fn definitions(theme: &Fonts) -> FontDefinitions {
+    let mut defs = FontDefinitions::default();
+    let mut add = |name: &str, data: FontData| {
+        defs.font_data.insert(name.to_owned(), Arc::new(data));
+        name.to_owned()
+    };
+    let symbols = add("hubba-symbols", FontData::from_static(SYMBOLS_TTF));
+    let hubba = add("hubba-wordmark", FontData::from_static(WORDMARK_TTF));
+    let mut own = |font: Option<Font>| font.map(|f| add(f.name, data(&f)));
+    let (body, heading_font, bold_font) = (own(theme.body), own(theme.heading), own(theme.bold));
+    let mono = own(theme.mono);
+
+    for (family, first) in [
+        (FontFamily::Proportional, body),
+        (FontFamily::Monospace, mono),
+    ] {
+        let list = defs.families.entry(family).or_default();
+        list.splice(0..0, first);
+        list.push(symbols.clone());
+    }
+    // Letters a heading or bold font lacks come from the body text's fonts.
+    let text = defs.families[&FontFamily::Proportional].clone();
+    for (family, first) in [(heading(), heading_font), (bold(), bold_font)] {
+        let list = first.into_iter().chain(text.iter().cloned()).collect();
+        defs.families.insert(family, list);
+    }
+    defs.families.insert(wordmark(), vec![hubba]);
+    defs
+}
+
+fn data(font: &Font) -> FontData {
+    let mut data = FontData::from_static(font.file);
+    data.tweak.scale = font.scale;
+    if let Some(weight) = font.weight {
+        data.tweak.coords.push(b"wght", weight);
+    }
+    data
 }
 
 #[cfg(test)]
@@ -116,6 +152,40 @@ mod tests {
              add them to assets/fonts/hubba-symbols.ttf (see assets/fonts/README.md):\n{}",
             missing.join("\n")
         );
+    }
+
+    /// Every family a theme can change is known to egui, with the theme's font first and
+    /// hubba's symbols still behind it.
+    #[test]
+    fn a_theme_can_bring_fonts() {
+        let font = |name| Font {
+            name,
+            file: WORDMARK_TTF,
+            weight: Some(700.0),
+            scale: 1.1,
+        };
+        let first = |defs: &FontDefinitions, family| defs.families[&family][0].clone();
+        let plain = definitions(&Fonts::HUBBA);
+        assert_eq!(first(&plain, wordmark()), "hubba-wordmark");
+        assert_eq!(
+            plain.families[&heading()],
+            plain.families[&FontFamily::Proportional],
+            "without a heading font, titles look like other text"
+        );
+        let own = definitions(&Fonts {
+            body: Some(font("t-body")),
+            heading: Some(font("t-heading")),
+            bold: None,
+            mono: Some(font("t-mono")),
+        });
+        assert_eq!(first(&own, FontFamily::Proportional), "t-body");
+        assert_eq!(first(&own, heading()), "t-heading");
+        assert_eq!(first(&own, bold()), "t-body");
+        assert_eq!(first(&own, FontFamily::Monospace), "t-mono");
+        assert_eq!(first(&own, wordmark()), "hubba-wordmark");
+        for family in [FontFamily::Proportional, heading(), bold()] {
+            assert!(own.families[&family].contains(&"hubba-symbols".to_owned()));
+        }
     }
 
     #[test]

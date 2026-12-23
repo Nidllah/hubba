@@ -2,11 +2,10 @@
 //! that waits for new keys when one is clicked (T-101).
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin,
-    RichText, Sense, Stroke,
+    self, Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, RichText, Sense, Stroke,
 };
 use hubba_core::shortcuts::{self, Bindings, Captured, Keys, Saved, Shortcut};
-use hubba_core::theme::{text_button, Palette, Tone};
+use hubba_core::theme::{text_button, Palette, ThemedText, Tone};
 use hubba_core::JsonStore;
 
 use crate::settings::Settings;
@@ -86,7 +85,7 @@ pub fn list(
     row(ui, p, "Esc", "Close a panel, popup or the search", false);
     if !settings.get().shortcuts.is_empty() {
         ui.add_space(6.0);
-        if text_button(ui, "Reset all to default", 12.5, Tone::Link).clicked() {
+        if text_button(ui, "Reset all to default", p.size.note, Tone::Link).clicked() {
             settings.update(|s| s.shortcuts.clear());
         }
     }
@@ -104,20 +103,21 @@ fn row(ui: &mut egui::Ui, p: &Palette, keys: &str, name: &str, can_change: bool)
     let hot = can_change && (resp.hovered() || resp.has_focus());
     let painter = ui.painter();
     if hot {
-        painter.rect_filled(rect, CornerRadius::same(8), p.chip.gamma_multiply(0.5));
+        painter.rect_filled(rect, p.corner.button, p.chip.gamma_multiply(0.5));
     }
     let keys = if keys.is_empty() { "None" } else { keys };
-    let galley = painter.layout_no_wrap(keys.to_owned(), FontId::proportional(12.5), p.muted);
+    let galley =
+        painter.layout_no_wrap(keys.to_owned(), FontId::proportional(p.size.note), p.muted);
     let pill = egui::Rect::from_min_size(
         egui::pos2(rect.left() + 4.0, rect.center().y - 13.0),
         egui::vec2(galley.size().x + 20.0, 26.0),
     );
     if can_change {
-        painter.rect_filled(pill, CornerRadius::same(13), p.chip);
+        painter.rect_filled(pill, p.corner.pill, p.chip);
         if hot {
             painter.rect_stroke(
                 pill,
-                CornerRadius::same(13),
+                p.corner.pill,
                 Stroke::new(1.0, p.accent),
                 egui::StrokeKind::Inside,
             );
@@ -128,7 +128,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, keys: &str, name: &str, can_change: bool)
         egui::pos2(rect.left() + 170.0, rect.center().y),
         Align2::LEFT_CENTER,
         name,
-        FontId::proportional(13.5),
+        FontId::proportional(p.size.row),
         if can_change { p.text } else { p.muted },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_change, name));
@@ -175,13 +175,18 @@ fn window(
             Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(p.corner.dialog)
                 .inner_margin(Margin::same(18)),
         )
         .show(ui.ctx(), |ui| {
             ui.set_width(340.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(s.name).size(15.0).strong().color(p.text));
+                ui.label(
+                    RichText::new(s.name)
+                        .size(p.size.group)
+                        .title(p)
+                        .color(p.text),
+                );
                 ui.add_space(10.0);
                 let (big, note, warn) = match &edit.tried {
                     None => (
@@ -205,25 +210,25 @@ fn window(
                 Frame::new()
                     .fill(p.accent.gamma_multiply(0.18))
                     .stroke(Stroke::new(1.0, p.accent))
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(p.corner.card)
                     .inner_margin(Margin::symmetric(12, 12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(big).size(20.0).color(p.text));
+                        ui.label(RichText::new(big).size(p.size.big).color(p.text));
                     });
                 ui.add_space(6.0);
                 let color = if warn { p.warning } else { p.muted };
-                ui.label(RichText::new(note).size(12.5).color(color));
+                ui.label(RichText::new(note).size(p.size.note).color(color));
             });
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let button = |ui: &mut egui::Ui, b: egui::Button<'_>| {
-                    ui.add(b.corner_radius(CornerRadius::same(8)))
+                    ui.add(b.corner_radius(p.corner.button))
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .clicked()
                 };
                 if let Some(Tried::Clash(wanted, _)) = &edit.tried {
-                    let text = RichText::new("Use here").color(Color32::WHITE);
+                    let text = RichText::new("Use here").color(p.on_fill);
                     if button(ui, egui::Button::new(text).fill(p.accent)) {
                         done = Some(save(all, &saved, &s, *wanted));
                     }

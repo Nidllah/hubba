@@ -1,62 +1,17 @@
-//! Colours and a few small widgets so every plugin looks like part of the same app.
+//! The look of hubba, so every plugin looks like part of the same app.
 //!
-//! In a plugin: `let p = theme::palette(ui.ctx());` and use `p.muted`, `p.accent`, …
-//! or the helpers below (`card`, `chip`, `section_label`, `group`).
+//! In a plugin: `let p = theme::palette(ui.ctx());` and use its colours (`p.muted`), text
+//! sizes (`p.size.note`) and corners (`p.corner.button`), or the helpers below (`card`,
+//! `chip`, `section_label`, `group`). Never write a colour, size or corner of your own: a
+//! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`.
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 
-/// The app's colours. The app picks one (dark/light + accent) and stores it in the context.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Palette {
-    pub dark: bool,
-    pub bg: Color32,
-    pub sidebar: Color32,
-    pub panel: Color32,
-    pub column: Color32,
-    pub line: Color32,
-    pub text: Color32,
-    pub muted: Color32,
-    pub chip: Color32,
-    pub accent: Color32,
-    pub success: Color32,
-    pub warning: Color32,
-}
+mod look;
+
+pub use look::*;
 
 impl Palette {
-    pub fn dark(accent: Color32) -> Self {
-        Self {
-            dark: true,
-            bg: hex(0x0f1115),
-            sidebar: hex(0x14171d),
-            panel: hex(0x1a1e26),
-            column: hex(0x151920),
-            line: hex(0x2a2f3a),
-            text: hex(0xe8eaf0),
-            muted: hex(0x9aa3b2),
-            chip: hex(0x232834),
-            accent,
-            success: hex(0x22a06b),
-            warning: hex(0xe8734a),
-        }
-    }
-
-    pub fn light(accent: Color32) -> Self {
-        Self {
-            dark: false,
-            bg: hex(0xf6f7f9),
-            sidebar: hex(0xffffff),
-            panel: hex(0xffffff),
-            column: hex(0xeef0f4),
-            line: hex(0xdde1e8),
-            text: hex(0x161a22),
-            muted: hex(0x5c6575),
-            chip: hex(0xe6e9ef),
-            accent,
-            success: hex(0x1a8a5a),
-            warning: hex(0xc4552b),
-        }
-    }
-
     /// Turn this palette into egui's global style.
     pub fn apply(&self, ctx: &egui::Context) {
         let mut v = if self.dark {
@@ -64,14 +19,14 @@ impl Palette {
         } else {
             egui::Visuals::light()
         };
-        let r = CornerRadius::same(8);
+        let r = CornerRadius::same(self.corner.button);
         v.override_text_color = Some(self.text);
         v.panel_fill = self.bg;
         v.window_fill = self.panel;
         v.window_stroke = Stroke::new(1.0, self.line);
-        v.window_corner_radius = CornerRadius::same(12);
-        v.menu_corner_radius = CornerRadius::same(10);
-        v.extreme_bg_color = self.panel;
+        v.window_corner_radius = self.corner.dialog.into();
+        v.menu_corner_radius = self.corner.menu.into();
+        v.extreme_bg_color = self.field;
         v.faint_bg_color = self.column;
         v.hyperlink_color = self.accent;
         v.selection.bg_fill = self.accent.gamma_multiply(0.45);
@@ -87,6 +42,8 @@ impl Palette {
             w.bg_fill = fill;
             w.weak_bg_fill = fill;
         }
+        // What `RichText::strong` is drawn in.
+        v.widgets.active.fg_stroke.color = self.bold;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.line);
         v.widgets.inactive.bg_stroke = Stroke::NONE;
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, self.line);
@@ -99,6 +56,15 @@ impl Palette {
             s.spacing.item_spacing = egui::vec2(8.0, 8.0);
             s.spacing.button_padding = egui::vec2(12.0, 6.0);
             s.spacing.interact_size.y = 30.0;
+            for style in [
+                egui::TextStyle::Body,
+                egui::TextStyle::Button,
+                egui::TextStyle::Monospace,
+            ] {
+                if let Some(font) = s.text_styles.get_mut(&style) {
+                    font.size = self.size.body;
+                }
+            }
         });
         ctx.data_mut(|d| d.insert_temp(palette_id(), *self));
     }
@@ -123,7 +89,7 @@ pub fn card(p: &Palette, selected: bool) -> Frame {
     Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0, if selected { p.accent } else { p.line }))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(p.corner.card)
         .inner_margin(Margin::same(12))
 }
 
@@ -131,10 +97,10 @@ pub fn card(p: &Palette, selected: bool) -> Frame {
 pub fn chip(ui: &mut Ui, p: &Palette, text: &str) {
     Frame::new()
         .fill(p.chip)
-        .corner_radius(CornerRadius::same(99))
+        .corner_radius(p.corner.pill)
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(p.muted))
+            ui.label(RichText::new(text).size(p.size.label).color(p.muted))
         });
 }
 
@@ -142,9 +108,9 @@ pub fn chip(ui: &mut Ui, p: &Palette, text: &str) {
 pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.label(
         RichText::new(text.to_uppercase())
-            .size(11.0)
-            .strong()
-            .color(p.muted),
+            .size(p.size.label)
+            .bold(p)
+            .color(soft(p.muted, p.detail.labels)),
     );
 }
 
@@ -162,17 +128,24 @@ pub fn group<R>(
     let r = Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(RichText::new(icon).size(15.0).color(p.accent));
-                ui.label(RichText::new(title).size(15.0).strong().color(p.text));
+                ui.label(RichText::new(icon).size(p.size.group).color(p.accent));
+                ui.label(
+                    RichText::new(title)
+                        .size(p.size.group)
+                        .title(p)
+                        .color(p.text),
+                );
             });
             if !about.is_empty() {
-                ui.add(egui::Label::new(RichText::new(about).size(12.5).color(p.muted)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(about).size(p.size.note).color(p.muted)).wrap(),
+                );
             }
             ui.add_space(6.0);
             add(ui)
@@ -182,7 +155,7 @@ pub fn group<R>(
     r
 }
 
-/// Red for "remove" crosses on hover and other destructive hovers.
+/// The same red as [`Palette::danger`]: use that one.
 pub const DANGER: Color32 = hex(0xe5484d);
 
 /// How a [`text_button`] looks at rest and on hover.
@@ -209,7 +182,7 @@ pub fn text_button(ui: &mut Ui, text: &str, size: f32, tone: Tone) -> egui::Resp
         Tone::Quiet => (p.muted, p.text),
         Tone::Link => (p.accent, p.accent),
         Tone::Danger => (p.warning, p.warning),
-        Tone::Remove => (p.muted, DANGER),
+        Tone::Remove => (p.muted, p.danger),
     };
     let mut rt = RichText::new(text)
         .size(size)
@@ -250,7 +223,7 @@ pub fn help_dot(ui: &mut Ui, open: bool) -> egui::Response {
         c,
         egui::Align2::CENTER_CENTER,
         "?",
-        egui::FontId::proportional(10.5),
+        egui::FontId::proportional(p.size.fine),
         colour,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -274,7 +247,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, track);
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
-        let knob = if *on { Color32::WHITE } else { p.text };
+        let knob = if *on { p.on_fill } else { p.text };
         ui.painter()
             .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, knob);
     }
@@ -293,10 +266,21 @@ pub fn swatch_button(
     let p = palette(ui.ctx());
     let (pad, dot, gap) = (8.0, 12.0, 7.0);
     let galley = label.map(|t| {
-        ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), egui::FontId::proportional(13.0), p.text))
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(
+                t.to_owned(),
+                egui::FontId::proportional(p.size.body),
+                p.text,
+            )
+        })
     });
-    let arrow =
-        ui.fonts_mut(|f| f.layout_no_wrap("▾".into(), egui::FontId::proportional(11.0), p.muted));
+    let arrow = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            "▾".into(),
+            egui::FontId::proportional(p.size.label),
+            p.muted,
+        )
+    });
     let text_w = galley.as_ref().map_or(0.0, |g| g.size().x + gap);
     let h = ui.spacing().interact_size.y.max(24.0);
     let w = (pad + dot + gap + text_w + arrow.size().x + pad).max(width.unwrap_or(0.0));
@@ -307,7 +291,7 @@ pub fn swatch_button(
         let painter = ui.painter();
         painter.rect(
             rect,
-            CornerRadius::same(6),
+            p.corner.small,
             if hot { p.chip } else { Color32::TRANSPARENT },
             Stroke::new(1.0, if hot { p.muted } else { p.line }),
             egui::StrokeKind::Inside,
@@ -400,7 +384,7 @@ pub fn fade_fold(
             egui::vec2(content.width(), 20.0),
             egui::Layout::top_down(egui::Align::Center),
             |ui| {
-                text_button(ui, if open { "▴" } else { "▾" }, 18.0, Tone::Quiet)
+                text_button(ui, if open { "▴" } else { "▾" }, p.size.icon, Tone::Quiet)
                     .on_hover_text(if open { "Show less" } else { "Show all" })
                     .clicked()
             },

@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 /// The logo's indigo, as in icon.svg.
-pub const INDIGO: Color32 = Color32::from_rgb(0x5b, 0x6c, 0xff);
+const INDIGO: Color32 = Color32::from_rgb(0x5b, 0x6c, 0xff);
 const TILE: Color32 = Color32::from_rgb(0x14, 0x17, 0x1d);
 
 /// Points along a circle arc from angle `from` to `to` (radians, y points down).
