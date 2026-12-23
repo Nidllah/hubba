@@ -936,6 +936,45 @@ mod tests {
         same(&mut a, "Web", "WEB-2");
     }
 
+    /// A board renamed on one device while the other, which has another board open, makes a
+    /// task on it and tags one: both stay on the renamed board (T-184).
+    #[test]
+    fn tasks_follow_a_board_renamed_on_another_device() {
+        for old_hubba in [false, true] {
+            let (mut a, ma, mut b, mb) = setup();
+            a.create_board("Apples").unwrap();
+            a.create_board("Work").unwrap();
+            a.home_tasks(Some("Work"));
+            a.settle_keys();
+            sync(&mut a, &ma, &mut b, &mb);
+            a.rename_board("Work", "Job").unwrap();
+            let id = b.create("New").id;
+            b.get_mut(id).unwrap().tags = vec!["ui".into(), "Work".into()];
+            let t = b.get_mut(1).unwrap();
+            t.tags.push("bug".into());
+            t.touch();
+            if !old_hubba {
+                b.give_key(id);
+            }
+            for _ in 0..3 {
+                sync(&mut a, &ma, &mut b, &mb);
+                for x in [&mut a, &mut b] {
+                    x.home_tasks(Some("Apples"));
+                    x.settle_keys();
+                }
+            }
+            for x in [&a, &b] {
+                assert_eq!(x.tasks.len(), 2);
+                for t in &x.tasks {
+                    assert!(x.on_board(t, "job"), "{:?}", t.tags);
+                    assert_eq!(x.boards_of(t).count(), 1, "{:?}", t.tags);
+                    assert!(!t.tags.contains(&"Work".to_owned()), "{:?}", t.tags);
+                    assert!(t.key.starts_with("WORK-"), "{}", t.key);
+                }
+            }
+        }
+    }
+
     #[test]
     fn delete_versus_edit_keeps_the_task() {
         let (mut a, ma, mut b, mb) = setup();

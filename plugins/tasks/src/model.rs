@@ -1403,34 +1403,54 @@ impl Board {
     }
 
     /// T-59: every task is on a board (there is no "all tasks" view). Gives each task
-    /// without a board tag the tag of `preferred` (or the first board), so nothing ever
-    /// goes missing: old tasks, tasks of a removed board, tasks from an older version
-    /// on another device. With tasks but no boards, board [`DEFAULT_BOARD`] is made.
-    /// Only adds tags, never removes; safe to run any number of times. Returns how many
-    /// tasks got a board.
+    /// without a board tag its board back, so nothing ever goes missing: old tasks, tasks
+    /// of a removed board, tasks from an older version on another device. That is the
+    /// board it was on under an earlier name ([`Board::renamed_home`]), else `preferred`
+    /// (or the first board). With tasks but no boards, board [`DEFAULT_BOARD`] is made.
+    /// Only ever takes away the board's old name; safe to run any number of times.
+    /// Returns how many tasks got a board.
     pub fn home_tasks(&mut self, preferred: Option<&str>) -> usize {
-        let orphan = |b: &Board, t: &Task| !t.tags.iter().any(|x| b.is_board(x));
-        if !self.tasks.iter().any(|t| orphan(self, t)) {
-            return 0;
-        }
-        let home = match preferred.and_then(|n| self.find_board(n)) {
-            Some(b) => b.name.clone(),
-            None => match self.board_list().first() {
-                Some(b) => b.name.clone(),
-                None => match self.create_board(DEFAULT_BOARD) {
-                    Ok(n) => n,
-                    Err(_) => return 0,
-                },
-            },
-        };
         let lost: Vec<usize> = (0..self.tasks.len())
-            .filter(|&i| orphan(self, &self.tasks[i]))
+            .filter(|&i| self.boards_of(&self.tasks[i]).next().is_none())
             .collect();
         for &i in &lost {
             // No touch(): the task itself didn't change, and sync stamps the new tag.
-            self.tasks[i].tags.push(home.clone());
+            if let Some((home, old_name)) = self.renamed_home(&self.tasks[i]) {
+                match old_name {
+                    Some(at) => self.tasks[i].tags[at] = home,
+                    None => self.tasks[i].tags.push(home),
+                }
+                continue;
+            }
+            let home = match preferred.and_then(|n| self.find_board(n)) {
+                Some(b) => b.name.clone(),
+                None => match self.board_list().first() {
+                    Some(b) => b.name.clone(),
+                    None => match self.create_board(DEFAULT_BOARD) {
+                        Ok(n) => n,
+                        Err(_) => return 0,
+                    },
+                },
+            };
+            self.tasks[i].tags.push(home);
         }
         lost.len()
+    }
+
+    /// The board task `t` belongs to although none of its tags says so (T-184): its board
+    /// was renamed on one device while the task was made or changed on another. A board
+    /// keeps its key prefix when it is renamed, so that finds it: the prefix of the old
+    /// board one of its tags names (with that tag's place), else the one in its key.
+    fn renamed_home(&self, t: &Task) -> Option<(String, Option<usize>)> {
+        let named = |prefix: &str| self.board_by_prefix(prefix).map(|d| d.name.clone());
+        let by_tag = t.tags.iter().enumerate().find_map(|(i, x)| {
+            let old = self.boards.get(&tag_key(x))?;
+            Some((named(&old.prefix)?, Some(i)))
+        });
+        by_tag.or_else(|| {
+            let (prefix, _) = t.key.rsplit_once('-')?;
+            Some((named(prefix)?, None))
+        })
     }
 
     /// Is task `t` on the board `key` ([`tag_key`] of its name)?
