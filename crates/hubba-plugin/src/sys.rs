@@ -45,6 +45,13 @@ mod imports {
         pub fn http_request(ptr: *const u8, len: i32) -> i64;
         pub fn http_poll(handle: i64) -> i32;
         pub fn http_wait(handle: i64, timeout_ms: i64) -> i32;
+
+        pub fn ws_open(ptr: *const u8, len: i32) -> i64;
+        pub fn ws_send(handle: i64, ptr: *const u8, len: i32) -> i32;
+        pub fn ws_poll(handle: i64) -> i32;
+        pub fn ws_wait(handle: i64, timeout_ms: i64) -> i32;
+        pub fn ws_closed(handle: i64) -> i32;
+        pub fn ws_close(handle: i64);
     }
 }
 
@@ -222,6 +229,33 @@ mod imp {
     pub fn http_wait(handle: i64, timeout_ms: i64) -> Option<Vec<u8>> {
         take_result(unsafe { h::http_wait(handle, timeout_ms) })
     }
+
+    pub fn ws_open(json: &[u8]) -> i64 {
+        unsafe { h::ws_open(json.as_ptr(), len(json)) }
+    }
+
+    pub fn ws_send(handle: i64, text: &str) -> bool {
+        unsafe { h::ws_send(handle, text.as_ptr(), len(text.as_bytes())) == 0 }
+    }
+
+    /// The next message, or why there is none ([`super::WS_CLOSED`]).
+    pub fn ws_poll(handle: i64) -> Result<Vec<u8>, i32> {
+        let n = unsafe { h::ws_poll(handle) };
+        take_result(n).ok_or(n)
+    }
+
+    pub fn ws_wait(handle: i64, timeout_ms: i64) -> Result<Vec<u8>, i32> {
+        let n = unsafe { h::ws_wait(handle, timeout_ms) };
+        take_result(n).ok_or(n)
+    }
+
+    pub fn ws_closed(handle: i64) -> Option<Vec<u8>> {
+        take_result(unsafe { h::ws_closed(handle) })
+    }
+
+    pub fn ws_close(handle: i64) {
+        unsafe { h::ws_close(handle) };
+    }
 }
 
 /// The fake hubba for native builds (tests).
@@ -331,6 +365,26 @@ mod imp {
     pub fn http_wait(handle: i64, _timeout_ms: i64) -> Option<Vec<u8>> {
         http_poll(handle)
     }
+
+    pub fn ws_open(_json: &[u8]) -> i64 {
+        0
+    }
+    pub fn ws_send(_handle: i64, _text: &str) -> bool {
+        false
+    }
+    pub fn ws_poll(_handle: i64) -> Result<Vec<u8>, i32> {
+        Err(super::WS_CLOSED)
+    }
+    pub fn ws_wait(handle: i64, _timeout_ms: i64) -> Result<Vec<u8>, i32> {
+        ws_poll(handle)
+    }
+    pub fn ws_closed(handle: i64) -> Option<Vec<u8>> {
+        http_poll(handle)
+    }
+    pub fn ws_close(_handle: i64) {}
 }
+
+/// `ws_poll`: the connection is closed, `ws_closed` says why.
+pub const WS_CLOSED: i32 = -3;
 
 pub use imp::*;

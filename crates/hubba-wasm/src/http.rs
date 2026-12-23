@@ -45,6 +45,21 @@ impl Request {
     pub fn url(&self) -> &str {
         &self.url
     }
+
+    pub fn headers(&self) -> &BTreeMap<String, String> {
+        &self.headers
+    }
+
+    /// The same, to open a connection (`ws.rs`). Its address is checked as `http(s)://`.
+    pub fn for_connection(mut self) -> Result<Self, Value> {
+        self.url = crate::ws::as_http(&self.url).ok_or_else(
+            || json!({"error": "only ws:// and wss:// addresses can be connected to"}),
+        )?;
+        match crate::ws::own_header(&self.headers) {
+            Some(name) => Err(json!({"error": format!("the header `{name}` is written by hubba")})),
+            None => Ok(self),
+        }
+    }
 }
 
 fn get() -> String {
@@ -450,7 +465,7 @@ impl Resolver for Names {
     }
 }
 
-fn stays_outside(
+pub fn stays_outside(
     uri: &ureq::http::Uri,
     found: impl IntoIterator<Item = IpAddr>,
 ) -> Result<(), ureq::Error> {

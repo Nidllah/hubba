@@ -531,3 +531,18 @@ fn files_that_are_no_plugins() {
         assert!(load(&dir).0.is_empty());
     }
 }
+
+/// Not an attack: a plugin made for a hubba newer than this one says what to do.
+#[test]
+fn made_for_a_newer_hubba() {
+    let dir = data_dir("newer");
+    let plugin = br#"(module (import "hubba" "teleport" (func)) (memory (export "memory") 1))"#;
+    install(&dir, "new.wasm", &wat::parse_bytes(plugin).unwrap());
+    let (plugins, errors) = load(&dir);
+    assert!(plugins.is_empty());
+    let e = &errors[0].error;
+    assert!(
+        e.contains("`teleport`") && e.contains("update hubba"),
+        "{e}"
+    );
+}

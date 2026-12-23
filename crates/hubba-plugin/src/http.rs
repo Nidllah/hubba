@@ -101,14 +101,8 @@ impl Request {
 
 fn parse(bytes: &[u8]) -> Result<Response, HttpError> {
     let v: Value = serde_json::from_slice(bytes).unwrap_or_default();
-    if let Some(e) = v.get("error").and_then(Value::as_str) {
-        return Err(HttpError {
-            message: e.to_owned(),
-            permission: v
-                .get("permission")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        });
+    if let Some(e) = failed(&v) {
+        return Err(e);
     }
     Ok(Response {
         status: v["status"]
@@ -117,6 +111,15 @@ fn parse(bytes: &[u8]) -> Result<Response, HttpError> {
             .unwrap_or(0),
         headers: serde_json::from_value(v["headers"].clone()).unwrap_or_default(),
         body: v["body"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+/// `{"error": "…", "permission": "…"}` from hubba.
+pub(crate) fn failed(v: &Value) -> Option<HttpError> {
+    let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    Some(HttpError {
+        message: text("error")?,
+        permission: text("permission"),
     })
 }
 
