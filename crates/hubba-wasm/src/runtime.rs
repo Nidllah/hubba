@@ -4,29 +4,36 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use hubba_core::serde_json::value::RawValue;
 use hubba_core::serde_json::{self, Value};
 use hubba_core::{JsonStore, NavStatus, PluginContext};
-use wasmi::errors::LimiterError;
-use wasmi::{
-    Caller, Config, Engine, Extern, Linker, Memory, Module, ResourceLimiter, Store, StoreLimits,
-    StoreLimitsBuilder, TrapCode, TypedFunc,
-};
+use serde::{Deserialize, Serialize};
+use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, TrapCode, TypedFunc};
+
+use crate::limits::{self, charge, cost, units, Limits, FUEL_WINDOW};
 
 /// The ABI versions this hubba can run. Never drop one: old plugin files must keep working.
 pub const SUPPORTED_API: std::ops::RangeInclusive<i32> = 1..=1;
 
-/// Most memory one plugin may use.
-const MEMORY_LIMIT: usize = 256 << 20;
-/// Largest request/answer/file passed in one go.
-const MAX_BYTES: usize = 64 << 20;
+/// Longest a tool call may wait for the network, all its requests together.
+const WAIT: Duration = Duration::from_secs(120);
 
-/// Work allowed per call, in wasmi "fuel" (about one per instruction). Calls in the window
-/// must stay short so a stuck plugin can't freeze it; tool calls (in `hubba mcp`) may
-/// take longer.
-pub const FUEL_WINDOW: u64 = 300_000_000;
-pub const FUEL_TOOL: u64 = 5_000_000_000;
+/// The time a [`Host::sealed`] plugin is told (2026-01-01): always the same.
+const SEALED_NOW: i64 = 1_767_225_600_000;
+
+/// A plugin's file as the text it is. hubba never looks inside, and a tree of JSON values
+/// takes up to 40 times the memory.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct Text(Box<RawValue>);
+
+impl Default for Text {
+    fn default() -> Self {
+        Self(RawValue::NULL.to_owned())
+    }
+}
 
 pub fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
@@ -41,13 +48,22 @@ pub fn engine() -> &'static Engine {
 pub struct Host {
     /// The plugin's id once known (`info`); stores can't be opened before.
     pub id: String,
+    /// It is only being asked who it is and what tools it has (`info`, `tools`). It sees no
+    /// files, clock or network then, so the answer depends on the file alone: what a person
+    /// was shown before installing is what every AI is told later.
+    pub sealed: bool,
     ctx: PluginContext,
     input: Vec<u8>,
     output: Vec<u8>,
     result: Vec<u8>,
-    stores: HashMap<String, JsonStore<Value>>,
+    stores: HashMap<String, JsonStore<Text>>,
     limits: Limits,
     panic: Option<String>,
+    /// Log lines it may still write in this call.
+    log_lines: u32,
+    /// How long it may still wait for the network in this call.
+    wait: Duration,
+    random: u64,
     pub location: String,
     pub nav: NavStatus,
     pub search_revision: Option<u64>,
@@ -66,16 +82,17 @@ impl Host {
     pub fn new(ctx: PluginContext) -> Self {
         Self {
             id: String::new(),
+            sealed: false,
             ctx,
             input: Vec::new(),
             output: Vec::new(),
             result: Vec::new(),
             stores: HashMap::new(),
-            limits: Limits {
-                inner: StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).build(),
-                hit: false,
-            },
+            limits: Limits::default(),
             panic: None,
+            log_lines: 0,
+            wait: Duration::ZERO,
+            random: 0,
             location: String::new(),
             nav: NavStatus::Idle,
             search_revision: None,
@@ -91,6 +108,9 @@ impl Host {
     fn check_request(&mut self, bytes: &[u8]) -> Result<crate::http::Request, Value> {
         use crate::permissions::{Permissions, Verdict};
         use hubba_core::serde_json::json;
+        if self.sealed {
+            return Err(json!({"error": "no network while hubba asks for `info` or `tools`"}));
+        }
         let request = crate::http::parse(bytes)?;
         let Some(target) = crate::http::Target::of(request.url()) else {
             return Err(json!({"error": "only http:// and https:// URLs can be reached"}));
@@ -145,12 +165,15 @@ impl Host {
         move |t| net.contains(&t.host) && allowed.reach(t) == Verdict::Allowed
     }
 
-    fn store(&mut self, name: &str) -> Result<&mut JsonStore<Value>, wasmi::Error> {
+    fn store(&mut self, name: &str) -> Res<&mut JsonStore<Text>> {
         if !valid_store_name(name) {
             return Err(wasmi::Error::new(format!("bad file name {name:?}")));
         }
         if self.id.is_empty() {
             return Err(wasmi::Error::new("files can't be used before `info`"));
+        }
+        if !self.stores.contains_key(name) && self.stores.len() >= limits::FILES {
+            return Err(too_many_files());
         }
         let (ctx, id) = (&self.ctx, &self.id);
         Ok(self
@@ -158,53 +181,49 @@ impl Host {
             .entry(name.to_owned())
             .or_insert_with(|| ctx.store(id, name)))
     }
+
+    /// Is there room to save `len` bytes as `name`?
+    fn room_for(&self, name: &str, len: usize) -> Res<()> {
+        let (mut files, mut total) = (1, units(len));
+        let folder = std::fs::read_dir(self.ctx.plugin_dir(&self.id));
+        for f in folder.into_iter().flatten().flatten() {
+            let Ok(meta) = f.metadata() else { continue };
+            if meta.is_file() && !f.file_name().eq_ignore_ascii_case(name) {
+                files += 1;
+                total += meta.len();
+            }
+        }
+        if files > limits::FILES {
+            return Err(too_many_files());
+        }
+        if total > limits::FILES_TOTAL {
+            return Err(wasmi::Error::new(format!(
+                "its saved data is more than {} MB",
+                limits::FILES_TOTAL >> 20
+            )));
+        }
+        Ok(())
+    }
 }
 
-/// The memory limit, remembering when it said no: Rust code that can't get memory
-/// aborts with a plain "unreachable", and the user should hear the real reason.
-struct Limits {
-    inner: StoreLimits,
-    hit: bool,
+fn too_many_files() -> wasmi::Error {
+    wasmi::Error::new(format!("it keeps more than {} files", limits::FILES))
 }
 
-impl ResourceLimiter for Limits {
-    fn memory_growing(
-        &mut self,
-        current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> Result<bool, LimiterError> {
-        let ok = self.inner.memory_growing(current, desired, maximum)?;
-        self.hit |= !ok;
-        Ok(ok)
-    }
-
-    fn table_growing(
-        &mut self,
-        current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> Result<bool, LimiterError> {
-        self.inner.table_growing(current, desired, maximum)
-    }
-
-    fn instances(&self) -> usize {
-        self.inner.instances()
-    }
-
-    fn tables(&self) -> usize {
-        self.inner.tables()
-    }
-
-    fn memories(&self) -> usize {
-        self.inner.memories()
-    }
+/// Names that are devices and not files on Windows, whatever comes after a dot.
+pub fn device_name(stem: &str) -> bool {
+    let s = stem.to_ascii_lowercase();
+    ["con", "prn", "aux", "nul", "conin$", "conout$"].contains(&s.as_str())
+        || (s.len() == 4
+            && (s.starts_with("com") || s.starts_with("lpt"))
+            && s.ends_with(|c: char| c.is_ascii_digit()))
 }
 
 /// `settings.json`, `notes-2.json`: no folders, no dots except the `.json`.
 pub fn valid_store_name(name: &str) -> bool {
     name.strip_suffix(".json").is_some_and(|stem| {
         (1..=64).contains(&stem.len())
+            && !device_name(stem)
             && stem
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -226,8 +245,8 @@ pub struct Instance {
 }
 
 impl Instance {
-    pub fn start(module: &Module, ctx: PluginContext) -> Result<Self, String> {
-        let mut store = Store::new(engine(), Host::new(ctx));
+    pub fn start(module: &Module, host: Host) -> Result<Self, String> {
+        let mut store = Store::new(engine(), host);
         store.limiter(|h| &mut h.limits);
         store.set_fuel(FUEL_WINDOW).map_err(|e| e.to_string())?;
         let instance = linker()
@@ -257,6 +276,11 @@ impl Instance {
         Ok(Self { store, call })
     }
 
+    /// Fuel the last call used, out of `given`.
+    pub fn used(&self, given: u64) -> u64 {
+        given.saturating_sub(self.store.get_fuel().unwrap_or(0))
+    }
+
     /// Send one request (see ABI.md) and return the plugin's JSON answer.
     pub fn request(&mut self, request: &Value, fuel: u64) -> Result<Value, Fail> {
         let input = serde_json::to_vec(request).map_err(|e| Fail::Crash(e.to_string()))?;
@@ -266,6 +290,11 @@ impl Instance {
         host.output.clear();
         host.panic = None;
         host.limits.hit = false;
+        host.log_lines = limits::LOG_LINES;
+        host.wait = match request["method"].as_str() {
+            Some("call_tool") => WAIT,
+            _ => Duration::ZERO,
+        };
         self.store
             .set_fuel(fuel)
             .map_err(|e| Fail::Crash(e.to_string()))?;
@@ -306,28 +335,45 @@ fn memory(caller: &Caller<'_, Host>) -> Result<Memory, wasmi::Error> {
     }
 }
 
-fn range(ptr: i32, len: i32) -> Result<(usize, usize), wasmi::Error> {
+fn range(ptr: i32, len: i32, most: usize) -> Result<(usize, usize), wasmi::Error> {
     let (Ok(ptr), Ok(len)) = (usize::try_from(ptr), usize::try_from(len)) else {
         return Err(wasmi::Error::new("negative pointer or length"));
     };
-    if len > MAX_BYTES {
+    if len > most {
         return Err(wasmi::Error::new("too much data in one go"));
     }
     Ok((ptr, len))
 }
 
-fn read_bytes(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Result<Vec<u8>, wasmi::Error> {
-    let (ptr, len) = range(ptr, len)?;
+fn read_bytes(c: &mut Caller<'_, Host>, ptr: i32, len: i32, most: usize) -> Res<Vec<u8>> {
+    let (ptr, len) = range(ptr, len, most)?;
+    charge(c, units(len) / cost::COPY)?;
     let mut buf = vec![0; len];
-    memory(caller)?
-        .read(caller, ptr, &mut buf)
+    memory(c)?
+        .read(c, ptr, &mut buf)
         .map_err(|_| wasmi::Error::new("pointer outside the plugin's memory"))?;
     Ok(buf)
 }
 
-pub fn read_str(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Result<String, wasmi::Error> {
-    String::from_utf8(read_bytes(caller, ptr, len)?)
+/// Text of at most `most` bytes: longer is an error.
+pub fn read_str(c: &mut Caller<'_, Host>, ptr: i32, len: i32, most: usize) -> Res<String> {
+    String::from_utf8(read_bytes(c, ptr, len, most)?)
         .map_err(|_| wasmi::Error::new("text is not UTF-8"))
+}
+
+/// Text of which only the first `most` bytes are of interest.
+pub fn read_start(c: &mut Caller<'_, Host>, ptr: i32, len: i32, most: usize) -> Res<String> {
+    // Three more, so a character isn't cut in half before it can be left out whole.
+    let some = len.min(i32::try_from(most + 3).unwrap_or(i32::MAX));
+    let bytes = read_bytes(c, ptr, some, most + 3)?;
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(t) => t,
+        Err(e) if some < len && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return Err(wasmi::Error::new("text is not UTF-8")),
+    };
+    Ok(crate::clean::start(text, most).to_owned())
 }
 
 /// Copy `which` (input or result) of the host into the plugin's memory at `ptr`.
@@ -336,6 +382,8 @@ fn copy_out(
     ptr: i32,
     which: fn(&Host) -> &[u8],
 ) -> Result<(), wasmi::Error> {
+    let len = which(caller.data()).len();
+    charge(caller, units(len) / cost::COPY)?;
     let mem = memory(caller)?;
     let (data, host) = mem.data_and_store_mut(caller);
     let bytes = which(host);
@@ -357,6 +405,7 @@ pub fn give(host: &mut Host, bytes: Vec<u8>) -> i32 {
     }
 }
 
+/// 64 bits nobody can guess: a keyed hash (the key is random, one per run) of a counter.
 fn random() -> i64 {
     static STATE: OnceLock<RandomState> = OnceLock::new();
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -398,7 +447,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "output_write",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
-            let bytes = read_bytes(&c, ptr, len)?;
+            let bytes = read_bytes(&mut c, ptr, len, limits::ANSWER)?;
             c.data_mut().output = bytes;
             Ok(())
         },
@@ -406,14 +455,22 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
     l.func_wrap(
         M,
         "log",
-        |c: Caller<'_, Host>, level: i32, ptr: i32, len: i32| -> Res<()> {
-            let text = read_str(&c, ptr, len)?;
+        |mut c: Caller<'_, Host>, level: i32, ptr: i32, len: i32| -> Res<()> {
+            charge(&mut c, cost::LOG)?;
+            let text = read_start(&mut c, ptr, len, limits::LOG_LINE)?;
+            let host = c.data_mut();
+            if host.sealed || host.log_lines == 0 {
+                return Ok(());
+            }
+            host.log_lines -= 1;
             let kind = match level {
                 0 => "error",
                 1 => "warning",
                 _ => "info",
             };
-            eprintln!("hubba plugin {}: {kind}: {text}", c.data().id);
+            // One line: it can't pretend to be hubba's own, or steer a terminal.
+            let text = crate::clean::line(&text, limits::LOG_LINE);
+            eprintln!("hubba plugin {}: {kind}: {text}", host.id);
             Ok(())
         },
     )?;
@@ -421,8 +478,8 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "panic",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
-            let text = read_str(&c, ptr, len)?;
-            c.data_mut().panic = Some(text);
+            let text = read_start(&mut c, ptr, len, limits::LOG_LINE)?;
+            c.data_mut().panic = Some(crate::clean::text(&text, limits::LOG_LINE));
             Ok(())
         },
     )?;
@@ -430,15 +487,19 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "store_read",
         |mut c: Caller<'_, Host>, p: i32, n: i32| -> Res<i32> {
-            let name = read_str(&c, p, n)?;
+            charge(&mut c, cost::FILE_CHECK)?;
+            let name = read_str(&mut c, p, n, 100)?;
             let host = c.data_mut();
-            let store = host.store(&name)?;
-            store.reload_if_changed();
-            if store.get().is_null() {
+            if host.sealed {
                 return Ok(-1);
             }
-            let bytes =
-                serde_json::to_vec(store.get()).map_err(|e| wasmi::Error::new(e.to_string()))?;
+            let store = host.store(&name)?;
+            store.reload_if_changed();
+            let text = store.get().0.get();
+            if text == "null" {
+                return Ok(-1);
+            }
+            let bytes = text.as_bytes().to_vec();
             Ok(give(host, bytes))
         },
     )?;
@@ -446,15 +507,22 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "store_write",
         |mut c: Caller<'_, Host>, p: i32, n: i32, ptr: i32, len: i32| -> Res<i32> {
-            let name = read_str(&c, p, n)?;
-            let bytes = read_bytes(&c, ptr, len)?;
-            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            charge(&mut c, cost::FILE_WRITE)?;
+            let name = read_str(&mut c, p, n, 100)?;
+            let bytes = read_bytes(&mut c, ptr, len, limits::DATA)?;
+            charge(&mut c, units(bytes.len()))?;
+            let Ok(value) = serde_json::from_slice::<Text>(&bytes) else {
                 return Ok(-1);
             };
             if !valid_store_name(&name) {
                 return Ok(-1);
             }
-            c.data_mut().store(&name)?.update(|v| *v = value);
+            let host = c.data_mut();
+            if host.sealed {
+                return Ok(0);
+            }
+            host.room_for(&name, bytes.len())?;
+            host.store(&name)?.update(|v| *v = value);
             Ok(0)
         },
     )?;
@@ -462,18 +530,36 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "store_generation",
         |mut c: Caller<'_, Host>, p: i32, n: i32| -> Res<i64> {
-            let name = read_str(&c, p, n)?;
+            charge(&mut c, cost::FILE_CHECK)?;
+            let name = read_str(&mut c, p, n, 100)?;
+            if c.data().sealed {
+                return Ok(0);
+            }
             let store = c.data_mut().store(&name)?;
             store.reload_if_changed();
             Ok(i64::try_from(store.generation()).unwrap_or(i64::MAX))
         },
     )?;
-    l.func_wrap(M, "now_ms", || -> i64 {
+    l.func_wrap(M, "now_ms", |c: Caller<'_, Host>| -> i64 {
+        if c.data().sealed {
+            return SEALED_NOW;
+        }
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
     })?;
-    l.func_wrap(M, "random", random)?;
+    l.func_wrap(M, "random", |mut c: Caller<'_, Host>| -> i64 {
+        let host = c.data_mut();
+        if !host.sealed {
+            return random();
+        }
+        // Different every time, the same every run (splitmix64).
+        host.random = host.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = host.random;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)).cast_signed()
+    })?;
     l.func_wrap(M, "request_repaint", |c: Caller<'_, Host>| {
         c.data().ctx.request_repaint();
     })?;
@@ -481,7 +567,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "set_location",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
-            let text = read_str(&c, ptr, len)?;
+            let text = read_str(&mut c, ptr, len, limits::LOCATION)?;
             c.data_mut().location = text;
             Ok(())
         },
@@ -501,7 +587,8 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "http_request",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<i64> {
-            let bytes = read_bytes(&c, ptr, len)?;
+            charge(&mut c, cost::REQUEST)?;
+            let bytes = read_bytes(&mut c, ptr, len, limits::DATA)?;
             let host = c.data_mut();
             let request = host.check_request(&bytes);
             let ctx = host.ctx.clone();
@@ -513,6 +600,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "http_poll",
         |mut c: Caller<'_, Host>, handle: i64| -> Res<i32> {
+            charge(&mut c, cost::POLL)?;
             let host = c.data_mut();
             Ok(match host.requests.poll(handle, None) {
                 Some(answer) => give(host, serde_json::to_vec(&answer).unwrap_or_default()),
@@ -524,14 +612,17 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "http_wait",
         |mut c: Caller<'_, Host>, handle: i64, timeout_ms: i64| -> Res<i32> {
+            charge(&mut c, cost::POLL)?;
             let host = c.data_mut();
-            // Never block the window: there this is just `http_poll`.
-            let wait = (!host.ctx.background_services()).then(|| {
-                std::time::Duration::from_millis(
-                    u64::try_from(timeout_ms).unwrap_or(0).min(120_000),
-                )
-            });
-            Ok(match host.requests.poll(handle, wait) {
+            // Never block the window: there this is just `http_poll`. Elsewhere only a tool
+            // call has time to wait (see `request`).
+            let wait = (!host.ctx.background_services())
+                .then(|| Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0)))
+                .map(|d| d.min(host.wait));
+            let start = Instant::now();
+            let answer = host.requests.poll(handle, wait);
+            host.wait = host.wait.saturating_sub(start.elapsed());
+            Ok(match answer {
                 Some(answer) => give(host, serde_json::to_vec(&answer).unwrap_or_default()),
                 None => -1,
             })
@@ -564,6 +655,8 @@ mod tests {
             "a\\b.json",
             "a.b.json",
             "C:x.json",
+            "nul.json",
+            "Com1.json",
         ] {
             assert!(!valid_store_name(bad), "{bad}");
         }

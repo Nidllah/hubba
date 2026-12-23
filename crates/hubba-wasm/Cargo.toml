@@ -13,5 +13,9 @@ serde_json.workspace = true
 wasmi.workspace = true
 ureq.workspace = true
 
+[dev-dependencies]
+# The hostile plugins in tests/attacks.rs are written as WebAssembly text.
+wat = "1"
+
 [lints]
 workspace = true

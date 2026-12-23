@@ -6,6 +6,7 @@
 //! when it arrives. Tool calls (in `hubba mcp`, no window) may wait for it (`http_wait`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -13,9 +14,14 @@ use std::time::{Duration, Instant};
 use hubba_core::serde_json::{self, json, Value};
 use hubba_core::PluginContext;
 use serde::Deserialize;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 /// Most requests one plugin may have running at once.
 const MAX_RUNNING: usize = 8;
+/// Most answers kept that say why a request never started. A plugin that doesn't pick them
+/// up loses the newer ones.
+const MAX_WAITING: usize = 64;
 /// Largest answer body handed to a plugin.
 const MAX_BODY: u64 = 16 << 20;
 /// Longest any request may take.
@@ -131,6 +137,7 @@ impl Requests {
             other => other,
         };
         match request {
+            Err(_) if self.done.len() >= MAX_WAITING => {}
             Err(answer) => {
                 self.done.insert(handle, answer);
             }
@@ -183,7 +190,7 @@ impl Requests {
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             // See `redirect`.
             .max_redirects(0)
@@ -195,8 +202,8 @@ fn agent() -> &'static ureq::Agent {
                     .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                     .build(),
             )
-            .build()
-            .into()
+            .build();
+        ureq::Agent::with_parts(config, DefaultConnector::default(), Names::default())
     })
 }
 
@@ -332,14 +339,138 @@ fn send(r: &Request, timeout: Duration) -> Result<ureq::http::Response<ureq::Bod
     result.map_err(|e| e.to_string())
 }
 
+/// Headers hubba writes itself. `Host` most of all: with another name there, a server that
+/// carries many sites would answer for one the user never allowed.
+const OWN_HEADERS: [&str; 10] = [
+    "host",
+    "connection",
+    "content-length",
+    "expect",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
+];
+
 /// Parse a plugin's request.
 pub fn parse(bytes: &[u8]) -> Result<Request, Value> {
-    serde_json::from_slice(bytes).map_err(|e| json!({"error": format!("bad request: {e}")}))
+    let r: Request =
+        serde_json::from_slice(bytes).map_err(|e| json!({"error": format!("bad request: {e}")}))?;
+    for name in r.headers.keys().map(|k| k.trim().to_ascii_lowercase()) {
+        if OWN_HEADERS.contains(&name.as_str()) || name.starts_with("proxy-") {
+            return Err(json!({"error": format!("the header `{name}` is written by hubba")}));
+        }
+    }
+    Ok(r)
+}
+
+/// Is this a name or address a plugin can ask for? Only plain characters, since it is shown
+/// in the question to the user, and no number that is an address in disguise ("2130706433"
+/// is this computer).
+pub fn valid_host(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let last = host.rsplit('.').next().unwrap_or_default();
+    (1..=253).contains(&host.len())
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('-')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+        })
+        && !last.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Names that are meant for the home network.
+fn home_name(host: &str) -> bool {
+    !host.contains('.')
+        || [
+            ".local",
+            ".lan",
+            ".home",
+            ".internal",
+            ".intranet",
+            ".localdomain",
+            ".localhost",
+            ".home.arpa",
+            ".fritz.box",
+        ]
+        .iter()
+        .any(|end| host.ends_with(end))
+        || host == "fritz.box"
+}
+
+/// Is this address on the home network or this computer?
+fn home_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => home_address(v4.into()),
+            None => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            }
+        },
+    }
+}
+
+/// Looks names up like ureq does, but an internet name can't lead into the home network
+/// over `http://`: whoever owns "example.com" decides what address it has, and could point
+/// it at the user's router the moment "example.com" is allowed. With `https://` the
+/// certificate stops that by itself.
+#[derive(Debug, Default)]
+struct Names(DefaultResolver);
+
+impl Resolver for Names {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(uri, config, timeout)?;
+        // Through a proxy, it is the proxy that looks the name up.
+        if config.proxy().is_none() {
+            stays_outside(uri, found.iter().map(std::net::SocketAddr::ip))?;
+        }
+        Ok(found)
+    }
+}
+
+fn stays_outside(
+    uri: &ureq::http::Uri,
+    found: impl IntoIterator<Item = IpAddr>,
+) -> Result<(), ureq::Error> {
+    let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+    let literal = host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok();
+    if uri.scheme_str() == Some("http")
+        && !literal
+        && !home_name(&host)
+        && found.into_iter().any(home_address)
+    {
+        return Err(ureq::Error::Io(std::io::Error::other(format!(
+            "{host} leads to a device on the home network: use its address there, or https://"
+        ))));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{redirect, resolve, Request, Target};
+    use super::{redirect, resolve, stays_outside, valid_host, Request, Target};
 
     #[test]
     fn targets() {
@@ -382,6 +513,75 @@ mod tests {
         assert_eq!(at("z"), "https://a.com:8443/x/z");
         assert_eq!(at("?q=2"), "https://a.com:8443/x/y?q=2");
         assert_eq!(resolve("https://a.com", "z").unwrap(), "https://a.com/z");
+    }
+
+    #[test]
+    fn hosts_a_plugin_can_ask_for() {
+        for ok in [
+            "api.open-meteo.com",
+            "homeassistant.local",
+            "nas",
+            "192.168.1.10",
+            "::1",
+            "xn--rksmrgs-5wao1o.se",
+        ] {
+            assert!(valid_host(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "github.com (hubba updates)",
+            "a b",
+            "https://x.com",
+            "x.com:80",
+            "x.com/",
+            "x.com.",
+            "2130706433",
+            "127.1",
+            "0x7f.1",
+            "räksmörgås.se",
+            "API.com",
+        ] {
+            assert!(!valid_host(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_internet_name_cant_lead_into_the_home_network() {
+        let ok = |url: &str, ip: &str| {
+            stays_outside(&url.parse().unwrap(), [ip.parse().unwrap()]).is_ok()
+        };
+        for ip in [
+            "192.168.1.1",
+            "10.0.0.2",
+            "127.0.0.1",
+            "169.254.1.1",
+            "100.100.1.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(!ok("http://evil.com/", ip), "{ip}");
+            assert!(ok("http://homeassistant.local:8123/", ip), "{ip}");
+            assert!(ok("https://my-home.duckdns.org/", ip), "{ip}");
+        }
+        assert!(ok("http://192.168.1.10:8123/", "192.168.1.10"));
+        assert!(ok("http://example.com/", "93.184.216.34"));
+    }
+
+    #[test]
+    fn headers_that_arent_the_plugins() {
+        for name in [
+            "Host",
+            "content-length",
+            " Transfer-Encoding",
+            "Proxy-Authorization",
+        ] {
+            let r = format!(r#"{{"url": "https://a.com", "headers": {{"{name}": "x"}}}}"#);
+            assert!(super::parse(r.as_bytes()).is_err(), "{name}");
+        }
+        let r = br#"{"url": "https://a.com", "headers": {"Authorization": "Bearer x"}}"#;
+        assert!(super::parse(r).is_ok());
     }
 
     fn post() -> Request {

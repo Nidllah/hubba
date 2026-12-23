@@ -14,7 +14,8 @@ use hubba_core::egui::{
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText, Tone};
 use wasmi::{Caller, Linker};
 
-use crate::runtime::{read_str, Host, Res};
+use crate::limits::{self, charge, cost, units};
+use crate::runtime::{read_start, read_str, Host, Res};
 
 /// One open container.
 pub enum Level {
@@ -75,6 +76,7 @@ pub fn end(host: &mut Host, ui: &mut Ui) -> u32 {
 }
 
 fn top<'a>(c: &'a mut Caller<'_, Host>) -> Res<(&'a mut Ui, Palette)> {
+    charge(c, cost::WIDGET)?;
     let f = &mut c.data_mut().frame;
     let palette = f
         .palette
@@ -86,6 +88,13 @@ fn top<'a>(c: &'a mut Caller<'_, Host>) -> Res<(&'a mut Ui, Palette)> {
             "ui_* can only be used while drawing the page",
         )),
     }
+}
+
+/// Text for a widget, paid for (laying it out is the work).
+fn shown(c: &mut Caller<'_, Host>, ptr: i32, len: i32) -> Res<String> {
+    let text = read_start(c, ptr, len, limits::WIDGET_TEXT)?;
+    charge(c, units(text.len()) * cost::TEXT)?;
+    Ok(text)
 }
 
 fn remember(c: &mut Caller<'_, Host>, r: egui::Response) {
@@ -164,7 +173,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_text",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32, s: i32| -> Res<()> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, p) = top(&mut c)?;
             let r = ui.add(egui::Label::new(rich(&text, s, &p)).wrap());
             remember(&mut c, r);
@@ -175,7 +184,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_section",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, p) = top(&mut c)?;
             theme::section_label(ui, &p, &text);
             Ok(())
@@ -185,7 +194,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_button",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32, s: i32| -> Res<i32> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, p) = top(&mut c)?;
             let r = match s {
                 1 => ui.add(
@@ -213,7 +222,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_toggle",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32, on: i32| -> Res<i32> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, _) = top(&mut c)?;
             let mut on = on != 0;
             let r = ui
@@ -241,7 +250,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_checkbox",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32, on: i32| -> Res<i32> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, _) = top(&mut c)?;
             let mut on = on != 0;
             let r = ui
@@ -255,8 +264,9 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_text_input",
         |mut c: Caller<'_, Host>, hp: i32, hl: i32, vp: i32, vl: i32, flags: i32| -> Res<i32> {
-            let hint = read_str(&c, hp, hl)?;
-            let mut value = read_str(&c, vp, vl)?;
+            let hint = shown(&mut c, hp, hl)?;
+            let mut value = read_str(&mut c, vp, vl, limits::FIELD_TEXT)?;
+            charge(&mut c, units(value.len()) * cost::TEXT)?;
             let (ui, _) = top(&mut c)?;
             let edit = if flags & 1 != 0 {
                 egui::TextEdit::multiline(&mut value).desired_rows(3)
@@ -288,7 +298,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
          max: f64,
          step: f64|
          -> Res<f64> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, _) = top(&mut c)?;
             let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
             let mut v = if v.is_finite() { v } else { lo };
@@ -308,7 +318,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_progress",
         |mut c: Caller<'_, Host>, f: f32, ptr: i32, len: i32| -> Res<()> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, _) = top(&mut c)?;
             let mut bar = egui::ProgressBar::new(if f.is_finite() {
                 f.clamp(0.0, 1.0)
@@ -328,7 +338,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_chip",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32, colour: i32, flags: i32| -> Res<i32> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let (ui, p) = top(&mut c)?;
             let (fill, fg) = match rgb(colour) {
                 Some(f) => (f, text_on(f)),
@@ -367,8 +377,8 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_hyperlink",
         |mut c: Caller<'_, Host>, tp: i32, tl: i32, up: i32, ul: i32| -> Res<()> {
-            let text = read_str(&c, tp, tl)?;
-            let url = read_str(&c, up, ul)?;
+            let text = shown(&mut c, tp, tl)?;
+            let url = read_str(&mut c, up, ul, 8192)?;
             if !(url.starts_with("https://") || url.starts_with("http://")) {
                 return Err(wasmi::Error::new("ui_hyperlink only opens http(s) links"));
             }
@@ -402,7 +412,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         M,
         "ui_tooltip",
         |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> Res<()> {
-            let text = read_str(&c, ptr, len)?;
+            let text = shown(&mut c, ptr, len)?;
             let f = &mut c.data_mut().frame;
             if let Some(r) = f.last.take() {
                 f.last = Some(r.on_hover_text(text));

@@ -151,6 +151,8 @@ Rules:
   `refresh` or `ui`. In a tool call you can `wait()` for it.
 - No `std::time::SystemTime::now()`, files or threads: the plugin runs in a sandbox. Use
   `hubba_plugin::now_ms()` for the time and `hubba_plugin::random_u64()` for ids.
+- `tools` is a fixed list: hubba asks for it once, without your saved data. For something
+  that varies (rooms, lamps) use an argument, and a tool that lists what there is.
 - A tool returns `Ok(json)` or `Err("what went wrong, for the AI")`.
 - Test your logic with plain `cargo test`: outside hubba, `JsonStore` keeps files in
   memory (see the test at the end of `jot/src/lib.rs`).
@@ -177,6 +179,11 @@ A plugin can't take hubba down. If it crashes, runs forever (an endless loop) or
 more than 256 MB of memory, hubba stops it, shows why on its page, and starts it again
 the next time it's used. Its saved data is kept, and hubba keeps old versions of every
 file in a `.history` folder.
+
+It can't reach anything else either: not your files, programs or other plugins' data, and on
+the network only the hosts you allowed. The exact limits are in
+[`ABI.md`](../../crates/hubba-plugin/ABI.md#limits); the attacks they are tested against
+are in `crates/hubba-wasm/tests/attacks.rs`.
 
 ## Other languages
 
