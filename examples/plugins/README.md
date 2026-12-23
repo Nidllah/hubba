@@ -141,7 +141,7 @@ grid), `enabled(false, ..)` (greyed out). `jot/src/lib.rs` has a complete page.
 Rules:
 
 - Save data only with `JsonStore` (JSON files in the plugin's own folder).
-- Reach the internet or your network only with `hubba_plugin::http`, and only the hosts
+- Reach the internet or your network only with `hubba_plugin::http` (and `ws`), and only the hosts
   listed in `net` in `info` (e.g. `net: &["api.open-meteo.com"]`). hubba asks the user
   once per host, on your plugin's page; until they say yes a request answers with
   `HttpError { permission: Some("ask"), .. }`, so show something like "Waiting for
@@ -149,8 +149,14 @@ Rules:
   user and asks separately, since anyone on the network can read it. Redirects only work to
   hosts the user allowed. Requests run in the background: start one, keep it, and `poll()` it in
   `refresh` or `ui`. In a tool call you can `wait()` for it.
+- To hear at once when something happens (a lamp was switched), keep a connection open with
+  `hubba_plugin::ws` instead of asking every second. Same hosts, same question to the user;
+  the module's documentation has an example. Take in what came at the start of both
+  `refresh` and `ui`.
 - No `std::time::SystemTime::now()`, files or threads: the plugin runs in a sandbox. Use
   `hubba_plugin::now_ms()` for the time and `hubba_plugin::random_u64()` for ids.
+- `tools` is a fixed list: hubba asks for it once, without your saved data. For something
+  that varies (rooms, lamps) use an argument, and a tool that lists what there is.
 - A tool returns `Ok(json)` or `Err("what went wrong, for the AI")`.
 - Test your logic with plain `cargo test`: outside hubba, `JsonStore` keeps files in
   memory (see the test at the end of `jot/src/lib.rs`).
@@ -177,6 +183,11 @@ A plugin can't take hubba down. If it crashes, runs forever (an endless loop) or
 more than 256 MB of memory, hubba stops it, shows why on its page, and starts it again
 the next time it's used. Its saved data is kept, and hubba keeps old versions of every
 file in a `.history` folder.
+
+It can't reach anything else either: not your files, programs or other plugins' data, and on
+the network only the hosts you allowed. The exact limits are in
+[`ABI.md`](../../crates/hubba-plugin/ABI.md#limits); the attacks they are tested against
+are in `crates/hubba-wasm/tests/attacks.rs`.
 
 ## Other languages
 

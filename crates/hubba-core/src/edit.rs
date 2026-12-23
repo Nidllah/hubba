@@ -78,6 +78,10 @@ mod tests {
 
     /// One frame of a page with a text field at the top. Returns how it was left and
     /// whether Esc closes the page.
+    ///
+    /// Not for Miri: egui's text drawing (`vello_cpu`) reads a byte buffer as `u32`s and
+    /// panics if it isn't aligned for that. Real allocators always align it; Miri
+    /// deliberately doesn't. Any test that draws text has to be skipped there.
     fn frame(ctx: &Context, text: &mut String, events: Vec<Event>) -> (Option<Left>, bool) {
         let mut out = (None, false);
         let input = RawInput {
@@ -118,6 +122,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // draws text, see `frame`
     fn enter_and_a_press_outside_save_and_esc_does_not() {
         let (ctx, mut t) = typing();
         assert_eq!(frame(&ctx, &mut t, key(Key::Enter)).0, Some(Left::Enter));
@@ -138,6 +143,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // draws text, see `frame`
     fn esc_leaves_the_field_first_and_closes_the_page_next() {
         let (ctx, mut t) = typing();
         assert!(!frame(&ctx, &mut t, key(Key::Escape)).1);

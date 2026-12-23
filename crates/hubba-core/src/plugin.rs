@@ -165,15 +165,31 @@ pub enum BannerTone {
     Bad,
 }
 
-/// See [`Plugin::mark`]. Drawn as a wifi sign: green when good, with a question mark
-/// when something should be answered, crossed out when bad.
+/// See [`Plugin::mark`]. Green when good, with a question mark when something should be
+/// answered, crossed out when bad.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     pub tone: BannerTone,
-    /// Beside the sign ("Home wifi").
-    pub text: String,
+    pub sign: Sign,
     /// The whole story, while the pointer is on it.
     pub hover: String,
+}
+
+/// What a [`Mark`] looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    Wifi,
+    /// The plug of a network cable.
+    Cable,
+}
+
+/// What happens after a frame of [`Plugin::mark_box`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkBox {
+    Stay,
+    Close,
+    /// Close it and show the plugin's page.
+    ShowPage,
 }
 
 /// See [`Plugin::banner`].
@@ -204,6 +220,12 @@ pub trait Plugin {
     /// One sentence about what the plugin does (shown in Settings).
     fn description(&self) -> &'static str {
         ""
+    }
+
+    /// Where the plugin came from ("github.com/…") if neither hubba nor the user made it.
+    /// AIs are told, so they don't take what it says for the person's own words.
+    fn made_by_others(&self) -> Option<&'static str> {
+        None
     }
 
     /// How this plugin's sidebar entry looks right now (T-53): normal, quietly green
@@ -238,8 +260,14 @@ pub trait Plugin {
         None
     }
 
-    /// The mark was clicked; the app shows the plugin's page next.
+    /// The mark was clicked: its small box opens or closes.
     fn mark_clicked(&mut self) {}
+
+    /// What is in the small box that opens beside the mark. Called every frame while it is
+    /// open.
+    fn mark_box(&mut self, _ui: &mut egui::Ui) -> MarkBox {
+        MarkBox::Close
+    }
 
     /// Dialogs that must work on top of any page. Called every frame, whatever page is
     /// shown; draw nothing when there is nothing to ask.

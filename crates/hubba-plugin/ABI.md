@@ -18,8 +18,33 @@ a plugin keeps running after updates.
   hubba never allocates inside the plugin.
 - The plugin runs in a sandbox. It can only do what the functions below allow: no files,
   no network except the hosts the user allowed (see Network), no threads of its own.
-- A call that runs too long (an endless loop) or uses more than 256 MB of memory is
-  stopped. The plugin is then restarted fresh on its next use; its saved data is kept.
+- A call that runs too long (an endless loop) or uses too much (see Limits) is stopped.
+  The plugin is then restarted fresh on its next use; its saved data is kept.
+- `info` and `tools` are asked of a separate copy that sees no saved data, no network and a
+  clock that stands still, so the answers depend on the plugin file alone. What the user was
+  shown when they said yes to a plugin can't become something else later. A plugin that is
+  switched off isn't started at all.
+
+## Limits
+
+Generous for a real plugin; they are there for one that isn't.
+
+| What | Most |
+|---|---|
+| Plugin file | 32 MB |
+| Memory, all its memories together | 256 MB |
+| Work per call in the window / per tool call | about 0.5 s / 10 s. What hubba does for the plugin (saving, laying out text) counts too |
+| `refresh` over time | a few percent of one processor core; over that it is called less often |
+| Saved files | 256 files, 16 MB each, 64 MB together |
+| Answer to a request | 8 MB |
+| Text in one widget / text field | 100 kB (the rest is cut) / 1 MB |
+| `name`, `description`, `guide` | 40, 300 and 8000 characters; `name` and `description` are one line. Characters nobody can see are taken out |
+| `net` | 32 hosts: a plain name or IP address, no port or `https://`; other letters as `xn--…` |
+| `tools` | 100; `description` 2048 characters, `input_schema` 20 kB |
+| Log | 100 lines per call, 2000 characters each |
+
+An `id` can't be, or start with, another plugin's id and `_` (tools are named
+`<id>_<tool>`), and a `name` can't be one that is taken, such as "Tasks" or "Settings".
 
 ## What the plugin exports
 
@@ -37,7 +62,7 @@ output: new methods are only ever added, and an empty answer means "the default"
 | `method` | Extra fields | Answer |
 |---|---|---|
 | `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `net`: list of host names it wants to reach (see Network). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
-| `tools` | | `[{"name", "description", "input_schema"}]`, like MCP tools. Exposed to AI agents as `<id>_<name>`. |
+| `tools` | | `[{"name", "description", "input_schema"}]`, like MCP tools. Exposed to AI agents as `<id>_<name>`. Always the same list: it is asked for once, without saved data (see above). |
 | `call_tool` | `name`, `args` (object) | Any JSON. A JSON string is shown to the agent as plain text. Return error `1` for a failed call. |
 | `search_items` | | `[{"id", "title", "subtitle", "keywords", "scopes"}]` for hubba's search bar. |
 | `open_item` | `id` | The user picked a search result: show it. |
@@ -70,7 +95,7 @@ output: new methods are only ever added, and an empty answer means "the default"
 `set_*` values are kept by hubba, so it never has to call the plugin just to draw the
 sidebar.
 
-## Network (`http_*` imports)
+## Network (`http_*` and `ws_*` imports)
 
 A plugin can only reach the hosts in its `info.net`, and each only after the user allowed
 it. hubba asks on the plugin's page in the window ("<name> wants to reach <host>",
@@ -84,13 +109,38 @@ warning: a request answers `"permission": "ask"` until the user allowed that too
 the host itself is already allowed. Use `https://` where the server has it. Redirects are
 followed (at most 10) only to hosts the user allowed; a redirect to anywhere else is an
 `error`. Headers other than `Accept`, `Accept-Language` and `Content-Type` are not sent on
-to another host.
+to another host. `Host` and the headers about the connection itself are hubba's to write.
+
+An internet name that leads to a device on the home network (or this computer) is refused
+over `http://`: use the device's address or its local name (`nas.local`), or `https://`.
 
 | Import | Signature | Meaning |
 |---|---|---|
 | `http_request` | `(ptr, len) -> i64` | Start a request: JSON `{"method": "GET", "url", "headers": {..}, "body": "text", "timeout_ms": 30000}` (`method`, `headers`, `body`, `timeout_ms` optional; methods GET, HEAD, DELETE, POST, PUT, PATCH; `http`/`https` only). Returns a handle. |
 | `http_poll` | `(handle: i64) -> i32` | `-1` = not done yet, else the length of the answer (then `result_read`): `{"status", "headers", "body"}` (any status, body as text, at most 16 MB) or `{"error": "...", "permission": "ask" \| "refused"}`. Each answer is given once. |
-| `http_wait` | `(handle: i64, timeout_ms: i64) -> i32` | Like `http_poll`, but waits up to `timeout_ms` (max 120 s). In the window it never waits. |
+| `http_wait` | `(handle: i64, timeout_ms: i64) -> i32` | Like `http_poll`, but waits up to `timeout_ms`. Only a tool call can wait, 120 s in all; in the window it never waits. |
+
+### Connections that stay open (`ws_*` imports)
+
+For hearing at once when something happens (WebSocket), instead of asking again and again.
+The same hosts, questions and rules as above: `ws://` counts as `http://`, `wss://` as
+`https://`. Redirects aren't followed. A connection closes when the plugin closes it, stops,
+is switched off, or the user takes back their yes. hubba answers pings itself.
+These imports came after 0.2.27: an older hubba can't start a plugin that uses them.
+
+At most 4 are open at once, a message is at most 8 MB, and 8 MB (or 4096 messages) wait for
+the plugin; after that the other side has to wait. While the plugin's page is shown, hubba
+draws it again when a message comes (at most 20 times a second); otherwise the next
+`refresh` picks them up.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `ws_open` | `(ptr, len) -> i64` | Open a connection: JSON `{"url": "wss://…", "headers": {..}}` (`headers` optional; `Sec-WebSocket-Protocol` is the only `Sec-WebSocket-*` one allowed). Returns a handle. |
+| `ws_send` | `(handle: i64, ptr, len) -> i32` | Send text (also before it is connected: it goes out then). `0` = taken, `-1` = closed, or too much is waiting to be sent already. |
+| `ws_poll` | `(handle: i64) -> i32` | The length of the next message (then `result_read`), or `-1` = nothing new, `-2` = still connecting, `-3` = closed and nothing left. Only text: other messages are left out. |
+| `ws_wait` | `(handle: i64, timeout_ms: i64) -> i32` | Like `ws_poll`, but waits up to `timeout_ms` for something, under the same rules as `http_wait`. |
+| `ws_closed` | `(handle: i64) -> i32` | After `-3`: the length of `{"error": "...", "permission": "ask" \| "refused"}`, given once. `-1` = not closed. |
+| `ws_close` | `(handle: i64)` | Close it. What was sent before goes out first. |
 
 ## Drawing (`ui_*` imports, only during `ui` / `settings_ui`)
 

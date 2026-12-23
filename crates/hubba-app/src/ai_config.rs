@@ -3,7 +3,7 @@
 //! These files belong to the user and to other programs, so the rules are strict:
 //!
 //! - Only the characters of our own entry change. Comments, order, spacing and line
-//!   endings elsewhere stay exactly as they were (JSON with comments, and TOML).
+//!   endings elsewhere stay exactly as they were (JSON with comments, TOML and YAML).
 //! - A file that can't be read or understood is never written.
 //! - The old file is saved next to it (`<name>.hubba-backup`) before anything is written.
 //! - The new text is read back and compared with the old one before it is saved: if
@@ -19,6 +19,7 @@ use jsonc_parser::ParseOptions;
 use serde_json::{json, Map, Value};
 use toml_edit::DocumentMut;
 
+use crate::ai_yaml;
 use crate::claude::{Launch, SERVER_NAME};
 
 /// How a settings file is written, and the name of the list of MCP servers in it.
@@ -27,6 +28,8 @@ pub enum Format {
     /// JSON; comments and trailing commas are accepted and kept.
     Json(&'static str),
     Toml(&'static str),
+    /// See `ai_yaml.rs`.
+    Yaml(&'static str),
 }
 
 /// What [`connect`] did.
@@ -79,6 +82,7 @@ pub fn connect(
     let new = match format {
         Format::Json(list) => json_set(text, list, &set),
         Format::Toml(list) => toml_set(text, list, &set),
+        Format::Yaml(list) => yaml_edit(text, |t| ai_yaml::set(t, list, &set)),
     }
     .ok_or_else(|| {
         format!(
@@ -105,6 +109,7 @@ pub fn disconnect(path: &Path, format: Format) -> Result<bool, String> {
     let new = match format {
         Format::Json(list) => json_remove(&old, list),
         Format::Toml(list) => toml_remove(&old, list),
+        Format::Yaml(list) => yaml_edit(&old, |t| ai_yaml::remove(t, list)),
     }
     .ok_or_else(|| format!("couldn't take hubba out of {}", path.display()))?;
     save(path, format, Some(&old), &new)?;
@@ -234,6 +239,11 @@ fn values(path: &Path, format: Format, text: &str) -> Result<Value, String> {
                 .map_err(|e| untouched(&format!("isn't valid TOML ({e})")))?;
             (toml_table(doc.as_table()), list)
         }
+        Format::Yaml(list) => {
+            let root = ai_yaml::values(text, list)
+                .map_err(|e| untouched(&format!("isn't valid YAML ({e})")))?;
+            (root, list)
+        }
     };
     let ok = root.is_object()
         && root.get(list).is_none_or(|servers| {
@@ -248,7 +258,7 @@ fn values(path: &Path, format: Format, text: &str) -> Result<Value, String> {
 
 fn list_name(format: Format) -> &'static str {
     match format {
-        Format::Json(list) | Format::Toml(list) => list,
+        Format::Json(list) | Format::Toml(list) | Format::Yaml(list) => list,
     }
 }
 
@@ -419,7 +429,12 @@ fn toml_remove(text: &str, list: &str) -> Option<String> {
     Some(format!("{bom}{}", same_line_ends(body, doc.to_string())))
 }
 
-/// `toml_edit` ends the lines it writes with `\n`; a Windows file keeps its `\r\n`.
+fn yaml_edit(text: &str, edit: impl FnOnce(&str) -> Option<String>) -> Option<String> {
+    let (bom, body) = split_bom(text);
+    Some(format!("{bom}{}", same_line_ends(body, edit(body)?)))
+}
+
+/// New lines are written with `\n`; a Windows file keeps its `\r\n`.
 fn same_line_ends(old: &str, new: String) -> String {
     let windows = old.matches("\r\n").count();
     if windows > 0 && windows == old.matches('\n').count() {
@@ -435,6 +450,7 @@ mod tests {
 
     const JSON: Format = Format::Json("mcpServers");
     const TOML: Format = Format::Toml("mcp_servers");
+    const YAML: Format = Format::Yaml("mcp_servers");
 
     fn launch() -> Launch {
         Launch {
@@ -535,6 +551,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The new text is only saved when nothing else changed; these can't be done safely.
+    #[test]
+    fn yaml_where_something_else_would_change_is_left_alone() {
+        let d = temp("yaml-odd");
+        for text in [
+            // Text that runs to the end of the file, and takes a line more with it.
+            "a: |\n  text",
+            // Something after the end mark.
+            "a: 1\n...\n",
+        ] {
+            let f = put(&d, text);
+            assert!(connect(&f, YAML, &launch(), &[]).is_err(), "{text}");
+            assert_eq!(get(&f), text);
+            assert!(!backup_path(&f).exists());
+        }
+        // Another entry uses a piece of ours.
+        let text =
+            "mcp_servers:\n  hubba:\n    command: x\n    env: &e {A: b}\n  other:\n    env: *e\n";
+        let f = put(&d, text);
+        assert!(disconnect(&f, YAML).is_err());
+        assert_eq!(get(&f), text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn toml_written_in_one_line_works_too() {
         let d = temp("inline");
@@ -550,7 +590,7 @@ mod tests {
     #[test]
     fn missing_and_empty_files_get_only_hubba() {
         let d = temp("empty");
-        for format in [JSON, TOML] {
+        for format in [JSON, TOML, YAML] {
             let f = d.join("new").join("config");
             assert_eq!(state(&f, format, &launch()), State::NotConnected);
             assert_eq!(disconnect(&f, format), Ok(false));
@@ -577,6 +617,13 @@ mod tests {
             (TOML, "a = "),
             (TOML, "mcp_servers = 1"),
             (TOML, "[[mcp_servers]]\nname = \"x\""),
+            (YAML, "a: [1"),
+            (YAML, "- a\n- b\n"),
+            (YAML, "mcp_servers: [x]\n"),
+            (YAML, "mcp_servers:\n  hubba: x\n"),
+            (YAML, "a: 1\na: 2\n"),
+            (YAML, "a: 1\n---\nb: 2\n"),
+            (YAML, "base: &b\n  x: {url: y}\nmcp_servers: *b\n"),
         ] {
             let f = put(&d, text);
             assert!(connect(&f, format, &launch(), &[]).is_err(), "{text}");
@@ -598,6 +645,10 @@ mod tests {
         for (format, old) in [
             (JSON, "\u{feff}{\r\n  \"a\": 1\r\n}\r\n"),
             (TOML, "\u{feff}a = 1\r\n\r\n[b]\r\nc = 2\r\n"),
+            (
+                YAML,
+                "\u{feff}a: 1\r\nmcp_servers:\r\n  b:\r\n    url: x\r\nc: 2\r\n",
+            ),
         ] {
             let f = put(&d, old);
             assert_eq!(connect(&f, format, &launch(), &[]), Ok(Change::Added));

@@ -447,12 +447,16 @@ pub struct Wordmark {
     pub height: f32,
 }
 
-/// See [`Pictures::sidebar`]. It is drawn as wide as the sidebar.
+/// See [`Pictures::sidebar`]. It is drawn as wide as the sidebar at its widest, and never
+/// smaller: a narrower sidebar shows less of it.
 #[derive(Clone, Copy, Debug)]
 pub struct SidebarArt {
     pub png: &'static [u8],
     /// The space under it, in points.
     pub above_bottom: f32,
+    /// How far from its left edge its motif is (0 to 1): that stays in the middle of the
+    /// sidebar as it gets narrower.
+    pub focus: f32,
 }
 
 impl Pictures {

@@ -71,10 +71,10 @@ models manage.
 
 - **Claude:** **Settings → AI → Connect** next to Claude (or run `hubba connect-claude`).
   hubba adds itself to Claude Desktop and Claude Code. Restart Claude Desktop afterwards.
-- **Codex and ChatGPT, Cursor (Grok Build), VS Code, Antigravity, Zed:** **Settings →
-  AI → Connect** next to the app (or run `hubba connect-ai codex`, `cursor`, `vscode`,
-  `antigravity` or `zed`). Restart the app afterwards. Only hubba's own entry in the app's settings changes, and the old file is
-  saved as a backup.
+- **Codex and ChatGPT, Cursor (Grok Build), VS Code, Antigravity, Zed, Hermes:**
+  **Settings → AI → Connect** next to the app (or run `hubba connect-ai codex`, `cursor`,
+  `vscode`, `antigravity`, `zed` or `hermes`). Restart the app afterwards. Only hubba's own
+  entry in the app's settings changes, and the old file is saved as a backup.
 - **Any other app** that supports [MCP](https://modelcontextprotocol.io): add an MCP
   server named `hubba` that runs `hubba mcp`, with the full path to hubba. **Settings →
   AI → Show how to do it by hand** shows the
@@ -157,8 +157,8 @@ hotel, a friend's wifi) hubba is silent: it shows itself to nobody, opens no por
 pauses contact with your other computers until you are back.
 
 The first time hubba sees a network it asks, also at home: click **Is it yours?** in the
-strip at the top. The wifi sign at the bottom of the sidebar always shows where you are;
-click it to see every network you've been on and to change your mind.
+strip at the top. The sign at the bottom of the sidebar always shows where you are;
+click it to change your mind, or to see every network you've been on.
 
 Each computer asks for itself. A network is recognised by its router, not by its name, so
 a wifi with the same name as yours is still a new one. A new router at home is too.

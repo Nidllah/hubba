@@ -84,6 +84,9 @@ pub struct Settings {
     pub accent: u32,
     /// How much the theme tones down the details. The same for every theme.
     pub strength: Strength,
+    /// How wide the sidebar is, and whether it shows only icons ([`crate::sidebar`]).
+    pub sidebar_width: f32,
+    pub sidebar_icons: bool,
     pub last_plugin: String,
     /// Ids of plugins the user switched off. A switched-off plugin is hidden from the
     /// sidebar and search, and its tools are not offered to agents. Its data is kept.
@@ -144,6 +147,8 @@ impl Default for Settings {
             light_theme: theme::HUBBA_LIGHT.id.to_owned(),
             accent: ACCENTS[0].0,
             strength: Strength::default(),
+            sidebar_width: crate::sidebar::WIDEST,
+            sidebar_icons: false,
             last_plugin: String::new(),
             disabled: Vec::new(),
             check_updates: true,

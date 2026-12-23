@@ -11,7 +11,7 @@
 //!
 //! What the router's address is, and the network's name for people, comes from the
 //! operating system: `/proc` and `NetworkManager` on Linux, the IP helper API and the
-//! registry on Windows, `netstat` and `arp` on macOS (which only gives the name to apps
+//! Network List Manager on Windows, `netstat` and `arp` on macOS (which only gives the name to apps
 //! that may see the user's location, so there it is missing).
 
 use std::collections::HashMap;
@@ -26,6 +26,14 @@ use crate::wire;
 
 type Mac = [u8; 6];
 
+/// How this computer reaches a network, as far as the system says.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Wifi,
+    Cable,
+}
+
 /// A network this computer is on right now (one per local address).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Network {
@@ -35,6 +43,7 @@ pub struct Network {
     /// What the system calls it ("Home wifi"), if it says. Chosen by whoever set up the
     /// network, so only for showing.
     pub name: String,
+    pub kind: Option<Kind>,
     pub router: Option<Ipv4Addr>,
     /// This computer's address there.
     pub ip: Ipv4Addr,
@@ -48,7 +57,7 @@ impl Network {
 
     /// For people: its name, or something to recognise it by.
     pub fn label(&self) -> String {
-        label(&self.name, self.router, Some(self.ip))
+        label(&self.name, self.kind, self.router, Some(self.ip))
     }
 
     /// Whoever is on this network came through a router: a wifi or a cable, not
@@ -58,9 +67,15 @@ impl Network {
     }
 }
 
-fn label(name: &str, router: Option<Ipv4Addr>, ip: Option<Ipv4Addr>) -> String {
+/// A network without a name is called by how this computer reaches it. The router's address
+/// is told beside it where there is room (see `networks_ui`).
+fn label(name: &str, kind: Option<Kind>, router: Option<Ipv4Addr>, ip: Option<Ipv4Addr>) -> String {
     match (name, router, ip) {
-        ("", Some(r), _) => format!("Router {r}"),
+        ("", Some(_), _) => match kind {
+            Some(Kind::Wifi) => "Wifi".into(),
+            Some(Kind::Cable) => "Cable".into(),
+            None => "Network".into(),
+        },
         ("", None, Some(ip)) => format!("No router ({ip})"),
         ("", None, None) => "No router".into(),
         (n, ..) => n.to_owned(),
@@ -74,6 +89,8 @@ pub struct KnownNetwork {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub kind: Option<Kind>,
     #[serde(default)]
     pub router: Option<Ipv4Addr>,
     /// `Some(true)`: theirs, hubba works there. `Some(false)`: stay hidden, and don't
@@ -90,7 +107,7 @@ pub struct KnownNetwork {
 
 impl KnownNetwork {
     pub fn label(&self) -> String {
-        label(&self.name, self.router, None)
+        label(&self.name, self.kind, self.router, None)
     }
 }
 
@@ -126,10 +143,12 @@ impl Known {
             // Once an hour is enough.
             let new = now - k.last_seen > 3600
                 || (!n.name.is_empty() && k.name != n.name)
+                || (n.kind.is_some() && k.kind != n.kind)
                 || k.router != n.router;
             if new {
                 k.last_seen = now;
                 k.router = n.router;
+                k.kind = n.kind.or(k.kind);
                 if !n.name.is_empty() {
                     k.name.clone_from(&n.name);
                 }
@@ -139,6 +158,7 @@ impl Known {
         self.0.push(KnownNetwork {
             id: n.id.clone(),
             name: n.name.clone(),
+            kind: n.kind,
             router: n.router,
             trusted: None,
             since: 0,
@@ -373,13 +393,35 @@ type Local = (String, Ipv4Addr, Ipv4Addr);
 const NO_ANSWER: Duration = Duration::from_secs(15);
 /// How long a router's address is remembered when the system forgets it for a moment.
 const KEEP: Duration = Duration::from_secs(60);
+/// How often to ask for a network's name: right after connecting, the system may not know
+/// it yet. After that it has none.
+const NAME_TRIES: u8 = 5;
+
+/// What the system says about a network, asked for once.
+#[derive(Default)]
+struct Named {
+    name: String,
+    kind: Option<Kind>,
+    tries: u8,
+}
+
+impl Named {
+    /// Ask for the name again, if it is still missing.
+    fn ask(&mut self, name: impl FnOnce() -> Option<String>) {
+        if self.name.is_empty() && self.tries < NAME_TRIES {
+            self.tries += 1;
+            self.name = clean(&name().unwrap_or_default());
+        }
+    }
+}
 
 /// What was found out about a router: (its adapter, our address, its address) → its
 /// hardware address and when that was last seen, or since when it is missing.
 #[derive(Default)]
 pub struct Watch {
     seen: HashMap<(String, Ipv4Addr, Ipv4Addr), (Option<Mac>, Instant)>,
-    names: HashMap<String, String>,
+    /// By network and adapter: a wifi and a cable can lead to the same network.
+    names: HashMap<(String, String), Named>,
 }
 
 impl Watch {
@@ -413,14 +455,16 @@ impl Watch {
                 }
                 continue;
             }
-            n.name = self
+            let known = self
                 .names
-                .entry(n.id.clone())
-                .or_insert_with(|| {
-                    let mac = n.router.and_then(|r| os::mac_of(adapter, n.ip, r));
-                    clean(&os::name_of(adapter, mac).unwrap_or_default())
-                })
-                .clone();
+                .entry((n.id.clone(), adapter.clone()))
+                .or_insert_with(|| Named {
+                    kind: os::kind_of(adapter),
+                    ..Named::default()
+                });
+            known.ask(|| os::name_of(adapter));
+            n.name.clone_from(&known.name);
+            n.kind = known.kind;
         }
         nets
     }
@@ -442,6 +486,7 @@ impl Watch {
                 let net = |id: String, router| Network {
                     id,
                     name: String::new(),
+                    kind: None,
                     router,
                     ip: *ip,
                     mask: *mask,
@@ -525,7 +570,17 @@ fn parse_mac(s: &str) -> Option<Mac> {
 
 #[cfg(target_os = "linux")]
 mod os {
-    use super::{parse_mac, Ipv4Addr, Mac, Router};
+    use super::{parse_mac, Ipv4Addr, Kind, Mac, Router};
+
+    /// A virtual adapter (a bridge, a VPN) has no `device`: neither.
+    pub fn kind_of(adapter: &str) -> Option<Kind> {
+        let at = std::path::Path::new("/sys/class/net").join(adapter);
+        if at.join("wireless").exists() || at.join("phy80211").exists() {
+            Some(Kind::Wifi)
+        } else {
+            at.join("device").exists().then_some(Kind::Cable)
+        }
+    }
 
     pub fn routers() -> Vec<Router> {
         parse_routes(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
@@ -579,7 +634,7 @@ mod os {
     }
 
     /// The name of NetworkManager's connection ("Home wifi"), where it is used.
-    pub fn name_of(adapter: &str, _mac: Option<Mac>) -> Option<String> {
+    pub fn name_of(adapter: &str) -> Option<String> {
         let out = std::process::Command::new("nmcli")
             .args(["-t", "-f", "DEVICE,NAME", "connection", "show", "--active"])
             .stderr(std::process::Stdio::null())
@@ -599,7 +654,7 @@ mod os {
 
 #[cfg(target_os = "macos")]
 mod os {
-    use super::{mac_text, Ipv4Addr, Mac, Router};
+    use super::{mac_text, Ipv4Addr, Kind, Mac, Router};
 
     fn run(cmd: &str, args: &[&str]) -> String {
         std::process::Command::new(cmd)
@@ -617,15 +672,38 @@ mod os {
         mac_text::parse_arp(&run("/usr/sbin/arp", &["-n", &router.to_string()]), adapter)
     }
 
-    pub fn name_of(_adapter: &str, _mac: Option<Mac>) -> Option<String> {
+    pub fn name_of(_adapter: &str) -> Option<String> {
         None
+    }
+
+    pub fn kind_of(adapter: &str) -> Option<Kind> {
+        let ports = run("/usr/sbin/networksetup", &["-listallhardwareports"]);
+        mac_text::parse_ports(&ports, adapter)
     }
 }
 
 /// What macOS's tools print. Apart from [`os`] so it is tested everywhere.
 #[cfg(any(target_os = "macos", test))]
 mod mac_text {
-    use super::{parse_mac, Mac, Router};
+    use super::{parse_mac, Kind, Mac, Router};
+
+    /// `Hardware Port: Wi-Fi`, and `Device: en0` on the next line.
+    pub fn parse_ports(text: &str, adapter: &str) -> Option<Kind> {
+        let mut port = "";
+        for l in text.lines() {
+            if let Some(p) = l.strip_prefix("Hardware Port: ") {
+                port = p;
+            } else if l.strip_prefix("Device: ") == Some(adapter) {
+                return if port == "Wi-Fi" {
+                    Some(Kind::Wifi)
+                } else {
+                    let cable = ["Ethernet", "LAN"].iter().any(|w| port.contains(w));
+                    cable.then_some(Kind::Cable)
+                };
+            }
+        }
+        None
+    }
 
     /// `default  192.168.1.1  UGScg  en0`
     pub fn parse_netstat(text: &str) -> Vec<Router> {
@@ -660,8 +738,18 @@ mod mac_text {
 
 #[cfg(windows)]
 mod os {
-    use std::ptr::{null, null_mut};
+    use std::ptr::null;
 
+    use windows::core::{Interface, GUID};
+    use windows::Win32::Networking::NetworkListManager::{
+        INetwork, INetworkConnection, INetworkListManager, NA_NetworkClass, NetworkListManager,
+        NLM_NETWORK_IDENTIFIED,
+    };
+    use windows::Win32::System::Com::StructuredStorage::IPropertyBag;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Variant::VARIANT;
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, SendARP, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
@@ -669,14 +757,15 @@ mod os {
     };
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows_sys::Win32::Networking::WinSock::AF_INET;
-    use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
-        KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
-    };
 
-    use super::{Ipv4Addr, Mac, Router};
+    use super::{Ipv4Addr, Kind, Mac, Router};
 
     pub fn routers() -> Vec<Router> {
+        adapters().map_or_default(|list| read_list(&list))
+    }
+
+    /// The system's list of adapters, as [`each`] reads it.
+    fn adapters() -> Option<Vec<u64>> {
         let flags = GAA_FLAG_INCLUDE_GATEWAYS
             | GAA_FLAG_SKIP_ANYCAST
             | GAA_FLAG_SKIP_MULTICAST
@@ -697,26 +786,45 @@ mod os {
                 )
             };
             match r {
-                ERROR_SUCCESS => return read_list(&buf),
+                ERROR_SUCCESS => return Some(buf),
                 ERROR_BUFFER_OVERFLOW => {}
-                _ => return Vec::new(),
+                _ => return None,
             }
         }
-        Vec::new()
+        None
+    }
+
+    /// The adapters that are up, each with its number.
+    fn each(buf: &[u64]) -> impl Iterator<Item = (u32, &IP_ADAPTER_ADDRESSES_LH)> {
+        let mut at: *const IP_ADAPTER_ADDRESSES_LH = buf.as_ptr().cast();
+        std::iter::from_fn(move || {
+            // SAFETY: GetAdaptersAddresses filled `buf` with a linked list whose pointers
+            // stay inside it, ended by null.
+            let a = unsafe { at.as_ref() }?;
+            at = a.Next;
+            Some(a)
+        })
+        .filter(|a| a.OperStatus == IfOperStatusUp)
+        // SAFETY: the union always holds the index.
+        .map(|a| (unsafe { a.Anonymous1.Anonymous.IfIndex }, a))
+    }
+
+    pub fn kind_of(adapter: &str) -> Option<Kind> {
+        // The numbers IANA gave these kinds of adapter.
+        const ETHERNET: u32 = 6;
+        const WIFI: u32 = 71;
+        let list = adapters()?;
+        let (_, a) = each(&list).find(|(index, _)| index.to_string() == adapter)?;
+        match a.IfType {
+            WIFI => Some(Kind::Wifi),
+            ETHERNET => Some(Kind::Cable),
+            _ => None,
+        }
     }
 
     fn read_list(buf: &[u64]) -> Vec<Router> {
         let mut out = Vec::new();
-        let mut at: *const IP_ADAPTER_ADDRESSES_LH = buf.as_ptr().cast();
-        // SAFETY: GetAdaptersAddresses filled `buf` with a linked list whose pointers
-        // stay inside it, ended by null.
-        while let Some(a) = unsafe { at.as_ref() } {
-            at = a.Next;
-            if a.OperStatus != IfOperStatusUp {
-                continue;
-            }
-            // SAFETY: the union always holds the index.
-            let index = unsafe { a.Anonymous1.Anonymous.IfIndex };
+        for (index, a) in each(buf) {
             let mut gw = a.FirstGatewayAddress;
             // SAFETY: as above.
             while let Some(g) = unsafe { gw.as_ref() } {
@@ -759,115 +867,81 @@ mod os {
         (r == ERROR_SUCCESS && len == 6 && mac != [0; 6]).then_some(mac)
     }
 
-    const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList";
+    /// COM on this thread, for as long as this lives.
+    struct Com(bool);
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain([0]).collect()
+    impl Com {
+        fn start() -> Self {
+            // SAFETY: stopped again below, on the same thread. It fails if the
+            // thread already uses COM in another way, which works as well.
+            Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+        }
     }
 
-    /// The names of the keys in a registry key under `HKEY_LOCAL_MACHINE`.
-    fn subkeys(path: &str) -> Vec<String> {
-        let mut key: HKEY = null_mut();
-        // SAFETY: a zero-terminated path; the key is closed below.
-        let r = unsafe {
-            RegOpenKeyExW(
-                HKEY_LOCAL_MACHINE,
-                wide(path).as_ptr(),
-                0,
-                KEY_READ,
-                &raw mut key,
-            )
-        };
-        if r != ERROR_SUCCESS {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for i in 0..1000 {
-            let mut name = [0u16; 256];
-            let mut len = 256u32;
-            // SAFETY: `name` has room for `len` characters.
-            let r = unsafe {
-                RegEnumKeyExW(
-                    key,
-                    i,
-                    name.as_mut_ptr(),
-                    &raw mut len,
-                    null(),
-                    null_mut(),
-                    null_mut(),
-                    null_mut(),
-                )
-            };
-            if r != ERROR_SUCCESS {
-                break;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: started above.
+                unsafe { CoUninitialize() };
             }
-            out.push(String::from_utf16_lossy(&name[..len as usize]));
         }
-        // SAFETY: opened above.
-        unsafe { RegCloseKey(key) };
-        out
     }
 
-    fn value(path: &str, name: &str, kind: u32) -> Option<Vec<u8>> {
-        let mut buf = [0u8; 1024];
-        let mut len = 1024u32;
-        // SAFETY: `buf` has room for `len` bytes.
-        let r = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                wide(path).as_ptr(),
-                wide(name).as_ptr(),
-                kind,
-                null_mut(),
-                buf.as_mut_ptr().cast(),
-                &raw mut len,
-            )
-        };
-        (r == ERROR_SUCCESS).then(|| buf[..len as usize].to_vec())
+    /// The name Windows shows for the network (the wifi's name, unless the user changed
+    /// it). Asked of Windows, not read from its list in the registry: only administrators
+    /// may read that.
+    pub fn name_of(adapter: &str) -> Option<String> {
+        let list = adapters()?;
+        let (_, a) = each(&list).find(|(index, _)| index.to_string() == adapter)?;
+        // SAFETY: the name is a zero-terminated text inside the same list.
+        let guid = unsafe { std::ffi::CStr::from_ptr(a.AdapterName.cast()) };
+        let guid = parse_guid(guid.to_str().ok()?)?;
+        let _com = Com::start();
+        network_name(guid).ok().flatten()
     }
 
-    fn words(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
-        let (pairs, _) = bytes.as_chunks::<2>();
-        pairs.iter().map(|p| u16::from_le_bytes(*p))
+    /// `{F31B3ADE-4127-4288-AFB7-B0B64305A609}`
+    pub fn parse_guid(s: &str) -> Option<GUID> {
+        let hex = s.strip_prefix('{')?.strip_suffix('}')?.replace('-', "");
+        (hex.len() == 32)
+            .then(|| u128::from_str_radix(&hex, 16).ok())?
+            .map(GUID::from_u128)
     }
 
-    fn text(path: &str, name: &str) -> Option<String> {
-        let b = value(path, name, RRF_RT_REG_SZ)?;
-        let w: Vec<u16> = words(&b).take_while(|c| *c != 0).collect();
-        Some(String::from_utf16_lossy(&w)).filter(|s| !s.is_empty())
-    }
-
-    /// Windows remembers every network with its router's address and name (the wifi's
-    /// name, unless the user changed it). Of several, the one used last.
-    pub fn name_of(_adapter: &str, mac: Option<Mac>) -> Option<String> {
-        let mac = mac?;
-        let mut best: Option<(Vec<u16>, String)> = None;
-        for kind in ["Unmanaged", "Managed"] {
-            let list = format!(r"{LIST}\Signatures\{kind}");
-            for k in subkeys(&list) {
-                let k = format!(r"{list}\{k}");
-                if value(&k, "DefaultGatewayMac", RRF_RT_REG_BINARY).as_deref() != Some(&mac[..]) {
+    fn network_name(adapter: GUID) -> windows::core::Result<Option<String>> {
+        // SAFETY: COM is running on this thread (see `name_of`), and everything asked for
+        // is let go before it stops.
+        unsafe {
+            let manager: INetworkListManager =
+                CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
+            let all = manager.GetNetworkConnections()?;
+            loop {
+                let mut one: [Option<INetworkConnection>; 1] = [None];
+                all.Next(&mut one, None)?;
+                let [Some(c)] = one else {
+                    return Ok(None);
+                };
+                if c.GetAdapterId()? != adapter {
                     continue;
                 }
-                let Some(guid) = text(&k, "ProfileGuid") else {
-                    continue;
-                };
-                let profile = format!(r"{LIST}\Profiles\{guid}");
-                let Some(name) = text(&profile, "ProfileName") else {
-                    continue;
-                };
-                // A SYSTEMTIME: year, month, day of the week, day, hour, …
-                let mut used: Vec<u16> = value(&profile, "DateLastConnected", RRF_RT_REG_BINARY)
-                    .map_or_default(|b| words(&b).collect());
-                if used.len() > 2 {
-                    used.remove(2);
-                }
-                if best.as_ref().is_none_or(|(u, _)| used >= *u) {
-                    best = Some((used, name));
+                let network = c.GetNetwork()?;
+                // Until then it is called "Identifying…" or "Unidentified network".
+                if is_identified(&network) {
+                    return Ok(Some(network.GetName()?.to_string()));
                 }
             }
         }
-        best.map(|(_, name)| name)
+    }
+
+    /// Windows knows which network this is. Also if it doesn't say.
+    fn is_identified(network: &INetwork) -> bool {
+        let Ok(about) = network.cast::<IPropertyBag>() else {
+            return true;
+        };
+        let mut class = VARIANT::default();
+        // SAFETY: `class` is an empty value to fill in.
+        let read = unsafe { about.Read(NA_NetworkClass, &raw mut class, None) };
+        read.is_err() || i32::try_from(&class).map_or(true, |c| c == NLM_NETWORK_IDENTIFIED.0)
     }
 }
 
@@ -883,6 +957,7 @@ mod tests {
         Network {
             id: id.into(),
             name: String::new(),
+            kind: None,
             router: None,
             ip: ip(at),
             mask: ip("255.255.255.0"),
@@ -1051,6 +1126,77 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         }
         assert!(std::env::var_os("CI").is_none(), "no router: {found:?}");
+    }
+
+    /// Asked as whoever runs the tests. Every computer CI runs on has a named network.
+    #[cfg(windows)]
+    #[test]
+    fn windows_tells_the_networks_name() {
+        let guid = os::parse_guid("{F31B3ADE-4127-4288-AFB7-B0B64305A609}").unwrap();
+        assert_eq!(guid.to_u128(), 0xf31b_3ade_4127_4288_afb7_b0b6_4305_a609);
+        assert!(os::parse_guid("{F31B3ADE}").is_none());
+        let names: Vec<_> = os::routers()
+            .iter()
+            .map(|r| os::name_of(&r.adapter))
+            .collect();
+        println!("networks: {names:?}");
+        assert!(
+            std::env::var_os("CI").is_none() || names.iter().flatten().any(|n| !n.is_empty()),
+            "no name: {names:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_name_is_asked_for_again_a_few_times() {
+        let mut n = Named::default();
+        n.ask(|| None);
+        n.ask(|| Some(" Home wifi ".into()));
+        assert_eq!(n.name, "Home wifi");
+        n.ask(|| panic!("known already"));
+        let mut n = Named::default();
+        let mut asked = 0;
+        for _ in 0..20 {
+            n.ask(|| {
+                asked += 1;
+                None
+            });
+        }
+        assert_eq!(asked, NAME_TRIES);
+    }
+
+    #[test]
+    fn without_a_name_it_says_how_it_is_reached() {
+        let mut n = net("home", "192.168.1.5");
+        n.router = Some(ip("192.168.1.1"));
+        n.kind = Some(Kind::Cable);
+        assert_eq!(n.label(), "Cable");
+        let mut k = Known::default();
+        k.seen(&n, 1);
+        // The kind isn't always known at once, and isn't forgotten then.
+        n.kind = None;
+        assert!(!k.seen(&n, 2));
+        assert_eq!(k.get("home").unwrap().label(), "Cable");
+        n.kind = Some(Kind::Wifi);
+        assert!(k.seen(&n, 3), "something new to save");
+        assert_eq!(k.get("home").unwrap().label(), "Wifi");
+        n.name = "Home wifi".into();
+        assert_eq!(n.label(), "Home wifi");
+        // Saved by a version that didn't know.
+        let old: KnownNetwork =
+            hubba_core::serde_json::from_str(r#"{"id": "x", "router": "10.0.0.1"}"#).unwrap();
+        assert_eq!(old.label(), "Network");
+    }
+
+    #[test]
+    fn macos_ports() {
+        let text = "\nHardware Port: Ethernet Adapter (en3)\nDevice: en3\n\
+            Ethernet Address: aa\n\nHardware Port: Wi-Fi\nDevice: en0\n\n\
+            Hardware Port: Thunderbolt Bridge\nDevice: bridge0\n";
+        let kind = |a| mac_text::parse_ports(text, a);
+        assert_eq!(kind("en0"), Some(Kind::Wifi));
+        assert_eq!(kind("en3"), Some(Kind::Cable));
+        assert_eq!(kind("bridge0"), None);
+        assert_eq!(kind("en"), None);
     }
 
     #[test]

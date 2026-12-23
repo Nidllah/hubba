@@ -41,8 +41,8 @@ const BROWSE_WAIT: Duration = Duration::from_secs(15);
 use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
 use hubba_core::{
-    egui, Banner, JsonStore, Mark, NavStatus, Plugin, PluginContext, SearchItem, ToolResult,
-    ToolSpec,
+    egui, Banner, JsonStore, Mark, MarkBox, NavStatus, Plugin, PluginContext, SearchItem,
+    ToolResult, ToolSpec,
 };
 
 use model::{Action, Outbox, OutboxItem, Settings, Snapshot};
@@ -366,7 +366,14 @@ impl Plugin for DevicesPlugin {
     }
 
     fn mark_clicked(&mut self) {
-        self.ui.view = ui::View::Networks;
+        self.ui.stop_trusting = false;
+    }
+
+    fn mark_box(&mut self, ui: &mut egui::Ui) -> MarkBox {
+        let Some(s) = &self.service else {
+            return MarkBox::Close;
+        };
+        networks_ui::mark_box(ui, s, &mut self.ui)
     }
 
     fn banner_clicked(&mut self) {
@@ -1134,6 +1141,7 @@ mod agent_tools {
         let net = |id: &str, name: &str| net::Network {
             id: id.into(),
             name: name.into(),
+            kind: None,
             router: Some("10.0.0.1".parse().unwrap()),
             ip: "10.0.0.7".parse().unwrap(),
             mask: "255.255.255.0".parse().unwrap(),
@@ -2107,6 +2115,7 @@ mod end_to_end {
         let net = |id: &str| crate::net::Network {
             id: id.into(),
             name: "Cafe".into(),
+            kind: None,
             router: Some("127.0.0.2".parse().unwrap()),
             ip: "127.0.0.1".parse().unwrap(),
             mask: "255.0.0.0".parse().unwrap(),

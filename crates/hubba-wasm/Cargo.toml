@@ -12,6 +12,18 @@ serde.workspace = true
 serde_json.workspace = true
 wasmi.workspace = true
 ureq.workspace = true
+# Checksums of downloaded plugins (the devices plugin has it already).
+aws-lc-rs = "1"
+# Connections that stay open (ws.rs). The encryption is what ureq uses already.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
+
+[dev-dependencies]
+# The hostile plugins in tests/attacks.rs are written as WebAssembly text.
+wat = "1"
+# A certificate nobody trusts (ws.rs).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
 [lints]
 workspace = true

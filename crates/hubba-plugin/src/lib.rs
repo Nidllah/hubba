@@ -48,6 +48,7 @@ pub mod http;
 mod store;
 mod sys;
 mod ui;
+pub mod ws;
 
 #[doc(hidden)]
 pub mod __private;
@@ -83,7 +84,7 @@ pub struct Info {
     pub has_settings: bool,
     /// Host names the plugin wants to reach over the network, e.g.
     /// `&["api.open-meteo.com", "homeassistant.local"]`. Only these, and only after the
-    /// user allowed each one (see [`http`]). Plain `http://` is asked about separately, with
+    /// user allowed each one (see [`http`] and [`ws`]). Plain `http://` is asked about separately, with
     /// a warning: use `https://` where you can.
     pub net: &'static [&'static str],
 }
@@ -149,7 +150,8 @@ pub trait Plugin: Sized + 'static {
     /// `self.data.reload_if_changed();`
     fn refresh(&mut self) {}
 
-    /// Tools for AI agents.
+    /// Tools for AI agents. Always the same list: hubba asks once, on a copy of the plugin
+    /// that has no saved data. For things that vary, use an argument.
     fn tools(&self) -> Vec<Tool> {
         Vec::new()
     }

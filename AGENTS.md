@@ -35,6 +35,12 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
                            fonts a theme brings
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
+  src/github.rs          Find and download a plugin from its own GitHub repository
+  src/install.rs         What is installed from where, checked at every start; update, remove
+  src/http.rs, ws.rs     Requests and connections that stay open, to allowed hosts only
+  src/limits.rs          What a plugin may use: memory, work, files, text
+  src/clean.rs           Makes a plugin's own texts safe to show and to give an AI
+  tests/attacks.rs       Hostile plugins that try to get out; add yours here
   tests/fixtures/        Plugin files built once for each plugin API: never rebuild them
                          (only testkit-latest.wasm, today's build, may be rebuilt)
 examples/plugins/      How to write your own plugin + `jot`, a complete example
@@ -45,11 +51,13 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
   src/theme_ui.rs        Settings > Appearance: the small pictures of the themes
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
+  src/ai_yaml.rs         The same for YAML files (Hermes)
   src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
@@ -173,6 +181,10 @@ Rules for the plugin file API (`crates/hubba-plugin`, `crates/hubba-wasm`):
   implement it.
 - Anything a plugin can reach outside its sandbox (network, notifications…) is a new
   import that the user must be able to allow or refuse per plugin.
+- **Plugin files are other people's code.** Every import charges for the work it causes and
+  caps what it is given (`limits.rs`); text a plugin shows or tells an AI goes through
+  `clean.rs`. An installed plugin's id belongs to its GitHub repository (by number), and its
+  file is checked before it starts (`install.rs`). A new import or field gets an attack in `crates/hubba-wasm/tests/attacks.rs`.
 
 ## Adding a built-in plugin, step by step
 

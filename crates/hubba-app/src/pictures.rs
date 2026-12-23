@@ -14,8 +14,7 @@ pub struct Pictures {
     logo: Option<TextureHandle>,
     /// With the height it is drawn at.
     wordmark: Option<(TextureHandle, f32)>,
-    /// With the space under it.
-    sidebar: Option<(TextureHandle, f32)>,
+    sidebar: Option<(TextureHandle, theme::SidebarArt)>,
 }
 
 impl Pictures {
@@ -27,7 +26,7 @@ impl Pictures {
                 .and_then(|w| Some((load(ctx, "wordmark", w.png)?, w.height))),
             sidebar: theme
                 .sidebar
-                .and_then(|s| Some((load(ctx, "sidebar", s.png)?, s.above_bottom))),
+                .and_then(|s| Some((load(ctx, "sidebar", s.png)?, s))),
         }
     }
 
@@ -58,20 +57,23 @@ impl Pictures {
         }
     }
 
-    /// The sidebar's picture, as wide as the sidebar. `free`: where the rows at the top
-    /// end. In a low window the picture would lie behind them and make them hard to read,
-    /// so it is gone before it gets there.
-    pub fn sidebar(&self, sidebar: Rect, free: f32) -> Option<egui::Shape> {
-        let (art, above_bottom) = self.sidebar.as_ref()?;
-        let height = sidebar.width() / art.aspect_ratio();
-        let top = sidebar.bottom() - above_bottom - height;
+    /// The sidebar's picture, `width` wide. A narrower sidebar shows less of it, with its
+    /// motif in the middle. `free`: where the rows at the top end. In a low window the
+    /// picture would lie behind them and make them hard to read, so it is gone before it
+    /// gets there.
+    pub fn sidebar(&self, sidebar: Rect, width: f32, free: f32) -> Option<egui::Shape> {
+        let (art, how) = self.sidebar.as_ref()?;
+        let height = width / art.aspect_ratio();
+        let top = sidebar.bottom() - how.above_bottom - height;
         let seen = ((top - (free - ROW_GAP)) / FADE).clamp(0.0, 1.0);
         if seen <= 0.0 {
             return None;
         }
-        let size = vec2(sidebar.width(), height);
-        let rect = Rect::from_min_size(pos2(sidebar.left(), top), size);
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let shown = sidebar.width().min(width);
+        // Never past its own edges: that would leave an empty stripe.
+        let left = (how.focus * width - shown / 2.0).clamp(0.0, width - shown);
+        let rect = Rect::from_min_size(pos2(sidebar.left(), top), vec2(shown, height));
+        let uv = Rect::from_min_max(pos2(left / width, 0.0), pos2((left + shown) / width, 1.0));
         let tint = Color32::WHITE.gamma_multiply(seen);
         Some(egui::Shape::image(art.id(), rect, uv, tint))
     }
@@ -122,6 +124,7 @@ mod tests {
                 sidebar: Some(theme::SidebarArt {
                     png: ICON,
                     above_bottom: 100.0,
+                    focus: 0.6,
                 }),
             },
         );
@@ -130,10 +133,36 @@ mod tests {
         assert!(p.sidebar.is_some());
         // 200 wide and high, so its top is at 300.
         let sidebar = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 600.0));
-        assert!(p.sidebar(sidebar, 300.0).is_some());
+        assert!(p.sidebar(sidebar, 200.0, 300.0).is_some());
         assert!(
-            p.sidebar(sidebar, 300.0 + ROW_GAP).is_none(),
+            p.sidebar(sidebar, 200.0, 300.0 + ROW_GAP).is_none(),
             "never behind the rows"
         );
+        // What is seen of it across, in points of the picture.
+        let seen = |wide: f32| {
+            let sidebar = Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, 600.0));
+            let shape = p.sidebar(sidebar, 200.0, 0.0).unwrap();
+            assert_eq!(
+                shape.visual_bounding_rect().height(),
+                200.0,
+                "never smaller"
+            );
+            let egui::Shape::Mesh(mesh) = shape else {
+                unreachable!()
+            };
+            assert_eq!(
+                mesh.calc_bounds().size(),
+                vec2(wide, 200.0),
+                "never smaller"
+            );
+            let mut uv = Rect::NOTHING;
+            for v in &mesh.vertices {
+                uv.extend_with(v.uv);
+            }
+            ((uv.left() * 200.0).round(), (uv.right() * 200.0).round())
+        };
+        assert_eq!(seen(200.0), (0.0, 200.0));
+        assert_eq!(seen(180.0), (20.0, 200.0), "no empty stripe");
+        assert_eq!(seen(60.0), (90.0, 150.0), "120 is in the middle");
     }
 }

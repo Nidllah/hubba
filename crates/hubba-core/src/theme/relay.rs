@@ -53,6 +53,8 @@ pub static RELAY: Theme = Theme {
         sidebar: Some(SidebarArt {
             png: include_bytes!("../../assets/themes/relay/sidebar.png"),
             above_bottom: 141.0,
+            // The dish.
+            focus: 0.53,
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/relay/name.ttf")),

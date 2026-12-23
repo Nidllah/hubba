@@ -9,12 +9,15 @@ use eframe::egui::{
 use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Shortcut};
 use hubba_core::theme::{self, soft, FilledButton, Nav, Palette, ThemedText};
-use hubba_core::{Banner, BannerTone, JsonStore, Mark, NavStatus, Plugin, PluginContext};
+use hubba_core::{
+    Banner, BannerTone, JsonStore, Mark, MarkBox, NavStatus, Plugin, PluginContext, Sign,
+};
 
 use crate::pictures::Pictures;
 use crate::settings::{
     Settings, BACK, FORWARD, GO_DEVICES, GO_SETTINGS, GO_TASKS, NEW_TASK, SEARCH,
 };
+use crate::sidebar;
 use crate::tray::{Request, Requests, Tray};
 use crate::updater::{Note, State};
 
@@ -95,6 +98,8 @@ pub struct HubApp {
     pictures: Pictures,
     /// Plugins that panicked, with the message. They are not drawn until "Try again".
     crashed: std::collections::HashMap<&'static str, String>,
+    /// The sidebar's edge is being dragged: what it is until the person lets go.
+    sidebar_moving: Option<sidebar::Choice>,
     updater: crate::updater::Updater,
     last_update_check: Option<Instant>,
     /// "Open hubba" / "Quit hubba" from the tray or from a second start.
@@ -202,6 +207,7 @@ impl HubApp {
             applied_theme: "",
             pictures: Pictures::default(),
             crashed: std::collections::HashMap::new(),
+            sidebar_moving: None,
             updater: crate::updater::Updater::new(egui_ctx),
             last_update_check: None,
             requests,
@@ -403,18 +409,22 @@ impl HubApp {
                         .color(p.muted),
                 )
                 .on_hover_text("Installed hubba version");
-                ui.label(RichText::new("·").size(p.size.label).color(p.muted));
-                ui.hyperlink_to(
-                    RichText::new("GitHub").size(p.size.label).color(p.muted),
-                    crate::updater::repo_url(),
-                )
-                .on_hover_text("Open hubba's page on GitHub");
+                // It is also in Settings > About.
+                if ui.max_rect().width() >= ROOM_FOR_LINK {
+                    ui.label(RichText::new("·").size(p.size.label).color(p.muted));
+                    ui.hyperlink_to(
+                        RichText::new("GitHub").size(p.size.label).color(p.muted),
+                        crate::updater::repo_url(),
+                    )
+                    .on_hover_text("Open hubba's page on GitHub");
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     self.mode_icon(ui, p, egui::vec2(22.0, 20.0));
+                    self.marks(ui, p, egui::vec2(28.0, 22.0));
                 });
             });
             ui.add_space(6.0);
-            self.marks(ui, p, true);
             if nav_row(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
             }
@@ -451,23 +461,45 @@ impl HubApp {
         }
     }
 
-    /// The small signs plugins keep at the bottom of the sidebar ([`Plugin::mark`]).
-    fn marks(&mut self, ui: &mut egui::Ui, p: &Palette, with_text: bool) {
-        let mut clicked = None;
-        for (i, plugin) in self.plugins.iter().enumerate() {
-            if !self.enabled(i) || self.crashed.contains_key(plugin.id()) {
+    /// The small signs plugins keep at the bottom of the sidebar ([`Plugin::mark`]), each
+    /// with the box it opens.
+    fn marks(&mut self, ui: &mut egui::Ui, p: &Palette, size: egui::Vec2) {
+        let mut page = None;
+        for i in 0..self.plugins.len() {
+            let id = self.plugins[i].id();
+            if !self.enabled(i) || self.crashed.contains_key(id) {
                 continue;
             }
-            if let Some(m) = plugin.mark() {
-                if mark_row(ui, p, &m, with_text) {
-                    clicked = Some(i);
-                }
-                ui.add_space(4.0);
+            let plugin = &mut self.plugins[i];
+            let Some(m) = plugin.mark() else { continue };
+            let resp = mark_sign(ui, p, &m, size);
+            if resp.clicked() {
+                plugin.mark_clicked();
             }
+            let popup = egui::Popup::from_toggle_button_response(&resp)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .align(egui::RectAlign::TOP_START)
+                .frame(
+                    Frame::new()
+                        .fill(p.panel)
+                        .stroke(Stroke::new(1.0, p.line))
+                        .corner_radius(p.corner.dialog)
+                        .inner_margin(Margin::same(16)),
+                );
+            let popup_id = popup.get_id();
+            let shown = popup.show(|ui| crate::guard::guard(|| plugin.mark_box(ui)));
+            match shown.map(|s| s.inner) {
+                None | Some(Ok(MarkBox::Stay)) => continue,
+                Some(Ok(MarkBox::Close)) => {}
+                Some(Ok(MarkBox::ShowPage)) => page = Some(i),
+                Some(Err(e)) => {
+                    self.crashed.insert(id, e);
+                }
+            }
+            egui::Popup::close_id(ui.ctx(), popup_id);
         }
-        if let Some(i) = clicked {
+        if let Some(i) = page {
             self.select(i);
-            self.plugins[i].mark_clicked();
         }
     }
 
@@ -666,8 +698,9 @@ impl HubApp {
         self.show_settings = true;
     }
 
-    /// The sidebar in a narrow window: the logo and one icon per page, names on hover.
-    fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// The sidebar with icons only: the logo and one icon per page, names on hover. Returns
+    /// where the plugins' icons end.
+    fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) -> f32 {
         ui.add_space(4.0);
         let home = ui
             .vertical_centered(|ui| brand(ui, p, &self.pictures, false))
@@ -689,12 +722,14 @@ impl HubApp {
         if let Some(i) = clicked {
             self.select(i);
         }
+        let end = ui.cursor().top();
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(2.0);
             // The same icon as on the version line, sized like the other sidebar icons.
             self.mode_icon(ui, p, egui::vec2(38.0, 30.0));
             ui.add_space(4.0);
-            self.marks(ui, p, false);
+            self.marks(ui, p, egui::vec2(38.0, 30.0));
+            ui.add_space(4.0);
             if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
                 self.open_settings();
             }
@@ -722,6 +757,7 @@ impl HubApp {
                 _ => {}
             }
         });
+        end
     }
 
     /// "Update available" / "Restart" button in the sidebar, only when there is something to do.
@@ -1380,11 +1416,20 @@ impl eframe::App for HubApp {
         self.back_and_forward(&ui.ctx().clone());
         self.page_shortcuts(ui.ctx());
 
-        // In a narrow window the sidebar shows only icons (T-57).
-        let compact = ui.ctx().content_rect().width() < COMPACT_BELOW;
-        egui::Panel::left("hubba-sidebar")
+        let saved = {
+            let s = self.settings.get();
+            sidebar::Choice {
+                width: s.sidebar_width,
+                icons: s.sidebar_icons,
+            }
+        };
+        let width = self
+            .sidebar_moving
+            .unwrap_or(saved)
+            .width_in(ui.ctx().content_rect().width());
+        let side = egui::Panel::left("hubba-sidebar")
             .resizable(false)
-            .exact_size(if compact { SIDEBAR_ICONS } else { SIDEBAR_FULL })
+            .exact_size(width)
             .frame(
                 Frame::new()
                     .fill(p.sidebar)
@@ -1394,17 +1439,18 @@ impl eframe::App for HubApp {
             .show(ui, |ui| {
                 let whole = ui.max_rect().expand(14.0);
                 let art = ui.painter().add(egui::Shape::Noop);
-                if compact {
-                    // Too narrow for the picture.
-                    self.sidebar_icons(ui, &p);
-                    return;
-                }
-                let free = self.sidebar(ui, &p);
+                let free = if width < sidebar::NARROWEST {
+                    self.sidebar_icons(ui, &p)
+                } else {
+                    self.sidebar(ui, &p)
+                };
                 // Behind everything, so the rows' own colours stay on top of it.
-                if let Some(shape) = self.pictures.sidebar(whole, free) {
+                if let Some(shape) = self.pictures.sidebar(whole, sidebar::WIDEST, free) {
                     ui.painter().set(art, shape);
                 }
-            });
+            })
+            .response
+            .rect;
 
         self.banners(ui, &p);
         egui::Panel::top("hubba-topbar")
@@ -1430,6 +1476,18 @@ impl eframe::App for HubApp {
                     });
                 }
             });
+        // After the page, to lie on top of it.
+        match sidebar::edge(ui, &p, side, saved, self.sidebar_moving) {
+            sidebar::Edge::Moving(to) => self.sidebar_moving = Some(to),
+            sidebar::Edge::Done(to) => {
+                self.sidebar_moving = None;
+                self.settings.update(|s| {
+                    s.sidebar_width = to.width;
+                    s.sidebar_icons = to.icons;
+                });
+            }
+            sidebar::Edge::Still => self.sidebar_moving = None,
+        }
         self.plugin_dialogs(ui);
         if let Some(place) = self.place() {
             self.history.visit(place);
@@ -1470,14 +1528,8 @@ fn banner_sign(tone: BannerTone) -> &'static str {
     }
 }
 
-/// A plugin's sign in the sidebar, with its text unless the sidebar is narrow. True when
-/// it was clicked.
-fn mark_row(ui: &mut egui::Ui, p: &Palette, m: &Mark, with_text: bool) -> bool {
-    let size = if with_text {
-        egui::vec2(ui.available_width(), 28.0)
-    } else {
-        egui::vec2(38.0, 30.0)
-    };
+/// A plugin's sign in the sidebar.
+fn mark_sign(ui: &mut egui::Ui, p: &Palette, m: &Mark, size: egui::Vec2) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let bg = if resp.hovered() {
@@ -1485,43 +1537,25 @@ fn mark_row(ui: &mut egui::Ui, p: &Palette, m: &Mark, with_text: bool) -> bool {
         } else {
             p.sidebar
         };
-        let color = banner_color(p, m.tone);
         ui.painter().rect_filled(rect, p.corner.sign, bg);
-        // Under the other icons.
-        let center = if with_text {
-            egui::pos2(rect.left() + 20.0, rect.center().y)
-        } else {
-            rect.center()
+        let color = banner_color(p, m.tone);
+        let draw = match m.sign {
+            Sign::Wifi => wifi_sign,
+            Sign::Cable => cable_sign,
         };
-        wifi_sign(ui.painter(), center, color, bg, m.tone);
-        if with_text {
-            let left = rect.left() + 38.0;
-            let text =
-                egui::WidgetText::from(RichText::new(&m.text).size(p.size.note).color(color))
-                    .into_galley(
-                        ui,
-                        Some(egui::TextWrapMode::Truncate),
-                        rect.right() - left - 6.0,
-                        egui::TextStyle::Body,
-                    );
-            let at = egui::pos2(left, rect.center().y - text.size().y / 2.0);
-            ui.painter().galley(at, text, color);
-        }
+        draw(ui.painter(), rect.center(), color);
+        tone_sign(ui.painter(), rect.center(), color, bg, m.tone);
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) {
+        // The box says it all.
+        return resp;
     }
     resp.on_hover_text(&m.hover)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
 }
 
-/// The wifi sign: a dot with three arcs over it. With a question mark or crossed out, so
-/// it doesn't take seeing the colour.
-fn wifi_sign(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    color: Color32,
-    bg: Color32,
-    tone: BannerTone,
-) {
+/// The wifi sign: a dot with three arcs over it.
+fn wifi_sign(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let dot = center + egui::vec2(0.0, 5.5);
     painter.circle_filled(dot, 1.8, color);
     for r in [5.0f32, 8.6, 12.2] {
@@ -1533,6 +1567,35 @@ fn wifi_sign(
             .collect();
         painter.add(egui::Shape::line(points, Stroke::new(1.7, color)));
     }
+}
+
+/// The plug of a network cable: four pins at the top, the clip and the cable below.
+fn cable_sign(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let at = |x: f32, y: f32| center + egui::vec2(x, y);
+    let stroke = Stroke::new(1.5, color);
+    let plug = egui::Rect::from_min_max(at(-7.0, -7.5), at(7.0, 3.0));
+    painter.rect_stroke(
+        plug,
+        CornerRadius::same(2),
+        stroke,
+        egui::StrokeKind::Middle,
+    );
+    for x in [-3.5, 0.0, 3.5] {
+        painter.line_segment([at(x, -7.5), at(x, -4.0)], stroke);
+    }
+    let clip = vec![at(-3.5, 3.0), at(-3.5, 5.5), at(3.5, 5.5), at(3.5, 3.0)];
+    painter.add(egui::Shape::line(clip, stroke));
+    painter.line_segment([at(0.0, 5.5), at(0.0, 8.5)], stroke);
+}
+
+/// Over a sign: a question mark, or crossed out, so it doesn't take seeing the colour.
+fn tone_sign(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    color: Color32,
+    bg: Color32,
+    tone: BannerTone,
+) {
     match tone {
         BannerTone::Good => {}
         BannerTone::Ask => {
@@ -1679,13 +1742,12 @@ fn nav_row(
         egui::FontId::proportional(p.size.nav_icon),
         fg,
     );
-    painter.text(
-        left + egui::vec2(26.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        name,
-        nav_font(p, p.size.nav, on),
-        fg,
-    );
+    let at = left + egui::vec2(26.0, 0.0);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name.into(), nav_font(p, p.size.nav, on), fg);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - at.x - 6.0);
+    let text = painter.layout_job(job);
+    painter.galley(at - egui::vec2(0.0, text.size().y / 2.0), text, fg);
     active_ticks(painter, p, left + egui::vec2(7.0, 0.0), status);
     if status == NavStatus::Attention {
         attention_mark(
@@ -1699,22 +1761,11 @@ fn nav_row(
         .clicked()
 }
 
-/// Width of the sidebar with names, and with icons only.
-const SIDEBAR_FULL: f32 = 232.0;
-const SIDEBAR_ICONS: f32 = 64.0;
-/// Below this window width the sidebar shows only icons.
-///
-/// T-62: this must stay above the width where the task board drops to one column
-/// with the full sidebar. It used to be 1000, so between about 1000 and 1050 the board
-/// showed one column, then three again once the sidebar shrank, then one again:
-/// it jumped back and forth while resizing. Now the sidebar shrinks first and the
-/// board goes to one column later, so making the window smaller only ever narrows.
-const COMPACT_BELOW: f32 = 1100.0;
+/// How wide the version line must be for the link to GitHub to fit too.
+const ROOM_FOR_LINK: f32 = 190.0;
 
 /// How much of a plugin's settings shows before it is unfolded.
 const PLUGIN_SETTINGS_FOLDED: f32 = 140.0;
-// Checked when building, so changing either width can't bring the jumping back.
-const _: () = assert!(COMPACT_BELOW - SIDEBAR_FULL >= hubba_tasks::ONE_COLUMN_BELOW);
 
 /// One icon in the narrow sidebar; its name shows on hover. Returns true when clicked.
 fn nav_icon(

@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use crate::ai_apps;
 use crate::claude::Launch;
 use crate::settings::{all_shortcuts, Settings, ACCENTS};
+use crate::sidebar;
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -69,7 +70,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), how much a theme tones down details (`quieter_details`; hubba's own two themes don't), accent colour (only hubba's own two themes use it), automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), how much a theme tones down details (`quieter_details`; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -79,6 +80,8 @@ fn hub_tools() -> Vec<Value> {
                 "theme": {"type": "string", "enum": themes, "description": "A theme by its id, or \"dark\" / \"light\" for the dark or light theme the user picked last"},
                 "quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "How much the theme tones down tags, task numbers and buttons. Shown only in themes other than hubba's own two"},
                 "accent": {"type": "string", "enum": accents, "description": "Accent colour of hubba's own two themes; the others have their own"},
+                "sidebar_width": {"type": "integer", "minimum": sidebar::NARROWEST as i64, "maximum": sidebar::WIDEST as i64, "description": "How wide the window's sidebar is"},
+                "sidebar_icons": {"type": "boolean", "description": "The sidebar shows only icons (true) or names too (false). A narrow window always shows only icons"},
                 "check_updates": {"type": "boolean", "description": "Look for new versions automatically"},
                 "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"},
                 "start_at_login": {"type": "boolean", "description": "Start hubba hidden in the tray when the user logs in to this computer (only this computer)"}
@@ -109,12 +112,16 @@ fn hub_tools() -> Vec<Value> {
 }
 
 fn plugin_tools(p: &dyn Plugin) -> Vec<Value> {
+    let whose = match p.made_by_others() {
+        Some(from) => format!("{}, a plugin from {from}", p.name()),
+        None => p.name().to_owned(),
+    };
     p.tools()
         .into_iter()
         .map(|t| {
             json!({
                 "name": format!("{}_{}", p.id(), t.name),
-                "description": format!("[{}] {}", p.name(), t.description),
+                "description": format!("[{whose}] {}", t.description),
                 "inputSchema": t.input_schema,
             })
         })
@@ -315,6 +322,7 @@ impl Server {
                     "enabled": s.is_enabled(p.id()),
                     "tools": p.tools().len(),
                     "own": i >= self.own.built_in,
+                    "installed_from": p.made_by_others(),
                 })
             })
             .collect();
@@ -365,6 +373,8 @@ impl Server {
                 .collect::<Vec<_>>(),
             "quieter_details": quieter(s.strength),
             "accent": accent,
+            "sidebar_width": s.sidebar_width,
+            "sidebar_icons": s.sidebar_icons,
             "check_updates": s.check_updates,
             "close_to_tray": s.close_to_tray,
             "start_at_login": crate::autostart::is_on(),
@@ -415,12 +425,31 @@ impl Server {
             ),
             None => None,
         };
+        let range = sidebar::NARROWEST..=sidebar::WIDEST;
+        let width = match a.get("sidebar_width").and_then(Value::as_f64) {
+            Some(w) if range.contains(&(w as f32)) => Some(w as f32),
+            Some(_) => {
+                return Err(format!(
+                    "sidebar_width goes from {} to {}; for only icons pass sidebar_icons: true",
+                    range.start(),
+                    range.end()
+                ))
+            }
+            None => None,
+        };
+        let icons = a.get("sidebar_icons").and_then(Value::as_bool);
         let check = a.get("check_updates").and_then(Value::as_bool);
         let tray = a.get("close_to_tray").and_then(Value::as_bool);
         if let Some(on) = a.get("start_at_login").and_then(Value::as_bool) {
             crate::autostart::set(on, &self.data_dir)?;
         }
         self.settings.update(|s| {
+            if let Some(w) = width {
+                s.sidebar_width = w;
+            }
+            if let Some(i) = icons {
+                s.sidebar_icons = i;
+            }
             if let Some(t) = tray {
                 s.close_to_tray = t;
             }

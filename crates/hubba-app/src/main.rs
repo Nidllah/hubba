@@ -19,6 +19,7 @@
 mod ai_apps;
 mod ai_config;
 mod ai_ui;
+mod ai_yaml;
 mod app;
 mod autostart;
 mod claude;
@@ -34,6 +35,7 @@ mod pictures;
 mod plugins;
 mod settings;
 mod shortcuts_ui;
+mod sidebar;
 mod theme_ui;
 mod tray;
 mod uninstall;

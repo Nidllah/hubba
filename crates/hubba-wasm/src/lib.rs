@@ -13,24 +13,33 @@
 //! [`WasmPlugin`] wraps one file as an ordinary [`Plugin`], so the window, the search bar
 //! and the MCP server treat it exactly like a built-in plugin.
 
+mod clean;
+pub mod github;
 mod http;
+pub mod install;
+mod limits;
 pub mod permissions;
 mod runtime;
 mod ui;
+mod ws;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::io::Read as _;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use hubba_core::egui::{self, RichText};
-use hubba_core::serde_json::{json, Value};
+use hubba_core::serde_json::{self, json, Value};
 use hubba_core::theme::{self, FilledButton, ThemedText};
 use hubba_core::{NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
 use serde::Deserialize;
 use wasmi::Module;
 
-use runtime::{Fail, Instance, FUEL_TOOL, FUEL_WINDOW};
+use limits::{FUEL_TOOL, FUEL_WINDOW};
+use runtime::{Fail, Host, Instance};
 
 pub use runtime::SUPPORTED_API;
 
@@ -42,8 +51,8 @@ pub fn folder(data_dir: &Path) -> PathBuf {
     data_dir.join(FOLDER)
 }
 
-/// A fingerprint of the plugin files (names, sizes, change times): changes whenever a
-/// file is added, replaced or removed. A handful of `stat` calls.
+/// A fingerprint of the plugin files and the list of installed ones (names, sizes, change
+/// times): changes whenever a file is added, replaced or removed. A handful of `stat` calls.
 pub fn stamp(data_dir: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut entries: Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)> =
@@ -55,6 +64,7 @@ pub fn stamp(data_dir: &Path) -> u64 {
                 Path::new(&e.file_name())
                     .extension()
                     .is_some_and(|x| x.eq_ignore_ascii_case("wasm"))
+                    || e.file_name() == "installed.json"
             })
             .filter_map(|e| {
                 let m = e.metadata().ok()?;
@@ -74,8 +84,12 @@ pub struct LoadError {
     pub error: String,
 }
 
-/// Start every `*.wasm` file in [`folder`], in file-name order. `taken` are ids already in
-/// use (the built-in plugins): a file with one of those, or a duplicate, is not started.
+/// Load every `*.wasm` file in [`folder`]. `taken` are the built-in plugins' ids. A file
+/// that wants an id already in use, or one that could be mistaken for it, is not started.
+///
+/// An id is a plugin's saved data, its permissions and its tools' names, so who gets it
+/// matters: `lamps.wasm` (what hubba names it when installing) goes before any other file
+/// that says it is `lamps`.
 pub fn load_all(ctx: &PluginContext, taken: &[&str]) -> (Vec<WasmPlugin>, Vec<LoadError>) {
     let dir = folder(ctx.data_dir());
     if ctx.background_services() {
@@ -93,20 +107,77 @@ pub fn load_all(ctx: &PluginContext, taken: &[&str]) -> (Vec<WasmPlugin>, Vec<Lo
         })
         .collect();
     files.sort();
-    let mut ids: HashSet<String> = taken.iter().map(|s| (*s).to_owned()).collect();
-    ids.insert("hubba".into());
-    let (mut plugins, mut errors) = (Vec::new(), Vec::new());
+    let (mut loaded, mut errors) = (Vec::new(), Vec::new());
+    let installed = install::installed(ctx.data_dir());
     for file in files {
-        match WasmPlugin::load(&file, ctx) {
-            Ok(p) if !ids.insert(p.id.to_owned()) => errors.push(LoadError {
-                file,
-                error: format!("another plugin already uses the id `{}`", p.id),
-            }),
-            Ok(p) => plugins.push(p),
+        let known = |mut p: WasmPlugin| {
+            if let Some(i) = installed.get(p.id) {
+                i.check(p.id, &file, &p.sha256)?;
+                p.from = Some(intern(&format!("github.com/{}", i.repo.name)));
+            }
+            Ok(p)
+        };
+        match WasmPlugin::load(&file, ctx).and_then(known) {
+            Ok(p) => loaded.push(p),
             Err(error) => errors.push(LoadError { file, error }),
         }
     }
+    let named_after_its_id = |p: &WasmPlugin| p.file.file_stem().is_some_and(|s| s == p.id);
+    loaded.sort_by_key(|p| !named_after_its_id(p));
+    let mut plugins: Vec<WasmPlugin> = Vec::new();
+    for p in loaded {
+        let own = plugins.iter().map(|o| (o.id, o.name));
+        let built_in = taken.iter().map(|id| (*id, *id));
+        match in_the_way(p.id, p.name, built_in.chain(own)) {
+            Some(error) => errors.push(LoadError {
+                file: p.file,
+                error,
+            }),
+            None => plugins.push(p),
+        }
+    }
+    plugins.sort_by(|a, b| a.file.cmp(&b.file));
     (plugins, errors)
+}
+
+/// Names of hubba's own pages: a plugin called "Settings" would be taken for them.
+const HUBBAS_NAMES: [&str; 5] = ["hubba", "settings", "files", "networks", "search"];
+
+/// Why a plugin can't have this id and name next to `others` (id and name of each).
+///
+/// Tools are called `<id>_<tool>`, so with a plugin `lamps`, one called `lamps_all` could
+/// answer for the tool `all_off` of the first.
+pub fn in_the_way<'a>(
+    id: &str,
+    name: &str,
+    others: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    let starts = |long: &str, short: &str| {
+        long.strip_prefix(short)
+            .is_some_and(|rest| rest.starts_with('_'))
+    };
+    if id == "hubba" || starts(id, "hubba") {
+        return Some(format!("the id `{id}` is hubba's own"));
+    }
+    let lower = name.to_lowercase();
+    if HUBBAS_NAMES.contains(&lower.as_str()) {
+        return Some(format!("the name \"{name}\" is hubba's own"));
+    }
+    for (other_id, other_name) in others {
+        if id == other_id {
+            return Some(format!("another plugin already uses the id `{id}`"));
+        }
+        if starts(id, other_id) || starts(other_id, id) {
+            return Some(format!(
+                "its id `{id}` is too close to the plugin `{other_id}`: \
+                 their tools' names could be mixed up"
+            ));
+        }
+        if lower == other_name.to_lowercase() {
+            return Some(format!("another plugin is already called \"{name}\""));
+        }
+    }
+    None
 }
 
 /// Shown when a plugin wants to reach a host over `http://` (T-153).
@@ -158,17 +229,67 @@ struct State {
     instance: Option<Instance>,
     /// Why it stopped last time (shown on its page until it works again).
     crashed: Option<String>,
+    /// Frames in a row that took far too long to draw.
+    slow_frames: u32,
 }
+
+/// Work a plugin may do on its own in the background (`refresh`, once a second), in fuel:
+/// a few percent of one processor core, saved up for bigger jobs now and then. Over that,
+/// it is refreshed less often, so a plugin can't quietly use the computer for something
+/// else (mining, say).
+struct Background {
+    left: u64,
+    at: Instant,
+}
+
+impl Background {
+    const PER_SECOND: f64 = 30_000_000.0;
+    const MOST: u64 = 1_500_000_000;
+
+    fn new() -> Self {
+        Self {
+            left: Self::MOST,
+            at: Instant::now(),
+        }
+    }
+
+    /// What it may use now, after what came back since last time.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "positive, and capped right after"
+    )]
+    fn left(&mut self) -> u64 {
+        let back = self.at.elapsed().as_secs_f64() * Self::PER_SECOND;
+        self.at = Instant::now();
+        self.left = self.left.saturating_add(back as u64).min(Self::MOST);
+        self.left
+    }
+}
+
+/// A frame that uses this much of its limit takes about half a second.
+const SLOW_FRAME: u64 = FUEL_WINDOW / 2;
+/// So many of those in a row and the plugin is stopped.
+const SLOW_FRAMES: u32 = 20;
 
 /// One plugin file, running.
 pub struct WasmPlugin {
     file: PathBuf,
+    /// Of the file.
+    sha256: String,
+    /// Where it was installed from ("github.com/…"); `None` for a file of the user's own.
+    from: Option<&'static str>,
     module: Module,
     ctx: PluginContext,
     /// The running instance and its last crash. A `RefCell` because the [`Plugin`] trait
     /// asks for some answers (`tools`, `search_items`) through `&self`, and every answer
     /// needs a call into the plugin. A plugin is only used from one thread.
     state: RefCell<State>,
+    /// Its tools, as the file itself says (see [`runtime::Host::sealed`]).
+    tools: Vec<ToolSpec>,
+    background: RefCell<Background>,
+    /// Refreshes left out because it used too much.
+    skipped: Cell<u64>,
     /// Work allowed per tool call (see [`WasmPlugin::set_tool_fuel`]).
     tool_fuel: u64,
     /// Hosts it may ask to reach (`info.net`).
@@ -185,67 +306,98 @@ pub struct WasmPlugin {
 }
 
 impl WasmPlugin {
-    /// Read, check and start one plugin file.
+    /// Read and check one plugin file. (Which one to trust with its id is up to
+    /// [`load_all`].) It is asked who it is and what tools it has, sealed
+    /// off from everything; it only starts for real when it's first used.
     pub fn load(file: &Path, ctx: &PluginContext) -> Result<Self, String> {
-        let bytes = std::fs::read(file).map_err(|e| format!("can't read it: {e}"))?;
-        let module = Module::new(runtime::engine(), &bytes[..])
+        let mut bytes = Vec::new();
+        std::fs::File::open(file)
+            .and_then(|f| f.take(limits::PLUGIN_FILE + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("can't read it: {e}"))?;
+        if limits::units(bytes.len()) > limits::PLUGIN_FILE {
+            return Err(format!(
+                "the file is larger than {} MB",
+                limits::PLUGIN_FILE >> 20
+            ));
+        }
+        Self::read(&bytes, file, ctx)
+    }
+
+    /// The same for a file already in memory.
+    pub(crate) fn read(bytes: &[u8], file: &Path, ctx: &PluginContext) -> Result<Self, String> {
+        // hubba must start even if a file finds a bug in the engine.
+        std::panic::catch_unwind(AssertUnwindSafe(|| Self::describe(bytes, file, ctx)))
+            .unwrap_or_else(|_| Err("hubba could not read this file".into()))
+    }
+
+    fn describe(bytes: &[u8], file: &Path, ctx: &PluginContext) -> Result<Self, String> {
+        let module = Module::new(runtime::engine(), bytes)
             .map_err(|e| format!("not a valid WebAssembly file: {e}"))?;
-        let mut instance = Instance::start(&module, ctx.clone())?;
-        let info = instance
+        let mut host = Host::new(ctx.clone());
+        host.sealed = true;
+        let mut sealed = Instance::start(&module, host)?;
+        let info = sealed
             .request(&json!({"method": "info"}), FUEL_WINDOW)
             .map_err(|e| match e {
                 Fail::Answer(e) | Fail::Crash(e) => format!("`info` failed: {e}"),
             })?;
         let info: Info =
             serde_json::from_value(info).map_err(|e| format!("`info` is not valid: {e}"))?;
-        if !valid_id(&info.id) {
+        if !valid_id(&info.id) || runtime::device_name(&info.id) {
             return Err(format!(
                 "id {:?} must be 1-32 characters a-z, 0-9 or _, starting with a letter",
-                info.id
+                clean::line(&info.id, 40)
             ));
         }
-        if info.name.trim().is_empty() {
+        let name = clean::line(&info.name, 40);
+        if name.is_empty() {
             return Err("`info` has no name".into());
         }
-        let net: Vec<String> = info
-            .net
-            .iter()
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty())
-            .collect();
-        let host = instance.store.data_mut();
-        host.id.clone_from(&info.id);
-        host.net.clone_from(&net);
-        let plugin = Self {
+        sealed.store.data_mut().id.clone_from(&info.id);
+        let tools = sealed.request(&json!({"method": "tools"}), FUEL_WINDOW);
+        let tools = match tools {
+            Ok(t) => read_tools(t),
+            Err(Fail::Answer(e) | Fail::Crash(e)) => {
+                eprintln!("hubba plugin {}: `tools` failed: {e}", info.id);
+                Vec::new()
+            }
+        };
+        let mut net: Vec<String> = Vec::new();
+        for host in &info.net {
+            let host = host.trim().to_ascii_lowercase();
+            if !http::valid_host(&host) {
+                eprintln!(
+                    "hubba plugin {}: {:?} in `net` is not a host name",
+                    info.id,
+                    clean::line(&host, 80)
+                );
+            } else if !net.contains(&host) && net.len() < MAX_HOSTS {
+                net.push(host);
+            }
+        }
+        let title = clean::line(&info.settings_title, 40);
+        let icon = clean::line(&info.icon, 8);
+        Ok(Self {
             file: file.to_owned(),
+            sha256: github::sha256(bytes),
+            from: None,
             module,
             ctx: ctx.clone(),
-            state: RefCell::new(State {
-                instance: Some(instance),
-                crashed: None,
-            }),
+            state: RefCell::default(),
+            tools,
+            background: RefCell::new(Background::new()),
+            skipped: Cell::new(0),
             tool_fuel: FUEL_TOOL,
             net,
             permissions: RefCell::new(None),
             id: intern(&info.id),
-            name: intern(info.name.trim()),
-            icon: intern(if info.icon.is_empty() {
-                "•"
-            } else {
-                &info.icon
-            }),
-            description: intern(&info.description),
-            guide: intern(&info.guide),
+            icon: intern(if icon.is_empty() { "•" } else { &icon }),
+            description: intern(&clean::line(&info.description, 300)),
+            guide: intern(&clean::text(&info.guide, 8000)),
             has_settings: info.has_settings,
-            settings_title: intern(if info.settings_title.is_empty() {
-                info.name.trim()
-            } else {
-                &info.settings_title
-            }),
-        };
-        // Let it load its data and report its sidebar state before it's first drawn.
-        plugin.send(&json!({"method": "refresh"}), FUEL_WINDOW);
-        Ok(plugin)
+            settings_title: intern(if title.is_empty() { &name } else { &title }),
+            name: intern(&name),
+        })
     }
 
     /// How much work one tool call may do before it is stopped (about one unit per
@@ -294,9 +446,10 @@ impl WasmPlugin {
         }
         self.with_permissions(|p| p.decide(self.id, &host, allow));
         if let Some(i) = self.state.borrow_mut().instance.as_mut() {
-            let asked = &mut i.store.data_mut().asked;
-            asked.remove(&host);
-            asked.remove(bare);
+            let running = i.store.data_mut();
+            running.asked.remove(&host);
+            running.asked.remove(bare);
+            running.check_sockets();
         }
         self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
         self.ctx.request_repaint();
@@ -312,6 +465,11 @@ impl WasmPlugin {
         &self.file
     }
 
+    /// How often a `refresh` was left out because the plugin does too much on its own.
+    pub fn skipped_refreshes(&self) -> u64 {
+        self.skipped.get()
+    }
+
     /// Why the plugin stopped working last time, if it did and hasn't worked since.
     pub fn crash(&self) -> Option<String> {
         self.state.borrow().crashed.clone()
@@ -321,34 +479,7 @@ impl WasmPlugin {
     /// remembered (shown on its page) and the instance thrown away.
     fn call(&self, request: &Value, fuel: u64) -> Result<Value, Fail> {
         let mut state = self.state.borrow_mut();
-        if state.instance.is_none() {
-            // In the window a crashed plugin waits for "Start it again", so one that
-            // crashes on every call can't keep restarting. Elsewhere (`hubba mcp`) the
-            // next tool call starts it fresh.
-            if self.ctx.background_services() {
-                if let Some(e) = &state.crashed {
-                    return Err(Fail::Crash(e.clone()));
-                }
-            }
-            let mut fresh = match Instance::start(&self.module, self.ctx.clone()) {
-                Ok(i) => i,
-                Err(e) => {
-                    state.crashed = Some(e.clone());
-                    return Err(Fail::Crash(e));
-                }
-            };
-            let host = fresh.store.data_mut();
-            self.id.clone_into(&mut host.id);
-            host.net.clone_from(&self.net);
-            // A fresh start has no data loaded yet.
-            if request["method"] != "refresh" {
-                if let Err(Fail::Crash(e)) = fresh.request(&json!({"method": "refresh"}), fuel) {
-                    state.crashed = Some(e.clone());
-                    return Err(Fail::Crash(e));
-                }
-            }
-            state.instance = Some(fresh);
-        }
+        self.start(&mut state, fuel, request["method"] != "refresh")?;
         let result = state
             .instance
             .as_mut()
@@ -364,6 +495,39 @@ impl WasmPlugin {
             Err(Fail::Answer(_)) => {}
         }
         result
+    }
+
+    /// Start it if it isn't running: on its first use, or after a crash. `refresh`: let it
+    /// load its data, unless that is what comes next anyway.
+    fn start(&self, state: &mut State, fuel: u64, refresh: bool) -> Result<(), Fail> {
+        if state.instance.is_none() {
+            // In the window a crashed plugin waits for "Start it again", so one that
+            // crashes on every call can't keep restarting. Elsewhere (`hubba mcp`) the
+            // next tool call starts it fresh.
+            if self.ctx.background_services() {
+                if let Some(e) = &state.crashed {
+                    return Err(Fail::Crash(e.clone()));
+                }
+            }
+            let mut host = Host::new(self.ctx.clone());
+            self.id.clone_into(&mut host.id);
+            host.net.clone_from(&self.net);
+            let mut fresh = match Instance::start(&self.module, host) {
+                Ok(i) => i,
+                Err(e) => {
+                    state.crashed = Some(e.clone());
+                    return Err(Fail::Crash(e));
+                }
+            };
+            if refresh {
+                if let Err(Fail::Crash(e)) = fresh.request(&json!({"method": "refresh"}), fuel) {
+                    state.crashed = Some(e.clone());
+                    return Err(Fail::Crash(e));
+                }
+            }
+            state.instance = Some(fresh);
+        }
+        Ok(())
     }
 
     /// Call and ignore the answer (crashes are still remembered).
@@ -394,10 +558,21 @@ impl WasmPlugin {
     /// Returns how many widgets it drew, or `None` if it isn't running.
     fn draw(&self, ui: &mut egui::Ui, method: &str) -> Option<u32> {
         let mut state = self.state.borrow_mut();
+        self.start(&mut state, FUEL_WINDOW, true).ok()?;
         let instance = state.instance.as_mut()?;
+        instance.store.data().sockets.drawing();
         ui::begin(instance.store.data_mut(), ui);
         let result = instance.request(&json!({"method": method}), FUEL_WINDOW);
         let widgets = ui::end(instance.store.data_mut(), ui);
+        let slow = instance.used(FUEL_WINDOW) > SLOW_FRAME;
+        state.slow_frames = if slow { state.slow_frames + 1 } else { 0 };
+        let result = match result {
+            Ok(_) if state.slow_frames >= SLOW_FRAMES => {
+                state.slow_frames = 0;
+                Err(Fail::Crash("its page takes too long to draw".into()))
+            }
+            r => r,
+        };
         if let Err(Fail::Crash(e)) = result {
             eprintln!("hubba plugin {}: stopped: {e}", self.id);
             state.instance = None;
@@ -575,6 +750,10 @@ impl Plugin for WasmPlugin {
         self.guide
     }
 
+    fn made_by_others(&self) -> Option<&'static str> {
+        self.from
+    }
+
     fn nav_status(&self) -> NavStatus {
         if self.state.borrow().crashed.is_some() {
             return NavStatus::Attention;
@@ -583,11 +762,28 @@ impl Plugin for WasmPlugin {
     }
 
     fn refresh(&mut self) {
+        let window = self.ctx.background_services();
+        if window && self.background.borrow_mut().left() < FUEL_WINDOW {
+            self.skipped.set(self.skipped.get() + 1);
+            return;
+        }
         self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
+        if window {
+            let used = match &self.state.borrow().instance {
+                Some(i) => i.used(FUEL_WINDOW),
+                None => FUEL_WINDOW,
+            };
+            let mut background = self.background.borrow_mut();
+            background.left = background.left.saturating_sub(used);
+        }
     }
 
+    /// Told, and then really gone: nothing of it stays in memory.
     fn switched_off(&mut self) {
-        self.send(&json!({"method": "switched_off"}), FUEL_WINDOW);
+        if self.state.borrow().instance.is_some() {
+            self.send(&json!({"method": "switched_off"}), FUEL_WINDOW);
+        }
+        *self.state.borrow_mut() = State::default();
     }
 
     fn search_items(&self) -> Vec<SearchItem> {
@@ -597,13 +793,14 @@ impl Plugin for WasmPlugin {
         };
         items
             .into_iter()
+            .take(MAX_SEARCH_ITEMS)
             .filter_map(|v| serde_json::from_value::<WireSearchItem>(v).ok())
             .map(|i| SearchItem {
                 id: i.id,
-                title: i.title,
-                subtitle: i.subtitle,
-                keywords: i.keywords,
-                scopes: i.scopes,
+                title: clean::line(&i.title, 300),
+                subtitle: clean::line(&i.subtitle, 300),
+                keywords: clean::line(&i.keywords, 2000),
+                scopes: i.scopes.into_iter().take(20).collect(),
             })
             .collect()
     }
@@ -632,21 +829,7 @@ impl Plugin for WasmPlugin {
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
-        let Ok(Value::Array(tools)) = self.call(&json!({"method": "tools"}), FUEL_WINDOW) else {
-            return Vec::new();
-        };
-        tools
-            .into_iter()
-            .filter_map(|v| serde_json::from_value::<WireTool>(v).ok())
-            .filter(|t| valid_id(&t.name))
-            .map(|t| ToolSpec {
-                name: t.name,
-                description: t.description,
-                input_schema: t
-                    .input_schema
-                    .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-            })
-            .collect()
+        self.tools.clone()
     }
 
     fn call_tool(&mut self, name: &str, args: Value) -> ToolResult {
@@ -704,6 +887,35 @@ impl Plugin for WasmPlugin {
             self.draw(ui, "settings_ui");
         }
     }
+}
+
+/// Most hosts a plugin can ask for, tools it can offer, and items it can add to a search.
+const MAX_HOSTS: usize = 32;
+const MAX_TOOLS: usize = 100;
+const MAX_SEARCH_ITEMS: usize = 20_000;
+/// Longest `input_schema`, as JSON.
+const MAX_SCHEMA: usize = 20_000;
+
+/// A plugin's answer to `tools`. Its texts are read by every AI that connects.
+fn read_tools(answer: Value) -> Vec<ToolSpec> {
+    let Value::Array(tools) = answer else {
+        return Vec::new();
+    };
+    let any = || json!({"type": "object", "properties": {}});
+    tools
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<WireTool>(v).ok())
+        .filter(|t| valid_id(&t.name))
+        .take(MAX_TOOLS)
+        .map(|t| ToolSpec {
+            name: t.name,
+            description: clean::text(&t.description, 2048),
+            input_schema: t
+                .input_schema
+                .filter(|s| s.is_object() && s.to_string().len() <= MAX_SCHEMA)
+                .map_or_else(any, clean::json),
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
