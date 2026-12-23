@@ -34,6 +34,8 @@ base64 = "0.23"
 # ("Connect" for AI apps). toml_edit is already compiled for a build tool.
 jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 toml_edit = "0.25"
+# Only says where things are in a YAML file (Hermes); hubba changes the text itself.
+saphyr-parser = "0.4"
 # Runs your own plugins (WebAssembly). An interpreter: +2 MB, ~0.1 MB RAM per plugin,
 # no compiler at runtime. Validation stays on: plugin files are untrusted.
 wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "auto-dispatch"] }
