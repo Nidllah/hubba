@@ -46,11 +46,15 @@ pub struct Copy {
 impl Copy {
     /// The file exactly as it was, compressed or not.
     pub fn read(&self) -> io::Result<Vec<u8>> {
-        let bytes = fs::read(&self.path)?;
         if is_packed(&self.path) {
-            unpack(&bytes)
-        } else {
-            Ok(bytes)
+            return unpack(&fs::read(&self.path)?);
+        }
+        match fs::read(&self.path) {
+            // Compressed by another process since it was listed.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                unpack(&fs::read(self.path.with_extension("json.gz")).map_err(|_| e)?)
+            }
+            r => r,
         }
     }
 }
@@ -81,12 +85,18 @@ pub fn copies(dir: &Path) -> Vec<Copy> {
 /// Is it time for another copy? A newest copy "from the future" (the clock was wrong for
 /// a while) doesn't count, or no copy would be taken until that time came.
 pub(crate) fn is_due(newest: Option<i64>, now: i64) -> bool {
-    newest.is_none_or(|t| !(0..EVERY_SECS).contains(&now.saturating_sub(t)))
+    newest.is_none_or(|t| !(-60..EVERY_SECS).contains(&now.saturating_sub(t)))
 }
 
 /// Put `file` aside as it is on disk now. The copy gets its name only when complete.
-pub(crate) fn add(dir: &Path, file: &Path, now: i64) -> io::Result<()> {
+/// It never takes the place of another copy: two in one second are numbered as if the
+/// second one was made a second later.
+pub(crate) fn add(dir: &Path, file: &Path, mut now: i64) -> io::Result<()> {
     fs::create_dir_all(dir)?;
+    let taken = |t: i64| ["json", "json.gz"].map(|x| dir.join(format!("{t}.{x}")).exists());
+    while taken(now).contains(&true) {
+        now += 1;
+    }
     let tmp = tmp_path(dir, now);
     fs::copy(file, &tmp)?;
     fs::rename(&tmp, dir.join(format!("{now}.json")))
@@ -258,6 +268,7 @@ mod tests {
         assert!(!is_due(Some(NOW - EVERY_SECS + 1), NOW));
         assert!(is_due(Some(NOW - EVERY_SECS), NOW));
         assert!(is_due(Some(NOW + 5 * DAY), NOW));
+        assert!(!is_due(Some(NOW + 2), NOW), "two copies in one second");
     }
 
     #[test]
@@ -269,8 +280,10 @@ mod tests {
             fs::write(dir.join(format!("{t}.json")), text(t)).unwrap();
         }
         // Compressed, but stopped before the plain copy was removed.
-        pack(&copies(&dir)[0]).unwrap();
+        let listed = copies(&dir).remove(0);
+        pack(&listed).unwrap();
         let first = NOW - 4 * DAY;
+        assert_eq!(listed.read().unwrap(), text(first).as_bytes());
         fs::write(dir.join(format!("{first}.json")), text(first)).unwrap();
 
         tidy(&dir, NOW);

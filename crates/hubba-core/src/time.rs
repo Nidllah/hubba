@@ -18,6 +18,28 @@ pub fn local_datetime(ts: i64) -> String {
     format_parts(t, t.year == now.year)
 }
 
+/// Time of day in the computer's time zone: "14:02".
+pub fn local_clock(ts: i64) -> String {
+    local_parts(ts).map_or_default(|t| format!("{:02}:{:02}", t.hour, t.minute))
+}
+
+/// How many midnights ago, in the computer's time zone: 0 = today, 1 = yesterday.
+pub fn days_ago(ts: i64) -> Option<i64> {
+    Some(day_number(local_parts(now_unix())?) - day_number(local_parts(ts)?))
+}
+
+/// Days since some fixed day (leap years included).
+fn day_number(t: Parts) -> i64 {
+    // Count years from March, so the leap day comes last.
+    let (y, m) = if t.month > 2 {
+        (i64::from(t.year), i64::from(t.month) - 3)
+    } else {
+        (i64::from(t.year) - 1, i64::from(t.month) + 9)
+    };
+    let leap_days = y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400);
+    365 * y + leap_days + (153 * m + 2) / 5 + i64::from(t.day)
+}
+
 /// A moment split into calendar fields in the local time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Parts {
@@ -134,6 +156,23 @@ mod tests {
         };
         assert_eq!(format_parts(t, true), "5 Dec 04:02");
         assert_eq!(format_parts(t, false), "5 Dec 2025 04:02");
+    }
+
+    #[test]
+    fn days_are_counted_over_months_and_leap_years() {
+        let day = |year, month, day| {
+            day_number(Parts {
+                year,
+                month,
+                day,
+                hour: 0,
+                minute: 0,
+            })
+        };
+        assert_eq!(day(2027, 1, 1) - day(2026, 12, 31), 1);
+        assert_eq!(day(2028, 3, 1) - day(2028, 2, 28), 2);
+        assert_eq!(day(2026, 3, 1) - day(2026, 2, 28), 1);
+        assert_eq!(day(2001, 1, 1) - day(1601, 1, 1), 146_097);
     }
 
     #[test]

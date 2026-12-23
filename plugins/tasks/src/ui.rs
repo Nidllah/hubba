@@ -1,5 +1,7 @@
 //! The board: three columns of cards and a detail panel for the selected task.
 
+use std::collections::HashMap;
+
 use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
     self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, ScrollArea, Sense,
@@ -41,6 +43,8 @@ pub struct UiState {
     /// in its search field.
     pub archive_open: bool,
     pub archive_search: String,
+    /// The open board's older versions are shown instead of its columns (T-178).
+    pub versions: Option<crate::versions_ui::Versions>,
     /// Board picker: search text, and a board being renamed (old name, new name).
     board_search: String,
     renaming: Option<(String, String)>,
@@ -65,9 +69,16 @@ pub struct UiState {
     resize: Option<Resize>,
 }
 
+impl UiState {
+    /// The column a narrow window shows (T-57).
+    pub(crate) fn shown_column(&mut self) -> &mut Status {
+        &mut self.column
+    }
+}
+
 /// A size on the board while its edge is being dragged.
 #[derive(Clone, Copy)]
-enum Resize {
+pub(crate) enum Resize {
     /// All three columns' [`View::width`].
     Widths([f32; 3]),
     /// A folded column's [`View::fold_height`].
@@ -169,7 +180,7 @@ pub(crate) fn reopen_with_note(plugin: &mut TasksPlugin, id: u64, text: &str) {
     plugin.ui.selected = Some(id);
 }
 
-fn status_color(p: &Palette, s: Status) -> Color32 {
+pub(crate) fn status_color(p: &Palette, s: Status) -> Color32 {
     match s {
         Status::Todo => p.muted,
         Status::InProgress => p.accent,
@@ -204,6 +215,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         } else {
             plugin.ui.safety.trash_open = false;
             plugin.ui.archive_open = false;
+            plugin.ui.versions = None;
         }
     }
 
@@ -263,6 +275,8 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                 crate::safety_ui::trash(plugin, ui, &p);
             } else if plugin.ui.archive_open {
                 crate::archive_ui::page(plugin, ui, &p);
+            } else if plugin.ui.versions.is_some() {
+                crate::versions_ui::page(plugin, ui, &p);
             } else {
                 board(plugin, ui, &p);
             }
@@ -342,6 +356,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.selected = None;
         plugin.ui.safety.trash_open = false;
         plugin.ui.archive_open = false;
+        plugin.ui.versions = None;
     }
     ui.horizontal(|ui| {
         if plugin.ui.renaming.is_some() {
@@ -384,6 +399,9 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         }
         if plugin.ui.archive_open {
             crate::archive_ui::header(plugin, ui);
+            return;
+        }
+        if plugin.ui.versions.is_some() {
             return;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -433,6 +451,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let title = match &current {
         _ if plugin.ui.safety.trash_open => "Tasks: Trash ⏷".to_owned(),
         Some(b) if plugin.ui.archive_open => format!("Tasks: {b} · Archive ⏷"),
+        Some(b) if plugin.ui.versions.is_some() => format!("Tasks: {b} · Older versions ⏷"),
         Some(b) => format!("Tasks: {b} ⏷"),
         // No board yet (no tasks either): the first task makes one.
         None => "Tasks ⏷".to_owned(),
@@ -523,6 +542,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if open_trash {
         plugin.ui.safety.trash_open = true;
         plugin.ui.archive_open = false;
+        plugin.ui.versions = None;
         plugin.ui.selected = None;
         plugin.ui.board_search.clear();
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
@@ -530,6 +550,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if let Some(b) = open {
         plugin.ui.safety.trash_open = false;
         plugin.ui.archive_open = false;
+        plugin.ui.versions = None;
         plugin.view.update(|v| v.board = b);
         plugin.ui.board_search.clear();
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
@@ -554,7 +575,7 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .corner_radius(CornerRadius::same(8))
             .min_size(egui::vec2(30.0, 30.0)),
         )
-        .on_hover_text("Rename the board, its settings, or delete it")
+        .on_hover_text("Rename the board, its settings, older versions, or delete it")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let last = plugin.board().board_list().len() < 2;
     egui::Popup::menu(&b).show(|ui| {
@@ -576,6 +597,17 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .clicked()
         {
             plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(&name));
+            ui.close();
+        }
+        if ui
+            .button("⟲  Older versions…")
+            .on_hover_text(
+                "See the board as it was before, and take it back if something went wrong",
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            crate::versions_ui::open(plugin);
             ui.close();
         }
         ui.separator();
@@ -651,7 +683,7 @@ fn rename_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 const PICKER_PAD: f32 = 8.0;
 
 /// Something the person did on the board this frame, applied after drawing.
-enum Action {
+pub(crate) enum Action {
     Select(u64),
     Move(u64, Status),
     /// A tag was clicked; `true` = with Ctrl (add to the filter).
@@ -676,15 +708,15 @@ enum Action {
 }
 
 /// Colours of the board: darker columns and lighter cards, so cards stand out.
-struct Look {
-    column: Color32,
+pub(crate) struct Look {
+    pub column: Color32,
     card: Color32,
     card_hover: Color32,
     card_line: Color32,
     shadow: Color32,
 }
 
-fn look(p: &Palette) -> Look {
+pub(crate) fn look(p: &Palette) -> Look {
     if p.dark {
         Look {
             column: theme::hex(0x111318),
@@ -1110,6 +1142,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                             view,
                                             &cards,
                                             selected,
+                                            None,
                                             &mut actions,
                                         );
                                     });
@@ -1140,6 +1173,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         view,
                                         &cards,
                                         selected,
+                                        None,
                                         &mut actions,
                                     );
                                     if cards.is_empty() && board.count(status) > 0 {
@@ -1280,15 +1314,25 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 }
 
 #[derive(Clone, Copy)]
-struct CardInfo {
+struct CardInfo<'a> {
     selected: bool,
     conflict: bool,
+    /// In an older version of the board (T-178): the card is only there to look at.
+    old: bool,
+    mark: Option<&'a Mark>,
+}
+
+/// What restoring an older version does to a task, shown on its card (T-178).
+pub(crate) struct Mark {
+    pub text: &'static str,
+    pub details: String,
 }
 
 /// The cards of a column, inside its scroll area. Cards scrolled out of sight only take
 /// up their room, so a column with hundreds of cards costs no more than a short one.
+/// `old`: the board is an older version, only to look at, with these marks.
 #[allow(clippy::too_many_arguments)]
-fn card_list(
+pub(crate) fn card_list(
     ui: &mut egui::Ui,
     p: &Palette,
     lk: &Look,
@@ -1296,6 +1340,7 @@ fn card_list(
     view: &View,
     cards: &[&Task],
     selected: Option<u64>,
+    old: Option<&HashMap<u64, Mark>>,
     actions: &mut Vec<Action>,
 ) {
     let seen = ui.clip_rect();
@@ -1320,6 +1365,8 @@ fn card_list(
         let c = CardInfo {
             selected: selected == Some(t.id),
             conflict: board.has_conflict(t),
+            old: old.is_some(),
+            mark: old.and_then(|m| m.get(&t.id)),
         };
         card(ui, p, lk, board, view, t, c, actions);
         height = ui.cursor().top() - top - gap;
@@ -1756,10 +1803,11 @@ fn card_body(
     let mut key = egui::Rect::NOTHING;
     ui.horizontal(|ui| {
         // The task number; under the mouse it lights up with a copy icon (T-34).
-        let hover = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(card_id(t).with("key-hover")))
-            .unwrap_or(false);
+        let hover = !c.old
+            && ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(card_id(t).with("key-hover")))
+                .unwrap_or(false);
         let copied = just_copied(ui, copy_key(t));
         let (icon, color) = match (copied, hover) {
             (true, _) => (Some("✓"), p.accent),
@@ -1792,11 +1840,17 @@ fn card_body(
             .response
             .rect;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(t.priority.label())
-                    .size(12.0)
-                    .color(priority_color(p, t.priority)),
-            );
+            if let Some(m) = c.mark {
+                let fill = p.accent.gamma_multiply(0.25);
+                let (none, look) = (Stroke::NONE, Sense::hover());
+                pill(ui, m.text, TAG_SIZE, TAG_MARGIN, fill, none, p.text, look);
+            } else {
+                ui.label(
+                    RichText::new(t.priority.label())
+                        .size(12.0)
+                        .color(priority_color(p, t.priority)),
+                );
+            }
             if c.conflict {
                 ui.label(RichText::new("⚠").color(p.warning))
                     .on_hover_text("Changed on two devices: open the task to choose");
@@ -1857,7 +1911,12 @@ fn card_body(
 
 /// "‹  In progress 7  ›" above the board when it shows one column at a time: the
 /// arrows (or a click on a dot) switch column.
-fn column_switch(ui: &mut egui::Ui, p: &Palette, column: &mut Status, counts: [usize; 3]) {
+pub(crate) fn column_switch(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    column: &mut Status,
+    counts: [usize; 3],
+) {
     let i = Status::ALL.iter().position(|s| s == column).unwrap_or(0);
     let n = Status::ALL.len();
     ui.horizontal(|ui| {
@@ -1966,23 +2025,34 @@ fn card(
     let hovered = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(id.with("hover")))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !c.old;
+    let marked = c.mark.is_some();
     let inner = ui.scope(|ui| {
         if dragging {
             // The card is "lifted" and follows the mouse; a faint copy marks where it was.
             ui.multiply_opacity(0.3);
-        } else if t.status == Status::Done {
+        } else if t.status == Status::Done && !marked {
             ui.multiply_opacity(0.6);
         }
-        let inner = card_frame(p, lk, t.priority, c.selected, hovered, false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            card_body(ui, p, board, view, t, c)
-        });
+        let inner =
+            card_frame(p, lk, t.priority, c.selected || marked, hovered, false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                card_body(ui, p, board, view, t, c)
+            });
         paint_stripe(ui, board, t, inner.response.rect);
         inner
     });
     let parts = inner.inner.inner;
     let rect = inner.inner.response.rect;
+    if c.old {
+        if let Some(m) = c.mark {
+            ui.interact(rect, id.with("old"), Sense::hover())
+                .on_hover_text(&m.details);
+        }
+        ui.add_space(2.0);
+        return;
+    }
 
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     // The task number sits on top of the card: click copies the task for Claude.

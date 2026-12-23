@@ -642,6 +642,7 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 plugin.ui.new_board = None;
                 plugin.ui.safety.trash_open = false;
                 plugin.ui.archive_open = false;
+                plugin.ui.versions = None;
                 plugin.view.update(|v| v.board = Some(n));
             }
             Err(e) => {

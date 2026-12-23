@@ -64,6 +64,8 @@ enum Undo {
     Picture(u64, String),
     /// Tasks put in the archive (T-159).
     Archive(Vec<u64>),
+    /// A board taken back to an older version (T-178).
+    Restore(Box<crate::restore::Before>),
     /// An unfinished note, added when its task was left (T-172).
     Note(u64, Note),
 }
@@ -248,6 +250,16 @@ pub fn note_added(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, note: 
     show_toast(plugin, ctx, "Note added".into(), Some(Undo::Note(id, note)));
 }
 
+/// A board was taken back to an older version: say so, with "Undo" (T-178).
+pub fn restored(
+    plugin: &mut TasksPlugin,
+    ctx: &egui::Context,
+    text: String,
+    before: crate::restore::Before,
+) {
+    show_toast(plugin, ctx, text, Some(Undo::Restore(Box::new(before))));
+}
+
 /// A short notice with nothing to undo.
 pub fn notice(plugin: &mut TasksPlugin, ctx: &egui::Context, text: impl Into<String>) {
     show_toast(plugin, ctx, text.into(), None);
@@ -287,6 +299,10 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
             if plugin.store.update(|b| b.take_back_note(id, &note)) {
                 crate::ui::reopen_with_note(plugin, id, &note.text);
             }
+        }
+        Undo::Restore(before) => {
+            plugin.store.update(|b| crate::restore::undo(b, &before));
+            plugin.ui.external_change = true;
         }
         Undo::Archive(ids) => plugin.store.update(|b| b.set_archived(&ids, false)),
         Undo::Picture(task, pic) => {

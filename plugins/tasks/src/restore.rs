@@ -32,8 +32,8 @@ pub struct Comparison {
     /// Tasks that are gone today and come back, as they were.
     pub back: Vec<Task>,
     pub changed: Vec<Changed>,
-    /// How many are the same then and now.
-    pub same: usize,
+    /// The same then and now, as they were.
+    pub same: Vec<Task>,
     /// How many were not on the board then. They stay.
     pub newer: usize,
 }
@@ -63,6 +63,32 @@ pub fn load(copy: &Copy) -> Result<Board, String> {
     let mut b: Board = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     b.settle_keys();
     Ok(b)
+}
+
+/// Take out of `then` what an AI agent may not see (T-144): boards that were private then
+/// or are now, and their tasks, wherever those are today.
+pub fn hide_private(now: &Board, then: &mut Board) {
+    let secret: Vec<usize> = (0..then.tasks.len())
+        .filter(|&i| {
+            let t = &then.tasks[i];
+            then.is_private(t)
+                || now
+                    .tasks
+                    .iter()
+                    .chain(&now.deleted)
+                    .any(|n| same_task(n, t) && now.is_private(n))
+        })
+        .collect();
+    for i in secret.into_iter().rev() {
+        then.tasks.remove(i);
+    }
+    then.boards.retain(|key, d| {
+        let today = now
+            .boards
+            .get(key)
+            .or_else(|| now.board_by_prefix(&d.prefix));
+        !d.private && !today.is_some_and(|n| n.private)
+    });
 }
 
 /// Is it the same task? By uid; by number for one so new that it has none yet.
@@ -142,31 +168,30 @@ fn differs(then: &Task, now: &Task) -> Vec<&'static str> {
 /// What would restoring `board` to how it was in `then` do?
 pub fn compare(now: &Board, then: &Board, board: &str) -> Comparison {
     let mut c = Comparison::default();
-    let old = tasks_then(now, then, board);
-    for mut t in old.iter().cloned() {
+    let key = tag_key(board);
+    let mut newer = now.tasks.iter().filter(|n| now.on_board(n, &key)).count();
+    for mut t in tasks_then(now, then, board) {
         let Some(n) = now.tasks.iter().find(|n| same_task(n, &t)) else {
             c.back.push(t);
             continue;
         };
-        let fields = differs(&t, n);
-        if fields.is_empty() {
-            c.same += 1;
-            continue;
+        if now.on_board(n, &key) {
+            newer -= 1;
         }
         t.id = n.id;
         t.key.clone_from(&n.key);
+        let fields = differs(&t, n);
+        if fields.is_empty() {
+            c.same.push(t);
+            continue;
+        }
         c.changed.push(Changed {
             id: n.id,
             then: t,
             fields,
         });
     }
-    let key = tag_key(board);
-    c.newer = now
-        .tasks
-        .iter()
-        .filter(|n| now.on_board(n, &key) && !old.iter().any(|t| same_task(t, n)))
-        .count();
+    c.newer = newer;
     c
 }
 
@@ -341,7 +366,7 @@ mod tests {
         assert_eq!(c.back[0].title, "Water");
         assert_eq!(c.changed.len(), 1);
         assert_eq!(c.changed[0].fields, ["description", "priority"]);
-        assert_eq!((c.same, c.newer), (1, 1));
+        assert_eq!((c.same.len(), c.newer), (1, 1));
 
         restore(&mut now, &then, "Garden");
         assert!(compare(&now, &then, "Garden").is_empty());

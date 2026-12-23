@@ -119,7 +119,9 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     }
 
     /// The old versions of this file, oldest first.
-    pub fn versions(&self) -> Vec<history::Copy> {
+    pub fn versions(&mut self) -> Vec<history::Copy> {
+        // Not in the middle of compressing them.
+        self.tidying.wait();
         history::copies(&self.history_dir())
     }
 
@@ -312,11 +314,14 @@ mod tests {
         a.update(|d| d.n = 2); // a copy was taken a minute ago: none now
         assert_eq!(a.versions().len(), 1);
         a.keep_version().unwrap();
-        a.tidying.wait();
         let last = a.versions().pop().unwrap();
         assert_eq!(a.versions().len(), 2);
         let last: Data = serde_json::from_slice(&last.read().unwrap()).unwrap();
         assert_eq!(last.n, 2);
+        // In the same second: both are kept.
+        a.update(|d| d.n = 3);
+        a.keep_version().unwrap();
+        assert_eq!(a.versions().len(), 3);
         let _ = fs::remove_dir_all(&dir);
     }
 
