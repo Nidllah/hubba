@@ -170,6 +170,7 @@ mod tests {
     /// (T-48: the "⏷" arrows on Windows). Every character the UI uses must be in
     /// egui's own text font or in hubba's symbol font.
     #[test]
+    #[cfg_attr(miri, ignore)] // reads all source code: far too slow in the interpreter
     fn every_ui_symbol_has_a_glyph() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut found = BTreeMap::new();
