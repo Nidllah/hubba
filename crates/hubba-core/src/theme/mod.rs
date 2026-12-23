@@ -155,9 +155,6 @@ pub fn group<R>(
     r
 }
 
-/// The same red as [`Palette::danger`]: use that one.
-pub const DANGER: Color32 = hex(0xe5484d);
-
 /// How a [`text_button`] looks at rest and on hover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tone {

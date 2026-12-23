@@ -10,7 +10,7 @@ use hubba_core::egui::{
     self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, ProgressBar, Rect, RichText,
     ScrollArea, Sense, Stroke, TextEdit, UiBuilder,
 };
-use hubba_core::theme::{self, Palette};
+use hubba_core::theme::{self, Palette, ThemedText};
 use hubba_core::time::relative;
 
 use crate::battery::Battery;
@@ -171,7 +171,7 @@ pub(crate) fn local_addresses() -> Vec<String> {
 pub fn not_running(ui: &mut egui::Ui, error: Option<&str>) {
     let p = theme::palette(ui.ctx());
     page(ui, |ui| {
-        ui.label(RichText::new("Devices").size(22.0).strong());
+        ui.label(RichText::new("Devices").size(p.size.page).title(&p));
         ui.add_space(8.0);
         match error {
             Some(e) => ui.label(RichText::new(format!("Could not start: {e}")).color(p.warning)),
@@ -301,7 +301,7 @@ fn side_panel(
                     offset: [-6, 0],
                     blur: 18,
                     spread: 0,
-                    color: Color32::from_black_alpha(90),
+                    color: p.shadow,
                 })
                 .show(ui, |ui| {
                     ui.set_width(w - 40.0);
@@ -352,7 +352,7 @@ pub(crate) fn notices(ui: &mut egui::Ui, p: &Palette, st: &Status) {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(format!("Clipboard from {from} {}", relative(*at)))
-                    .size(12.5)
+                    .size(p.size.note)
                     .color(p.muted),
             );
         }
@@ -369,19 +369,19 @@ fn list(
 ) {
     egui::Sides::new().show(
         ui,
-        |ui| ui.label(RichText::new("Devices").size(22.0).strong()),
+        |ui| ui.label(RichText::new("Devices").size(p.size.page).title(p)),
         |ui| {
             // Its own button (T-108): arranging is setup for all your devices, not a
             // setting of this computer.
             let b = ui
-                .button(RichText::new("Arrange screens").size(13.5))
+                .button(RichText::new("Arrange screens").size(p.size.row))
                 .on_hover_text("Where your devices' screens sit next to each other")
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if b.clicked() {
                 st_ui.arrange_open = true;
             }
             let n = ui
-                .button(RichText::new("Networks").size(13.5))
+                .button(RichText::new("Networks").size(p.size.row))
                 .on_hover_text("Which networks hubba may use")
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if n.clicked() {
@@ -471,7 +471,7 @@ fn list(
         } else if theme::text_button(
             ui,
             "Not showing up? Connect by address",
-            12.5,
+            p.size.note,
             theme::Tone::Link,
         )
         .clicked()
@@ -488,9 +488,9 @@ fn refresh_button(ui: &mut egui::Ui, p: &Palette, st_ui: &mut UiState, send: &dy
     let searching = st_ui.searching_until.is_some_and(|t| Instant::now() < t);
     if searching {
         ui.ctx().request_repaint_after(Duration::from_millis(200));
-        ui.label(RichText::new("Searching…").size(12.5).color(p.muted));
+        ui.label(RichText::new("Searching…").size(p.size.note).color(p.muted));
         ui.spinner();
-    } else if theme::text_button(ui, "⟳  Refresh", 12.5, theme::Tone::Quiet)
+    } else if theme::text_button(ui, "⟳  Refresh", p.size.note, theme::Tone::Quiet)
         .on_hover_text(
             "Look for your other computers again and reconnect to paired ones. \
              Use it if a computer with hubba open doesn't show up.",
@@ -523,7 +523,7 @@ fn clickable_card(
         Frame::new()
             .fill(fill)
             .stroke(Stroke::new(1.0, stroke))
-            .corner_radius(CornerRadius::same(10))
+            .corner_radius(p.corner.card)
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -555,13 +555,14 @@ fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut U
                 };
                 ui.label(
                     RichText::new(format!("{where_} · files go to {}", short_path(&dir)))
-                        .size(12.5)
+                        .size(p.size.note)
                         .color(p.muted),
                 )
                 .on_hover_text(&dir);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::text_button(ui, "⚙  Settings  ▸", 12.5, theme::Tone::Quiet).clicked()
+                if theme::text_button(ui, "⚙  Settings  ▸", p.size.note, theme::Tone::Quiet)
+                    .clicked()
                 {
                     open = true;
                 }
@@ -605,13 +606,13 @@ fn paired_card(
                 if d.connected {
                     ui.label(
                         RichText::new("Drop files here to send them")
-                            .size(11.5)
+                            .size(p.size.caption)
                             .color(p.muted.gamma_multiply(0.75)),
                     );
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(a) = more_menu(ui, d) {
+                if let Some(a) = more_menu(ui, p, d) {
                     match a {
                         More::Run(run) => run_or_ask(d, run, st_ui, send),
                         More::OpenPanel => open = true,
@@ -662,7 +663,7 @@ fn name_row(ui: &mut egui::Ui, p: &Palette, name: &str, battery: Option<Battery>
         ui.spacing_mut().interact_size.y = 0.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            ui.label(RichText::new(name).strong());
+            ui.label(RichText::new(name).bold(p));
             if let Some(b) = battery {
                 battery_badge(ui, p, b);
             }
@@ -679,10 +680,10 @@ fn battery_badge(ui: &mut egui::Ui, p: &Palette, b: Battery) {
     const BODY: egui::Vec2 = egui::vec2(16.0, 8.0);
     const BOLT_W: f32 = 6.0;
     let low = b.is_low();
-    let ink = if low { theme::DANGER } else { p.muted };
+    let ink = if low { p.danger } else { p.muted };
     let galley = ui.painter().layout_no_wrap(
         format!("{} %", b.percent),
-        egui::FontId::proportional(11.5),
+        egui::FontId::proportional(p.size.caption),
         ink,
     );
     let bolt = if b.charging { GAP - 1.0 + BOLT_W } else { 0.0 };
@@ -692,13 +693,11 @@ fn battery_badge(ui: &mut egui::Ui, p: &Palette, b: Battery) {
     let ppp = ui.ctx().pixels_per_point();
     let painter = ui.painter();
     let fill = if low {
-        theme::DANGER.gamma_multiply(0.16)
+        p.danger.gamma_multiply(0.16)
     } else {
         p.chip
     };
-    // Radius just under half the height: a fully round pill gets thin lines on Windows
-    // at fractional scaling.
-    painter.rect_filled(rect, CornerRadius::same((H / 2.0 - 1.0) as u8), fill);
+    painter.rect_filled(rect, p.corner.tag(H), fill);
 
     let body = egui::emath::GuiRounding::round_to_pixels(
         Rect::from_min_size(
@@ -719,7 +718,7 @@ fn battery_badge(ui: &mut egui::Ui, p: &Palette, b: Battery) {
     );
     painter.rect_filled(nub, CornerRadius::same(1), ink);
     let level = if low {
-        theme::DANGER
+        p.danger
     } else if b.charging {
         p.success
     } else {
@@ -764,7 +763,7 @@ fn battery_text(b: Battery) -> String {
 /// older…"), or "Not reachable · last seen 2 h ago".
 fn status_line(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) {
     if d.connected {
-        let font = egui::FontId::proportional(12.5);
+        let font = egui::FontId::proportional(p.size.note);
         let fmt = |color| egui::TextFormat::simple(font.clone(), color);
         let mut job = egui::text::LayoutJob::default();
         job.append("Connected", 0.0, fmt(p.success));
@@ -785,7 +784,7 @@ fn status_line(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) {
         } else {
             "Not reachable".to_string()
         };
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        ui.label(RichText::new(text).size(p.size.note).color(p.muted));
     }
 }
 
@@ -807,7 +806,7 @@ fn drop_overlay(ui: &egui::Ui, p: &Palette, rect: Rect, d: &DeviceView, files: u
     let painter = ui.painter();
     painter.rect(
         rect,
-        CornerRadius::same(10),
+        p.corner.card,
         fill,
         Stroke::new(2.0, p.accent),
         egui::StrokeKind::Inside,
@@ -816,8 +815,8 @@ fn drop_overlay(ui: &egui::Ui, p: &Palette, rect: Rect, d: &DeviceView, files: u
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::FontId::proportional(15.0),
-        Color32::WHITE,
+        egui::FontId::proportional(p.size.group),
+        p.on_fill,
     );
 }
 
@@ -846,8 +845,8 @@ fn quick_actions(
     }
     let files = Button::new(
         RichText::new(label("📁", "Send files…"))
-            .color(Color32::WHITE)
-            .strong(),
+            .color(p.on_fill)
+            .bold(p),
     )
     .fill(p.accent);
     if ui
@@ -869,9 +868,9 @@ enum More {
 
 /// "⋯": the device's name, browse its files, open a link there, then lock, sleep, restart,
 /// shut down and that computer's own commands.
-fn more_menu(ui: &mut egui::Ui, d: &DeviceView) -> Option<More> {
+fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
     let b = ui
-        .add_enabled(d.connected, Button::new(RichText::new("···").strong()))
+        .add_enabled(d.connected, Button::new(RichText::new("···").bold(p)))
         .on_hover_text("Browse its files, open a link there, lock, sleep, restart, shut down");
     let mut picked = None;
     egui::Popup::menu(&b).show(|ui| {
@@ -880,7 +879,7 @@ fn more_menu(ui: &mut egui::Ui, d: &DeviceView) -> Option<More> {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.add_space(ui.spacing().button_padding.x);
-            ui.label(RichText::new(&d.name).strong());
+            ui.label(RichText::new(&d.name).bold(p));
         });
         ui.separator();
         let browse = ui.add_enabled(
@@ -953,23 +952,28 @@ fn run_dialog(
             Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(p.corner.dialog)
                 .inner_margin(Margin::same(20)),
         )
         .show(ui.ctx(), |ui| {
             ui.set_width(340.0);
             let title = format!("{} {}?", run.label(), d.name);
-            ui.label(RichText::new(title).size(16.0).strong().color(p.text));
+            ui.label(
+                RichText::new(title)
+                    .size(p.size.question)
+                    .title(p)
+                    .color(p.text),
+            );
             ui.label(RichText::new("Unsaved work on it may be lost.").color(p.muted));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let yes = Button::new(RichText::new(run.label()).color(Color32::WHITE))
+                let yes = Button::new(RichText::new(run.label()).color(p.on_fill))
                     .fill(p.accent)
-                    .corner_radius(CornerRadius::same(8));
+                    .corner_radius(p.corner.button);
                 if ui.add(yes).clicked() {
                     answer = Some(true);
                 }
-                let no = Button::new("Cancel").corner_radius(CornerRadius::same(8));
+                let no = Button::new("Cancel").corner_radius(p.corner.button);
                 if ui.add(no).clicked() {
                     answer = Some(false);
                 }
@@ -1018,7 +1022,7 @@ fn menu_actions(scripts: &[ScriptInfo]) -> (Vec<Run>, Vec<(Run, String)>) {
 }
 
 /// The panel's title and its ✕. Returns true when ✕ was clicked.
-fn panel_title(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> bool {
+fn panel_title(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) -> bool {
     let mut close = false;
     egui::Sides::new().shrink_left().wrap().show(
         ui,
@@ -1026,7 +1030,7 @@ fn panel_title(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> bool {
             ui.vertical(add);
         },
         |ui| {
-            close = theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+            close = theme::text_button(ui, "✕", p.size.item, theme::Tone::Remove)
                 .on_hover_text("Close (Esc)")
                 .clicked();
         },
@@ -1049,7 +1053,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, right: impl FnOn
             ui.vertical(|ui| {
                 ui.label(title);
                 if !help.is_empty() {
-                    ui.label(RichText::new(help).size(12.0).color(p.muted));
+                    ui.label(RichText::new(help).size(p.size.small).color(p.muted));
                 }
             });
         },
@@ -1081,8 +1085,8 @@ fn device_page(
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) -> bool {
-    let close = panel_title(ui, |ui| {
-        ui.label(RichText::new(&d.name).size(18.0).strong());
+    let close = panel_title(ui, p, |ui| {
+        ui.label(RichText::new(&d.name).size(p.size.section).title(p));
         status_line(ui, p, d);
     });
 
@@ -1123,7 +1127,10 @@ fn device_page(
                     .map(|(a, name)| (a.clone(), format!("{}  {name}", a.icon()))),
             );
             for (a, label) in all {
-                let r = ui.add_enabled(why.is_none(), Button::new(RichText::new(label).size(13.0)));
+                let r = ui.add_enabled(
+                    why.is_none(),
+                    Button::new(RichText::new(label).size(p.size.body)),
+                );
                 if r.clicked() {
                     run_or_ask(d, a, st_ui, send);
                 }
@@ -1145,9 +1152,9 @@ fn device_page(
         if !d.address.is_empty() {
             info = format!("{} · {info}", d.address);
         }
-        ui.label(RichText::new(info).size(12.0).color(p.muted));
+        ui.label(RichText::new(info).size(p.size.small).color(p.muted));
         ui.add_space(6.0);
-        if theme::text_button(ui, "Unpair…", 14.0, theme::Tone::Danger)
+        if theme::text_button(ui, "Unpair…", p.size.item, theme::Tone::Danger)
             .on_hover_text("Stop trusting this device, or forget it everywhere if it's lost")
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
@@ -1169,7 +1176,7 @@ fn remove_dialog(
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) {
-    let red = theme::DANGER;
+    let red = p.danger;
     let name = &d.name;
     let mut chosen = None;
     let modal = egui::Modal::new(egui::Id::unique(("hubba-remove-device", &d.id)))
@@ -1177,15 +1184,15 @@ fn remove_dialog(
             Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(1.5, red.gamma_multiply(0.6)))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(p.corner.dialog)
                 .inner_margin(Margin::same(20)),
         )
         .show(ui.ctx(), |ui| {
             ui.set_width(440.0);
             ui.label(
                 RichText::new(format!("Remove {name}?"))
-                    .size(16.0)
-                    .strong()
+                    .size(p.size.question)
+                    .title(p)
                     .color(p.text),
             );
             ui.add_space(10.0);
@@ -1215,29 +1222,29 @@ fn remove_dialog(
                     } else {
                         Stroke::NONE
                     })
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(p.corner.card)
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.set_width(270.0);
-                                ui.label(RichText::new(title).strong().color(if lost {
+                                ui.label(RichText::new(title).bold(p).color(if lost {
                                     red
                                 } else {
                                     p.text
                                 }));
-                                ui.label(RichText::new(sub).size(12.5).color(p.muted));
+                                ui.label(RichText::new(sub).size(p.size.note).color(p.muted));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let b = if lost {
-                                    Button::new(RichText::new(label).color(Color32::WHITE))
+                                    Button::new(RichText::new(label).color(p.on_fill))
                                         .fill(red)
                                 } else {
                                     Button::new(label)
                                 };
                                 if ui
-                                    .add(b.corner_radius(CornerRadius::same(8)))
+                                    .add(b.corner_radius(p.corner.button))
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
@@ -1250,7 +1257,7 @@ fn remove_dialog(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(Button::new("Cancel").corner_radius(CornerRadius::same(8)))
+                    .add(Button::new("Cancel").corner_radius(p.corner.button))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -1380,13 +1387,17 @@ fn this_computer_page(
     send: &dyn Fn(Command),
 ) -> bool {
     let addrs = st_ui.addresses();
-    let close = panel_title(ui, |ui| {
+    let close = panel_title(ui, p, |ui| {
         if let Some(mut name) = st_ui.renaming.take() {
             // Saved on Enter or a click elsewhere; Esc or an empty name keeps the old one.
             let r = ui
                 .horizontal(|ui| {
                     let r = ui.add(TextEdit::singleline(&mut name).desired_width(180.0));
-                    ui.label(RichText::new("Esc to undo").size(12.0).color(p.muted));
+                    ui.label(
+                        RichText::new("Esc to undo")
+                            .size(p.size.small)
+                            .color(p.muted),
+                    );
                     r
                 })
                 .inner;
@@ -1406,8 +1417,8 @@ fn this_computer_page(
             }
         } else {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&st.my_name).size(18.0).strong());
-                if theme::text_button(ui, "Rename", 12.5, theme::Tone::Quiet)
+                ui.label(RichText::new(&st.my_name).size(p.size.section).title(p));
+                if theme::text_button(ui, "Rename", p.size.note, theme::Tone::Quiet)
                     .on_hover_text("The name your other devices see")
                     .clicked()
                 {
@@ -1426,7 +1437,7 @@ fn this_computer_page(
                 crate::crypto::short_id(&st.my_id),
                 st.port
             ))
-            .size(12.5)
+            .size(p.size.note)
             .color(p.muted),
         );
     });
@@ -1471,9 +1482,14 @@ fn this_computer_page(
 
     ui.add_space(14.0);
     let arrow = if st_ui.advanced_open { "▾" } else { "▸" };
-    if theme::text_button(ui, &format!("{arrow}  Advanced"), 13.0, theme::Tone::Quiet)
-        .on_hover_text("Your own commands")
-        .clicked()
+    if theme::text_button(
+        ui,
+        &format!("{arrow}  Advanced"),
+        p.size.body,
+        theme::Tone::Quiet,
+    )
+    .on_hover_text("Your own commands")
+    .clicked()
     {
         st_ui.advanced_open = !st_ui.advanced_open;
     }
@@ -1494,7 +1510,7 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
     if paired.is_empty() {
         ui.label(
             RichText::new("Pair a device first. It starts with everything off.")
-                .size(12.5)
+                .size(p.size.note)
                 .color(p.muted),
         );
         return;
@@ -1518,7 +1534,7 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
         cell(ui, name_w, 30.0, Align::Min, &mut |_| {});
         for (_, title, help) in columns {
             cell(ui, COL, 30.0, Align::Center, &mut |ui| {
-                ui.label(RichText::new(title).size(12.0).color(p.muted))
+                ui.label(RichText::new(title).size(p.size.small).color(p.muted))
                     .on_hover_text(help);
             });
         }
@@ -1534,7 +1550,7 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
                 if receive_only {
                     ui.label(
                         RichText::new("can't control others")
-                            .size(11.5)
+                            .size(p.size.caption)
                             .color(p.muted),
                     );
                 }
@@ -1568,7 +1584,7 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
     ui.add_space(8.0);
     ui.label(
         RichText::new("New devices start with everything off.")
-            .size(12.0)
+            .size(p.size.small)
             .color(p.muted),
     );
 }
@@ -1590,7 +1606,7 @@ fn tick_box(ui: &mut egui::Ui, p: &Palette, on: bool, usable: bool) -> egui::Res
         let painter = ui.painter();
         painter.rect(
             rect,
-            4.0,
+            p.corner.tick,
             fill.gamma_multiply(fade),
             egui::Stroke::new(if hover { 1.5 } else { 1.0 }, border.gamma_multiply(fade)),
             egui::StrokeKind::Inside,
@@ -1602,10 +1618,7 @@ fn tick_box(ui: &mut egui::Ui, p: &Palette, on: bool, usable: bool) -> egui::Res
                 c + egui::vec2(-1.5, 3.5),
                 c + egui::vec2(4.5, -3.5),
             ];
-            painter.add(egui::Shape::line(
-                pts,
-                egui::Stroke::new(2.0, Color32::WHITE),
-            ));
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, p.on_fill)));
         }
     }
     if usable {
@@ -1642,7 +1655,7 @@ fn my_commands(
                      this computer; pressing it runs the command here. Only the name is \
                      sent, the command itself stays here.",
                 )
-                .size(12.5)
+                .size(p.size.note)
                 .color(p.muted),
             )
             .wrap(),
@@ -1655,15 +1668,15 @@ fn my_commands(
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("▶").color(p.muted));
-                ui.label(RichText::new(&s.name).strong());
+                ui.label(RichText::new(&s.name).bold(p));
                 ui.label(
                     RichText::new(&s.command)
                         .monospace()
-                        .size(12.0)
+                        .size(p.size.small)
                         .color(p.muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::text_button(ui, "Remove", 12.5, theme::Tone::Quiet).clicked() {
+                    if theme::text_button(ui, "Remove", p.size.note, theme::Tone::Quiet).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -1800,6 +1813,7 @@ fn drop_chooser(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
         return;
     }
     egui::Modal::new(egui::Id::unique("hubba-devices-drop")).show(ui.ctx(), |ui| {
+        let p = &theme::palette(ui.ctx());
         ui.set_width(340.0);
         let n = st_ui.dropped.len();
         let what = if n == 1 {
@@ -1809,8 +1823,8 @@ fn drop_chooser(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
         };
         ui.label(
             RichText::new(format!("Send {what} to…"))
-                .size(17.0)
-                .strong(),
+                .size(p.size.dialog)
+                .title(p),
         );
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -1850,10 +1864,14 @@ fn arrange_dialog(
         egui::Sides::new().show(
             ui,
             |ui| {
-                ui.label(RichText::new("Arrange screens").size(17.0).strong());
+                ui.label(
+                    RichText::new("Arrange screens")
+                        .size(p.size.dialog)
+                        .title(p),
+                );
             },
             |ui| {
-                close |= theme::text_button(ui, "✕", 14.0, theme::Tone::Remove)
+                close |= theme::text_button(ui, "✕", p.size.item, theme::Tone::Remove)
                     .on_hover_text("Close (Esc)")
                     .clicked();
             },
@@ -1863,7 +1881,7 @@ fn arrange_dialog(
                 "Drag a device to where it sits on your desk. It's the same on all your \
                  devices.",
             )
-            .size(12.5)
+            .size(p.size.note)
             .color(p.muted),
         );
         ui.add_space(10.0);
@@ -1872,8 +1890,7 @@ fn arrange_dialog(
         desk_list(ui, p, st);
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let done =
-                Button::new(RichText::new("Done").color(Color32::WHITE).strong()).fill(p.accent);
+            let done = Button::new(RichText::new("Done").color(p.on_fill).bold(p)).fill(p.accent);
             close |= ui.add(done).clicked();
         });
     });
@@ -1957,10 +1974,10 @@ fn desk_canvas(
     let blocks = desk_blocks(st, st_ui);
     let size = egui::vec2(ui.available_width(), height);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(area, CornerRadius::same(8), p.bg);
+    ui.painter().rect_filled(area, p.corner.button, p.bg);
     ui.painter().rect_stroke(
         area,
-        CornerRadius::same(8),
+        p.corner.button,
         Stroke::new(1.0, p.line),
         egui::StrokeKind::Inside,
     );
@@ -1970,7 +1987,7 @@ fn desk_canvas(
             area.center(),
             egui::Align2::CENTER_CENTER,
             "This computer's screens can't be read here.",
-            egui::FontId::proportional(13.0),
+            egui::FontId::proportional(p.size.body),
             p.muted,
         );
         return;
@@ -2054,11 +2071,11 @@ fn desk_canvas(
             } else {
                 (if hot { p.chip } else { p.panel }, p.muted)
             };
-            painter.rect_filled(r, CornerRadius::same(4), fill);
+            painter.rect_filled(r, p.corner.tick, fill);
             if b.connected {
                 painter.rect_stroke(
                     r,
-                    CornerRadius::same(4),
+                    p.corner.tick,
                     Stroke::new(if hot { 2.5 } else { 2.0 }, stroke),
                     egui::StrokeKind::Inside,
                 );
@@ -2128,7 +2145,7 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_width(150.0);
-                    ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+                    ui.add(egui::Label::new(RichText::new(name).bold(p)).truncate());
                 },
             );
             ui.label(RichText::new(state).color(p.muted));
@@ -2140,9 +2157,11 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
                 };
                 Frame::new()
                     .fill(fill)
-                    .corner_radius(CornerRadius::same(99))
+                    .corner_radius(p.corner.pill)
                     .inner_margin(Margin::symmetric(8, 1))
-                    .show(ui, |ui| ui.label(RichText::new(tag).size(11.0).color(text)));
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(tag).size(p.size.label).color(text))
+                    });
             });
         });
     };
@@ -2188,9 +2207,9 @@ fn version_text(d: &DeviceView) -> (String, bool) {
 fn device_icon(ui: &mut egui::Ui, p: &Palette, online: Option<bool>) {
     let r = Frame::new()
         .fill(p.chip)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| ui.label(RichText::new("💻").size(16.0)))
+        .show(ui, |ui| ui.label(RichText::new("💻").size(p.size.nav_icon)))
         .response;
     if let Some(on) = online {
         let center = r.rect.right_bottom() - egui::vec2(3.0, 3.0);
@@ -2206,17 +2225,17 @@ fn device_icon(ui: &mut egui::Ui, p: &Palette, online: Option<bool>) {
 fn found_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Command)) {
     Frame::new()
         .fill(p.column)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 device_icon(ui, p, None);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&d.name).strong());
+                    ui.label(RichText::new(&d.name).bold(p));
                     ui.label(
                         RichText::new(format!("{} · not paired", d.address))
-                            .size(13.0)
+                            .size(p.size.body)
                             .color(p.muted),
                     );
                 });
@@ -2233,13 +2252,13 @@ fn found_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Comma
 fn transfer_row(ui: &mut egui::Ui, p: &Palette, t: &TransferView, send: &dyn Fn(Command)) {
     Frame::new()
         .fill(p.column)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let arrow = if t.key.incoming { "from" } else { "to" };
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&t.name).strong());
+                ui.label(RichText::new(&t.name).bold(p));
                 ui.label(RichText::new(format!("{arrow} {}", t.peer_name)).color(p.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &t.state {
                     TransferState::Done(path) => {
@@ -2301,7 +2320,7 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
             } else {
                 format!("Pairing with {}…", d.name)
             };
-            ui.label(RichText::new(title).size(18.0).strong());
+            ui.label(RichText::new(title).size(p.size.section).title(p));
             ui.add_space(6.0);
             if let Some(at) = d.forgotten_at {
                 ui.label(
@@ -2351,12 +2370,12 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
             if !code.is_empty() {
                 Frame::new()
                     .fill(p.column)
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(p.corner.dialog)
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(code).monospace().size(30.0).strong());
+                            ui.label(RichText::new(code).monospace().size(p.size.code).title(p));
                         });
                     });
                 ui.add_space(12.0);
@@ -2365,8 +2384,8 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 if !code.is_empty() && !confirmed {
                     let ok = Button::new(
                         RichText::new("The code matches, pair")
-                            .color(Color32::WHITE)
-                            .strong(),
+                            .color(p.on_fill)
+                            .bold(p),
                     )
                     .fill(p.accent);
                     if ui
