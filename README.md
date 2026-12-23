@@ -157,8 +157,8 @@ hotel, a friend's wifi) hubba is silent: it shows itself to nobody, opens no por
 pauses contact with your other computers until you are back.
 
 The first time hubba sees a network it asks, also at home: click **Is it yours?** in the
-strip at the top. The wifi sign at the bottom of the sidebar always shows where you are;
-click it to see every network you've been on and to change your mind.
+strip at the top. The sign at the bottom of the sidebar always shows where you are;
+click it to change your mind, or to see every network you've been on.
 
 Each computer asks for itself. A network is recognised by its router, not by its name, so
 a wifi with the same name as yours is still a new one. A new router at home is too.

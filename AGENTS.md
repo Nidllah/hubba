@@ -45,6 +45,7 @@ crates/hubba-app/      The binary `hubba`
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
   src/theme_ui.rs        Settings > Appearance: the small pictures of the themes
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window

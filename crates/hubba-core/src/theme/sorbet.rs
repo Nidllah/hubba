@@ -46,6 +46,8 @@ pub static SORBET: Theme = Theme {
         sidebar: Some(SidebarArt {
             png: include_bytes!("../../assets/themes/sorbet/sidebar.png"),
             above_bottom: 134.0,
+            // The sun.
+            focus: 0.69,
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/sorbet/name.ttf")),

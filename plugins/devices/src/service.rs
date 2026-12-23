@@ -48,7 +48,7 @@ use crate::model::{
     now_ms, Access, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice,
     Script, Settings, Snapshot, SnapshotDevice, SnapshotNetwork, SnapshotTransfer,
 };
-use crate::net::{Gate, KnownNetwork, Network, Watch};
+use crate::net::{Gate, Kind, KnownNetwork, Network, Watch};
 use crate::notify;
 use crate::wait::{Waiter, Watched};
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
@@ -537,6 +537,7 @@ pub struct NetworkView {
     pub label: String,
     /// The system gave it a name (otherwise `label` describes it).
     pub named: bool,
+    pub kind: Option<Kind>,
     pub router: Option<Ipv4Addr>,
     /// This computer is on it now.
     pub here: bool,
@@ -2053,6 +2054,7 @@ impl Core {
                 label: k
                     .filter(|_| n.name.is_empty())
                     .map_or_else(|| n.label(), KnownNetwork::label),
+                kind: n.kind.or(k.and_then(|k| k.kind)),
                 router: n.router,
                 here: true,
                 ask: k.is_none_or(|k| k.trusted.is_none()) && self.worth_asking(n),
@@ -2075,6 +2077,7 @@ impl Core {
                 id: k.id.clone(),
                 label: k.label(),
                 named: !k.name.is_empty(),
+                kind: k.kind,
                 router: k.router,
                 here: false,
                 ask: false,

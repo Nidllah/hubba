@@ -4,29 +4,120 @@
 use hubba_core::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke};
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::{local_datetime, relative};
-use hubba_core::{Banner, BannerTone, Mark};
+use hubba_core::{Banner, BannerTone, Mark, MarkBox, Sign};
 
+use crate::net::Kind;
 use crate::service::{Command, NetworkView, Service, Status, Whereabouts};
 use crate::ui::{UiState, View};
 
-/// The wifi sign in the corner: always there, whatever page is shown.
+/// The sign in the corner: always there, whatever page is shown.
 pub fn mark(place: Whereabouts, n: &NetworkView) -> Mark {
-    let (tone, what) = match place {
-        Whereabouts::Trusted => (BannerTone::Good, "You trust this network."),
+    let (tone, _, what) = in_short(place);
+    Mark {
+        tone,
+        sign: if n.kind == Some(Kind::Cable) {
+            Sign::Cable
+        } else {
+            Sign::Wifi
+        },
+        hover: format!("{}\n{what}", n.label),
+    }
+}
+
+/// How good it is, in two words and in a sentence.
+fn in_short(place: Whereabouts) -> (BannerTone, &'static str, &'static str) {
+    match place {
+        Whereabouts::Trusted => (
+            BannerTone::Good,
+            "You're all good",
+            "You trust this network.",
+        ),
         Whereabouts::New => (
             BannerTone::Ask,
-            "New network. hubba is hiding until you say if you trust it.",
+            "New network",
+            "hubba is hiding until you answer.",
         ),
         Whereabouts::NotTrusted => (
             BannerTone::Bad,
-            "You don't trust this network, so hubba is hiding.",
+            "Not trusted",
+            "hubba is hiding. Your devices are paused.",
         ),
-    };
-    Mark {
-        tone,
-        text: n.label.clone(),
-        hover: format!("{}\n{what}\nClick to see your networks.", n.label),
     }
+}
+
+/// The small box the sign opens: where this computer is, and changing your mind (T-188).
+pub fn mark_box(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) -> MarkBox {
+    let Some((place, n)) = service.whereabouts() else {
+        return MarkBox::Close;
+    };
+    let p = theme::palette(ui.ctx());
+    let (tone, mut title, mut what) = in_short(place);
+    let stop = st_ui.stop_trusting && place == Whereabouts::Trusted;
+    if stop {
+        title = "Stop trusting it?";
+        what = "hubba hides here and pauses your devices.";
+    }
+    let color = match tone {
+        BannerTone::Good => p.success,
+        BannerTone::Ask => p.warning,
+        BannerTone::Bad => p.danger,
+    };
+    ui.set_width(250.0);
+    ui.label(
+        RichText::new(title)
+            .size(p.size.section)
+            .title(&p)
+            .color(color),
+    );
+    ui.add_space(4.0);
+    ui.add(egui::Label::new(RichText::new(&n.label).bold(&p)).truncate());
+    ui.label(RichText::new(what).size(p.size.note).color(p.muted));
+    ui.add_space(8.0);
+    let mut then = MarkBox::Stay;
+    ui.horizontal(|ui| {
+        let click = |ui: &mut egui::Ui, b: Button| {
+            ui.add(b.corner_radius(p.corner.button))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        };
+        let strong = |text: &str, fill| {
+            Button::new(RichText::new(text).color(p.on_fill).bold(&p)).filled(&p, fill)
+        };
+        if stop {
+            if click(ui, strong("Yes, hide", p.danger)) {
+                service.send(Command::TrustNetwork(n.id.clone(), false));
+                st_ui.stop_trusting = false;
+            }
+            if click(ui, Button::new("Cancel")) {
+                st_ui.stop_trusting = false;
+            }
+            return;
+        }
+        if place == Whereabouts::Trusted {
+            st_ui.stop_trusting = click(ui, Button::new("Don't trust…"));
+            return;
+        }
+        if place == Whereabouts::New && click(ui, strong("No, stay hidden", p.accent)) {
+            service.send(Command::TrustNetwork(n.id.clone(), false));
+        }
+        if click(ui, Button::new("Trust…")) {
+            // The question with the risks, on top of the page.
+            st_ui.trust = Some((n.id.clone(), true));
+            then = MarkBox::Close;
+        }
+    });
+    ui.add_space(4.0);
+    ui.separator();
+    let all = Button::new(RichText::new("All networks  →").size(p.size.note)).frame(false);
+    if ui
+        .add(all)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        st_ui.view = View::Networks;
+        then = MarkBox::ShowPage;
+    }
+    then
 }
 
 /// The strip along the top, only where hubba hides: one that is always there is soon not
@@ -161,9 +252,7 @@ fn section(
 fn about(n: &NetworkView) -> String {
     let mut parts = Vec::new();
     match n.router {
-        // Without a name the label already says it.
-        Some(r) if n.named => parts.push(format!("Router {r}")),
-        Some(_) => {}
+        Some(r) => parts.push(format!("Router {r}")),
         None => parts.push("Nearly always something inside this computer".into()),
     }
     if n.trusted == Some(true) {

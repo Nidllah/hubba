@@ -51,6 +51,8 @@ pub static FOLIO: Theme = Theme {
         sidebar: Some(SidebarArt {
             png: include_bytes!("../../assets/themes/folio/sidebar.png"),
             above_bottom: 172.0,
+            // The stem.
+            focus: 0.34,
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/folio/name.ttf")),

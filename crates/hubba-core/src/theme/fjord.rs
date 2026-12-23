@@ -42,6 +42,8 @@ pub static FJORD: Theme = Theme {
         sidebar: Some(SidebarArt {
             png: include_bytes!("../../assets/themes/fjord/sidebar.png"),
             above_bottom: 135.0,
+            // The ring.
+            focus: 0.58,
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/fjord/name.ttf")),

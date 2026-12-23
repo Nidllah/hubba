@@ -50,6 +50,8 @@ pub static CABARET: Theme = Theme {
         sidebar: Some(SidebarArt {
             png: include_bytes!("../../assets/themes/cabaret/sidebar.png"),
             above_bottom: 161.0,
+            // The moon.
+            focus: 0.42,
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/cabaret/name.ttf")),
