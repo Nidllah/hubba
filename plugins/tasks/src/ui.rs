@@ -477,6 +477,21 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     });
 }
 
+/// The page's title and the board, for [`crate::ExampleBoard`]. `new_task`: with the field
+/// for a new task beside the title.
+pub(crate) fn example(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, new_task: bool) {
+    if new_task {
+        header(plugin, ui, p);
+    } else {
+        ui.horizontal(|ui| {
+            board_picker(plugin, ui, p);
+            board_menu(plugin, ui, p);
+        });
+    }
+    ui.add_space(12.0);
+    board(plugin, ui, p);
+}
+
 /// The page title, "Tasks: hubba ▾": click to switch board (each board is its own
 /// workspace) or make a new one. Renaming and deleting are in the "···" next to it.
 fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {

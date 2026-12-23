@@ -54,7 +54,8 @@ crates/hubba-app/      The binary `hubba`
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
-  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes
+  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
+  src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
@@ -80,6 +81,7 @@ plugins/tasks/         The first plugin: a task board
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
+  src/example.rs         The made-up board Settings > Appearance shows the themes with
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)

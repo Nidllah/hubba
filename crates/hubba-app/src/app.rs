@@ -117,6 +117,7 @@ pub struct HubApp {
     /// Unfold this plugin's settings section once (a plugin asked for it, T-46).
     unfold_plugin_settings: Option<String>,
     settings_section: SettingsSection,
+    theme_previews: crate::theme_ui::Previews,
     data_dir: std::path::PathBuf,
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
@@ -216,6 +217,7 @@ impl HubApp {
             can_hide: true,
             ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
             settings_section: SettingsSection::General,
+            theme_previews: crate::theme_ui::Previews::default(),
             fold_plugin_settings: true,
             unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
@@ -844,6 +846,7 @@ impl HubApp {
     /// The built-in settings page: a small menu of sections on the left, the chosen
     /// section on the right (scrolls on its own).
     fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        crate::theme_preview::prepare();
         Frame::new()
             .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
@@ -866,17 +869,35 @@ impl HubApp {
                         .id_salt(("settings_section", self.settings_section.name()))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                // Less in a narrow window, or the right part is cut off.
-                                ui.set_max_width(ui.available_width().min(640.0));
-                                self.settings_section_ui(ui, p);
+                            use crate::theme_ui::{beside, previews, BESIDE_GAP, SETTINGS_W};
+                            let room = ui.available_width();
+                            // Appearance shows the themes' previews to the right (T-192).
+                            let right = (self.settings_section == SettingsSection::Appearance)
+                                .then(|| beside(room))
+                                .flatten();
+                            ui.horizontal_top(|ui| {
+                                ui.vertical(|ui| {
+                                    // Less in a narrow window, or the right part is cut off.
+                                    ui.set_max_width(room.min(SETTINGS_W));
+                                    self.settings_section_ui(ui, p, right.is_some());
+                                });
+                                if let Some(width) = right {
+                                    ui.add_space(BESIDE_GAP - ui.spacing().item_spacing.x);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(width);
+                                        let (settings, shown) =
+                                            (&mut self.settings, &mut self.theme_previews);
+                                        previews(ui, p, settings, shown, true);
+                                    });
+                                }
                             });
                         });
                 });
             });
     }
 
-    fn settings_section_ui(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// `previews_beside`: the previews of Appearance have a place of their own.
+    fn settings_section_ui(&mut self, ui: &mut egui::Ui, p: &Palette, previews_beside: bool) {
         use hubba_core::theme::group;
         match self.settings_section {
             SettingsSection::General => {
@@ -898,7 +919,10 @@ impl HubApp {
                 group(ui, p, "☀", "Theme", "", |ui| {
                     crate::theme_ui::chooser(ui, p, &mut self.settings);
                 });
-                crate::theme_ui::strength(ui, p, &mut self.settings);
+                if !previews_beside {
+                    let (settings, shown) = (&mut self.settings, &mut self.theme_previews);
+                    crate::theme_ui::previews(ui, p, settings, shown, false);
+                }
                 // Plugin sections start folded every time the section is
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
@@ -1476,6 +1500,12 @@ impl eframe::App for HubApp {
                     });
                 }
             });
+        if self.hidden
+            || !self.show_settings
+            || self.settings_section != SettingsSection::Appearance
+        {
+            self.theme_previews = crate::theme_ui::Previews::default();
+        }
         // After the page, to lie on top of it.
         match sidebar::edge(ui, &p, side, saved, self.sidebar_moving) {
             sidebar::Edge::Moving(to) => self.sidebar_moving = Some(to),

@@ -78,8 +78,8 @@ pub static HUBBA_LIGHT: Theme = Theme {
     name_font: None,
 };
 
-/// How much a theme tones down the details, so the eye goes to what matters. One value for
-/// the whole app, whatever the theme; each theme says what a step means ([`Theme::details`]).
+/// How much a theme tones down the details, so the eye goes to what matters. The person
+/// picks one for dark and one for light mode; each theme says what a step means ([`Theme::details`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Strength {
