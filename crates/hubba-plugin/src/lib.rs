@@ -149,7 +149,8 @@ pub trait Plugin: Sized + 'static {
     /// `self.data.reload_if_changed();`
     fn refresh(&mut self) {}
 
-    /// Tools for AI agents.
+    /// Tools for AI agents. Always the same list: hubba asks once, on a copy of the plugin
+    /// that has no saved data. For things that vary, use an argument.
     fn tools(&self) -> Vec<Tool> {
         Vec::new()
     }
