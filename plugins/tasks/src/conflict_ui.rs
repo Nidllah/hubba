@@ -247,12 +247,13 @@ fn side(
             ui.add_space(6.0);
             body(ui);
             ui.add_space(8.0);
-            picked = ui
-                .add(
-                    egui::Button::new(RichText::new(button).bold(p))
-                        .min_size(egui::vec2(ui.available_width(), 38.0)),
-                )
-                .clicked();
+            let mut pick = egui::Button::new(RichText::new(button).bold(p))
+                .min_size(egui::vec2(ui.available_width(), 38.0));
+            if p.style.coloured {
+                // Some themes' buttons have the same colour as this box.
+                pick = pick.stroke(Stroke::new(1.0, p.line));
+            }
+            picked = ui.add(pick).clicked();
         });
     picked
 }

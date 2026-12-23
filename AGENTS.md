@@ -26,8 +26,9 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme/look.rs      What a theme is: colours, corners, text sizes, fonts, pictures
   src/theme/style.rs     How it draws a tag, the open card, a heading… (when colours aren't enough)
+  src/theme/draw.rs      The drawing itself: dotted columns, hard shadows, switches…
   src/theme/ink.rs       Fits the user's own tag colours to a theme
-  src/theme/fjord.rs     A theme (one file each; its fonts and pictures are in assets/themes/)
+  src/theme/fjord.rs …   A theme each (its fonts and pictures are in assets/themes/)
   src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the

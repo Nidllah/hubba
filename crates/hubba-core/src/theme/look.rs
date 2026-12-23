@@ -676,7 +676,6 @@ impl Palette {
     }
 
     /// Font for tags and rows in the sidebar.
-    #[expect(clippy::unused_self, reason = "like the other fonts")]
     pub fn label_font(&self, size: f32) -> FontId {
         FontId::new(size, crate::fonts::label())
     }
@@ -723,6 +722,7 @@ impl Palette {
             on_fill: self.accent,
             high: self.text,
             high_fill: self.sidebar,
+            warning: self.sidebar,
             line: quiet,
             style: Style {
                 open_number: OpenNumber::Accent,

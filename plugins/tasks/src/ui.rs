@@ -2474,6 +2474,11 @@ fn tag_picker(
                 let field = ui.add(
                     TextEdit::singleline(new_tag)
                         .hint_text("New tag, Enter to add")
+                        .margin(if p.style.coloured {
+                            Margin::symmetric(8, 6)
+                        } else {
+                            Margin::symmetric(4, 2)
+                        })
                         .desired_width(210.0),
                 );
                 let left = edit::left(&field);

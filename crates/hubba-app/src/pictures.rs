@@ -58,20 +58,19 @@ impl Pictures {
         }
     }
 
-    /// The sidebar's picture, `width` wide. A sidebar narrower than that (icons only) shows
-    /// the left part of it. `free`: where the rows at the top end. In a low window the
-    /// picture would lie behind them, so it fades away there.
-    pub fn sidebar(&self, sidebar: Rect, width: f32, free: f32) -> Option<egui::Shape> {
+    /// The sidebar's picture, as wide as the sidebar. `free`: where the rows at the top
+    /// end. In a low window the picture would lie behind them, so it fades away there.
+    pub fn sidebar(&self, sidebar: Rect, free: f32) -> Option<egui::Shape> {
         let (art, above_bottom) = self.sidebar.as_ref()?;
-        let height = width / art.aspect_ratio();
+        let height = sidebar.width() / art.aspect_ratio();
         let top = sidebar.bottom() - above_bottom - height;
         let seen = 1.0 - ((free - top) / FADE).clamp(0.0, 1.0);
         if seen <= 0.0 {
             return None;
         }
-        let shown = sidebar.width().min(width);
-        let rect = Rect::from_min_size(pos2(sidebar.left(), top), vec2(shown, height));
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(shown / width, 1.0));
+        let size = vec2(sidebar.width(), height);
+        let rect = Rect::from_min_size(pos2(sidebar.left(), top), size);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let tint = Color32::WHITE.gamma_multiply(seen);
         Some(egui::Shape::image(art.id(), rect, uv, tint))
     }

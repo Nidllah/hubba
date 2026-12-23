@@ -218,6 +218,8 @@ mod tests {
             heading: Some(font("t-heading")),
             bold: None,
             card: None,
+            italic: None,
+            label: None,
             mono: Some(font("t-mono")),
         });
         assert_eq!(first(&own, FontFamily::Proportional), "t-body");

@@ -139,7 +139,8 @@ again.
 - **Fuzzy search everywhere** (`Ctrl+K`, `⌘K` on Mac) across all plugins. Word order
   doesn't matter, accents are optional and small typos are forgiven: `katt låda` and
   `lada katt` both find "Kattlåda".
-- **Dark and light theme** with a choice of accent colour.
+- **Eight themes**, dark and light: hubba's own two (with a choice of accent colour), Fjord,
+  Relay, Cabaret, Folio, Sorbet and Offset.
 - **Your data stays on your computer**, as plain JSON files (`hubba where` shows the
   folder). Old versions are kept in a `.history` folder, so nothing is lost by mistake:
   hourly for the last day, daily for two weeks and weekly for eight, compressed. A task

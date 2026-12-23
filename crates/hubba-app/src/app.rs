@@ -667,7 +667,7 @@ impl HubApp {
     }
 
     /// The sidebar in a narrow window: the logo and one icon per page, names on hover.
-    fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) -> f32 {
+    fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(4.0);
         let home = ui
             .vertical_centered(|ui| brand(ui, p, &self.pictures, false))
@@ -689,7 +689,6 @@ impl HubApp {
         if let Some(i) = clicked {
             self.select(i);
         }
-        let end = ui.cursor().top();
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(2.0);
             // The same icon as on the version line, sized like the other sidebar icons.
@@ -723,7 +722,6 @@ impl HubApp {
                 _ => {}
             }
         });
-        end
     }
 
     /// "Update available" / "Restart" button in the sidebar, only when there is something to do.
@@ -833,7 +831,8 @@ impl HubApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
-                                ui.set_max_width(640.0);
+                                // Less in a narrow window, or the right part is cut off.
+                                ui.set_max_width(ui.available_width().min(640.0));
                                 self.settings_section_ui(ui, p);
                             });
                         });
@@ -1395,13 +1394,14 @@ impl eframe::App for HubApp {
             .show(ui, |ui| {
                 let whole = ui.max_rect().expand(14.0);
                 let art = ui.painter().add(egui::Shape::Noop);
-                let free = if compact {
-                    self.sidebar_icons(ui, &p)
-                } else {
-                    self.sidebar(ui, &p)
-                };
+                if compact {
+                    // Too narrow for the picture.
+                    self.sidebar_icons(ui, &p);
+                    return;
+                }
+                let free = self.sidebar(ui, &p);
                 // Behind everything, so the rows' own colours stay on top of it.
-                if let Some(shape) = self.pictures.sidebar(whole, SIDEBAR_FULL, free) {
+                if let Some(shape) = self.pictures.sidebar(whole, free) {
                     ui.painter().set(art, shape);
                 }
             });
