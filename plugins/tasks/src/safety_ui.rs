@@ -177,7 +177,7 @@ fn run(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
     }
 }
 
-/// Put Done tasks in the archive, with "Undo" (T-159). No question first: nothing is
+/// Put tasks in the archive, with "Undo" (T-159). No question first: nothing is
 /// deleted.
 pub fn archive(plugin: &mut TasksPlugin, ctx: &egui::Context, ids: Vec<u64>) {
     let text = match ids.as_slice() {

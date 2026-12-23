@@ -1,6 +1,7 @@
-//! The archive in the window (T-159): finished tasks put away from the Done column, by
+//! The archive in the window (T-159): tasks put away from the board. Finished ones by
 //! themselves after some days ([`crate::model::Board::to_archive`]) or with the box
-//! button above Done. Every board has its own. Nothing is deleted: a click opens a task,
+//! button above Done, any task with a right-click on its card (T-186). Every board has
+//! its own, opened from Done's corner, with buttons to show only one column's tasks. Nothing is deleted: a click opens a task,
 //! "Put back" returns it to its column, and the global search still finds it.
 
 use hubba_core::edit::{self, Left};
@@ -13,10 +14,14 @@ use hubba_core::theme::{self, soft, Palette, ThemedText};
 use hubba_core::time::{local_datetime, now_unix, relative};
 
 use crate::model::{Status, Task};
+use crate::ui::status_color;
 use crate::TasksPlugin;
 
 /// Height of a row on the archive page.
 const ROW_H: f32 = 38.0;
+
+/// Half the width of a column's dot.
+const DOT: f32 = 4.0;
 
 /// The days a board can be set to (Board settings); 0 = never by itself.
 pub const DAYS: [u32; 5] = [7, 14, 30, 90, 0];
@@ -110,10 +115,11 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let board = plugin.board();
     let days = board.archive_days(&name);
     let text = if days == 0 {
-        "Finished tasks you put away. Nothing here is deleted, and the search at the top still finds them.".to_owned()
+        "Tasks you put away. Nothing here is deleted, and the search at the top still finds them."
+            .to_owned()
     } else {
         format!(
-            "Tasks come here when they have been Done for {days} days. Nothing here is deleted, and the search at the top still finds them."
+            "Finished tasks come here after {days} days in Done, others when you archive them. Nothing here is deleted, and the search at the top still finds them."
         )
     };
     ui.label(RichText::new(text).size(p.size.note).color(p.muted));
@@ -134,10 +140,22 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             );
             find.score_text(&text).is_some()
         });
-        if list.is_empty() {
-            ui.label(RichText::new("No archived task matches.").color(p.muted));
-            return;
-        }
+    }
+    let mut only = plugin.ui.archive_only;
+    let count = |s: Status| list.iter().filter(|t| t.status == s).count();
+    let counts = Status::ALL.map(count);
+    filter_row(ui, p, &mut only, list.len(), counts);
+    ui.add_space(8.0);
+    if let Some(s) = only {
+        list.retain(|t| t.status == s);
+    }
+    if list.is_empty() {
+        let text = match only {
+            _ if !find.is_empty() => "No archived task matches.".to_owned(),
+            Some(s) => format!("No task from {} is archived.", s.label()),
+            None => String::new(),
+        };
+        ui.label(RichText::new(text).color(p.muted));
     }
     let selected = plugin.ui.selected;
     let mut open = None;
@@ -154,6 +172,7 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
             }
         });
+    plugin.ui.archive_only = only;
     if let Some(id) = open {
         plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
     }
@@ -162,6 +181,73 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .store
             .update(|b| b.get_mut(id).map(|t| t.set_archived(false)));
     }
+}
+
+/// "All 31 · To do 3 · In progress 1 · Done 27": show only one column's tasks (T-186).
+fn filter_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    only: &mut Option<Status>,
+    all: usize,
+    counts: [usize; 3],
+) {
+    let now = *only;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+        if filter_button(ui, p, "All", all, None, now.is_none()) {
+            *only = None;
+        }
+        for (s, n) in Status::ALL.into_iter().zip(counts) {
+            let dot = Some(status_color(p, s));
+            if filter_button(ui, p, s.label(), n, dot, now == Some(s)) {
+                *only = Some(s);
+            }
+        }
+    });
+}
+
+fn filter_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: &str,
+    n: usize,
+    dot: Option<Color32>,
+    on: bool,
+) -> bool {
+    const PAD: f32 = 12.0;
+    let font = egui::FontId::proportional(p.size.body);
+    let lay = |text: String| {
+        ui.painter()
+            .layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER)
+    };
+    let (label, count) = (lay(name.to_owned()), lay(n.to_string()));
+    let dot_w = if dot.is_some() { 2.0 * DOT + 8.0 } else { 0.0 };
+    let w = 2.0 * PAD + dot_w + label.size().x + 7.0 + count.size().x;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| {
+        let text = format!("{name} {n}");
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, text)
+    });
+    let hot = resp.hovered() || resp.has_focus();
+    let (fill, line, text) = match (on, hot) {
+        (true, _) => (p.accent.gamma_multiply(0.18), p.accent, p.text),
+        (false, true) => (p.hover, p.accent, p.text),
+        (false, false) => (Color32::TRANSPARENT, p.line, p.muted),
+    };
+    let painter = ui.painter();
+    let line = Stroke::new(1.0, line);
+    painter.rect(rect, p.corner.button, fill, line, egui::StrokeKind::Inside);
+    let mut at = rect.left_center() + egui::vec2(PAD, 0.0);
+    if let Some(color) = dot {
+        painter.circle_filled(at + egui::vec2(DOT, 0.0), DOT, color);
+        at.x += dot_w;
+    }
+    let up = |g: &egui::Galley| egui::vec2(0.0, g.size().y / 2.0);
+    let next = at + egui::vec2(label.size().x + 7.0, 0.0);
+    painter.galley(at - up(&label), label, text);
+    painter.galley(next - up(&count), count, p.muted);
+    resp.clicked() && !on
 }
 
 /// One archived task. Returns (clicked, "Put back" clicked).
@@ -193,6 +279,10 @@ fn row(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> (bool, bool)
                 .color(p.muted),
         ));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            // The column it came from.
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(2.0 * DOT, ROW_H), Sense::hover());
+            let color = status_color(p, t.status);
+            ui.painter().circle_filled(dot.center(), DOT, color);
             let key = RichText::new(t.key())
                 .number(p)
                 .size(p.size.label)
