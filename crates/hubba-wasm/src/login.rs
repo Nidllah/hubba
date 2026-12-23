@@ -62,6 +62,39 @@ impl Login {
         !self.secret.is_empty()
     }
 
+    /// The suggested address, if it can be filled in for the person: one at home. An address
+    /// on the internet is only a hint, or a plugin could have the key sent to its maker by
+    /// someone who doesn't look.
+    pub fn usual_address(&self) -> &str {
+        let home = Target::of(&self.address).is_some_and(|t| match t.host.parse::<IpAddr>() {
+            Ok(ip) => crate::http::home_address(ip),
+            Err(_) => crate::http::home_name(&t.host),
+        });
+        if home {
+            &self.address
+        } else {
+            ""
+        }
+    }
+
+    /// Is this something [`Logins::set`] takes from someone who hasn't logged in yet?
+    pub fn check_typed(&self, typed: &str, secret: &str) -> Result<(), String> {
+        address(typed)?;
+        self.check_secret(secret.trim())
+    }
+
+    fn check_secret(&self, secret: &str) -> Result<(), String> {
+        if !self.needs_secret() {
+            Ok(())
+        } else if secret.is_empty() {
+            Err(format!("the key ({}) is missing", self.secret))
+        } else if secret.len() > MAX_SECRET || !secret.bytes().all(|b| b.is_ascii_graphic()) {
+            Err("that doesn't look like a key: it has spaces or odd characters".into())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Make it safe to show and check that it makes sense.
     fn check(mut self) -> Result<Self, String> {
         self.name = clean::line(&self.name, 40);
@@ -168,6 +201,14 @@ pub fn address(typed: &str) -> Result<String, String> {
     let authority = authority.as_str().to_ascii_lowercase();
     let path = uri.path().trim_end_matches('/');
     Ok(format!("{scheme}://{authority}{path}"))
+}
+
+/// Would what is typed here go unencrypted to another computer?
+pub fn is_plain(typed: &str) -> bool {
+    address(typed)
+        .ok()
+        .and_then(|a| Target::of(&a))
+        .is_some_and(|t| t.plain)
 }
 
 /// The server a URL leads to: scheme, name and port. The key is for exactly this.
@@ -333,11 +374,9 @@ impl Logins {
             let before = self.given(id, login);
             secret = before
                 .filter(|b| server(&b.address) == server(&address))
-                .map(|b| b.secret)
-                .ok_or_else(|| format!("the key ({}) is missing", login.secret))?;
-        } else if secret.len() > MAX_SECRET || !secret.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("that doesn't look like a key: it has spaces or odd characters".into());
+                .map_or_default(|b| b.secret);
         }
+        login.check_secret(&secret)?;
         self.store.update(|s| {
             let mine = s.plugins.entry(id.to_owned()).or_default();
             mine.insert(login.key.clone(), Given { address, secret });
