@@ -2009,6 +2009,51 @@ let (n, archived) = b.board_counts(&d.name);
 mod tests {
     use super::*;
 
+    /// T-177: the old versions of the board are compressed; one put back in place of
+    /// tasks.json gives the board exactly as it was, tasks, notes and tags.
+    #[test]
+    fn a_compressed_copy_restores_the_board() {
+        let dir = std::env::temp_dir().join(format!("hubba-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = PluginContext::new(&dir);
+        let mut p = TasksPlugin::new(&ctx);
+        for i in 1..=30 {
+            let title = format!("Städa garaget №{i} 🧹");
+            p.call_tool(
+                "create_task",
+                json!({"title": title, "description": "Rad ett\n\"två\"", "priority": "high"}),
+            )
+            .unwrap();
+            p.call_tool("add_note", json!({"id": i, "text": "Halvvägs"}))
+                .unwrap();
+        }
+        let file = p.store.path().to_owned();
+        let history = p.store.history_dir();
+        let before = std::fs::read(&file).unwrap();
+        drop(p);
+        // The copies so far are from while the board was filled; the next is the full one.
+        std::fs::remove_dir_all(&history).unwrap();
+
+        // Something goes badly wrong.
+        let mut p = TasksPlugin::new(&ctx);
+        p.store.update(|b| *b = Board::default());
+        assert!(p.board().tasks.is_empty());
+        drop(p);
+
+        let copies = hubba_core::history::copies(&history);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].path.extension().unwrap(), "gz");
+        let restored = copies[0].read().unwrap();
+        assert!(restored == before, "byte for byte");
+        std::fs::write(&file, restored).unwrap();
+        let p = TasksPlugin::new(&ctx);
+        assert_eq!(p.board().tasks.len(), 30);
+        let t = p.board().get(30).unwrap();
+        assert_eq!(t.title, "Städa garaget №30 🧹");
+        assert!(t.notes.iter().any(|n| n.text == "Halvvägs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// X7: an agent following the copied prompt finds the conflict, can name it by task
     /// key or conflict id, and is told plainly when it was already settled.
     #[test]

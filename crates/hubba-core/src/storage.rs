@@ -8,18 +8,20 @@
 //! All data goes through here, which is also the natural place to hook in syncing
 //! between computers later.
 //!
-//! **History.** Before a file is overwritten, the old version is copied to
-//! `<folder>/.history/<file name>/<unix time>.json` (at most one copy per
-//! [`HISTORY_EVERY_SECS`], the newest [`HISTORY_KEEP`] are kept). So even a bad edit, a
-//! bug or a sync mistake can be undone by hand. Turn it off with
-//! [`JsonStore::without_history`] for files that only hold machine state.
+//! **History.** Before a file is overwritten, the old version is put aside in
+//! `<folder>/.history/<file name>/` (see [`history`]). So even a bad edit, a bug or a sync
+//! mistake can be undone by hand. Turn it off with [`JsonStore::without_history`] for
+//! files that only hold machine state.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 use serde::{de::DeserializeOwned, Serialize};
+
+use crate::history;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
@@ -35,10 +37,24 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// Keep at most one history copy per this many seconds.
-pub const HISTORY_EVERY_SECS: i64 = 10 * 60;
-/// How many history copies to keep per file.
-pub const HISTORY_KEEP: usize = 300;
+/// The background thread that makes the history folder small, if one was started.
+/// Waited for when the store goes away, so a short `hubba mcp` finishes the job too.
+#[derive(Default)]
+struct Tidying(Option<JoinHandle<()>>);
+
+impl Tidying {
+    fn wait(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Tidying {
+    fn drop(&mut self) {
+        self.wait();
+    }
+}
 
 pub struct JsonStore<T> {
     path: PathBuf,
@@ -47,6 +63,7 @@ pub struct JsonStore<T> {
     history: bool,
     /// Unix time of the newest history copy, once known.
     last_history: Option<i64>,
+    tidying: Tidying,
     generation: u64,
 }
 
@@ -77,6 +94,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             stamp,
             history: true,
             last_history: None,
+            tidying: Tidying::default(),
             generation: 0,
         }
     }
@@ -105,25 +123,24 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         if !self.history || !self.path.exists() {
             return Ok(());
         }
-        let dir = self.history_dir();
         let now = crate::time::now_unix();
-        let last = match self.last_history {
-            Some(t) => t,
-            None => history_entries(&dir).last().map_or(0, |(t, _)| *t),
-        };
-        if now - last < HISTORY_EVERY_SECS {
-            self.last_history = Some(last);
+        if !history::is_due(self.last_history, now) {
             return Ok(());
         }
-        fs::create_dir_all(&dir)?;
-        fs::copy(&self.path, dir.join(format!("{now}.json")))?;
-        self.last_history = Some(now);
-        let entries = history_entries(&dir);
-        if entries.len() > HISTORY_KEEP {
-            for (_, p) in &entries[..entries.len() - HISTORY_KEEP] {
-                let _ = fs::remove_file(p);
-            }
+        // Another process may have taken one since.
+        let dir = self.history_dir();
+        self.last_history = history::copies(&dir).last().map(|c| c.time);
+        if !history::is_due(self.last_history, now) {
+            return Ok(());
         }
+        history::add(&dir, &self.path, now)?;
+        self.last_history = Some(now);
+        // Compressing takes a while for a big board: not on the thread that draws.
+        self.tidying.wait();
+        self.tidying.0 = std::thread::Builder::new()
+            .name("hubba-history".into())
+            .spawn(move || history::tidy(&dir, now))
+            .ok();
         Ok(())
     }
 
@@ -209,22 +226,6 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     }
 }
 
-/// History copies in `dir`, oldest first, as (unix time, path).
-fn history_entries(dir: &Path) -> Vec<(i64, PathBuf)> {
-    let mut v: Vec<(i64, PathBuf)> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            let t = p.file_stem()?.to_str()?.parse().ok()?;
-            Some((t, p))
-        })
-        .collect();
-    v.sort();
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,9 +269,12 @@ mod tests {
         assert!(!a.history_dir().exists());
         a.update(|d| d.n = 2); // version 1 is kept
         a.update(|d| d.n = 3); // too soon after the last copy: not kept
-        let kept = history_entries(&a.history_dir());
+        let dir_a = a.history_dir();
+        drop(a); // waits for the compressing
+        let kept = history::copies(&dir_a);
         assert_eq!(kept.len(), 1);
-        let old: Data = serde_json::from_str(&fs::read_to_string(&kept[0].1).unwrap()).unwrap();
+        assert_eq!(kept[0].path.extension().unwrap(), "gz");
+        let old: Data = serde_json::from_slice(&kept[0].read().unwrap()).unwrap();
         assert_eq!(old.n, 1);
 
         let mut b: JsonStore<Data> = JsonStore::open(dir.join("state.json")).without_history();

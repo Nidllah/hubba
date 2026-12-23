@@ -11,6 +11,8 @@ egui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unicode-normalization.workspace = true
+# Compresses old versions of data files (history.rs). Already in hubba for PNG pictures.
+flate2 = "1"
 
 # Local time zone for showing dates (time.rs): asks the OS, no time zone database.
 [target.'cfg(unix)'.dependencies]

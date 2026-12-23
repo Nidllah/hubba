@@ -7,6 +7,7 @@
 //! - [`JsonStore`]: simple, safe, local JSON storage that picks up changes made by
 //!   other processes (for example the MCP server writing while the window is open).
 //! - [`edit`]: how text fields are left (saved, or put back with Esc), the same everywhere.
+//! - [`history`]: old versions of data files, few and compressed.
 //! - [`search`]: the fuzzy, word-order-independent matcher used by the global search bar.
 //! - [`shortcuts`]: keyboard shortcuts the user can change.
 //! - [`sync`]: hand data to other devices (via the devices plugin) and merge theirs.
@@ -17,6 +18,7 @@
 
 pub mod edit;
 pub mod fonts;
+pub mod history;
 pub mod plugin;
 pub mod search;
 pub mod shortcuts;
