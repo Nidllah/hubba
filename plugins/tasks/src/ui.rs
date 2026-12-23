@@ -718,6 +718,8 @@ pub(crate) enum Action {
     ResetFold(Status),
     /// Put these Done tasks in the archive (T-159).
     Archive(Vec<u64>),
+    /// Move this task to another board (T-184).
+    ToBoard(u64, String),
     /// Show the open board's archive.
     OpenArchive,
     ClearFilter,
@@ -1166,7 +1168,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         None,
                                         &mut actions,
                                     );
-                                    if cards.is_empty() && board.count(status) > 0 {
+                                    if cards.is_empty() && !view.filter.is_empty() {
                                         ui.label(
                                             RichText::new("No cards with these tags")
                                                 .color(p.muted),
@@ -1300,6 +1302,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 plugin.ui.archive_search.clear();
             }
             Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
+            Action::ToBoard(id, to) => crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
         }
     }
@@ -2340,6 +2343,27 @@ fn card(
             actions.push(Action::Archive(vec![t.id]));
             ui.close();
         }
+        let open = view.board.as_deref().map(tag_key);
+        let others: Vec<_> = board
+            .board_list()
+            .into_iter()
+            .filter(|d| open.as_ref().is_none_or(|b| tag_key(&d.name) != *b))
+            .collect();
+        if !others.is_empty() {
+            ui.menu_button("Move to board", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for d in others {
+                            let lock = if d.private { "  🔒" } else { "" };
+                            if ui.button(format!("{}{lock}", d.name)).clicked() {
+                                actions.push(Action::ToBoard(t.id, d.name.clone()));
+                                ui.close();
+                            }
+                        }
+                    });
+            });
+        }
     });
 
     // Tags sit on top of the card: click filters, right-click picks a colour.
@@ -2370,12 +2394,8 @@ fn card(
     ui.add_space(2.0);
 }
 
-/// The task's tags as coloured chips with ✕ (click removes; not on its only board tag), then "+ Add", which opens a
-/// list of the board's other tags (click adds, the list stays open) and a field for a new
-/// tag. Then a small ⚙ that opens Board settings, where tags are renamed and coloured
-/// (T-174). Returns the task's new tag list when it changed.
-/// The tags "+ Add" offers on a task (T-143): its board's own tags, most used first,
-/// then the other boards' names (adding one moves the task there).
+/// The tags the task panel knows (T-143): the board's own, most used first, then any
+/// others the task has. No board's name is offered (T-184).
 fn offered_tags(b: &Board, task: &Task, on_boards: &[String]) -> Vec<TagInfo> {
     let mut v = match on_boards.first() {
         Some(board) => b.board_tags(board),
@@ -2383,7 +2403,7 @@ fn offered_tags(b: &Board, task: &Task, on_boards: &[String]) -> Vec<TagInfo> {
     };
     // Its own tags from elsewhere (e.g. copied in by an agent) keep their colour.
     for t in &task.tags {
-        if !b.is_board(t) && !v.iter().any(|x| tag_key(&x.name) == tag_key(t)) {
+        if !v.iter().any(|x| tag_key(&x.name) == tag_key(t)) {
             v.push(TagInfo {
                 name: t.clone(),
                 count: 0,
@@ -2392,17 +2412,14 @@ fn offered_tags(b: &Board, task: &Task, on_boards: &[String]) -> Vec<TagInfo> {
             });
         }
     }
-    for d in b.board_list() {
-        v.push(TagInfo {
-            name: d.name.clone(),
-            count: 0,
-            color: b.tag_color(&d.name),
-            custom: false,
-        });
-    }
     v
 }
 
+/// The task's tags as coloured chips with ✕ (click removes), then "+ Add", which opens a
+/// list of the board's other tags (click adds, the list stays open) and a field for a new
+/// tag. Then a small ⚙ that opens Board settings, where tags are renamed and coloured
+/// (T-174). The tag of the task's board isn't shown: everyone sees which board it is on
+/// (T-184). Returns the task's new tag list, board tag included, when it changed.
 fn tag_picker(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -2422,11 +2439,8 @@ fn tag_picker(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         for tag in &task.tags {
-            // T-59: the task's only board tag is locked to its board.
+            // Shown only if the task ended up on two boards, so one can be taken away.
             if on_boards.len() == 1 && on_boards[0] == *tag {
-                tag_button(ui, p, tag, color(tag)).on_hover_text(
-                    "The board this task is on. To move it, add another board's tag.",
-                );
                 continue;
             }
             let resp = tag_button(ui, p, &format!("{tag}  ✕"), color(tag));
@@ -2646,6 +2660,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             .hline(r.x_range(), r.top() - 2.0, Stroke::new(1.0, p.line));
     }
 
+    let mut to_board: Option<String> = None;
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -2750,9 +2765,18 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             if let Some(board) = on_boards.first().filter(|_| open_settings) {
                 plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(board));
             }
-            if let Some(tags) = picked {
+            if let Some(mut tags) = picked {
+                // A board's name typed as a tag moves the task there, and says so (T-184).
+                let b = store.get();
+                let had = |x: &String| task.tags.iter().any(|t| tag_key(t) == tag_key(x));
+                to_board = tags
+                    .iter()
+                    .filter(|x| !had(x))
+                    .find_map(|x| b.find_board(x))
+                    .map(|d| d.name.clone());
+                tags.retain(|x| had(x) || !b.is_board(x));
                 store.update(|b| {
-                    // The board tag is locked (T-59): another board's tag moves the task.
+                    // The board tag is locked (T-59).
                     let tags = b.board_locked_tags(&task.tags, tags);
                     b.get_mut(id).map(|t| {
                         t.tags = tags;
@@ -2859,6 +2883,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
         });
     crate::pictures_ui::drop_hint(ui, p, ui.max_rect().expand(8.0));
+    if let Some(to) = to_board {
+        crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to);
+    }
     let now = out.state.clamped_offset().y > 0.5;
     if now != scrolled {
         ui.data_mut(|d| d.insert_temp(body, now));
@@ -2924,7 +2951,24 @@ fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
 
 #[cfg(test)]
 mod tests {
-    use super::tags_that_fit;
+    use super::{offered_tags, tags_that_fit, Board};
+
+    #[test]
+    fn no_board_is_offered_as_a_tag() {
+        let mut b = Board::default();
+        b.create_board_with("Web", &["docs".to_owned()], false, None)
+            .unwrap();
+        b.create_board("Garden").unwrap();
+        b.create("A").tags = vec!["Web".into(), "api".into()];
+        let t = b.get(1).unwrap();
+        let on: Vec<String> = b.boards_of(t).cloned().collect();
+        let new: Vec<String> = offered_tags(&b, t, &on)
+            .into_iter()
+            .map(|x| x.name)
+            .filter(|x| !t.tags.contains(x))
+            .collect();
+        assert_eq!(new, ["docs"]);
+    }
 
     #[test]
     fn all_tags_shown_when_they_fit_in_two_rows() {

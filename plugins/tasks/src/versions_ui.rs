@@ -110,7 +110,7 @@ fn summary(c: &Comparison) -> String {
 }
 
 /// What changes on a task, one line each: "Status: Done → In progress".
-fn details(now: &Task, ch: &Changed) -> String {
+fn details(b: &Board, now: &Task, ch: &Changed) -> String {
     let then = &ch.then;
     let line = |f: &&str| match *f {
         "title" => format!("Title: “{}” → “{}”", now.title, then.title),
@@ -120,7 +120,11 @@ fn details(now: &Task, ch: &Changed) -> String {
             now.priority.label(),
             then.priority.label()
         ),
-        "tags" => format!("Tags: {} → {}", now.tags.join(", "), then.tags.join(", ")),
+        "tags" => format!(
+            "Tags: {} → {}",
+            b.tags_text(&now.tags, &then.tags),
+            b.tags_text(&then.tags, &now.tags)
+        ),
         "description" if then.description.trim().is_empty() => "Description: empty again".into(),
         "description" => {
             let mut text: String = then.description.chars().take(300).collect();
@@ -177,7 +181,7 @@ impl Shown {
         for ch in &c.changed {
             let mark = Mark {
                 text: "Changes back",
-                details: now.get(ch.id).map_or_default(|n| details(n, ch)),
+                details: now.get(ch.id).map_or_default(|n| details(now, n, ch)),
             };
             self.marks.insert(ch.id, mark);
             tasks.push(ch.then.clone());

@@ -910,6 +910,33 @@ mod tests {
     }
 
     #[test]
+    fn a_task_moved_to_another_board_and_back_is_the_same_on_both() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.create_board("hubba").unwrap();
+        a.create_board("Web").unwrap();
+        a.home_tasks(Some("hubba"));
+        a.settle_keys();
+        sync(&mut a, &ma, &mut b, &mb);
+        let mut same = |a: &mut Board, board: &str, key: &str| {
+            sync(a, &ma, &mut b, &mb);
+            for x in [&*a, &b] {
+                let t = x.get(1).unwrap();
+                assert_eq!(
+                    (t.key().as_str(), t.tags.as_slice()),
+                    (key, &[board.to_owned()][..])
+                );
+                assert!(x.conflicts.is_empty());
+            }
+        };
+        a.move_to_board(1, "Web").unwrap();
+        same(&mut a, "Web", "WEB-1");
+        a.undo_move_to_board(1, "hubba", "T-1").unwrap();
+        same(&mut a, "hubba", "T-1");
+        a.move_to_board(1, "Web").unwrap();
+        same(&mut a, "Web", "WEB-2");
+    }
+
+    #[test]
     fn delete_versus_edit_keeps_the_task() {
         let (mut a, ma, mut b, mb) = setup();
         a.remove(1);

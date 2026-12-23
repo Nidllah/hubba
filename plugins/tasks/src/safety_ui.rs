@@ -64,6 +64,8 @@ enum Undo {
     Picture(u64, String),
     /// Tasks put in the archive (T-159).
     Archive(Vec<u64>),
+    /// A task moved to another board, and the board and key it had (T-184).
+    Moved(u64, String, String),
     /// A board taken back to an older version (T-178).
     Restore(Box<crate::restore::Before>),
     /// An unfinished note, added when its task was left (T-172).
@@ -260,6 +262,23 @@ pub fn restored(
     show_toast(plugin, ctx, text, Some(Undo::Restore(Box::new(before))));
 }
 
+/// Move a task to another board, with "Undo" (T-184). Its panel closes: the card isn't
+/// on this board any more.
+pub fn move_to_board(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, board: &str) {
+    let b = plugin.board();
+    let Some(t) = b.get(id) else { return };
+    let before = t.key();
+    let from = b.boards_of(t).next().cloned();
+    let Ok(key) = plugin.store.update(|b| b.move_to_board(id, board)) else {
+        return;
+    };
+    if plugin.ui.selected == Some(id) {
+        plugin.ui.selected = None;
+    }
+    let text = format!("{before} moved to “{board}”, now {key}");
+    show_toast(plugin, ctx, text, from.map(|b| Undo::Moved(id, b, before)));
+}
+
 /// A short notice with nothing to undo.
 pub fn notice(plugin: &mut TasksPlugin, ctx: &egui::Context, text: impl Into<String>) {
     show_toast(plugin, ctx, text.into(), None);
@@ -303,6 +322,11 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
         Undo::Restore(before) => {
             plugin.store.update(|b| crate::restore::undo(b, &before));
             plugin.ui.external_change = true;
+        }
+        Undo::Moved(id, board, key) => {
+            let _ = plugin
+                .store
+                .update(|b| b.undo_move_to_board(id, &board, &key));
         }
         Undo::Archive(ids) => plugin.store.update(|b| b.set_archived(&ids, false)),
         Undo::Picture(task, pic) => {

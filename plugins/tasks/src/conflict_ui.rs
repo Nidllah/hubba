@@ -35,14 +35,24 @@ fn show_value(field: &str, v: &Value) -> String {
             .map_or_default(|s| s.label().to_owned()),
         "priority" => hubba_core::serde_json::from_value::<Priority>(v.clone())
             .map_or_default(|p| p.label().to_owned()),
-        "tags" => v.as_array().map_or_default(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        }),
         _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
     }
+}
+
+/// Both versions of a conflict as people read them, the one numbered `which` first.
+fn show_both(board: &Board, c: &Conflict, which: usize) -> (String, String) {
+    let (mine, theirs) = (&c.versions[which].value, &c.versions[1 - which].value);
+    if c.field == "tags" {
+        let list = |v: &Value| -> Vec<String> {
+            hubba_core::serde_json::from_value(v.clone()).unwrap_or_default()
+        };
+        let (mine, theirs) = (list(mine), list(theirs));
+        return (
+            board.tags_text(&mine, &theirs),
+            board.tags_text(&theirs, &mine),
+        );
+    }
+    (show_value(&c.field, mine), show_value(&c.field, theirs))
 }
 
 /// How long "✓ Prompt copied" shows after "Ask an agent to merge".
@@ -128,12 +138,12 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                             // Older version on the left, like reading a timeline.
                             let first = open[0];
                             if side(&mut cols[0], p, first, 1, "Keep this", |ui| {
-                                fields(ui, p, &open, 1);
+                                fields(ui, p, board, &open, 1);
                             }) {
                                 choice = Some(Choice::Keep(Keep::Other));
                             }
                             if side(&mut cols[1], p, first, 0, "Keep this", |ui| {
-                                fields(ui, p, &open, 0);
+                                fields(ui, p, board, &open, 0);
                             }) {
                                 choice = Some(Choice::Keep(Keep::Current));
                             }
@@ -258,15 +268,14 @@ fn side(
     picked
 }
 
-fn fields(ui: &mut egui::Ui, p: &Palette, open: &[&Conflict], which: usize) {
+fn fields(ui: &mut egui::Ui, p: &Palette, board: &Board, open: &[&Conflict], which: usize) {
     for c in open {
         ui.label(
             RichText::new(field_label(&c.field))
                 .size(p.size.small)
                 .color(p.muted),
         );
-        let mine = show_value(&c.field, &c.versions[which].value);
-        let theirs = show_value(&c.field, &c.versions[1 - which].value);
+        let (mine, theirs) = show_both(board, c, which);
         let parts = diff_words(&mine, &theirs);
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width();

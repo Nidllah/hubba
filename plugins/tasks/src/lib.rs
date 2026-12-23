@@ -178,10 +178,11 @@ impl TasksPlugin {
             name,
             "rename_board" | "delete_board" | "restore_board" | "create_board"
         );
-        let mut names: Vec<(&str, String)> = ["board", "copy_tags_from", "tag", "new_name"]
-            .iter()
-            .filter_map(|k| args::str(a, k).map(|v| (*k, v.to_owned())))
-            .collect();
+        let mut names: Vec<(&str, String)> =
+            ["board", "to_board", "copy_tags_from", "tag", "new_name"]
+                .iter()
+                .filter_map(|k| args::str(a, k).map(|v| (*k, v.to_owned())))
+                .collect();
         if board_tool {
             if let Some(v) = args::str(a, "name") {
                 names.push(("name", v.to_owned()));
@@ -203,7 +204,7 @@ impl TasksPlugin {
                     (_, "create_board") | ("new_name", "rename_board") => {
                         format!("there is already a board called “{}”", v.trim())
                     }
-                    ("board" | "name" | "copy_tags_from", _) => {
+                    ("board" | "to_board" | "name" | "copy_tags_from", _) => {
                         format!("no board called `{v}` (see list_boards)")
                     }
                     _ => format!("the tag `{v}` can't be used"),
@@ -843,6 +844,14 @@ fn task_arg<'a>(b: &'a Board, a: &Value, field: &str, trash: bool) -> Result<&'a
     Err(no_task(&key, board.as_deref(), trash))
 }
 
+/// Tells an agent that a task it moved has a new key.
+fn moved_note(before: &str, t: &Task) -> String {
+    format!(
+        "{before} moved to another board and is now {}: use the new key",
+        t.key()
+    )
+}
+
 /// A task key that isn't there: say where to look, so the agent can fix its call.
 fn no_task(key: &str, board: Option<&str>, trash: bool) -> String {
     let on = board.map_or_default(|x| format!(" on the board “{x}”"));
@@ -1083,9 +1092,9 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "update_task",
-                "Change fields of a task. Only the fields you pass are changed. Move it between columns with `status`: \"in_progress\" when you start, \"done\" when it is finished. `tags` replaces all its tags, so send the full list. Board tags are locked: a new board tag moves the task to that board (it gets a new key there), and its last board tag stays even if left out of `tags`.",
+                "Change fields of a task. Only the fields you pass are changed. Move it between columns with `status`: \"in_progress\" when you start, \"done\" when it is finished. `tags` replaces all its tags, so send the full list. Board tags are locked: a new board tag moves the task to that board (move_task does it too), and its last board tag stays even if left out of `tags`.",
                 json!({"type": "object", "properties": {
-                    "id": id, "board": {"type": "string", "description": "The board the task is on now (a name from list_boards), to find it by a bare number. To move it, change its tags"},
+                    "id": id, "board": {"type": "string", "description": "The board the task is on now (a name from list_boards), to find it by a bare number. To move it, use move_task"},
                     "title": title, "description": description,
                     "status": status, "priority": priority, "tags": tags
                 }, "required": ["id"]}),
@@ -1097,6 +1106,14 @@ impl Plugin for TasksPlugin {
                     "id": id, "board": scope, "text": {"type": "string", "description": "One or two short sentences, e.g. \"Done: login works. Left: tests.\""},
                     "author": {"type": "string", "description": "Your name as the person should see it, e.g. \"Claude\". Default: \"agent\""}
                 }, "required": ["id", "text"]}),
+            ),
+            ToolSpec::new(
+                "move_task",
+                "Move a task to another board, e.g. because it was made on the wrong one. It keeps its text, status, notes, pictures and other tags, and gets a new key on that board: use the `key` in the answer from then on.",
+                json!({"type": "object", "properties": {
+                    "id": id, "board": {"type": "string", "description": "The board the task is on now, to find it by a bare number. Not needed with a full key like \"WEB-3\""},
+                    "to_board": {"type": "string", "description": "The board to move it to (a name from list_boards)"}
+                }, "required": ["id", "to_board"]}),
             ),
             ToolSpec::new(
                 "archive_task",
@@ -1227,7 +1244,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_boards",
-                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. Each board numbers its own tasks: key_prefix \"WEB\" means WEB-1, WEB-2 … A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. To move a task, give it the other board's tag (its old board tag goes by itself); a task's last board tag can't be taken away.",
+                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. Each board numbers its own tasks: key_prefix \"WEB\" means WEB-1, WEB-2 … A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. The person doesn't see board tags in hubba, only which board a task is on. To move a task, use move_task.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -1612,10 +1629,7 @@ impl TasksPlugin {
                         let t = b.get(id).expect("found").clone();
                         let mut v = task_json(&t, &me);
                         if t.key() != before {
-                            v["note"] = json!(format!(
-                                "{before} moved to another board and is now {}: use the new key",
-                                t.key()
-                            ));
+                            v["note"] = json!(moved_note(&before, &t));
                         }
                         Ok((t, v))
                     })
@@ -1623,6 +1637,17 @@ impl TasksPlugin {
                         remind_of_tags(self.board(), &t, &mut v);
                         v
                     })
+            }
+            "move_task" => {
+                let id = task_arg(self.board(), &a, "id", false)?.id;
+                let to = args::required_str(&a, "to_board")?;
+                self.store.update(|b| {
+                    let before = b.get(id).ok_or("the task is gone")?.key();
+                    b.move_to_board(id, to)?;
+                    let mut v = task_json(b.get(id).expect("moved"), &me);
+                    v["note"] = json!(moved_note(&before, b.get(id).expect("moved")));
+                    Ok(v)
+                })
             }
             "add_note" => {
                 let id = task_arg(self.board(), &a, "id", false)?.id;
@@ -2478,6 +2503,7 @@ mod tests {
             ("list_trash", json!({"board": "diary"})),
             ("create_task", json!({"title": "x", "board": "diary"})),
             ("update_task", json!({"id": 1, "tags": ["work", "Diary"]})),
+            ("move_task", json!({"id": 1, "to_board": "diary"})),
             ("list_tags", json!({"board": "diary"})),
             ("rename_board", json!({"name": "diary", "new_name": "x"})),
             ("rename_board", json!({"name": "work", "new_name": "diary"})),
@@ -2750,6 +2776,19 @@ mod tests {
         p.call_tool("update_task", json!({"id": "HOME-2", "tags": []}))
             .unwrap();
         assert_eq!(p.board().get(2).unwrap().tags, ["home"]);
+        // move_task: like a new board tag, but says what it does.
+        let r = p
+            .call_tool("move_task", json!({"id": "HOME-2", "to_board": "HUBBA"}))
+            .unwrap();
+        assert_eq!(r["key"], "T-3");
+        assert!(r["note"].as_str().unwrap().contains("is now T-3"), "{r}");
+        for (id, to) in [("T-3", "hubba"), ("T-3", "nowhere"), ("T-99", "home")] {
+            let a = json!({"id": id, "to_board": to});
+            assert!(p.call_tool("move_task", a).is_err(), "{id} to {to}");
+        }
+        p.call_tool("move_task", json!({"id": "T-3", "to_board": "home"}))
+            .unwrap();
+        assert_eq!(p.board().get(2).unwrap().tags, ["home"]);
         // Listing needs its board too, and shows only that board's tasks.
         let e = p.call_tool("list_tasks", json!({})).unwrap_err();
         assert!(e.contains("\"home\", \"hubba\""), "{e}");
@@ -2768,7 +2807,7 @@ mod tests {
             .filter(|i| m.score_item(i).is_some())
             .map(|i| i.id)
             .collect();
-        assert_eq!(hits, ["HOME-2", "HOME-1"]);
+        assert_eq!(hits, ["HOME-3", "HOME-1"]);
         p.call_tool("set_board_view", json!({"board": "HOME"}))
             .unwrap();
         assert!(p

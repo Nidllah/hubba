@@ -126,7 +126,12 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let find = Matcher::new(&plugin.ui.archive_search);
     if !find.is_empty() {
         list.retain(|t| {
-            let text = format!("{} {} {}", t.key(), t.title, t.tags.join(" "));
+            let text = format!(
+                "{} {} {}",
+                t.key(),
+                t.title,
+                board.tags_text(&t.tags, &t.tags)
+            );
             find.score_text(&text).is_some()
         });
         if list.is_empty() {
