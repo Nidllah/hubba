@@ -39,9 +39,11 @@ crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   src/github.rs          Find and download a plugin from its own GitHub repository
   src/install.rs         What is installed from where, checked at every start; update, remove
   src/http.rs, ws.rs     Requests and connections that stay open, to allowed hosts only
+  src/login.rs           The user's own servers: address and key, never shown to the plugin
   src/limits.rs          What a plugin may use: memory, work, files, text
   src/clean.rs           Makes a plugin's own texts safe to show and to give an AI
   tests/attacks.rs       Hostile plugins that try to get out; add yours here
+                         (tests/logins.rs: that try to get the user's key)
   tests/fixtures/        Plugin files built once for each plugin API: never rebuild them
                          (only testkit-latest.wasm, today's build, may be rebuilt)
 examples/plugins/      How to write your own plugin + `jot`, a complete example

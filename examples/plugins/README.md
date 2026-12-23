@@ -149,6 +149,10 @@ Rules:
   user and asks separately, since anyone on the network can read it. Redirects only work to
   hosts the user allowed. Requests run in the background: start one, keep it, and `poll()` it in
   `refresh` or `ui`. In a tool call you can `wait()` for it.
+- Does the plugin talk to a server of the user's own, such as Home Assistant, or need a key?
+  Declare it in `logins` in `info` and ask for `login:<key>/<path>`. hubba asks for the
+  address and key, keeps them, and adds the key to your requests; you never see it. Never ask
+  for a key on your own page. `hubba_plugin::Login` has a complete example.
 - To hear at once when something happens (a lamp was switched), keep a connection open with
   `hubba_plugin::ws` instead of asking every second. Same hosts, same question to the user;
   the module's documentation has an example. Take in what came at the start of both
@@ -185,7 +189,8 @@ the next time it's used. Its saved data is kept, and hubba keeps old versions of
 file in a `.history` folder.
 
 It can't reach anything else either: not your files, programs or other plugins' data, and on
-the network only the hosts you allowed. The exact limits are in
+the network only the hosts you allowed and the servers you logged in to. It never sees the keys
+you log in with, but it can do there what the key allows. The exact limits are in
 [`ABI.md`](../../crates/hubba-plugin/ABI.md#limits); the attacks they are tested against
 are in `crates/hubba-wasm/tests/attacks.rs`.
 
