@@ -9,7 +9,7 @@ use hubba_core::egui::{
     TextEdit, UiBuilder,
 };
 use hubba_core::search::Matcher;
-use hubba_core::theme::{self, Palette};
+use hubba_core::theme::{self, soft, Palette, ThemedText};
 use hubba_core::time::{local_datetime, relative};
 
 use crate::model::Task;
@@ -52,9 +52,9 @@ pub fn box_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) 
 /// Returns true when clicked.
 pub fn link(ui: &egui::Ui, p: &Palette, row: Rect, n: usize) -> bool {
     let font = egui::FontId::proportional(p.size.small);
-    let text = ui
-        .painter()
-        .layout_no_wrap(format!("{n} archived"), font, p.muted);
+    let text =
+        ui.painter()
+            .layout_no_wrap(format!("{n} archived"), font, soft(p.muted, p.detail.tools));
     let w = text.size().x + 18.0;
     let rect = Rect::from_min_max(egui::pos2(row.right() - w, row.top()), row.right_bottom());
     let resp = ui
@@ -73,7 +73,7 @@ pub fn link(ui: &egui::Ui, p: &Palette, row: Rect, n: usize) -> bool {
         );
         p.text
     } else {
-        p.muted
+        soft(p.muted, p.detail.tools)
     };
     let c = rect.left_center();
     box_icon(ui.painter(), c + egui::vec2(6.0, 0.0), 11.0, color);
@@ -189,7 +189,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> (bool, bool)
         ));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let key = RichText::new(t.key())
-                .monospace()
+                .number(p)
                 .size(p.size.label)
                 .color(p.muted);
             ui.add(plain(key));

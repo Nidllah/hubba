@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use egui::{FontData, FontDefinitions, FontFamily};
 
-use crate::theme::{Font, Fonts};
+use crate::theme::{Font, Fonts, Theme, THEMES};
 
 /// The bundled symbol font (a TrueType file).
 pub const SYMBOLS_TTF: &[u8] = include_bytes!("../assets/fonts/hubba-symbols.ttf");
@@ -39,6 +39,32 @@ pub(crate) fn bold() -> FontFamily {
     FontFamily::Name("hubba-bold".into())
 }
 
+/// The font family for the titles of cards. Use it through
+/// [`crate::theme::ThemedText::card_title`].
+pub(crate) fn card() -> FontFamily {
+    FontFamily::Name("hubba-card".into())
+}
+
+/// The font family for text with a voice of its own. Use it through
+/// [`crate::theme::ThemedText::italic`].
+pub(crate) fn italic() -> FontFamily {
+    FontFamily::Name("hubba-italic".into())
+}
+
+/// The font family for buttons, tags and the sidebar. Use it through
+/// [`crate::theme::Palette::label_font`]; buttons have it by themselves.
+pub(crate) fn label() -> FontFamily {
+    FontFamily::Name("hubba-label".into())
+}
+
+/// The font family for one theme's name in Settings. It has only those letters.
+pub fn theme_name(theme: &Theme) -> FontFamily {
+    match theme.name_font {
+        Some(_) => FontFamily::Name(theme.id.into()),
+        None => bold(),
+    }
+}
+
 /// Give `ctx` the fonts of a theme. Call it when a window is created ([`Fonts::HUBBA`]) and
 /// when the theme changes; the new fonts are there from the next frame.
 pub fn install(ctx: &egui::Context, theme: &Fonts) {
@@ -58,7 +84,8 @@ fn definitions(theme: &Fonts) -> FontDefinitions {
     let hubba = add("hubba-wordmark", FontData::from_static(WORDMARK_TTF));
     let mut own = |font: Option<Font>| font.map(|f| add(f.name, data(&f)));
     let (body, heading_font, bold_font) = (own(theme.body), own(theme.heading), own(theme.bold));
-    let mono = own(theme.mono);
+    let (card_font, mono) = (own(theme.card), own(theme.mono));
+    let (italic_font, label_font) = (own(theme.italic), own(theme.label));
 
     for (family, first) in [
         (FontFamily::Proportional, body),
@@ -70,11 +97,25 @@ fn definitions(theme: &Fonts) -> FontDefinitions {
     }
     // Letters a heading or bold font lacks come from the body text's fonts.
     let text = defs.families[&FontFamily::Proportional].clone();
-    for (family, first) in [(heading(), heading_font), (bold(), bold_font)] {
+    for (family, first) in [
+        (heading(), heading_font),
+        (bold(), bold_font),
+        (card(), card_font),
+        (italic(), italic_font),
+        (label(), label_font),
+    ] {
         let list = first.into_iter().chain(text.iter().cloned()).collect();
         defs.families.insert(family, list);
     }
     defs.families.insert(wordmark(), vec![hubba]);
+    for theme in THEMES {
+        if let Some(file) = theme.name_font {
+            let font = Arc::new(FontData::from_static(file));
+            defs.font_data.insert(theme.id.to_owned(), font);
+            defs.families
+                .insert(theme_name(theme), vec![theme.id.to_owned()]);
+        }
+    }
     defs
 }
 
@@ -176,6 +217,9 @@ mod tests {
             body: Some(font("t-body")),
             heading: Some(font("t-heading")),
             bold: None,
+            card: None,
+            italic: None,
+            label: None,
             mono: Some(font("t-mono")),
         });
         assert_eq!(first(&own, FontFamily::Proportional), "t-body");
@@ -183,8 +227,21 @@ mod tests {
         assert_eq!(first(&own, bold()), "t-body");
         assert_eq!(first(&own, FontFamily::Monospace), "t-mono");
         assert_eq!(first(&own, wordmark()), "hubba-wordmark");
-        for family in [FontFamily::Proportional, heading(), bold()] {
+        for family in [FontFamily::Proportional, heading(), bold(), card()] {
             assert!(own.families[&family].contains(&"hubba-symbols".to_owned()));
+        }
+    }
+
+    /// A theme's name in Settings is written in a font with only the letters it needs.
+    #[test]
+    fn every_theme_can_write_its_name() {
+        for theme in THEMES {
+            let Some(font) = theme.name_font else {
+                continue;
+            };
+            for c in theme.name.chars() {
+                assert!(has_glyph(font, c), "{}: no {c:?}", theme.name);
+            }
         }
     }
 

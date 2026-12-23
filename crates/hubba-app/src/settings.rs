@@ -75,7 +75,12 @@ pub fn all_shortcuts(plugins: &[Box<dyn Plugin>]) -> Vec<Shortcut> {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
+    /// Which of the two below is in use. The small moon or sun switches between them.
     pub dark: bool,
+    /// The dark and the light theme picked last ([`Theme::id`]).
+    pub dark_theme: String,
+    pub light_theme: String,
+    /// The accent colour of hubba's own two themes. The others have their own.
     pub accent: u32,
     /// How much the theme tones down the details. The same for every theme.
     pub strength: Strength,
@@ -135,6 +140,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             dark: true,
+            dark_theme: theme::HUBBA_DARK.id.to_owned(),
+            light_theme: theme::HUBBA_LIGHT.id.to_owned(),
             accent: ACCENTS[0].0,
             strength: Strength::default(),
             last_plugin: String::new(),
@@ -149,13 +156,27 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The theme to draw with.
+    /// The theme to draw with. hubba's own if the saved one is unknown (the file may come
+    /// from a newer version) or saved as the wrong kind.
     pub fn theme(&self) -> &'static Theme {
-        if self.dark {
-            &theme::HUBBA_DARK
+        let (id, own) = if self.dark {
+            (&self.dark_theme, &theme::HUBBA_DARK)
         } else {
-            &theme::HUBBA_LIGHT
-        }
+            (&self.light_theme, &theme::HUBBA_LIGHT)
+        };
+        theme::find(id)
+            .filter(|t| t.dark == self.dark)
+            .unwrap_or(own)
+    }
+
+    pub fn set_theme(&mut self, theme: &Theme) {
+        self.dark = theme.dark;
+        let kind = if theme.dark {
+            &mut self.dark_theme
+        } else {
+            &mut self.light_theme
+        };
+        theme.id.clone_into(kind);
     }
 
     pub fn palette(&self) -> Palette {
@@ -181,6 +202,25 @@ pub fn open(ctx: &PluginContext) -> JsonStore<Settings> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembers_a_dark_and_a_light_theme() {
+        let mut s = Settings::default();
+        assert_eq!(s.theme().id, "hubba-dark");
+        s.set_theme(&theme::FJORD);
+        assert_eq!(s.theme().id, "fjord");
+        s.dark = false;
+        assert_eq!(s.theme().id, "hubba-light", "Fjord is a dark theme");
+        s.dark = true;
+        assert_eq!(s.theme().id, "fjord", "and is still the dark one");
+        s.dark_theme = "from-the-future".to_owned();
+        assert_eq!(s.theme().id, "hubba-dark");
+        s.dark_theme = "hubba-light".to_owned();
+        assert_eq!(s.theme().id, "hubba-dark");
+        // A settings file from before there were themes.
+        let old: Settings = serde_json::from_str(r#"{"dark": false}"#).unwrap();
+        assert_eq!(old.theme().id, "hubba-light");
+    }
 
     #[test]
     fn switch_plugins_on_and_off() {

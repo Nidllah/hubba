@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use hubba_core::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, ScrollArea, Stroke};
 use hubba_core::history::Copy;
-use hubba_core::theme::{self, soft, Palette, ThemedText};
+use hubba_core::theme::{self, soft, FilledButton, Palette, ThemedText};
 use hubba_core::time::{days_ago, local_clock, local_datetime};
 
 use crate::model::{Board, Status, Task};
@@ -340,7 +340,7 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
                 let can = shown.then.is_ok() && !shown.changes.is_empty();
                 let restore = button(RichText::new("Restore").bold(p).color(p.on_fill));
                 if ui
-                    .add_enabled(can, restore.fill(p.accent))
+                    .add_enabled(can, restore.filled(p, p.accent))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Take the board back to this. You can undo it")
                     .clicked()

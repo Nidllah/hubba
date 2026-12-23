@@ -5,6 +5,9 @@
 use eframe::egui::{self, pos2, vec2, Color32, Painter, Rect, TextureHandle, TextureOptions, Vec2};
 use hubba_core::theme;
 
+/// The most room a theme's logo takes, each way.
+const LOGO_MAX: f32 = 36.0;
+
 /// The current theme's pictures, ready to draw. `None` = hubba's own look there.
 #[derive(Default)]
 pub struct Pictures {
@@ -28,11 +31,13 @@ impl Pictures {
         }
     }
 
-    /// Paint the logo inside `rect`, in its own shape. False: the theme has none.
+    /// Paint the logo over `rect`, in its own shape. False: the theme has none.
     pub fn paint_logo(&self, painter: &Painter, rect: Rect) -> bool {
         let Some(logo) = &self.logo else { return false };
         let size = logo.resolution_vec2();
-        let k = (rect.width() / size.x).min(rect.height() / size.y);
+        // The file is twice as big as it is drawn. A little bigger than hubba's own "h" is
+        // fine: it grows from the middle, and nothing beside it moves.
+        let k = 0.5_f32.min(LOGO_MAX / size.x).min(LOGO_MAX / size.y);
         paint(
             painter,
             logo,
@@ -53,17 +58,29 @@ impl Pictures {
         }
     }
 
-    /// Paint the sidebar's picture `width` wide. A sidebar narrower than that (icons only)
-    /// shows the left part of it.
-    pub fn paint_sidebar(&self, painter: &Painter, sidebar: Rect, width: f32) {
-        if let Some((art, above_bottom)) = &self.sidebar {
-            let height = width / art.aspect_ratio();
-            let top = sidebar.bottom() - above_bottom - height;
-            let rect = Rect::from_min_size(pos2(sidebar.left(), top), vec2(width, height));
-            paint(&painter.with_clip_rect(sidebar), art, rect);
+    /// The sidebar's picture, as wide as the sidebar. `free`: where the rows at the top
+    /// end. In a low window the picture would lie behind them and make them hard to read,
+    /// so it is gone before it gets there.
+    pub fn sidebar(&self, sidebar: Rect, free: f32) -> Option<egui::Shape> {
+        let (art, above_bottom) = self.sidebar.as_ref()?;
+        let height = sidebar.width() / art.aspect_ratio();
+        let top = sidebar.bottom() - above_bottom - height;
+        let seen = ((top - (free - ROW_GAP)) / FADE).clamp(0.0, 1.0);
+        if seen <= 0.0 {
+            return None;
         }
+        let size = vec2(sidebar.width(), height);
+        let rect = Rect::from_min_size(pos2(sidebar.left(), top), size);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let tint = Color32::WHITE.gamma_multiply(seen);
+        Some(egui::Shape::image(art.id(), rect, uv, tint))
     }
 }
+
+/// The empty space under the last row, which `free` includes.
+const ROW_GAP: f32 = 18.0;
+/// The sidebar's picture fades away over this distance as it comes closer to the rows.
+const FADE: f32 = 12.0;
 
 fn paint(painter: &Painter, texture: &TextureHandle, rect: Rect) {
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -111,5 +128,12 @@ mod tests {
         assert!(p.logo.is_none(), "a broken file falls back to hubba's own");
         assert_eq!(p.wordmark_size(), Some(vec2(20.0, 20.0)));
         assert!(p.sidebar.is_some());
+        // 200 wide and high, so its top is at 300.
+        let sidebar = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 600.0));
+        assert!(p.sidebar(sidebar, 300.0).is_some());
+        assert!(
+            p.sidebar(sidebar, 300.0 + ROW_GAP).is_none(),
+            "never behind the rows"
+        );
     }
 }

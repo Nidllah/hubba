@@ -5,7 +5,7 @@
 
 use hubba_core::edit::{self, Left};
 use hubba_core::egui::{self, Align, Color32, Frame, Key, Layout, Margin, RichText, Sense, Stroke};
-use hubba_core::theme::{Palette, ThemedText};
+use hubba_core::theme::{FilledButton, Palette, ThemedText};
 
 use crate::archive_ui;
 use crate::model::{tag_key, TagInfo};
@@ -172,7 +172,7 @@ pub(crate) fn modal_frame(p: &Palette) -> Frame {
 /// The blue "Done" that closes a window (everything is saved already).
 pub(crate) fn done_button(ui: &mut egui::Ui, p: &Palette) -> bool {
     let b = egui::Button::new(RichText::new("Done").color(p.on_fill))
-        .fill(p.accent)
+        .filled(p, p.accent)
         .corner_radius(p.corner.button);
     ui.add(b)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -306,7 +306,8 @@ fn tag_window(
         if e.ask_join {
             ui.label(format!("“{}” already exists. Join them?", e.new.trim()));
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("Join").color(p.on_fill)).fill(p.accent);
+                let b =
+                    egui::Button::new(RichText::new("Join").color(p.on_fill)).filled(p, p.accent);
                 if ui.add(b).clicked() {
                     change = Some(TagChange::Join(e.new.clone()));
                 }
@@ -597,7 +598,7 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(14.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ok = !st.name.trim().is_empty() && key_problem.is_none();
-                let b = egui::Button::new(RichText::new("Create board").color(p.on_fill))
+                let b = egui::Button::new(RichText::new("Create board").color(p.on_accent(ok)))
                     .fill(if ok {
                         p.accent
                     } else {

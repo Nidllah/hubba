@@ -8,12 +8,12 @@ use eframe::egui::{
 };
 use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Shortcut};
-use hubba_core::theme::{self, hex, Palette, ThemedText};
+use hubba_core::theme::{self, soft, FilledButton, Nav, Palette, ThemedText};
 use hubba_core::{Banner, BannerTone, JsonStore, Mark, NavStatus, Plugin, PluginContext};
 
 use crate::pictures::Pictures;
 use crate::settings::{
-    Settings, ACCENTS, BACK, FORWARD, GO_DEVICES, GO_SETTINGS, GO_TASKS, NEW_TASK, SEARCH,
+    Settings, BACK, FORWARD, GO_DEVICES, GO_SETTINGS, GO_TASKS, NEW_TASK, SEARCH,
 };
 use crate::tray::{Request, Requests, Tray};
 use crate::updater::{Note, State};
@@ -229,6 +229,9 @@ impl HubApp {
         let (theme, p) = (settings.theme(), settings.palette());
         if self.applied_palette != Some(p) {
             p.apply(ctx);
+            // This frame has already begun in the old style. Without another one, a
+            // theme changed from outside (an AI) would stay half drawn.
+            ctx.request_repaint();
             self.applied_palette = Some(p);
         }
         if self.applied_theme != theme.id {
@@ -365,7 +368,8 @@ impl HubApp {
         self.query.clear();
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// Returns where the plugins' rows end.
+    fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) -> f32 {
         ui.add_space(4.0);
         if brand(ui, p, &self.pictures, true) {
             self.go_home();
@@ -387,6 +391,7 @@ impl HubApp {
         if let Some(i) = clicked {
             self.select(i);
         }
+        let end = ui.cursor().top();
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             // bottom_up: the first thing added sits lowest, so the version is in the corner.
@@ -415,6 +420,7 @@ impl HubApp {
             }
             self.update_banner(ui, p);
         });
+        end
     }
 
     /// Strips along the top of every page, for what plugins want seen everywhere (see
@@ -737,7 +743,7 @@ impl HubApp {
         };
         ui.add_space(4.0);
         let btn = egui::Button::new(RichText::new(text).color(p.on_fill).bold(p))
-            .fill(p.accent)
+            .filled(p, p.accent)
             .corner_radius(p.corner.button)
             .min_size(egui::vec2(ui.available_width(), 34.0));
         if ui.add_enabled(action != 0, btn).clicked() {
@@ -762,7 +768,11 @@ impl HubApp {
         let k = size.y / 20.0;
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let hot = resp.hovered();
-        let bg = if hot { p.chip } else { p.sidebar };
+        let bg = if hot {
+            p.sidebar_icon_hover()
+        } else {
+            p.sidebar
+        };
         let fg = if hot { p.text } else { p.muted };
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
@@ -795,60 +805,6 @@ impl HubApp {
         }
     }
 
-    /// Settings > Appearance > Theme: one box "● Dark · Indigo ▾" that opens a small
-    /// popover with the mode and the accent colours (T-73).
-    fn theme_box(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let (dark, accent) = {
-            let s = self.settings.get();
-            (s.dark, s.accent)
-        };
-        let name = ACCENTS
-            .iter()
-            .find(|(c, _)| *c == accent)
-            .map_or("Custom", |(_, n)| n);
-        let label = format!("{} · {name}", if dark { "Dark" } else { "Light" });
-        let b = hubba_core::theme::swatch_button(ui, hex(accent), Some(&label), Some(300.0))
-            .on_hover_text("Change light/dark and the accent colour");
-        egui::Popup::menu(&b).show(|ui| {
-            ui.set_min_width(200.0);
-            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
-            ui.horizontal(|ui| {
-                for (on, text) in [(true, "Dark"), (false, "Light")] {
-                    if ui
-                        .selectable_label(dark == on, text)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.settings.update(|s| s.dark = on);
-                    }
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                for (c, name) in ACCENTS {
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
-                    let on = accent == c;
-                    ui.painter().circle_filled(
-                        r.center(),
-                        if on || resp.hovered() { 8.5 } else { 7.0 },
-                        hex(c),
-                    );
-                    if on {
-                        ui.painter()
-                            .circle_stroke(r.center(), 10.0, Stroke::new(1.5, p.text));
-                    }
-                    if resp
-                        .on_hover_text(name)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.settings.update(|s| s.accent = c);
-                    }
-                }
-            });
-        });
-    }
-
     /// The built-in settings page: a small menu of sections on the left, the chosen
     /// section on the right (scrolls on its own).
     fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -875,7 +831,8 @@ impl HubApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
-                                ui.set_max_width(640.0);
+                                // Less in a narrow window, or the right part is cut off.
+                                ui.set_max_width(ui.available_width().min(640.0));
                                 self.settings_section_ui(ui, p);
                             });
                         });
@@ -902,14 +859,10 @@ impl HubApp {
                 self.whats_new(ui, p);
             }
             SettingsSection::Appearance => {
-                group(
-                    ui,
-                    p,
-                    "☀",
-                    "Theme",
-                    "Light or dark, and the accent colour.",
-                    |ui| self.theme_box(ui, p),
-                );
+                group(ui, p, "☀", "Theme", "", |ui| {
+                    crate::theme_ui::chooser(ui, p, &mut self.settings);
+                });
+                crate::theme_ui::strength(ui, p, &mut self.settings);
                 // Plugin sections start folded every time the section is
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
@@ -1224,13 +1177,17 @@ impl HubApp {
             Some(keys) => format!("Search everything…   ({keys})"),
             None => "Search everything…".to_owned(),
         };
-        let resp = ui.add(
-            TextEdit::singleline(&mut self.query)
-                .id(search_id)
-                .hint_text(hint)
-                .desired_width(ui.available_width().min(560.0))
-                .margin(Margin::symmetric(12, 9)),
-        );
+        let mut field = TextEdit::singleline(&mut self.query)
+            .id(search_id)
+            .background_color(p.search)
+            .hint_text(hint)
+            .desired_width(ui.available_width().min(560.0))
+            .margin(Margin::symmetric(12, 9));
+        if let Some(frame) = theme::search_frame(p, focused) {
+            field = field.frame(frame);
+        }
+        let resp = ui.add(field);
+        theme::search_line(ui.painter(), p, resp.rect, focused);
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.query.clear();
         }
@@ -1432,16 +1389,20 @@ impl eframe::App for HubApp {
                 Frame::new()
                     .fill(p.sidebar)
                     .inner_margin(Margin::same(14))
-                    .stroke(Stroke::new(1.0, p.line)),
+                    .stroke(p.panel_edge()),
             )
             .show(ui, |ui| {
                 let whole = ui.max_rect().expand(14.0);
-                self.pictures
-                    .paint_sidebar(ui.painter(), whole, SIDEBAR_FULL);
+                let art = ui.painter().add(egui::Shape::Noop);
                 if compact {
+                    // Too narrow for the picture.
                     self.sidebar_icons(ui, &p);
-                } else {
-                    self.sidebar(ui, &p);
+                    return;
+                }
+                let free = self.sidebar(ui, &p);
+                // Behind everything, so the rows' own colours stay on top of it.
+                if let Some(shape) = self.pictures.sidebar(whole, free) {
+                    ui.painter().set(art, shape);
                 }
             });
 
@@ -1452,7 +1413,7 @@ impl eframe::App for HubApp {
                 Frame::new()
                     .fill(p.bg)
                     .inner_margin(Margin::symmetric(24, 14))
-                    .stroke(Stroke::new(1.0, p.line)),
+                    .stroke(p.panel_edge()),
             )
             .show(ui, |ui| ui.horizontal(|ui| self.search_bar(ui, &p)));
 
@@ -1519,7 +1480,11 @@ fn mark_row(ui: &mut egui::Ui, p: &Palette, m: &Mark, with_text: bool) -> bool {
     };
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let bg = if resp.hovered() { p.chip } else { p.sidebar };
+        let bg = if resp.hovered() {
+            p.sidebar_icon_hover()
+        } else {
+            p.sidebar
+        };
         let color = banner_color(p, m.tone);
         ui.painter().rect_filled(rect, p.corner.sign, bg);
         // Under the other icons.
@@ -1615,7 +1580,7 @@ fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> b
             },
             |ui| {
                 let button = if b.tone == BannerTone::Ask {
-                    egui::Button::new(RichText::new(&b.button).bold(p).color(p.bg)).fill(color)
+                    egui::Button::new(RichText::new(&b.button).bold(p).color(p.bg)).filled(p, color)
                 } else {
                     egui::Button::new(&b.button)
                 };
@@ -1628,12 +1593,28 @@ fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> b
 }
 
 /// Text colour of a sidebar entry: faint green while a plugin is [`NavStatus::Active`] (T-53).
-fn nav_fg(p: &Palette, status: NavStatus, on: bool) -> Color32 {
-    let base = if on { p.nav_on_text } else { p.muted };
+fn nav_fg(p: &Palette, status: NavStatus, on: bool, hot: bool) -> Color32 {
+    let own = p.style.nav != Nav::Fill;
+    let base = if on { p.nav_on_text } else { p.nav_text };
+    if on && own {
+        return base;
+    }
     if matches!(status, NavStatus::Active(_)) {
-        lerp_color(base, p.success, 0.6)
-    } else {
+        return lerp_color(base, p.success, if own { 1.0 } else { 0.6 });
+    }
+    if on || hot {
         base
+    } else {
+        soft(base, p.detail.nav)
+    }
+}
+
+/// The font of a row in the sidebar or in Settings' menu.
+fn nav_font(p: &Palette, size: f32, on: bool) -> egui::FontId {
+    if on {
+        p.bold_font(size)
+    } else {
+        p.label_font(size)
     }
 }
 
@@ -1680,15 +1661,15 @@ fn nav_row(
 ) -> bool {
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
-    let bg = if on {
-        p.nav_on
-    } else if resp.hovered() {
-        p.chip.gamma_multiply(0.6)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, p.corner.nav, bg);
-    let fg = nav_fg(p, status, on);
+    theme::nav_back(
+        ui.painter(),
+        p,
+        rect,
+        p.corner.nav.into(),
+        (on, resp.hovered()),
+        true,
+    );
+    let fg = nav_fg(p, status, on, resp.hovered());
     let left = rect.left_center() + egui::vec2(12.0, 0.0);
     let painter = ui.painter();
     painter.text(
@@ -1702,7 +1683,7 @@ fn nav_row(
         left + egui::vec2(26.0, 0.0),
         egui::Align2::LEFT_CENTER,
         name,
-        egui::FontId::proportional(p.size.nav),
+        nav_font(p, p.size.nav, on),
         fg,
     );
     active_ticks(painter, p, left + egui::vec2(7.0, 0.0), status);
@@ -1745,20 +1726,20 @@ fn nav_icon(
     on: bool,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
-    let bg = if on {
-        p.nav_on
-    } else if resp.hovered() {
-        p.chip.gamma_multiply(0.6)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, p.corner.nav, bg);
+    theme::nav_back(
+        ui.painter(),
+        p,
+        rect,
+        p.corner.nav.into(),
+        (on, resp.hovered()),
+        false,
+    );
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         icon,
         egui::FontId::proportional(p.size.nav_icon),
-        nav_fg(p, status, on),
+        nav_fg(p, status, on, resp.hovered()),
     );
     active_ticks(ui.painter(), p, rect.center(), status);
     if status == NavStatus::Attention {
@@ -1855,16 +1836,14 @@ fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[Note]) {
 fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> bool {
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
-    let bg = if on {
-        p.nav_on
-    } else if resp.hovered() {
-        p.chip.gamma_multiply(0.6)
-    } else {
-        Color32::TRANSPARENT
-    };
     let painter = ui.painter();
-    painter.rect_filled(rect, p.corner.small, bg);
-    if on {
+    let corner = if p.style.nav == Nav::Fill {
+        p.corner.small
+    } else {
+        p.corner.nav
+    };
+    theme::nav_back(painter, p, rect, corner.into(), (on, resp.hovered()), true);
+    if on && p.style.nav == Nav::Fill {
         let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
         painter.rect_filled(bar, CornerRadius::same(2), p.accent);
     }
@@ -1872,7 +1851,7 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
         rect.left_center() + egui::vec2(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         name,
-        egui::FontId::proportional(p.size.item),
+        nav_font(p, p.size.item, on),
         if on { p.nav_on_text } else { p.muted },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

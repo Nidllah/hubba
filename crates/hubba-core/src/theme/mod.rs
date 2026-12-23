@@ -3,13 +3,49 @@
 //! In a plugin: `let p = theme::palette(ui.ctx());` and use its colours (`p.muted`), text
 //! sizes (`p.size.note`) and corners (`p.corner.button`), or the helpers below (`card`,
 //! `chip`, `section_label`, `group`). Never write a colour, size or corner of your own: a
-//! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`.
+//! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`, how it
+//! draws things in `style.rs`, and each theme has a file of its own (`fjord.rs`).
 
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{Color32, Frame, Margin, RichText, Stroke, Ui};
 
+mod cabaret;
+mod draw;
+mod fjord;
+mod folio;
+mod ink;
 mod look;
+mod offset;
+mod relay;
+mod sorbet;
+mod style;
 
+pub use cabaret::CABARET;
+pub use draw::*;
+pub use fjord::FJORD;
+pub use folio::FOLIO;
+pub use ink::Ink;
 pub use look::*;
+pub use offset::OFFSET;
+pub use relay::RELAY;
+pub use sorbet::SORBET;
+pub use style::*;
+
+/// Every theme, in the order Settings shows them.
+pub static THEMES: [&Theme; 8] = [
+    &HUBBA_DARK,
+    &FJORD,
+    &RELAY,
+    &CABARET,
+    &HUBBA_LIGHT,
+    &FOLIO,
+    &SORBET,
+    &OFFSET,
+];
+
+/// The theme with this [`Theme::id`].
+pub fn find(id: &str) -> Option<&'static Theme> {
+    THEMES.iter().find(|t| t.id == id).copied()
+}
 
 impl Palette {
     /// Turn this palette into egui's global style.
@@ -19,7 +55,7 @@ impl Palette {
         } else {
             egui::Visuals::light()
         };
-        let r = CornerRadius::same(self.corner.button);
+        let r = self.corner.button;
         v.override_text_color = Some(self.text);
         v.panel_fill = self.bg;
         v.window_fill = self.panel;
@@ -33,19 +69,27 @@ impl Palette {
         v.selection.stroke = Stroke::new(1.0, self.accent);
         for (w, fill) in [
             (&mut v.widgets.noninteractive, self.panel),
-            (&mut v.widgets.inactive, self.chip),
-            (&mut v.widgets.hovered, self.line),
-            (&mut v.widgets.active, self.line),
-            (&mut v.widgets.open, self.chip),
+            (&mut v.widgets.inactive, self.button),
+            (&mut v.widgets.hovered, self.hover),
+            (&mut v.widgets.active, self.hover),
+            (&mut v.widgets.open, self.button),
         ] {
             w.corner_radius = r;
             w.bg_fill = fill;
             w.weak_bg_fill = fill;
         }
+        if self.style.coloured {
+            // An empty checkbox, which would be hard to see on a card.
+            v.widgets.inactive.bg_fill = if self.outline == Color32::TRANSPARENT {
+                self.line
+            } else {
+                self.field
+            };
+        }
         // What `RichText::strong` is drawn in.
         v.widgets.active.fg_stroke.color = self.bold;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.line);
-        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.inactive.bg_stroke = Stroke::new(outline_width(self), self.outline);
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, self.line);
         v.widgets.active.bg_stroke = Stroke::new(1.0, self.accent);
         // Every button shows a pointing hand on hover, so clickable things feel
@@ -67,6 +111,14 @@ impl Palette {
             }
         });
         ctx.data_mut(|d| d.insert_temp(palette_id(), *self));
+    }
+}
+
+fn outline_width(p: &Palette) -> f32 {
+    if p.outline == Color32::TRANSPARENT {
+        0.0
+    } else {
+        1.0
     }
 }
 
@@ -104,14 +156,105 @@ pub fn chip(ui: &mut Ui, p: &Palette, text: &str) {
         });
 }
 
-/// Small uppercase grey heading, e.g. "DESCRIPTION".
-pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .size(p.size.label)
-            .bold(p)
-            .color(soft(p.muted, p.detail.labels)),
+/// A short text on a small label of a colour. No taller than the text itself to the layout,
+/// so a row is as high in a theme with these as in one without.
+pub fn badge(ui: &mut Ui, p: &Palette, text: RichText, fill: Color32) -> egui::Response {
+    let text: egui::WidgetText = text.into();
+    let galley = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
     );
+    let (rect, response) =
+        ui.allocate_exact_size(galley.size() + egui::vec2(12.0, 0.0), egui::Sense::hover());
+    let back = rect.expand2(egui::vec2(0.0, 2.0));
+    ui.painter()
+        .rect_filled(back, p.corner.tag(back.height()), fill);
+    ui.painter()
+        .galley(rect.min + egui::vec2(6.0, 0.0), galley, p.text);
+    response
+}
+
+/// A page's title with a first word some themes tone down: "Tasks: Garden app".
+pub fn page_title(ui: &Ui, p: &Palette, start: &str, rest: &str) -> egui::WidgetText {
+    let size = p.size.page;
+    if p.title_start == p.bold {
+        return RichText::new(format!("{start} {rest}"))
+            .size(size)
+            .title(p)
+            .into();
+    }
+    let color = soft(p.title_start, p.detail.nav);
+    let start = RichText::new(format!("{start} "))
+        .size(size)
+        .extra_letter_spacing(p.style.title_spacing);
+    let start = match p.style.title_start {
+        TitleStart::Quiet => start,
+        TitleStart::Italic => start.italic(p),
+        TitleStart::Title => start.title(p),
+    }
+    .color(color);
+    let rest = RichText::new(rest).size(size).title(p).color(p.bold);
+    texts(ui, [start, rest])
+}
+
+/// Texts that look different, as one line of text.
+pub fn texts(ui: &Ui, texts: impl IntoIterator<Item = RichText>) -> egui::WidgetText {
+    let mut job = egui::text::LayoutJob::default();
+    for text in texts {
+        text.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    }
+    job.into()
+}
+
+/// A button filled with a strong colour: the accent, or a warning for what can't be undone.
+pub trait FilledButton {
+    #[must_use]
+    fn filled(self, p: &Palette, fill: Color32) -> Self;
+}
+
+impl FilledButton for egui::Button<'_> {
+    fn filled(self, p: &Palette, fill: Color32) -> Self {
+        let button = self.fill(fill);
+        if p.outline == Color32::TRANSPARENT {
+            button
+        } else {
+            // Not the grey line other buttons have in this theme.
+            button.stroke(Stroke::new(1.0, fill))
+        }
+    }
+}
+
+/// Something small and grey that a theme may tone down (`amount`, from [`Palette::detail`]):
+/// drawn in full while the mouse is over it or the keyboard is on it.
+pub fn quiet(
+    ui: &mut Ui,
+    amount: f32,
+    add: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    if amount >= 1.0 {
+        return add(ui);
+    }
+    let id = ui.next_auto_id().with("quiet");
+    let lit = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let before = ui.opacity();
+    if !lit {
+        ui.multiply_opacity(amount);
+    }
+    let r = add(ui);
+    ui.set_opacity(before);
+    let now = r.hovered() || r.has_focus();
+    if now != lit {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.request_repaint();
+    }
+    r
 }
 
 /// One group of settings in its own card: an accent icon, a bold title, an optional
@@ -239,12 +382,17 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, ""));
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(r.id, *on);
-        let off = if r.hovered() { p.muted } else { p.line };
+        let (off, off_knob) = match (p.style.coloured, r.hovered()) {
+            (true, true) => (p.muted, p.panel),
+            (true, false) => (p.muted.lerp_to_gamma(p.panel, 0.4), p.panel),
+            (false, true) => (p.muted, p.text),
+            (false, false) => (p.line, p.text),
+        };
         let track = if *on { p.accent } else { off };
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, track);
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
-        let knob = if *on { p.on_fill } else { p.text };
+        let knob = if *on { p.on_fill } else { off_knob };
         ui.painter()
             .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, knob);
     }

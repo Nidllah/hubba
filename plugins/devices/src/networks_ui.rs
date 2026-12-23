@@ -2,7 +2,7 @@
 //! computer has been on, and the question before trusting one or stopping (T-152, T-173).
 
 use hubba_core::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke};
-use hubba_core::theme::{self, Palette, ThemedText};
+use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::{local_datetime, relative};
 use hubba_core::{Banner, BannerTone, Mark};
 
@@ -258,7 +258,7 @@ pub fn dialogs(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
                                 .color(p.on_fill)
                                 .bold(&p),
                         )
-                        .fill(p.accent)
+                        .filled(&p, p.accent)
                     } else {
                         Button::new(label)
                     };
