@@ -1769,6 +1769,7 @@ dependencies = [
  "serde",
  "socket2",
  "tauri-winrt-notification 0.8.1",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "x11rb",
 ]
