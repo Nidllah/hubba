@@ -87,6 +87,47 @@ pub struct Info {
     /// user allowed each one (see [`http`] and [`ws`]). Plain `http://` is asked about separately, with
     /// a warning: use `https://` where you can.
     pub net: &'static [&'static str],
+    /// The user's own servers the plugin works with, such as their Home Assistant. hubba
+    /// asks the user for the address and key, and the plugin never sees the key.
+    pub logins: &'static [Login],
+}
+
+/// Something the user logs in to ([`Info::logins`]). hubba asks for the address and the key,
+/// keeps them, and puts them into the plugin's requests:
+///
+/// ```ignore
+/// Login {
+///     key: "home",
+///     name: "Home Assistant",
+///     address: "http://homeassistant.local:8123",
+///     secret: "Long-lived access token",
+///     help: "In Home Assistant: your profile, Security, Long-lived access tokens.",
+///     header: "Authorization: Bearer {secret}",
+///     first_message: r#"{"type": "auth", "access_token": "{secret}"}"#,
+/// }
+/// ```
+///
+/// Then ask for `login:home/api/states` with [`http`], or connect to
+/// `login:home/api/websocket` with [`ws`]. Until the user has logged in, that ends with an
+/// error whose [`http::HttpError::permission`] is `Some("ask")`.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Login {
+    /// Your name for it, as in `login:<key>/<path>`: `a-z`, `0-9`, `_`. Never change it, or
+    /// the user has to log in again.
+    pub key: &'static str,
+    /// What it is a login to, shown to the user.
+    pub name: &'static str,
+    /// The address most people have, as a suggestion. May be empty.
+    pub address: &'static str,
+    /// What the server calls its key. Empty: ask only for the address.
+    pub secret: &'static str,
+    /// Where to find the key, in one line.
+    pub help: &'static str,
+    /// The header that carries the key, with `{secret}` where it goes.
+    pub header: &'static str,
+    /// What to say first on every [`ws`] connection, with `{secret}` where the key goes.
+    /// For servers that want it there and not in a header.
+    pub first_message: &'static str,
 }
 
 /// A tool an AI agent can call (exposed over MCP as `<plugin id>_<name>`).

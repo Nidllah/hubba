@@ -18,6 +18,7 @@ pub mod github;
 mod http;
 pub mod install;
 mod limits;
+pub mod login;
 pub mod permissions;
 mod runtime;
 mod ui;
@@ -39,6 +40,7 @@ use serde::Deserialize;
 use wasmi::Module;
 
 use limits::{FUEL_TOOL, FUEL_WINDOW};
+use login::{Login, Logins};
 use runtime::{Fail, Host, Instance};
 
 pub use runtime::SUPPORTED_API;
@@ -196,6 +198,8 @@ struct Info {
     settings_title: String,
     /// Hosts the plugin wants to reach (each needs the user's yes).
     net: Vec<String>,
+    /// The user's own servers it wants to use (each needs their address and key).
+    logins: Vec<Login>,
 }
 
 /// The [`Plugin`] trait hands out `&'static str`s. Plugin files are loaded at runtime, so
@@ -294,6 +298,8 @@ pub struct WasmPlugin {
     tool_fuel: u64,
     /// Hosts it may ask to reach (`info.net`).
     net: Vec<String>,
+    /// Logins it asks the user for (`info.logins`).
+    logins: Vec<Login>,
     /// The user's network decisions, opened on first use (only plugins with `net`).
     permissions: RefCell<Option<permissions::Permissions>>,
     id: &'static str,
@@ -375,6 +381,10 @@ impl WasmPlugin {
                 net.push(host);
             }
         }
+        let (logins, wrong) = login::read(info.logins);
+        for why in wrong {
+            eprintln!("hubba plugin {}: {why}", info.id);
+        }
         let title = clean::line(&info.settings_title, 40);
         let icon = clean::line(&info.icon, 8);
         Ok(Self {
@@ -389,6 +399,7 @@ impl WasmPlugin {
             skipped: Cell::new(0),
             tool_fuel: FUEL_TOOL,
             net,
+            logins,
             permissions: RefCell::new(None),
             id: intern(&info.id),
             icon: intern(if icon.is_empty() { "•" } else { &icon }),
@@ -449,10 +460,56 @@ impl WasmPlugin {
             let running = i.store.data_mut();
             running.asked.remove(&host);
             running.asked.remove(bare);
-            running.check_sockets();
+        }
+        self.access_changed();
+    }
+
+    /// The user allowed or took back something: connections that go against it are closed,
+    /// and the plugin can try again right away.
+    fn access_changed(&self) {
+        if let Some(i) = self.state.borrow_mut().instance.as_mut() {
+            i.store.data_mut().check_sockets();
         }
         self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
         self.ctx.request_repaint();
+    }
+
+    /// The user's own servers the plugin wants to use (`logins` in its `info`).
+    pub fn logins(&self) -> &[Login] {
+        &self.logins
+    }
+
+    /// The logins the user hasn't given yet.
+    pub fn missing_logins(&self) -> Vec<&Login> {
+        if self.logins.is_empty() {
+            return Vec::new();
+        }
+        let mut given = Logins::open(self.ctx.data_dir());
+        self.logins
+            .iter()
+            .filter(|l| given.given(self.id, l).is_none())
+            .collect()
+    }
+
+    /// The address the user gave for a login. (There is nothing that gives back the key.)
+    pub fn login_address(&self, key: &str) -> Option<String> {
+        Logins::open(self.ctx.data_dir()).address(self.id, key)
+    }
+
+    /// The user typed the address and key for a login. An empty `secret` keeps the key
+    /// there is, if the address still leads to the same server.
+    pub fn log_in(&self, key: &str, address: &str, secret: &str) -> Result<(), String> {
+        let login = self.logins.iter().find(|l| l.key == key);
+        let login = login.ok_or_else(|| format!("there is no login {key:?}"))?;
+        Logins::open(self.ctx.data_dir()).set(self.id, login, address, secret)?;
+        self.access_changed();
+        Ok(())
+    }
+
+    /// Forget the address and key of a login.
+    pub fn log_out(&self, key: &str) {
+        Logins::open(self.ctx.data_dir()).remove(self.id, key);
+        self.access_changed();
     }
 
     fn with_permissions<R>(&self, f: impl FnOnce(&mut permissions::Permissions) -> R) -> R {
@@ -512,6 +569,7 @@ impl WasmPlugin {
             let mut host = Host::new(self.ctx.clone());
             self.id.clone_into(&mut host.id);
             host.net.clone_from(&self.net);
+            host.logins.clone_from(&self.logins);
             let mut fresh = match Instance::start(&self.module, host) {
                 Ok(i) => i,
                 Err(e) => {
