@@ -15,6 +15,7 @@ mod keys;
 mod model;
 mod pictures_ui;
 mod presets_ui;
+mod restore;
 mod safety_ui;
 mod sync;
 mod ui;

@@ -1,0 +1,455 @@
+//! Taking one board back to an older version of itself (T-178).
+//!
+//! The older versions are the copies hubba keeps of `tasks.json`
+//! ([`hubba_core::history`]). The file is never swapped for a copy: other boards live in
+//! it too, and a paired computer would sync the newer version straight back. Instead,
+//! what differs is changed on today's data, like any edit. So it is the newest change
+//! everywhere, and syncs like one.
+//!
+//! Restoring only brings back, it throws nothing newer away: tasks made since stay, and
+//! so do notes and pictures added since.
+
+use hubba_core::history::Copy;
+use hubba_core::serde_json;
+
+use crate::model::{tag_key, Board, Status, Task};
+use crate::sync::note_hash;
+
+/// A task that is on the board both then and now, but not the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changed {
+    /// Its number now ([`Task::id`]).
+    pub id: u64,
+    /// The task as it was, with today's number and key.
+    pub then: Task,
+    /// What differs: names as in [`crate::sync::FIELDS`], and "images".
+    pub fields: Vec<&'static str>,
+}
+
+/// What restoring a version would do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Comparison {
+    /// Tasks that are gone today and come back, as they were.
+    pub back: Vec<Task>,
+    pub changed: Vec<Changed>,
+    /// How many are the same then and now.
+    pub same: usize,
+    /// How many were not on the board then. They stay.
+    pub newer: usize,
+}
+
+impl Comparison {
+    /// Nothing to restore: the board is as it was.
+    pub fn is_empty(&self) -> bool {
+        self.back.is_empty() && self.changed.is_empty()
+    }
+}
+
+/// How to take a restore back ([`undo`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Before {
+    /// Numbers of the tasks that came back.
+    back: Vec<u64>,
+    /// The changed tasks as they were just before.
+    changed: Vec<Task>,
+    /// A board that didn't exist any more and was made again: its key.
+    board: Option<String>,
+}
+
+/// Read an older version. Data from before boards had their own task numbers is moved
+/// over first, so its keys and texts can be compared with today's.
+pub fn load(copy: &Copy) -> Result<Board, String> {
+    let bytes = copy.read().map_err(|e| e.to_string())?;
+    let mut b: Board = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    b.settle_keys();
+    Ok(b)
+}
+
+/// Is it the same task? By uid; by number for one so new that it has none yet.
+fn same_task(a: &Task, b: &Task) -> bool {
+    if a.uid.is_empty() || b.uid.is_empty() {
+        a.id == b.id && a.created_at == b.created_at
+    } else {
+        a.uid == b.uid
+    }
+}
+
+/// The key `board` (a name or key today) had in `then`. A renamed board is found by the
+/// prefix of its task keys, which never changes.
+fn key_then(now: &Board, then: &Board, board: &str) -> Option<String> {
+    let prefix = now.prefix_of(board).filter(|p| !p.is_empty());
+    prefix
+        .and_then(|p| then.board_by_prefix(p))
+        .or_else(|| then.find_board(board))
+        .map(|d| tag_key(&d.name))
+}
+
+/// Boards that `then` had and that don't exist today, under any name.
+pub fn missing_boards<'t>(now: &Board, then: &'t Board) -> Vec<&'t str> {
+    then.board_list()
+        .into_iter()
+        .filter(|d| now.board_by_prefix(&d.prefix).is_none() && now.find_board(&d.name).is_none())
+        .map(|d| d.name.as_str())
+        .collect()
+}
+
+/// The board's tasks in `then`, with the board's tag as it is called today.
+fn tasks_then(now: &Board, then: &Board, board: &str) -> Vec<Task> {
+    let Some(old_key) = key_then(now, then, board) else {
+        return Vec::new();
+    };
+    let name = now.find_board(board).map(|d| d.name.clone());
+    then.tasks
+        .iter()
+        .filter(|t| then.on_board(t, &old_key))
+        .map(|t| {
+            let mut t = t.clone();
+            if let Some(name) = &name {
+                for tag in t.tags.iter_mut().filter(|x| tag_key(x) == old_key) {
+                    tag.clone_from(name);
+                }
+            }
+            t
+        })
+        .collect()
+}
+
+fn differs(then: &Task, now: &Task) -> Vec<&'static str> {
+    // Archived or not is left out: Done tasks are put away by themselves as time goes,
+    // which is no change anyone made. It follows when the status changes.
+    let mut v = Vec::new();
+    if then.title != now.title {
+        v.push("title");
+    }
+    if then.description != now.description {
+        v.push("description");
+    }
+    if then.status != now.status {
+        v.push("status");
+    }
+    if then.priority != now.priority {
+        v.push("priority");
+    }
+    if then.tags != now.tags {
+        v.push("tags");
+    }
+    if then.images().any(|i| !now.images().any(|n| n.id == i.id)) {
+        v.push("images");
+    }
+    v
+}
+
+/// What would restoring `board` to how it was in `then` do?
+pub fn compare(now: &Board, then: &Board, board: &str) -> Comparison {
+    let mut c = Comparison::default();
+    let old = tasks_then(now, then, board);
+    for mut t in old.iter().cloned() {
+        let Some(n) = now.tasks.iter().find(|n| same_task(n, &t)) else {
+            c.back.push(t);
+            continue;
+        };
+        let fields = differs(&t, n);
+        if fields.is_empty() {
+            c.same += 1;
+            continue;
+        }
+        t.id = n.id;
+        t.key.clone_from(&n.key);
+        c.changed.push(Changed {
+            id: n.id,
+            then: t,
+            fields,
+        });
+    }
+    let key = tag_key(board);
+    c.newer = now
+        .tasks
+        .iter()
+        .filter(|n| now.on_board(n, &key) && !old.iter().any(|t| same_task(t, n)))
+        .count();
+    c
+}
+
+/// Give `t` the contents it had. Notes and pictures are only added.
+fn put_back(t: &mut Task, then: &Task) {
+    t.title.clone_from(&then.title);
+    t.description.clone_from(&then.description);
+    if t.status != then.status {
+        t.set_status(then.status);
+        if then.status == Status::Done && then.is_archived() {
+            t.archived = Some(true);
+        }
+    }
+    t.priority = then.priority;
+    t.tags.clone_from(&then.tags);
+    for i in then.images() {
+        if !t.restore_image(&i.id) {
+            t.add_image(i.clone());
+        }
+    }
+    for n in &then.notes {
+        let h = note_hash(n);
+        if !t.taken_back.contains(&h) && !t.notes.iter().any(|x| note_hash(x) == h) {
+            t.notes.push(n.clone());
+        }
+    }
+    t.notes.sort_by_key(|n| n.at);
+    t.touch();
+}
+
+/// Make `board` what it was in `then`. A board that doesn't exist any more is made again.
+/// Returns how to take it back.
+pub fn restore(now: &mut Board, then: &Board, board: &str) -> Before {
+    let mut before = Before::default();
+    if now.find_board(board).is_none() {
+        if let Some(d) = then.find_board(board) {
+            let key = tag_key(&d.name);
+            let mut d = d.clone();
+            d.at = now
+                .boards
+                .get(&key)
+                .map_or(0, |b| b.at + 1)
+                .max(hubba_core::time::now_unix());
+            now.boards.insert(key.clone(), d);
+            before.board = Some(key);
+        }
+    }
+    let c = compare(now, then, board);
+    for ch in c.changed {
+        if let Some(t) = now.get_mut(ch.id) {
+            before.changed.push(t.clone());
+            put_back(t, &ch.then);
+        }
+    }
+    for then in c.back {
+        let mut t = if let Some(i) = now.deleted.iter().position(|d| same_task(d, &then)) {
+            // Deleted since: its clocks know about the deletion, so this wins over it.
+            let mut t = now.deleted.remove(i);
+            put_back(&mut t, &then);
+            t
+        } else {
+            then
+        };
+        // Its number may have been given to another task if the data was lost.
+        if now.tasks.iter().chain(&now.deleted).any(|x| x.id == t.id) {
+            t.id = now.max_id() + 1;
+        }
+        now.next_id = now.next_id.max(t.id + 1);
+        before.back.push(t.id);
+        now.tasks.push(t);
+    }
+    before
+}
+
+/// Take a [`restore`] back: what came back goes to the trash, what changed is as before.
+pub fn undo(now: &mut Board, before: &Before) {
+    for &id in &before.back {
+        now.remove(id);
+    }
+    for old in &before.changed {
+        let Some(t) = now.get_mut(old.id) else {
+            continue;
+        };
+        let brought: Vec<String> = t
+            .images()
+            .filter(|i| !old.images().any(|o| o.id == i.id))
+            .map(|i| i.id.clone())
+            .collect();
+        for id in brought {
+            t.remove_image(&id);
+        }
+        put_back(t, old);
+    }
+    if let Some(key) = &before.board {
+        now.remove_board(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Image, Note, Priority};
+    use crate::sync::{merge, stamp, Me};
+
+    fn me(id: &str) -> Me {
+        Me {
+            id: id.into(),
+            name: id.to_uppercase(),
+        }
+    }
+
+    /// Two boards: "Garden" with three tasks, "Web" with one.
+    fn boards() -> Board {
+        let mut b = Board::default();
+        b.create_board("Garden").unwrap();
+        b.create_board("Web").unwrap();
+        for (title, board) in [
+            ("Water", "Garden"),
+            ("Seeds", "Garden"),
+            ("Share", "Garden"),
+            ("Login", "Web"),
+        ] {
+            b.create(title).tags = vec![board.into()];
+        }
+        b.settle_keys();
+        stamp(&mut b, &me("pc"));
+        b
+    }
+
+    fn titled<'a>(b: &'a Board, title: &str) -> &'a Task {
+        b.tasks.iter().find(|t| t.title == title).unwrap()
+    }
+
+    fn id(b: &Board, title: &str) -> u64 {
+        titled(b, title).id
+    }
+
+    /// Something goes wrong on both boards, and something good happens too.
+    fn go_wrong(b: &mut Board) {
+        let (water, seeds, share, login) = (
+            id(b, "Water"),
+            id(b, "Seeds"),
+            id(b, "Share"),
+            id(b, "Login"),
+        );
+        b.remove(water);
+        let t = b.get_mut(seeds).unwrap();
+        t.description = "overwritten".into();
+        t.priority = Priority::High;
+        t.updated_at += 1;
+        let t = b.get_mut(share).unwrap();
+        t.notes.push(Note {
+            at: 5,
+            author: "me".into(),
+            text: "newer note".into(),
+            from_device: None,
+        });
+        b.get_mut(login).unwrap().title = "Login page".into();
+        b.create("Brand new").tags = vec!["Garden".into()];
+        b.settle_keys();
+        stamp(b, &me("pc"));
+    }
+
+    #[test]
+    fn brings_back_what_was_and_keeps_what_is_newer() {
+        let then = boards();
+        let mut now = then.clone();
+        go_wrong(&mut now);
+
+        let c = compare(&now, &then, "Garden");
+        assert_eq!(c.back.len(), 1);
+        assert_eq!(c.back[0].title, "Water");
+        assert_eq!(c.changed.len(), 1);
+        assert_eq!(c.changed[0].fields, ["description", "priority"]);
+        assert_eq!((c.same, c.newer), (1, 1));
+
+        restore(&mut now, &then, "Garden");
+        assert!(compare(&now, &then, "Garden").is_empty());
+        let key = |b: &Board| titled(b, "Water").key();
+        assert_eq!(key(&now), key(&then));
+        assert_eq!(titled(&now, "Seeds").description, "");
+        assert_eq!(titled(&now, "Share").notes.len(), 1, "newer note stays");
+        titled(&now, "Brand new");
+        titled(&now, "Login page"); // the other board is left alone
+        assert!(now.deleted.is_empty());
+    }
+
+    #[test]
+    fn a_paired_computer_takes_the_restored_version() {
+        let then = boards();
+        let mut pc = then.clone();
+        go_wrong(&mut pc);
+        let mut laptop = Board::default();
+        merge(&mut laptop, pc.clone());
+        assert!(compare(&laptop, &pc, "Garden").is_empty());
+
+        restore(&mut pc, &then, "Garden");
+        stamp(&mut pc, &me("pc"));
+        // Both ways, more than once: the mistake must not come back.
+        for _ in 0..2 {
+            merge(&mut pc, laptop.clone());
+            merge(&mut laptop, pc.clone());
+        }
+        for b in [&pc, &laptop] {
+            assert!(compare(b, &then, "Garden").is_empty());
+            assert_eq!(b.open_conflicts(None).count(), 0);
+            titled(b, "Brand new");
+        }
+    }
+
+    #[test]
+    fn undo_puts_everything_as_before_the_restore() {
+        let then = boards();
+        let mut now = then.clone();
+        go_wrong(&mut now);
+        let wrong = now.clone();
+        let before = restore(&mut now, &then, "Garden");
+        stamp(&mut now, &me("pc"));
+        undo(&mut now, &before);
+        assert!(compare(&now, &wrong, "Garden").is_empty());
+        assert_eq!(now.tasks.len(), wrong.tasks.len());
+        assert_eq!(now.deleted.len(), 1);
+    }
+
+    #[test]
+    fn a_renamed_board_is_still_the_same_board() {
+        let then = boards();
+        let mut now = then.clone();
+        now.rename_board("Garden", "Plants").unwrap();
+        assert!(compare(&now, &then, "Plants").is_empty());
+        let water = id(&now, "Water");
+        now.remove(water);
+        restore(&mut now, &then, "Plants");
+        assert_eq!(titled(&now, "Water").tags, ["Plants"]);
+        assert!(missing_boards(&now, &then).is_empty());
+    }
+
+    /// The worst case: the data is lost and hubba starts from nothing.
+    #[test]
+    fn everything_comes_back_after_losing_it_all() {
+        let then = boards();
+        let mut now = Board::default();
+        now.create_board("New start").unwrap();
+        now.create("First").tags = vec!["New start".into()];
+        now.settle_keys();
+        stamp(&mut now, &me("pc"));
+        assert_eq!(missing_boards(&now, &then), ["Garden", "Web"]);
+        for name in ["Garden", "Web"] {
+            restore(&mut now, &then, name);
+            assert!(compare(&now, &then, name).is_empty());
+        }
+        assert!(missing_boards(&now, &then).is_empty());
+        assert_eq!(now.tasks.len(), 5);
+        let mut ids: Vec<u64> = now.tasks.iter().map(|t| t.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 5, "no number twice");
+        now.settle_keys();
+        for t in &then.tasks {
+            assert_eq!(titled(&now, &t.title).key(), t.key());
+        }
+    }
+
+    #[test]
+    fn a_removed_picture_comes_back_and_archiving_is_no_change() {
+        let mut then = boards();
+        let water = id(&then, "Water");
+        let t = then.get_mut(water).unwrap();
+        t.status = Status::Done;
+        t.add_image(Image {
+            id: "00112233aabbccdd".into(),
+            w: 1,
+            h: 1,
+            at: 1,
+            removed: false,
+        });
+        let mut now = then.clone();
+        now.set_archived(&[water], true);
+        assert!(compare(&now, &then, "Garden").is_empty());
+        now.get_mut(water).unwrap().remove_image("00112233aabbccdd");
+        assert_eq!(compare(&now, &then, "Garden").changed[0].fields, ["images"]);
+        restore(&mut now, &then, "Garden");
+        assert_eq!(titled(&now, "Water").images().count(), 1);
+        assert!(titled(&now, "Water").is_archived());
+    }
+}

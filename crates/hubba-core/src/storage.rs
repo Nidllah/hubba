@@ -118,6 +118,20 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             .join(name)
     }
 
+    /// The old versions of this file, oldest first.
+    pub fn versions(&self) -> Vec<history::Copy> {
+        history::copies(&self.history_dir())
+    }
+
+    /// Put the file aside as it is now, even if the last copy is recent. For just before
+    /// a big change someone may want to take back later.
+    pub fn keep_version(&mut self) -> io::Result<()> {
+        if self.history && self.path.exists() {
+            self.add_version(crate::time::now_unix())?;
+        }
+        Ok(())
+    }
+
     /// Copy the file as it is on disk now into the history folder, if it's time.
     fn keep_history(&mut self) -> io::Result<()> {
         if !self.history || !self.path.exists() {
@@ -128,11 +142,15 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             return Ok(());
         }
         // Another process may have taken one since.
-        let dir = self.history_dir();
-        self.last_history = history::copies(&dir).last().map(|c| c.time);
+        self.last_history = self.versions().last().map(|c| c.time);
         if !history::is_due(self.last_history, now) {
             return Ok(());
         }
+        self.add_version(now)
+    }
+
+    fn add_version(&mut self, now: i64) -> io::Result<()> {
+        let dir = self.history_dir();
         history::add(&dir, &self.path, now)?;
         self.last_history = Some(now);
         // Compressing takes a while for a big board: not on the thread that draws.
@@ -281,6 +299,24 @@ mod tests {
         b.update(|d| d.n = 1);
         b.update(|d| d.n = 2);
         assert!(!b.history_dir().exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_can_be_kept_right_before_a_big_change() {
+        let dir = temp_dir("keep-version");
+        let mut a: JsonStore<Data> = JsonStore::open(dir.join("data.json"));
+        a.keep_version().unwrap(); // no file yet: nothing to keep
+        a.update(|d| d.n = 1);
+        history::add(&a.history_dir(), a.path(), crate::time::now_unix() - 60).unwrap();
+        a.update(|d| d.n = 2); // a copy was taken a minute ago: none now
+        assert_eq!(a.versions().len(), 1);
+        a.keep_version().unwrap();
+        a.tidying.wait();
+        let last = a.versions().pop().unwrap();
+        assert_eq!(a.versions().len(), 2);
+        let last: Data = serde_json::from_slice(&last.read().unwrap()).unwrap();
+        assert_eq!(last.n, 2);
         let _ = fs::remove_dir_all(&dir);
     }
 
