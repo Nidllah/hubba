@@ -1335,6 +1335,18 @@ impl Board {
         t.tags.iter().filter(|x| self.is_board(x))
     }
 
+    /// A task's tags as the person reads them next to `other`, another version of them
+    /// (T-184). The board's tag is left out, unless only one of them has it: then the
+    /// task was moved, and that must be seen.
+    pub fn tags_text(&self, tags: &[String], other: &[String]) -> String {
+        let same = |x: &String| other.iter().any(|o| tag_key(o) == tag_key(x));
+        tags.iter()
+            .filter(|x| !(self.is_board(x) && same(x)))
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// T-59: a task's board tag is locked to its board. Turns the tags a person or agent
     /// asked for (`new`) into the tags the task gets, given what it had (`old`):
     /// - a new board tag moves the task: its other board tags go;
@@ -1351,35 +1363,94 @@ impl Board {
         out
     }
 
-    /// T-59: every task is on a board (there is no "all tasks" view). Gives each task
-    /// without a board tag the tag of `preferred` (or the first board), so nothing ever
-    /// goes missing: old tasks, tasks of a removed board, tasks from an older version
-    /// on another device. With tasks but no boards, board [`DEFAULT_BOARD`] is made.
-    /// Only adds tags, never removes; safe to run any number of times. Returns how many
-    /// tasks got a board.
-    pub fn home_tasks(&mut self, preferred: Option<&str>) -> usize {
-        let orphan = |b: &Board, t: &Task| !t.tags.iter().any(|x| b.is_board(x));
-        if !self.tasks.iter().any(|t| orphan(self, t)) {
-            return 0;
+    /// Move task `id` to `board` (T-184): the board's tag takes the place of its old one,
+    /// its other tags, notes and pictures stay, and it gets a new key on that board.
+    /// Returns the key.
+    pub fn move_to_board(&mut self, id: u64, board: &str) -> Result<String, String> {
+        let home = self
+            .find_board(board)
+            .ok_or_else(|| format!("no board called “{}”", board.trim()))?
+            .name
+            .clone();
+        let t = self.get(id).ok_or("the task is gone")?;
+        if self.boards_of(t).map(|x| tag_key(x)).eq([tag_key(&home)]) {
+            return Err(format!("{} is on the board “{home}” already", t.key()));
         }
-        let home = match preferred.and_then(|n| self.find_board(n)) {
-            Some(b) => b.name.clone(),
-            None => match self.board_list().first() {
-                Some(b) => b.name.clone(),
-                None => match self.create_board(DEFAULT_BOARD) {
-                    Ok(n) => n,
-                    Err(_) => return 0,
-                },
-            },
-        };
+        let mut tags = t.tags.clone();
+        let at = tags.iter().position(|x| self.is_board(x)).unwrap_or(0);
+        tags.retain(|x| !self.is_board(x));
+        tags.insert(at.min(tags.len()), home);
+        let t = self.get_mut(id).expect("found above");
+        t.tags = tags;
+        t.touch();
+        self.give_key(id);
+        Ok(self.get(id).map_or_default(Task::key))
+    }
+
+    /// Undo [`Board::move_to_board`]: back to `board`, with the key it had there (still
+    /// its own: numbers are never given to another task).
+    pub fn undo_move_to_board(&mut self, id: u64, board: &str, key: &str) -> Result<(), String> {
+        self.move_to_board(id, board)?;
+        let mut others = self.tasks.iter().chain(&self.deleted);
+        if others.any(|t| t.id != id && t.has_key(key)) {
+            return Ok(());
+        }
+        let t = self.get_mut(id).expect("just moved");
+        // The number it was just given is dropped: nobody has seen it.
+        key.clone_into(&mut t.key);
+        t.was.retain(|w| w != key);
+        Ok(())
+    }
+
+    /// T-59: every task is on a board (there is no "all tasks" view). Gives each task
+    /// without a board tag its board back, so nothing ever goes missing: old tasks, tasks
+    /// of a removed board, tasks from an older version on another device. That is the
+    /// board it was on under an earlier name ([`Board::renamed_home`]), else `preferred`
+    /// (or the first board). With tasks but no boards, board [`DEFAULT_BOARD`] is made.
+    /// Only ever takes away the board's old name; safe to run any number of times.
+    /// Returns how many tasks got a board.
+    pub fn home_tasks(&mut self, preferred: Option<&str>) -> usize {
         let lost: Vec<usize> = (0..self.tasks.len())
-            .filter(|&i| orphan(self, &self.tasks[i]))
+            .filter(|&i| self.boards_of(&self.tasks[i]).next().is_none())
             .collect();
         for &i in &lost {
             // No touch(): the task itself didn't change, and sync stamps the new tag.
-            self.tasks[i].tags.push(home.clone());
+            if let Some((home, old_name)) = self.renamed_home(&self.tasks[i]) {
+                match old_name {
+                    Some(at) => self.tasks[i].tags[at] = home,
+                    None => self.tasks[i].tags.push(home),
+                }
+                continue;
+            }
+            let home = match preferred.and_then(|n| self.find_board(n)) {
+                Some(b) => b.name.clone(),
+                None => match self.board_list().first() {
+                    Some(b) => b.name.clone(),
+                    None => match self.create_board(DEFAULT_BOARD) {
+                        Ok(n) => n,
+                        Err(_) => return 0,
+                    },
+                },
+            };
+            self.tasks[i].tags.push(home);
         }
         lost.len()
+    }
+
+    /// The board task `t` belongs to although none of its tags says so (T-184): its board
+    /// was renamed on one device while the task was made or changed on another. A board
+    /// keeps its key prefix when it is renamed, so that finds it: the prefix of the old
+    /// board one of its tags names (with that tag's place), else the one in its key.
+    fn renamed_home(&self, t: &Task) -> Option<(String, Option<usize>)> {
+        let named = |prefix: &str| self.board_by_prefix(prefix).map(|d| d.name.clone());
+        let by_tag = t.tags.iter().enumerate().find_map(|(i, x)| {
+            let old = self.boards.get(&tag_key(x))?;
+            Some((named(&old.prefix)?, Some(i)))
+        });
+        by_tag.or_else(|| {
+            let (prefix, _) = t.key.rsplit_once('-')?;
+            Some((named(prefix)?, None))
+        })
     }
 
     /// Is task `t` on the board `key` ([`tag_key`] of its name)?
@@ -1804,13 +1875,6 @@ impl Board {
         v.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
         v
     }
-
-    pub fn count(&self, status: Status) -> usize {
-        self.tasks
-            .iter()
-            .filter(|t| t.status == status && !t.is_archived())
-            .count()
-    }
 }
 
 /// Split `"rust, ui  agent"` into `["rust", "ui", "agent"]`.
@@ -2227,6 +2291,68 @@ mod tests {
         assert_eq!(Status::parse("In progress"), Some(Status::InProgress));
         assert_eq!(Status::parse("doing"), Some(Status::InProgress));
         assert_eq!(parse_tags("rust, ui #agent"), vec!["rust", "ui", "agent"]);
+    }
+}
+
+#[cfg(test)]
+mod move_to_board_tests {
+    use super::*;
+
+    #[test]
+    fn a_moved_task_keeps_everything_but_its_board_and_key() {
+        let mut b = Board::default();
+        b.create_board("hubba").unwrap();
+        b.create_board("Web").unwrap();
+        for title in ["One", "Two"] {
+            let id = b.create(title).id;
+            b.get_mut(id).unwrap().tags = vec!["ui".into(), "hubba".into(), "bug".into()];
+            b.give_key(id);
+        }
+        b.get_mut(1).unwrap().description = "See T-2".into();
+        let before = b.get(1).unwrap().clone();
+        assert_eq!(b.move_to_board(1, "web").unwrap(), "WEB-1");
+        let t = b.get(1).unwrap().clone();
+        assert_eq!(t.tags, ["ui", "Web", "bug"]);
+        assert_eq!(
+            (&t.description, t.status),
+            (&before.description, before.status)
+        );
+        assert_eq!(t.was, ["T-1"]);
+        assert!(b.move_to_board(1, "Web").is_err(), "it is there already");
+        assert!(b.move_to_board(1, "nowhere").is_err());
+        // A task made meanwhile doesn't take its number, so undo gives it back.
+        let id = b.create("Three").id;
+        b.get_mut(id).unwrap().tags = vec!["hubba".into()];
+        b.give_key(id);
+        assert_eq!(b.get(id).unwrap().key(), "T-3");
+        b.undo_move_to_board(1, "hubba", "T-1").unwrap();
+        let t = b.get(1).unwrap();
+        assert_eq!(t.key(), "T-1");
+        assert_eq!((&t.tags, &t.uid), (&before.tags, &before.uid));
+        assert_eq!(t.was, ["WEB-1"]);
+        assert!(!b.settle_keys(), "nothing left to put right");
+        assert_eq!(b.move_to_board(1, "Web").unwrap(), "WEB-2");
+        assert_eq!(b.move_to_board(1, "hubba").unwrap(), "T-4", "a new number");
+    }
+}
+
+#[cfg(test)]
+mod tags_text_tests {
+    use super::*;
+
+    #[test]
+    fn the_board_is_only_named_when_the_task_moved() {
+        let mut b = Board::default();
+        b.create_board("Web").unwrap();
+        b.create_board("Garden").unwrap();
+        let tags = |v: &[&str]| -> Vec<String> { v.iter().map(ToString::to_string).collect() };
+        let (web, web2) = (tags(&["Web", "ui"]), tags(&["bug", "web"]));
+        assert_eq!(b.tags_text(&web, &web), "ui");
+        assert_eq!(b.tags_text(&web, &web2), "ui");
+        assert_eq!(b.tags_text(&web2, &web), "bug");
+        let moved = tags(&["Garden", "ui"]);
+        assert_eq!(b.tags_text(&web, &moved), "Web, ui");
+        assert_eq!(b.tags_text(&moved, &web), "Garden, ui");
     }
 }
 

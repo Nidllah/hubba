@@ -910,6 +910,72 @@ mod tests {
     }
 
     #[test]
+    fn a_task_moved_to_another_board_and_back_is_the_same_on_both() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.create_board("hubba").unwrap();
+        a.create_board("Web").unwrap();
+        a.home_tasks(Some("hubba"));
+        a.settle_keys();
+        sync(&mut a, &ma, &mut b, &mb);
+        let mut same = |a: &mut Board, board: &str, key: &str| {
+            sync(a, &ma, &mut b, &mb);
+            for x in [&*a, &b] {
+                let t = x.get(1).unwrap();
+                assert_eq!(
+                    (t.key().as_str(), t.tags.as_slice()),
+                    (key, &[board.to_owned()][..])
+                );
+                assert!(x.conflicts.is_empty());
+            }
+        };
+        a.move_to_board(1, "Web").unwrap();
+        same(&mut a, "Web", "WEB-1");
+        a.undo_move_to_board(1, "hubba", "T-1").unwrap();
+        same(&mut a, "hubba", "T-1");
+        a.move_to_board(1, "Web").unwrap();
+        same(&mut a, "Web", "WEB-2");
+    }
+
+    /// A board renamed on one device while the other, which has another board open, makes a
+    /// task on it and tags one: both stay on the renamed board (T-184).
+    #[test]
+    fn tasks_follow_a_board_renamed_on_another_device() {
+        for old_hubba in [false, true] {
+            let (mut a, ma, mut b, mb) = setup();
+            a.create_board("Apples").unwrap();
+            a.create_board("Work").unwrap();
+            a.home_tasks(Some("Work"));
+            a.settle_keys();
+            sync(&mut a, &ma, &mut b, &mb);
+            a.rename_board("Work", "Job").unwrap();
+            let id = b.create("New").id;
+            b.get_mut(id).unwrap().tags = vec!["ui".into(), "Work".into()];
+            let t = b.get_mut(1).unwrap();
+            t.tags.push("bug".into());
+            t.touch();
+            if !old_hubba {
+                b.give_key(id);
+            }
+            for _ in 0..3 {
+                sync(&mut a, &ma, &mut b, &mb);
+                for x in [&mut a, &mut b] {
+                    x.home_tasks(Some("Apples"));
+                    x.settle_keys();
+                }
+            }
+            for x in [&a, &b] {
+                assert_eq!(x.tasks.len(), 2);
+                for t in &x.tasks {
+                    assert!(x.on_board(t, "job"), "{:?}", t.tags);
+                    assert_eq!(x.boards_of(t).count(), 1, "{:?}", t.tags);
+                    assert!(!t.tags.contains(&"Work".to_owned()), "{:?}", t.tags);
+                    assert!(t.key.starts_with("WORK-"), "{}", t.key);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn delete_versus_edit_keeps_the_task() {
         let (mut a, ma, mut b, mb) = setup();
         a.remove(1);
