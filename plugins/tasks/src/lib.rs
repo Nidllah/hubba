@@ -1,6 +1,6 @@
 //! # Tasks plugin
 //!
-//! A Jira-style board for coding work: tasks move between **To do**, **In progress**
+//! A task board for a person and their AI: tasks move between **To do**, **In progress**
 //! and **Done**, each with a description, priority, tags and a log of notes.
 //! Agents can do everything the UI can through the MCP tools in [`TasksPlugin::tools`].
 //!
@@ -968,7 +968,7 @@ impl Plugin for TasksPlugin {
     }
 
     fn description(&self) -> &'static str {
-        "Jira-style board for coding tasks: To do, In progress, Done, with notes."
+        "A task board for you and your AI."
     }
 
     fn icon(&self) -> &'static str {
