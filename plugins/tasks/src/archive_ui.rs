@@ -1,7 +1,7 @@
 //! The archive in the window (T-159): finished tasks put away from the Done column, by
 //! themselves after some days ([`crate::model::Board::to_archive`]) or with the box
 //! button above Done. Every board has its own. Nothing is deleted: a click opens a task,
-//! "Put back" returns it to Done, and the global search still finds it.
+//! "Put back" returns it to its column, and the global search still finds it.
 
 use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
@@ -10,9 +10,9 @@ use hubba_core::egui::{
 };
 use hubba_core::search::Matcher;
 use hubba_core::theme::{self, soft, Palette, ThemedText};
-use hubba_core::time::{local_datetime, relative};
+use hubba_core::time::{local_datetime, now_unix, relative};
 
-use crate::model::Task;
+use crate::model::{Status, Task};
 use crate::TasksPlugin;
 
 /// Height of a row on the archive page.
@@ -101,7 +101,7 @@ pub fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     });
 }
 
-/// The open board's archived tasks, most recently finished first.
+/// The open board's archived tasks, the latest first.
 pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let Some(name) = plugin.view.get().board.clone() else {
         plugin.ui.archive_open = false;
@@ -183,12 +183,12 @@ fn row(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> (bool, bool)
         .layout(Layout::right_to_left(Align::Center));
     ui.scope_builder(inner, |ui| {
         put_back = theme::text_button(ui, "Put back", p.size.body, theme::Tone::Link)
-            .on_hover_text("Back to the Done column")
+            .on_hover_text(format!("Back to {}", t.status.label()))
             .clicked();
         let plain = |text: RichText| Label::new(text).selectable(false);
-        let done = t.status_changed_at();
+        let at = t.archive_time().min(now_unix());
         ui.add(plain(
-            RichText::new(relative(done))
+            RichText::new(relative(at))
                 .size(p.size.small)
                 .color(p.muted),
         ));
@@ -201,6 +201,14 @@ fn row(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> (bool, bool)
             ui.add(plain(RichText::new(&t.title).color(p.text)).truncate());
         });
     });
-    let resp = resp.on_hover_text(format!("Done {}", local_datetime(t.status_changed_at())));
+    let resp = resp.on_hover_text(format!(
+        "{} {}",
+        if t.status == Status::Done {
+            "Done"
+        } else {
+            "Archived"
+        },
+        local_datetime(t.archive_time().min(now_unix()))
+    ));
     (resp.clicked(), put_back)
 }

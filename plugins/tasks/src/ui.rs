@@ -2707,7 +2707,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             .color(p.muted),
                     );
                     if theme::text_button(ui, "Put back", p.size.note, theme::Tone::Link)
-                        .on_hover_text("Back to the Done column")
+                        .on_hover_text(format!("Back to {}", task.status.label()))
                         .clicked()
                     {
                         store.update(|b| b.set_archived(&[id], false));

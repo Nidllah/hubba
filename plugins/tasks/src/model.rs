@@ -153,9 +153,11 @@ pub struct Task {
     /// board's descriptions and notes are changed to the new key. Never reused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub was: Vec<String>,
-    /// Put away in the archive (T-159), or taken back out (`false`). Only counts while
-    /// the task is Done: ask [`Task::is_archived`]. `None`: never archived, or an older
-    /// hubba dropped the value (`sync.rs` gets it back from its clock).
+    /// Put away in the archive (T-159), or taken back out (`false`). Any task can be: a
+    /// finished one, or an idea nobody went on with (T-186; a hubba before that only
+    /// knows finished ones and keeps showing the others on the board). `None`: never
+    /// archived, or an older hubba dropped the value (`sync.rs` gets it back from its
+    /// clock).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
     /// Notes taken back with "Undo" right after they were added (their
@@ -165,13 +167,12 @@ pub struct Task {
 }
 
 impl Task {
-    /// Is it in the archive instead of the Done column?
+    /// Is it in the archive instead of its column?
     pub fn is_archived(&self) -> bool {
-        self.status == Status::Done && self.archived == Some(true)
+        self.archived == Some(true)
     }
 
-    /// Move it to another column. A task moved out of the archive is out for good:
-    /// finished again, it shows in Done like any other.
+    /// Move it to another column. A task in the archive comes back to the board with it.
     pub fn set_status(&mut self, status: Status) {
         if self.status != status {
             self.status = status;
@@ -181,10 +182,10 @@ impl Task {
         }
     }
 
-    /// Put it in the archive or take it back out. Only a Done task can be archived.
-    /// Not an edit of the task: `updated_at` stays. Returns whether anything changed.
+    /// Put it in the archive or take it back out, to the column it was in. Not an edit of
+    /// the task: `updated_at` stays. Returns whether anything changed.
     pub fn set_archived(&mut self, on: bool) -> bool {
-        if self.status != Status::Done || self.is_archived() == on {
+        if self.is_archived() == on {
             return false;
         }
         self.archived = Some(on);
@@ -196,6 +197,18 @@ impl Task {
     pub fn in_done_since(&self) -> i64 {
         let back = self.clocks.get(crate::sync::ARCHIVED).map_or(0, |c| c.at);
         self.status_changed_at().max(back)
+    }
+
+    /// The time that says where an archived task belongs in the archive: when it was
+    /// finished, or when it was put away if it never was (`i64::MAX`: just now, not
+    /// stamped yet).
+    pub fn archive_time(&self) -> i64 {
+        if self.status == Status::Done {
+            return self.status_changed_at();
+        }
+        let c = self.clocks.get(crate::sync::ARCHIVED);
+        c.filter(|c| c.h == crate::sync::archived_hash())
+            .map_or(i64::MAX, |c| c.at)
     }
 
     /// Human-friendly key, e.g. "T-12" or "TFM-3" (see [`Task::key`] the field).
@@ -989,7 +1002,8 @@ impl Board {
         }
     }
 
-    /// The archived tasks on `board`, most recently finished first.
+    /// The archived tasks on `board`, whatever their column, the latest first
+    /// ([`Task::archive_time`]).
     pub fn archive(&self, board: &str) -> Vec<&Task> {
         let key = tag_key(board);
         let mut v: Vec<&Task> = self
@@ -997,7 +1011,7 @@ impl Board {
             .iter()
             .filter(|t| t.is_archived() && self.on_board(t, &key))
             .collect();
-        v.sort_by_key(|t| std::cmp::Reverse((t.status_changed_at(), t.id)));
+        v.sort_by_key(|t| std::cmp::Reverse((t.archive_time(), t.id)));
         v
     }
 
@@ -2449,7 +2463,7 @@ mod claude_prompt_tests {
     }
 
     #[test]
-    fn archiving_done_tasks() {
+    fn archiving_tasks() {
         let day = 86_400;
         let mut b = Board::default();
         b.create_board("one").unwrap();
@@ -2485,8 +2499,16 @@ mod claude_prompt_tests {
         let ids: Vec<u64> = b.archive("one").iter().map(|t| t.id).collect();
         assert_eq!(ids, [2, 1]);
         assert_eq!(b.get(1).unwrap().updated_at, 0, "not an edit");
-        // Only Done tasks; and one taken up again is out of the archive for good.
-        assert!(!b.get_mut(3).unwrap().set_archived(true));
+        // Any task can be put away, and comes back to the column it was in.
+        assert!(b.get_mut(3).unwrap().set_archived(true));
+        assert_eq!(b.column(Status::InProgress, Sort::Priority, &one).len(), 0);
+        assert_eq!(b.board_counts("one"), (0, 3));
+        let ids: Vec<u64> = b.archive("one").iter().map(|t| t.id).collect();
+        assert_eq!(ids, [3, 2, 1], "put away just now comes first");
+        assert!(b.get_mut(3).unwrap().set_archived(false));
+        assert_eq!(b.column(Status::InProgress, Sort::Priority, &one).len(), 1);
+        assert_eq!(b.to_archive(99 * day), [0; 0], "never by itself");
+        // One taken up again is out of the archive for good.
         let t = b.get_mut(1).unwrap();
         t.set_status(Status::Todo);
         t.set_status(Status::Done);
