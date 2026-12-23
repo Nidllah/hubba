@@ -1,6 +1,8 @@
 name: Release
 
-# Publishes a new version of hubba: release "build-<N>" with one binary per OS.
+# Publishes a new version of hubba: release "build-<N>" with one binary for
+# Windows and one for Linux. The macOS file is added to the same release by macos.yml, the
+# next morning or when that workflow is started by hand.
 # Installed copies of hubba see it and offer "Update to <version>".
 #
 # It does NOT run on every merge. Pull requests are merged to main one by one (each
@@ -52,9 +54,6 @@ jobs:
             file: target/x86_64-unknown-linux-gnu/release/hubba
             asset: hubba-linux-x64
             zig_target: x86_64-unknown-linux-gnu.2.31
-          - os: macos-latest
-            file: target/release/hubba
-            asset: hubba-macos-arm64
     runs-on: ${{ matrix.os }}
     env:
       HUBBA_BUILD: ${{ github.run_number }}

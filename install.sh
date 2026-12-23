@@ -10,7 +10,14 @@ esac
 dir="$HOME/.local/bin"
 mkdir -p "$dir"
 echo "Downloading the latest hubba..."
-curl -fL "https://github.com/Nidllah/hubba/releases/latest/download/$asset" -o "$dir/hubba.tmp"
+url="https://github.com/Nidllah/hubba/releases/latest/download/$asset"
+# A new release gets its macOS file later than the others: until then, take the newest
+# release that has one.
+if [ "$asset" = hubba-macos-arm64 ]; then
+  url="$(curl -fsSL "https://api.github.com/repos/Nidllah/hubba/releases" \
+    | grep -o "https://[^\"]*/$asset" | head -n 1)"
+fi
+curl -fL "$url" -o "$dir/hubba.tmp"
 chmod +x "$dir/hubba.tmp"
 mv "$dir/hubba.tmp" "$dir/hubba"
 
