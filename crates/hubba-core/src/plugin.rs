@@ -374,7 +374,7 @@ fn settings_request_id() -> egui::Id {
 }
 
 /// Ask the app to show this plugin's settings: Settings → Appearance with the plugin's
-/// section unfolded (e.g. the ⚙ next to a task's tags, T-46). Takes effect next frame.
+/// section unfolded (e.g. from a ⚙ button, T-46). Takes effect next frame.
 pub fn open_settings(ctx: &egui::Context, plugin_id: &str) {
     ctx.data_mut(|d| d.insert_temp(settings_request_id(), plugin_id.to_owned()));
     ctx.request_repaint();
