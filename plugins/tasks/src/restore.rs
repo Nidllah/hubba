@@ -9,6 +9,8 @@
 //! Restoring only brings back, it throws nothing newer away: tasks made since stay, and
 //! so do notes and pictures added since.
 
+use std::collections::HashMap;
+
 use hubba_core::history::Copy;
 use hubba_core::serde_json;
 
@@ -54,6 +56,16 @@ pub struct Before {
     changed: Vec<Task>,
     /// A board that didn't exist any more and was made again: its key.
     board: Option<String>,
+}
+
+impl Before {
+    /// Tasks got new numbers, old to new (see `UiState::renumbered`).
+    pub(crate) fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
+        let changed = self.changed.iter_mut().map(|t| &mut t.id);
+        for id in self.back.iter_mut().chain(changed) {
+            *id = moved.get(id).copied().unwrap_or(*id);
+        }
+    }
 }
 
 /// Read an older version. Data from before boards had their own task numbers is moved
