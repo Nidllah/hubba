@@ -15,10 +15,13 @@ use hubba_core::theme::{
 use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
+use crate::glide::{Glide, Way};
+use crate::links;
 use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
-    TAG_COLORS,
+    DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
 };
+use crate::steps_ui;
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
 
@@ -32,9 +35,13 @@ pub const ADD_NOTE: Shortcut = Shortcut {
 #[derive(Default)]
 pub struct UiState {
     pub selected: Option<u64>,
+    /// Picked in the search bar (Ctrl+K), done when the page is drawn (T-201).
+    pub(crate) asked: Option<String>,
     /// Set when another process changed the data, so text drafts get refreshed.
     pub external_change: bool,
-    new_title: String,
+    pub(crate) new_title: String,
+    /// What is under the "New task" field (T-200).
+    pub(crate) quick: crate::quick_ui::Quick,
     draft: Draft,
     pub safety: crate::safety_ui::Safety,
     /// The task whose "changed on two devices" dialog is open.
@@ -71,6 +78,8 @@ pub struct UiState {
     column: Status,
     /// A column edge being dragged (T-176): shown right away, saved on release.
     resize: Option<Resize>,
+    /// Cards on their way to a new place (T-197).
+    glide: Glide,
 }
 
 impl UiState {
@@ -113,6 +122,7 @@ struct Draft {
     description_focused: bool,
     /// The "new tag" field in the tag picker's "+ Add" list.
     new_tag: String,
+    steps: steps_ui::Typing,
     new_note: String,
 }
 
@@ -132,10 +142,16 @@ impl Draft {
     /// Show task `t`. `saved_note` is its unfinished note from [`View::note_drafts`],
     /// used when another task was shown before; the same task keeps what is typed.
     fn load(&mut self, t: &Task, saved_note: Option<&String>) {
-        let keep_note = if self.id == Some(t.id) {
-            std::mem::take(&mut self.new_note)
+        let (keep_note, steps) = if self.id == Some(t.id) {
+            (
+                std::mem::take(&mut self.new_note),
+                std::mem::take(&mut self.steps),
+            )
         } else {
-            saved_note.cloned().unwrap_or_default()
+            (
+                saved_note.cloned().unwrap_or_default(),
+                steps_ui::Typing::default(),
+            )
         };
         *self = Draft {
             id: Some(t.id),
@@ -145,6 +161,7 @@ impl Draft {
             title_focused: false,
             description_focused: false,
             new_tag: String::new(),
+            steps,
             new_note: keep_note,
         };
     }
@@ -247,6 +264,8 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             plugin.ui.versions = None;
         }
     }
+
+    crate::actions::run(plugin, ui.ctx());
 
     // Pictures saved in the background: attach them to their task.
     for (task, img) in plugin.ui.pictures.poll(ui.ctx()) {
@@ -442,37 +461,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = theme::main_button(ui, p, "+ New task");
-            let edit = ui.add(
-                TextEdit::singleline(&mut plugin.ui.new_title)
-                    .hint_text(match &plugin.view.get().board {
-                        Some(b) => format!("New task in {b}…"),
-                        None => "New task title…".to_owned(),
-                    })
-                    .background_color(p.board.new_task)
-                    .desired_width(260.0)
-                    .margin(Margin::symmetric(10, 6)),
-            );
-            let left = edit::left(&edit);
-            if left == Some(Left::Esc) {
-                plugin.ui.new_title.clear();
-            }
-            let enter = left == Some(Left::Enter);
-            if (add.clicked() || enter) && !plugin.ui.new_title.trim().is_empty() {
-                let title = std::mem::take(&mut plugin.ui.new_title);
-                let board = plugin.view.get().board.clone();
-                let id = plugin.store.update(|b| {
-                    let t = b.create(&title);
-                    // A task made in a board belongs to it (gets its tag) and is
-                    // numbered on it (T-158).
-                    t.tags.extend(board);
-                    let id = t.id;
-                    b.give_key(id);
-                    id
-                });
-                plugin.ui.selected = Some(id);
-            } else if add.clicked() || start_new {
-                edit.request_focus();
-            }
+            crate::quick_ui::field(plugin, ui, p, add.clicked(), start_new);
         });
     });
 }
@@ -744,8 +733,14 @@ const PICKER_PAD: f32 = 8.0;
 
 /// Something the person did on the board this frame, applied after drawing.
 pub(crate) enum Action {
+    /// A card was clicked: open its task, or close it again.
     Select(u64),
+    /// Open this task (it stays open if it is).
+    Open(u64),
     Move(u64, Status),
+    /// Moved by dragging it to another column.
+    Drop(u64, Status),
+    Priority(u64, Priority),
     /// A tag was clicked; `true` = with Ctrl (add to the filter).
     Tag(String, bool),
     TagColor(String, Option<u32>),
@@ -954,8 +949,11 @@ pub(crate) fn color_picker(
 fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut actions: Vec<Action> = Vec::new();
     let selected = plugin.ui.selected;
+    let mut glide = std::mem::take(&mut plugin.ui.glide);
     let board = plugin.board();
     let view = plugin.view.get();
+    let (data_nr, view_nr) = (plugin.store.generation(), plugin.view.generation());
+    glide.begin(ui.ctx(), board, data_nr, view, view_nr);
     let shown = view.shown_tags();
     let lk = p.board;
     let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
@@ -989,8 +987,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     // T-57: in narrow windows cards, headers and tags drew over each other. Now a
     // narrow page shows one column at a time, with a switch above it.
     let statuses: Vec<Status> = if plugin.ui.one_column {
-        let counts = Status::ALL.map(|s| board.column(s, view.sort(s), &shown).len());
-        column_switch(ui, p, &mut column, counts);
+        let cards = Status::ALL.map(|s| board.column(s, view.sort(s), &shown));
+        let waiting = cards.each_ref().map(|c| waiting_in(c));
+        column_switch(ui, p, &mut column, cards.map(|c| c.len()), waiting);
         ui.add_space(8.0);
         vec![column]
     } else {
@@ -1022,8 +1021,12 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal_top(|ui| {
         for &status in &statuses {
             if aside(status) {
-                let count = board.column(status, view.sort(status), &shown).len();
-                placed.push(strip(ui, p, &lk, status, count, col_h, &mut actions));
+                let cards = board.column(status, view.sort(status), &shown);
+                let rect = strip(ui, p, &lk, status, &cards, col_h, &mut actions);
+                for t in cards {
+                    glide.in_strip(t.id, rect);
+                }
+                placed.push(rect);
                 continue;
             }
             let col_w = open
@@ -1078,6 +1081,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 None => name.bold(p),
                             }));
                             count_label(ui, p, status, cards.len());
+                            if let Some(id) = waiting_badge(ui, p, status, &cards, selected) {
+                                actions.push(Action::Open(id));
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // ⌃/⌄ folds Done to its first cards (T-60).
                                 if can_fold(status) {
@@ -1180,7 +1186,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                             view,
                                             &cards,
                                             selected,
-                                            None,
+                                            Kept::Now(status, &mut glide),
                                             &mut actions,
                                         );
                                     });
@@ -1214,7 +1220,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         view,
                                         &cards,
                                         selected,
-                                        None,
+                                        Kept::Now(status, &mut glide),
                                         &mut actions,
                                     );
                                     if cards.is_empty() && !view.filter.is_empty() {
@@ -1251,7 +1257,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let band = theme::column_back(p, response.rect, head, status_color(p, status));
                     col.painter().set(back, band);
                     if let Some(id) = drop.and_then(|d| d.dnd_release_payload::<u64>()) {
-                        actions.push(Action::Move(*id, status));
+                        actions.push(Action::Drop(*id, status));
                     }
                     if let Some((h, all)) = fold_sizes {
                         let change = fold_edge(col, p, status, response.rect, h, all);
@@ -1313,6 +1319,34 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.ctx().request_repaint();
     }
 
+    // Moved cards on their way, above the columns they pass.
+    let page = placed.iter().fold(egui::Rect::NOTHING, |a, r| a.union(*r));
+    for f in glide.flights() {
+        let Some(t) = board.get(f.id) else { continue };
+        let c = CardInfo {
+            selected: selected == Some(t.id),
+            conflict: board.has_conflict(t),
+            old: false,
+            mark: None,
+            glow: glide.glow(t.id),
+        };
+        let open = p.on_open_card();
+        let p = if c.selected { &open } else { p };
+        let room = egui::Rect::from_min_size(f.at, egui::vec2(f.width, f32::INFINITY));
+        let mut fly = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("tasks-card-flies", t.id))
+                .max_rect(room)
+                .layout(Layout::top_down_justified(Align::Min)),
+        );
+        fly.set_clip_rect(
+            ui.clip_rect()
+                .intersect(page.expand2(egui::vec2(24.0, 4.0))),
+        );
+        card_face(&mut fly, p, &lk, board, view, t, c, false, f.opacity);
+    }
+
+    plugin.ui.glide = glide;
     plugin.ui.resize = resize;
     plugin.ui.column = column;
     for a in actions {
@@ -1320,18 +1354,21 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::Select(id) => {
                 plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
             }
+            Action::Open(id) => plugin.ui.selected = Some(id),
+            Action::Drop(id, status) => {
+                let lifted = card_key(id).with("lifted");
+                if let Some(rect) = ui.ctx().data(|d| d.get_temp(lifted)) {
+                    plugin.ui.glide.let_go(id, rect);
+                }
+                move_card(plugin, id, status);
+                // Not one frame with the card back where it was taken.
+                ui.ctx().request_discard("a card was dropped");
+            }
             Action::Move(id, status) => {
-                let mut from = status;
-                plugin.store.update(|b| {
-                    if let Some(t) = b.get_mut(id) {
-                        from = t.status;
-                        if t.status != status {
-                            t.set_status(status);
-                            t.touch();
-                        }
-                    }
-                });
-                plugin.ui.safety.record_move(id, from, status);
+                move_card(plugin, id, status);
+            }
+            Action::Priority(id, to) => {
+                set_priority(plugin, id, to);
             }
             Action::Tag(tag, add) => plugin.view.update(|v| {
                 if add {
@@ -1366,13 +1403,45 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
+/// Returns whether it was somewhere else. Ctrl+Z takes it back.
+pub(crate) fn move_card(plugin: &mut TasksPlugin, id: u64, to: Status) -> bool {
+    let from = plugin.store.update(|b| {
+        let t = b.get_mut(id).filter(|t| t.status != to)?;
+        let from = t.status;
+        t.set_status(to);
+        t.touch();
+        Some(from)
+    });
+    if let Some(from) = from {
+        plugin.ui.safety.record_move(id, from, to);
+    }
+    from.is_some()
+}
+
+/// Returns whether it had another one. Ctrl+Z takes it back.
+pub(crate) fn set_priority(plugin: &mut TasksPlugin, id: u64, to: Priority) -> bool {
+    let from = plugin.store.update(|b| {
+        let t = b.get_mut(id).filter(|t| t.priority != to)?;
+        let from = std::mem::replace(&mut t.priority, to);
+        t.touch();
+        Some(from)
+    });
+    if let Some(from) = from {
+        plugin.ui.safety.record_priority(id, from, to);
+    }
+    from.is_some()
+}
+
 #[derive(Clone, Copy)]
-struct CardInfo<'a> {
-    selected: bool,
-    conflict: bool,
-    /// In an older version of the board (T-178): the card is only there to look at.
-    old: bool,
-    mark: Option<&'a Mark>,
+pub(crate) struct CardInfo<'a> {
+    pub selected: bool,
+    pub conflict: bool,
+    /// Only there to look at: in an older version of the board (T-178), or a task being
+    /// typed (T-200).
+    pub old: bool,
+    pub mark: Option<&'a Mark>,
+    /// Just moved: how strongly it glows, from 0 to 1 (T-197).
+    pub glow: f32,
 }
 
 /// What restoring an older version does to a task, shown on its card (T-178).
@@ -1381,9 +1450,16 @@ pub(crate) struct Mark {
     pub details: String,
 }
 
+/// Which board a list of cards is from.
+pub(crate) enum Kept<'a> {
+    /// The open one: this column, with cards that glide when they are moved.
+    Now(Status, &'a mut Glide),
+    /// An older version, only to look at, with these marks.
+    Old(&'a HashMap<u64, Mark>),
+}
+
 /// The cards of a column, inside its scroll area. Cards scrolled out of sight only take
 /// up their room, so a column with hundreds of cards costs no more than a short one.
-/// `old`: the board is an older version, only to look at, with these marks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn card_list(
     ui: &mut egui::Ui,
@@ -1393,12 +1469,13 @@ pub(crate) fn card_list(
     view: &View,
     cards: &[&Task],
     selected: Option<u64>,
-    old: Option<&HashMap<u64, Mark>>,
+    mut kept: Kept,
     actions: &mut Vec<Action>,
 ) {
     let seen = ui.clip_rect();
     let width = ui.available_width();
     let gap = ui.spacing().item_spacing.y;
+    let start = ui.cursor().top();
     // A guess for cards that were never drawn: as tall as the one above.
     let mut height = 84.0;
     for t in cards {
@@ -1407,10 +1484,23 @@ pub(crate) fn card_list(
         let known = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id));
         let top = ui.cursor().top();
         let guess = known.map_or(height, |k| k.y);
+        let slot = egui::pos2(ui.cursor().left(), top);
+        let (way, glow) = match &mut kept {
+            Kept::Now(_, glide) => {
+                let slot = egui::Rect::from_min_size(slot, egui::vec2(width, guess));
+                (glide.card(t.id, slot, seen.y_range()), glide.glow(t.id))
+            }
+            Kept::Old(_) => (Way::Still, 0.0),
+        };
+        let off = match way {
+            Way::Off(by) => by,
+            Way::Still | Way::Flies => egui::Vec2::ZERO,
+        };
         // Above the visible part only a size that is certain will do, or the cards on
         // screen would jump when it turns out wrong.
         let certain = known.is_some_and(|k| (k.x - width).abs() < 0.5);
-        let hidden = top > seen.bottom() || (certain && top + guess < seen.top());
+        let drawn = top + off.y;
+        let hidden = drawn > seen.bottom() || (certain && drawn + guess < seen.top());
         if hidden && !ui.ctx().is_being_dragged(id) {
             ui.allocate_space(egui::vec2(width, guess));
             continue;
@@ -1418,13 +1508,36 @@ pub(crate) fn card_list(
         let c = CardInfo {
             selected: selected == Some(t.id),
             conflict: board.has_conflict(t),
-            old: old.is_some(),
-            mark: old.and_then(|m| m.get(&t.id)),
+            old: matches!(kept, Kept::Old(_)),
+            mark: match kept {
+                Kept::Old(marks) => marks.get(&t.id),
+                Kept::Now(..) => None,
+            },
+            glow,
         };
-        card(ui, p, lk, board, view, t, c, actions);
-        height = ui.cursor().top() - top - gap;
+        if way == Way::Still {
+            card(ui, p, lk, board, view, t, c, actions);
+            height = ui.cursor().top() - top - gap;
+        } else {
+            // Its room is where it will be; it is drawn on its way there.
+            let mut at =
+                egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap().translate(off));
+            if way == Way::Flies {
+                at = at.invisible();
+            }
+            let mut moving = ui.new_child(at);
+            card(&mut moving, p, lk, board, view, t, c, actions);
+            height = moving.cursor().top() - drawn - gap;
+            ui.allocate_space(egui::vec2(width, height));
+        }
         ui.ctx()
             .data_mut(|d| d.insert_temp(size_id, egui::vec2(width, height)));
+    }
+    if let Kept::Now(status, glide) = kept {
+        let extra = glide.column(status, ui.cursor().top() - start) - gap;
+        if extra > 0.0 {
+            ui.allocate_space(egui::vec2(width, extra));
+        }
     }
 }
 
@@ -1601,14 +1714,19 @@ fn strip(
     p: &Palette,
     lk: &BoardColors,
     status: Status,
-    count: usize,
+    cards: &[&Task],
     h: f32,
     actions: &mut Vec<Action>,
 ) -> egui::Rect {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(STRIP_W, h), Sense::click());
+    let (count, waiting) = (cards.len(), waiting_in(cards));
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Show this column again");
+        .on_hover_text(if waiting > 0 {
+            format!("{}. Show this column again", waiting_text(waiting))
+        } else {
+            "Show this column again".to_owned()
+        });
     let dropping =
         egui::DragAndDrop::has_payload_of_type::<u64>(ui.ctx()) && resp.contains_pointer();
     let stroke = if dropping {
@@ -1645,6 +1763,9 @@ fn strip(
         egui::epaint::TextShape::new(corner, galley, p.text)
             .with_angle(std::f32::consts::FRAC_PI_2),
     );
+    if waiting > 0 {
+        painter.circle_filled(egui::pos2(cx, rect.bottom() - 42.0), 5.0, p.warning);
+    }
     let c = if resp.hovered() {
         p.text
     } else {
@@ -1661,7 +1782,7 @@ fn strip(
         actions.push(Action::Aside(status, false));
     }
     if let Some(id) = resp.dnd_release_payload::<u64>() {
-        actions.push(Action::Move(*id, status));
+        actions.push(Action::Drop(*id, status));
     }
     rect
 }
@@ -1849,11 +1970,15 @@ pub(crate) fn just_copied_for(ui: &egui::Ui, key: egui::Id, secs: f64) -> bool {
 }
 
 fn card_id(t: &Task) -> egui::Id {
-    egui::Id::unique(("hubba-task-card", t.id))
+    card_key(t.id)
+}
+
+fn card_key(task: u64) -> egui::Id {
+    egui::Id::unique(("hubba-task-card", task))
 }
 
 /// Where the clickable parts of a card ended up.
-struct CardParts {
+pub(crate) struct CardParts {
     /// The task number ("T-12"): click copies the task for Claude.
     key: egui::Rect,
     /// Each tag chip.
@@ -1927,6 +2052,114 @@ fn count_label(ui: &mut egui::Ui, p: &Palette, status: Status, n: usize) {
         soft(color, seen)
     });
     theme::badge(ui, p, text, fill);
+}
+
+/// How many of these cards wait for the person (T-196).
+fn waiting_in(cards: &[&Task]) -> usize {
+    cards.iter().filter(|t| t.waiting().is_some()).count()
+}
+
+fn waiting_text(n: usize) -> String {
+    format!("{n} waiting for you")
+}
+
+/// The task a click on "2 waiting for you" opens: the first that waits, or the one after
+/// the open task, so clicking again goes through them all.
+fn next_waiting(cards: &[&Task], open: Option<u64>) -> Option<u64> {
+    let ids: Vec<u64> = cards
+        .iter()
+        .filter(|t| t.waiting().is_some())
+        .map(|t| t.id)
+        .collect();
+    let at = ids.iter().position(|id| Some(*id) == open);
+    ids.get(at.map_or(0, |i| (i + 1) % ids.len())).copied()
+}
+
+/// "1 waiting for you" in a column's header, shorter where there is no room for all of it
+/// beside the column's buttons. Returns the task to open when it was clicked.
+fn waiting_badge(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    status: Status,
+    cards: &[&Task],
+    open: Option<u64>,
+) -> Option<u64> {
+    /// The narrowest the buttons to its right get: sort and copy.
+    const BUTTONS: f32 = 76.0;
+    let n = waiting_in(cards);
+    if n == 0 {
+        return None;
+    }
+    let id = egui::Id::unique(("tasks-waiting", status));
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let font = p.bold_font(p.size.small);
+    let room = ui.available_width() - BUTTONS;
+    let fits = |text: &String| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), p.text);
+        text.size().x + 12.0 <= room
+    };
+    let text = [waiting_text(n), format!("{n} waiting")]
+        .into_iter()
+        .find(fits)
+        .unwrap_or_else(|| n.to_string());
+    let fill = if hovered {
+        p.warning.lerp_to_gamma(p.text, 0.25)
+    } else {
+        p.warning
+    };
+    let text = RichText::new(text).size(p.size.small).bold(p);
+    let badge = theme::badge(ui, p, text.color(p.on_fill), fill);
+    let click = ui
+        .interact(badge.rect.expand2(egui::vec2(0.0, 4.0)), id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if n == 1 {
+            "An AI needs your answer. Click to open the task"
+        } else {
+            "AIs need your answer. Click to open the tasks one by one"
+        });
+    click.clicked().then(|| next_waiting(cards, open)).flatten()
+}
+
+/// Under a card's tags: what an AI asks the person (T-196), and how long the task has been
+/// In progress once that is long (T-202).
+fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) {
+    /// Longer questions end with "…"; the whole one is in the task's notes.
+    const ROWS: usize = 3;
+    let bold = |text: String, color| {
+        let text = RichText::new(text).size(p.size.small).bold(p).color(color);
+        egui::Label::new(text).wrap()
+    };
+    if let Some(w) = t.waiting() {
+        let who = match w.note.author.trim() {
+            "" | "agent" => "An AI",
+            name => name,
+        };
+        ui.add_space(2.0);
+        ui.add(bold(format!("{who} is waiting for you"), p.warning));
+        if !w.question.is_empty() {
+            let font = egui::FontId::proportional(p.size.note);
+            let mut text = w.question.split_whitespace().collect::<Vec<_>>().join(" ");
+            // It followed a colon in the note; here it starts a line.
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            let mut job = egui::text::LayoutJob::simple(text, font, p.text, ui.available_width());
+            job.wrap.max_rows = ROWS;
+            ui.add(egui::Label::new(job).wrap());
+        }
+    }
+    let days = t.days_in_progress(now_unix()).unwrap_or(0);
+    if days >= DAYS_SHOWN {
+        let color = if days >= DAYS_LONG {
+            p.warning
+        } else {
+            p.muted
+        };
+        ui.add_space(2.0);
+        ui.add(bold(format!("{days} days in progress"), color));
+    }
 }
 
 /// A card's priority. "High" may have a label of its own colour behind it.
@@ -2040,6 +2273,9 @@ fn card_body(
                         .color(soft(p.muted, p.detail.numbers)),
                 );
             }
+            if let Some(n) = steps_ui::on_card(t) {
+                steps_ui::count(ui, p, n);
+            }
         });
     });
     // Columns use a "justified" layout; switch to a plain one so wrapped text isn't stretched.
@@ -2054,6 +2290,10 @@ fn card_body(
             title = title.strikethrough();
         }
         ui.add(egui::Label::new(title).wrap());
+        if let Some(n) = steps_ui::on_card(t) {
+            ui.add_space(2.0);
+            steps_ui::bar(ui, p, n, c.selected);
+        }
     });
     // Not the open board's own tag: every card here has it (T-172).
     let own = view.board.as_deref().map(tag_key);
@@ -2093,6 +2333,9 @@ fn card_body(
             }
         });
     }
+    if !c.old {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t));
+    }
     CardParts { key, chips }
 }
 
@@ -2103,6 +2346,7 @@ pub(crate) fn column_switch(
     p: &Palette,
     column: &mut Status,
     counts: [usize; 3],
+    waiting: [usize; 3],
 ) {
     let i = Status::ALL.iter().position(|s| s == column).unwrap_or(0);
     let n = Status::ALL.len();
@@ -2127,10 +2371,14 @@ pub(crate) fn column_switch(
                 .size(p.size.body)
                 .color(if on { p.text } else { p.muted });
             let text = if on { text.bold(p) } else { text };
-            if ui
-                .add(egui::Button::selectable(on, text).corner_radius(p.corner.button))
-                .clicked()
-            {
+            let mut b = ui.add(egui::Button::selectable(on, text).corner_radius(p.corner.button));
+            if waiting[k] > 0 {
+                // In the corner, so nothing moves when an AI starts or stops waiting.
+                let at = b.rect.right_top() + egui::vec2(-3.0, 3.0);
+                ui.painter().circle_filled(at, 4.0, p.warning);
+                b = b.on_hover_text(waiting_text(waiting[k]));
+            }
+            if b.clicked() {
                 *column = *s;
             }
         }
@@ -2147,35 +2395,48 @@ fn card_frame(
     p: &Palette,
     lk: &BoardColors,
     t: &Task,
-    selected: bool,
+    c: CardInfo,
     hovered: bool,
     lifted: bool,
 ) -> Frame {
+    let selected = !lifted && (c.selected || c.mark.is_some());
+    let waiting = !c.old && t.waiting().is_some();
     let pad = card_size(p, t.priority).0;
     let done = t.status == Status::Done && !lifted;
     let unboxed = done && p.style.done_unboxed && !hovered;
+    let fill = match (hovered, selected) {
+        (true, true) => lk.card_selected_hover,
+        (true, false) => lk.card_hover,
+        (false, true) => lk.card_selected,
+        (false, false) if done => lk.card_done,
+        (false, false) => lk.card,
+    };
+    let fill = if waiting && !selected {
+        fill.lerp_to_gamma(p.warning, 0.08)
+    } else {
+        fill
+    };
+    let stroke = match (lifted, selected) {
+        (true, _) => Stroke::new(1.5, p.accent),
+        (false, true) => {
+            let width = match p.style.open_card {
+                OpenCard::Line => 1.5,
+                OpenCard::Ring(width) => width,
+                OpenCard::Solid => 2.0,
+                OpenCard::Edge | OpenCard::Brackets | OpenCard::Double => 1.0,
+            };
+            Stroke::new(width, lk.card_selected_line)
+        }
+        (false, false) if waiting => Stroke::new(2.0, p.warning),
+        (false, false) if unboxed => Stroke::new(1.0, Color32::TRANSPARENT),
+        (false, false) => Stroke::new(1.0, lk.card_line),
+    };
     Frame::new()
-        .fill(match (hovered, selected) {
-            (true, true) => lk.card_selected_hover,
-            (true, false) => lk.card_hover,
-            (false, true) => lk.card_selected,
-            (false, false) if done => lk.card_done,
-            (false, false) => lk.card,
-        })
-        .stroke(match (lifted, selected) {
-            (true, _) => Stroke::new(1.5, p.accent),
-            (false, true) => {
-                let width = match p.style.open_card {
-                    OpenCard::Line => 1.5,
-                    OpenCard::Ring(width) => width,
-                    OpenCard::Solid => 2.0,
-                    OpenCard::Edge | OpenCard::Brackets | OpenCard::Double => 1.0,
-                };
-                Stroke::new(width, lk.card_selected_line)
-            }
-            (false, false) if unboxed => Stroke::new(1.0, Color32::TRANSPARENT),
-            (false, false) => Stroke::new(1.0, lk.card_line),
-        })
+        .fill(fill.lerp_to_gamma(p.accent, 0.3 * c.glow))
+        .stroke(Stroke::new(
+            stroke.width,
+            stroke.color.lerp_to_gamma(p.accent, c.glow),
+        ))
         .corner_radius(p.corner.card)
         .inner_margin(Margin {
             left: 14,
@@ -2280,6 +2541,38 @@ fn paint_stripe(ui: &egui::Ui, p: &Palette, board: &Board, t: &Task, rect: egui:
     }
 }
 
+/// Draws one card where the next widget goes, only to look at. Returns its clickable parts
+/// and where it is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn card_face(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    lk: &BoardColors,
+    board: &Board,
+    view: &View,
+    t: &Task,
+    c: CardInfo,
+    hovered: bool,
+    opacity: f32,
+) -> (CardParts, egui::Rect) {
+    ui.scope(|ui| {
+        ui.multiply_opacity(opacity);
+        let shadow = ui.painter().add(egui::Shape::Noop);
+        let inner = card_frame(p, lk, t, c, hovered, false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            card_body(ui, p, board, view, t, c)
+        });
+        let rect = inner.response.rect;
+        if c.selected {
+            ui.painter().set(shadow, theme::hard_shadow(p, rect));
+        }
+        paint_stripe(ui, p, board, t, rect);
+        paint_card_marks(ui, p, t, rect, c.selected);
+        (inner.inner, rect)
+    })
+    .inner
+}
+
 /// Draws one card and records clicks, tag clicks, tag colour changes and drags.
 #[allow(clippy::too_many_arguments)]
 fn card(
@@ -2299,34 +2592,21 @@ fn card(
         .data(|d| d.get_temp::<bool>(id.with("hover")))
         .unwrap_or(false)
         && !c.old;
-    let marked = c.mark.is_some();
     // Under the mouse everything on the card is in full colour.
     let clear = p.clear();
     let p = if hovered { &clear } else { p };
     let open = p.on_open_card();
     let p = if c.selected { &open } else { p };
-    let inner = ui.scope(|ui| {
-        if dragging {
-            // The card is "lifted" and follows the mouse; a faint copy marks where it was.
-            ui.multiply_opacity(0.3);
-        } else if t.status == Status::Done && !marked {
-            ui.multiply_opacity(0.6);
-        }
-        let shadow = ui.painter().add(egui::Shape::Noop);
-        let inner = card_frame(p, lk, t, c.selected || marked, hovered, false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            card_body(ui, p, board, view, t, c)
-        });
-        let rect = inner.response.rect;
-        if c.selected {
-            ui.painter().set(shadow, theme::hard_shadow(p, rect));
-        }
-        paint_stripe(ui, p, board, t, rect);
-        paint_card_marks(ui, p, t, rect, c.selected);
-        inner
-    });
-    let parts = inner.inner.inner;
-    let rect = inner.inner.response.rect;
+    let opacity = if dragging {
+        // The card is "lifted" and follows the mouse; a faint copy marks where it was.
+        0.3
+    } else if t.status == Status::Done && c.mark.is_none() {
+        // Clear while it glows.
+        0.6 + 0.4 * c.glow
+    } else {
+        1.0
+    };
+    let (parts, rect) = card_face(ui, p, lk, board, view, t, c, hovered, opacity);
     if c.old {
         if let Some(m) = c.mark {
             ui.interact(rect, id.with("old"), Sense::hover())
@@ -2370,7 +2650,7 @@ fn card(
                 .fixed_pos(pos - grab)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
-                    let inner = card_frame(p, lk, t, false, false, true).show(ui, |ui| {
+                    let inner = card_frame(p, lk, t, c, false, true).show(ui, |ui| {
                         // Frame margins: 14 + 12 and the 1.5 stroke on both sides.
                         ui.set_width(width - 29.0);
                         if t.status == Status::Done {
@@ -2378,7 +2658,11 @@ fn card(
                         }
                         card_body(ui, p, board, view, t, c);
                     });
-                    paint_stripe(ui, p, board, t, inner.response.rect);
+                    let rect = inner.response.rect;
+                    paint_stripe(ui, p, board, t, rect);
+                    // Let go, it glides from here.
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(id.with("lifted"), rect));
                 });
         }
     } else if resp.hovered() {
@@ -2388,6 +2672,18 @@ fn card(
         actions.push(Action::Select(t.id));
     }
     resp.context_menu(|ui| {
+        for s in Status::ALL {
+            if menu_choice(ui, p, s.label(), s == t.status) {
+                actions.push(Action::Move(t.id, s));
+            }
+        }
+        ui.separator();
+        for x in Priority::ALL {
+            if menu_choice(ui, p, x.label(), x == t.priority) {
+                actions.push(Action::Priority(t.id, x));
+            }
+        }
+        ui.separator();
         if ui
             .button("⧉ Copy for Claude")
             .on_hover_text(COPY_HINT)
@@ -2453,6 +2749,21 @@ fn card(
         });
     }
     ui.add_space(2.0);
+}
+
+/// One of several choices in a card's right-click menu (T-198); the current one has a dot.
+/// Returns whether it was clicked, and closes the menu then.
+fn menu_choice(ui: &mut egui::Ui, p: &Palette, label: &str, now: bool) -> bool {
+    // Room for the dot, so the menu is wide enough for it.
+    let r = ui.add(egui::Button::new(label).right_text("     "));
+    if now {
+        let at = egui::pos2(r.rect.right() - 11.0, r.rect.center().y);
+        ui.painter().circle_filled(at, 3.5, p.accent);
+    }
+    if r.clicked() {
+        ui.close();
+    }
+    r.clicked()
 }
 
 /// The tags the task panel knows (T-143): the board's own, most used first, then any
@@ -2724,6 +3035,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 
     let mut to_board: Option<String> = None;
+    // A task key that was clicked in the description or a note (T-203).
+    let mut follow: Option<u64> = None;
+    let mut removed_step: Option<String> = None;
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -2850,13 +3164,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
             ui.add_space(12.0);
             theme::section_heading(ui, p, "Description");
-            let desc = ui.add(
-                TextEdit::multiline(&mut draft.description)
-                    .id_salt(("task-description", id))
-                    .hint_text("What needs to be done? Links, acceptance criteria…")
-                    .desired_rows(5)
-                    .desired_width(f32::INFINITY),
-            );
+            let desc = description_field(ui, p, store.get(), &task, &mut draft.description);
+            follow = follow.or(desc.1);
+            let desc = desc.0;
             draft.description_focused = desc.has_focus();
             if desc.changed() {
                 let v = draft.description.clone();
@@ -2869,6 +3179,13 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
 
             ui.add_space(12.0);
+            let (did, link) = steps_ui::section(ui, p, store.get(), &task, &mut draft.steps);
+            follow = follow.or(link);
+            if let Some(did) = did {
+                removed_step = store.update(|b| did.apply(b.get_mut(id)?));
+            }
+
+            ui.add_space(12.0);
             theme::section_heading(ui, p, "Pictures");
             if let Some(pic) = pictures.section(ui, p, images, &task) {
                 safety.request(crate::safety_ui::Removal::Picture(id, pic));
@@ -2876,8 +3193,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
             ui.add_space(12.0);
             theme::section_heading(ui, p, &format!("Notes ({})", task.notes.len()));
-            for n in task.notes.iter().rev() {
-                note_view(ui, p, n);
+            for (i, n) in task.notes.iter().enumerate().rev() {
+                let link = note_view(ui, p, store.get(), &task, i, n);
+                follow = follow.or(link);
             }
             // Asked before the field is drawn, so the keys never edit the note itself.
             let note_id = ui.scope_id().with(("new_note", id));
@@ -2950,6 +3268,14 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if let Some(to) = to_board {
         crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to);
     }
+    if let Some(step) = removed_step {
+        crate::safety_ui::step_removed(plugin, ui.ctx(), id, step);
+    }
+    if follow.is_some() {
+        plugin.ui.selected = follow;
+        // The other task is read from its top.
+        egui::scroll_area::State::default().store(ui.ctx(), out.id);
+    }
     let now = out.state.clamped_offset().y > 0.5;
     if now != scrolled {
         ui.data_mut(|d| d.insert_temp(body, now));
@@ -2985,7 +3311,61 @@ fn status_row(ui: &mut egui::Ui, p: &Palette, now: Status) -> Option<Status> {
     clicked
 }
 
-fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
+/// The description: a field like any other, with links that can be clicked (T-203).
+/// Returns the task whose key was clicked, too.
+fn description_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    board: &Board,
+    task: &Task,
+    text: &mut String,
+) -> (egui::Response, Option<u64>) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let v = ui.visuals();
+    let color = v
+        .override_text_color
+        .unwrap_or_else(|| v.widgets.inactive.text_color());
+    let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+    let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+        let text = text.as_str();
+        let links = links::in_task(board, task.id, text);
+        let mut job = links::job(text, &links, &font, color, p);
+        job.wrap.max_width = width;
+        job.keep_trailing_whitespace = true;
+        for s in &mut job.sections {
+            s.format.line_height = Some(line_height);
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let has_links = !links::in_task(board, task.id, text).is_empty();
+    let mut field = TextEdit::multiline(text)
+        .id_salt(("task-description", task.id))
+        .hint_text("What needs to be done? Links, acceptance criteria…")
+        .desired_rows(5)
+        .desired_width(f32::INFINITY);
+    if has_links {
+        field = field.layouter(&mut layout);
+    }
+    let out = field.show(ui);
+    let resp = out.response.response;
+    let links = links::in_task(board, task.id, text);
+    let drawn = (&*out.galley, out.galley_pos);
+    let edited = resp.has_focus();
+    let id = resp.id.with("links");
+    let open = links::follow(ui, p, board, id, text, &links, drawn, edited);
+    (resp, open)
+}
+
+/// One note, with links that can be clicked. Returns the task whose key was clicked.
+fn note_view(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    board: &Board,
+    task: &Task,
+    index: usize,
+    n: &Note,
+) -> Option<u64> {
+    let mut open = None;
     let mine = n.author == "me";
     let who = if mine { "You" } else { &n.author };
     let i = usize::from(mine);
@@ -3007,10 +3387,30 @@ fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
             let when = small(format!(" · {when}")).color(p.muted);
             ui.label(theme::texts(ui, [name, when]));
         }
-        ui.add(egui::Label::new(&n.text).wrap());
+        let links = links::in_task(board, task.id, &n.text);
+        if links.is_empty() {
+            ui.add(egui::Label::new(&n.text).wrap());
+            return;
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let job = links::job(&n.text, &links, &font, ui.visuals().text_color(), p);
+        let (at, galley, label) = egui::Label::new(job).wrap().layout_in_ui(ui);
+        // As a label does it, so the text can still be selected.
+        egui::text_selection::LabelSelectionState::label_text_selection(
+            ui,
+            &label,
+            at,
+            galley.clone(),
+            ui.visuals().text_color(),
+            Stroke::NONE,
+        );
+        let id = egui::Id::unique(("task-note-links", task.id, index));
+        let drawn = (&*galley, at);
+        open = links::follow(ui, p, board, id, &n.text, &links, drawn, false);
     });
     theme::note_edge(ui.painter(), p, note.response.rect);
     ui.add_space(4.0);
+    open
 }
 
 #[cfg(test)]
@@ -3062,6 +3462,28 @@ mod tests {
         assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 30.0), 3);
         // A "+N" chip too wide to share a row leaves only the first row of tags.
         assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 70.0), 2);
+    }
+
+    #[test]
+    fn clicking_the_badge_goes_through_the_waiting_tasks() {
+        let mut b = Board::default();
+        for asks in [true, false, true] {
+            let t = b.create("x");
+            t.notes.push(super::Note {
+                at: 1,
+                author: "Claude".into(),
+                text: if asks { "Waiting for you: ok?" } else { "Done" }.into(),
+                from_device: None,
+            });
+        }
+        let cards: Vec<&super::Task> = b.tasks.iter().collect();
+        assert_eq!(super::waiting_in(&cards), 2);
+        let next = |open| super::next_waiting(&cards, open);
+        assert_eq!(next(None), Some(1));
+        assert_eq!(next(Some(2)), Some(1));
+        assert_eq!(next(Some(1)), Some(3));
+        assert_eq!(next(Some(3)), Some(1));
+        assert_eq!(super::next_waiting(&cards[1..2], None), None);
     }
 
     #[test]

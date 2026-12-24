@@ -133,6 +133,7 @@ fn details(b: &Board, now: &Task, ch: &Changed) -> String {
             }
             format!("Description back to:\n{text}")
         }
+        "steps" => "Steps go back to how they were".into(),
         _ => "A removed picture comes back".into(),
     };
     ch.fields.iter().map(line).collect::<Vec<_>>().join("\n")
@@ -261,7 +262,7 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(8.0);
         let view = drawn_view(&v);
         let counts = Status::ALL.map(|s| shown.column(s, &view).len());
-        crate::ui::column_switch(ui, p, plugin.ui.shown_column(), counts);
+        crate::ui::column_switch(ui, p, plugin.ui.shown_column(), counts, [0; 3]);
         ui.add_space(8.0);
         let status = *plugin.ui.shown_column();
         let size = ui.available_size();
@@ -504,7 +505,7 @@ fn column(
                     view,
                     &cards,
                     None,
-                    Some(&shown.marks),
+                    crate::ui::Kept::Old(&shown.marks),
                     &mut Vec::new(),
                 );
             });

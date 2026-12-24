@@ -70,6 +70,11 @@ fn dispatch<P: Plugin>(plugin: &mut P, method: &str, request: &Value) -> Result<
         }
         "search_items" => return Ok(json!(plugin.search_items())),
         "open_item" => plugin.open_item(&text("id")),
+        "actions" => {
+            let on_page = request["on_page"].as_bool().unwrap_or_default();
+            return Ok(json!(plugin.actions(on_page)));
+        }
+        "run_action" => plugin.run_action(&text("id")),
         "go_home" => plugin.go_home(),
         "go_to_location" => plugin.go_to_location(&text("location")),
         "switched_off" => plugin.switched_off(),

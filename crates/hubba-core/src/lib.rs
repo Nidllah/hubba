@@ -26,6 +26,7 @@ pub mod storage;
 pub mod sync;
 pub mod theme;
 pub mod time;
+pub mod web;
 
 /// Version of the plugin API (the [`Plugin`] trait and the types it uses).
 ///
@@ -37,7 +38,7 @@ pub use egui;
 pub use serde_json;
 
 pub use plugin::{
-    Banner, BannerTone, Mark, MarkBox, NavStatus, Plugin, PluginContext, SearchItem, Sign,
-    ToolResult, ToolSpec,
+    Banner, BannerTone, Mark, MarkBox, NavStatus, Plugin, PluginContext, SearchAction, SearchItem,
+    Sign, ToolResult, ToolSpec,
 };
 pub use storage::JsonStore;

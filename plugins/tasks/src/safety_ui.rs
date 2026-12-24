@@ -15,12 +15,12 @@ use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::{now_unix, relative};
 
-use crate::model::{deleted_at, tag_key, Note, Status, Task, TRASH_DAYS};
+use crate::model::{deleted_at, tag_key, Note, Priority, Status, Task, TRASH_DAYS};
 use crate::TasksPlugin;
 
 pub const UNDO: Shortcut = Shortcut {
     id: "tasks.undo",
-    name: "Tasks: undo the last card move or delete",
+    name: "Tasks: undo the last card change or delete",
     defaults: &["Ctrl+Z"],
     while_typing: false,
 };
@@ -28,15 +28,21 @@ pub const UNDO: Shortcut = Shortcut {
 /// How long the "Undo" notice stays, in seconds.
 const TOAST_SECS: f64 = 8.0;
 
-/// How many card moves Ctrl+Z can take back.
+/// How many card changes Ctrl+Z can take back.
 const KEEP_MOVES: usize = 30;
 
-/// A card moved from one column to another here, in this window.
+/// A card changed by hand on the board, in this window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Move {
     id: u64,
-    from: Status,
-    to: Status,
+    change: Change,
+}
+
+/// What it was, and what it was changed to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Column(Status, Status),
+    Priority(Priority, Priority),
 }
 
 /// Something that removes data. Asked about first with [`ask`].
@@ -72,6 +78,10 @@ enum Undo {
     Restore(Box<crate::restore::Before>),
     /// An unfinished note, added when its task was left (T-172).
     Note(u64, Note),
+    /// A card moved or given another priority from the search bar (T-201).
+    Card(Move),
+    /// A step removed from a task (T-199).
+    Step(u64, String),
 }
 
 struct Toast {
@@ -93,7 +103,7 @@ pub struct Safety {
     pending: Option<Removal>,
     /// The trash is open instead of the board.
     pub trash_open: bool,
-    /// Card moves Ctrl+Z can take back, oldest first.
+    /// Card changes Ctrl+Z can take back, oldest first.
     moves: Vec<Move>,
 }
 
@@ -110,11 +120,16 @@ impl Safety {
         }
         match self.toast.as_mut().and_then(|t| t.undo.as_mut()) {
             Some(
-                Undo::Task(id) | Undo::Picture(id, _) | Undo::Moved(id, ..) | Undo::Note(id, _),
+                Undo::Task(id)
+                | Undo::Picture(id, _)
+                | Undo::Moved(id, ..)
+                | Undo::Note(id, _)
+                | Undo::Step(id, _),
             ) => to_new(id),
             Some(Undo::Tag { tasks: ids, .. } | Undo::Archive(ids)) => {
                 ids.iter_mut().for_each(to_new);
             }
+            Some(Undo::Card(m)) => to_new(&mut m.id),
             Some(Undo::Restore(before)) => before.renumbered(moved),
             Some(Undo::Board(..)) | None => {}
         }
@@ -122,10 +137,18 @@ impl Safety {
 
     /// A card was moved by hand: Ctrl+Z can move it back (T-68).
     pub fn record_move(&mut self, id: u64, from: Status, to: Status) {
-        if from == to {
-            return;
+        if from != to {
+            self.record(id, Change::Column(from, to));
         }
-        self.moves.push(Move { id, from, to });
+    }
+
+    /// The same for its priority, from its right-click menu (T-198).
+    pub fn record_priority(&mut self, id: u64, from: Priority, to: Priority) {
+        self.record(id, Change::Priority(from, to));
+    }
+
+    fn record(&mut self, id: u64, change: Change) {
+        self.moves.push(Move { id, change });
         if self.moves.len() > KEEP_MOVES {
             self.moves.remove(0);
         }
@@ -216,29 +239,57 @@ pub fn archive(plugin: &mut TasksPlugin, ctx: &egui::Context, ids: Vec<u64>) {
     show_toast(plugin, ctx, text, Some(Undo::Archive(ids)));
 }
 
-/// Ctrl+Z with no delete to take back: move the newest moved card back (T-68).
+/// Ctrl+Z with no delete to take back: undo the newest card change (T-68).
 fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
-    let Some(m) = plugin.ui.safety.moves.pop() else {
-        return;
-    };
+    if let Some(m) = plugin.ui.safety.moves.pop() {
+        change_back(plugin, ctx, m);
+    }
+}
+
+fn change_back(plugin: &mut TasksPlugin, ctx: &egui::Context, m: Move) {
     let mut back = false;
     let mut key = format!("T-{}", m.id);
     plugin.store.update(|b| {
         if let Some(t) = b.get_mut(m.id) {
             key = t.key();
-            if t.status == m.to {
-                t.set_status(m.from);
+            back = match m.change {
+                Change::Column(from, to) if t.status == to => {
+                    t.set_status(from);
+                    true
+                }
+                Change::Priority(from, to) if t.priority == to => {
+                    t.priority = from;
+                    true
+                }
+                _ => false,
+            };
+            if back {
                 t.touch();
-                back = true;
             }
         }
     });
     let text = if back {
-        format!("{key} moved back to {}", m.from.label())
+        match m.change {
+            Change::Column(from, _) => format!("{key} moved back to {}", from.label()),
+            Change::Priority(from, _) => format!("{key} is back to {} priority", from.label()),
+        }
     } else {
         format!("{key} has changed since, so it was left where it is")
     };
     show_toast(plugin, ctx, text, None);
+}
+
+/// The newest card change was made from the search bar: say so, with "Undo" (T-201).
+pub fn card_changed(plugin: &mut TasksPlugin, ctx: &egui::Context) {
+    let Some(m) = plugin.ui.safety.moves.last().copied() else {
+        return;
+    };
+    let key = plugin.board().get(m.id).map_or_default(Task::key);
+    let text = match m.change {
+        Change::Column(_, to) => format!("{key} moved to {}", to.label()),
+        Change::Priority(_, to) => format!("{key} set to {} priority", to.label()),
+    };
+    show_toast(plugin, ctx, text, Some(Undo::Card(m)));
 }
 
 /// A tag was taken off one board (Board settings); offer to undo it.
@@ -274,6 +325,16 @@ pub fn board_tag_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, board: &
 /// A note was added because its task was left: say so, with "Undo" (T-172).
 pub fn note_added(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, note: Note) {
     show_toast(plugin, ctx, "Note added".into(), Some(Undo::Note(id, note)));
+}
+
+/// A step was removed from a task: say so, with "Undo" (T-199).
+pub fn step_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, step: String) {
+    show_toast(
+        plugin,
+        ctx,
+        "Step removed".into(),
+        Some(Undo::Step(id, step)),
+    );
 }
 
 /// A board was taken back to an older version: say so, with "Undo" (T-178).
@@ -313,8 +374,16 @@ fn show_toast(plugin: &mut TasksPlugin, ctx: &egui::Context, text: String, undo:
     plugin.ui.safety.toast = Some(Toast { text, undo, until });
 }
 
-fn undo(plugin: &mut TasksPlugin, u: Undo) {
+fn undo(plugin: &mut TasksPlugin, ctx: &egui::Context, u: Undo) {
     match u {
+        Undo::Card(m) => {
+            // Not a second time with Ctrl+Z.
+            let moves = &mut plugin.ui.safety.moves;
+            if let Some(at) = moves.iter().rposition(|x| *x == m) {
+                moves.remove(at);
+            }
+            change_back(plugin, ctx, m);
+        }
         Undo::Task(id) => {
             plugin.store.update(|b| b.restore(id).map(|_| ()));
         }
@@ -343,6 +412,11 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
                 crate::ui::reopen_with_note(plugin, id, &note.text);
             }
         }
+        Undo::Step(id, step) => {
+            plugin
+                .store
+                .update(|b| b.get_mut(id).map(|t| t.remove_step(&step, false)));
+        }
         Undo::Restore(before) => {
             plugin.store.update(|b| crate::restore::undo(b, &before));
             plugin.ui.external_change = true;
@@ -368,7 +442,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     dialog(plugin, ui, p);
     toast(plugin, ui, p);
-    // Ctrl+Z that the "Undo" notice didn't take: move the last moved card back.
+    // Ctrl+Z that the "Undo" notice didn't take: undo the last card change.
     if plugin.ui.safety.asking.is_none() && shortcuts::pressed(ui.ctx(), &UNDO) {
         undo_move(plugin, ui.ctx());
     }
@@ -687,7 +761,7 @@ fn toast(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .request_repaint_after(std::time::Duration::from_millis(50));
     if take_back {
         if let Some(u) = plugin.ui.safety.toast.take().and_then(|t| t.undo) {
-            undo(plugin, u);
+            undo(plugin, ui.ctx(), u);
         }
     } else if close {
         plugin.ui.safety.toast = None;
@@ -858,7 +932,7 @@ pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hubba_core::{Plugin, PluginContext};
 
@@ -897,7 +971,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn plugin(name: &str) -> (std::path::PathBuf, TasksPlugin) {
+    #[test]
+    fn ctrl_z_takes_back_a_priority_too() {
+        let (dir, mut p) = plugin("undo-priority");
+        let ctx = egui::Context::default();
+        let set = |p: &mut TasksPlugin, to| {
+            p.store.update(|b| b.get_mut(1).map(|t| t.priority = to));
+        };
+        set(&mut p, Priority::High);
+        p.ui.safety
+            .record_priority(1, Priority::Medium, Priority::High);
+        undo_move(&mut p, &ctx);
+        assert_eq!(p.board().get(1).unwrap().priority, Priority::Medium);
+        // Changed by an agent since: left alone.
+        p.ui.safety
+            .record_priority(1, Priority::Medium, Priority::High);
+        set(&mut p, Priority::Low);
+        undo_move(&mut p, &ctx);
+        assert_eq!(p.board().get(1).unwrap().priority, Priority::Low);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    pub(crate) fn plugin(name: &str) -> (std::path::PathBuf, TasksPlugin) {
         let dir = std::env::temp_dir().join(format!("hubba-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut p = TasksPlugin::new(&PluginContext::new(&dir));
@@ -909,7 +1004,7 @@ mod tests {
     }
 
     /// Draw the page once, with these events.
-    fn frame(p: &mut TasksPlugin, ctx: &egui::Context, events: Vec<egui::Event>) {
+    pub(crate) fn frame(p: &mut TasksPlugin, ctx: &egui::Context, events: Vec<egui::Event>) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 900.0));
         let input = egui::RawInput {
             screen_rect: Some(screen),
@@ -925,7 +1020,7 @@ mod tests {
 
     fn undo_toast(p: &mut TasksPlugin) {
         let u = p.ui.safety.toast.take().unwrap().undo.unwrap();
-        undo(p, u);
+        undo(p, &egui::Context::default(), u);
     }
 
     #[test]

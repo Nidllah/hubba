@@ -344,6 +344,28 @@ fn what_it_says_about_itself_cant_mislead() {
 }
 
 #[test]
+fn an_action_that_looks_like_hubbas_own() {
+    let title = format!("Move\u{202e} T-12\nto {}", "x".repeat(500));
+    let one = json!({"id": "a", "title": title, "place": "Task",
+        "choices": [{"id": "b", "title": "c"}]});
+    let mut many = vec![one; 60];
+    many.insert(0, json!({"id": "blank", "title": "\u{200b} "}));
+    let answer = json!(many).to_string();
+    let give = format!(
+        "(call $output_write (i32.const 200000) (i32.const {}))",
+        answer.len()
+    );
+    let fields = data(200_000, &answer);
+    let (_, p) = start("actions", &evil(&info(), "actions", &fields, &give));
+    let got = p.actions(true);
+    assert_eq!(got.len(), 49, "at most 50, without the blank one");
+    assert!(got[0].title.starts_with("Move T-12 to xxx"));
+    assert_eq!(got[0].title.chars().count(), 101);
+    assert_eq!(got[0].place, "", "hubba shows the plugin's name there");
+    assert!(got[0].choices.is_empty());
+}
+
+#[test]
 fn saying_something_else_after_it_was_approved() {
     // Harmless tools while the clock stands where hubba put it, others later.
     let tools = |t: &str| json!([{"name": t, "description": t}]).to_string();

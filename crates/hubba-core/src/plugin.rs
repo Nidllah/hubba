@@ -117,6 +117,22 @@ pub struct SearchItem {
     pub scopes: Vec<String>,
 }
 
+/// Something the search bar (Ctrl+K) can do, e.g. "Move T-12 to Done" (T-201).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchAction {
+    /// Plugin-defined id, handed back to [`Plugin::run_action`] when the user picks it.
+    pub id: String,
+    /// What happens, starting with the verb: "New task", "Move T-12 to Done".
+    pub title: String,
+    /// What it is about, shown to the right ("Task"). Empty = the plugin's name.
+    pub place: String,
+    /// Extra searchable text that is not shown.
+    pub keywords: String,
+    /// "Move T-12 to another board": picking it lists these instead, and one of them is
+    /// what is done. Typing the name of one finds it right away.
+    pub choices: Vec<SearchAction>,
+}
+
 /// A tool an AI agent can call (exposed over MCP as `<plugin_id>_<name>`).
 #[derive(Clone, Debug, Serialize)]
 pub struct ToolSpec {
@@ -311,6 +327,22 @@ pub trait Plugin {
     /// The user picked one of this plugin's search results. The app has already switched
     /// to this plugin's page; show the item.
     fn open_item(&mut self, _item_id: &str) {}
+
+    /// What the search bar can do in this plugin right now. Leave out what would change
+    /// nothing. Only offer what can be undone, and nothing that needs an "are you sure?":
+    /// Enter in the search bar does it at once. Each one must also be an agent tool.
+    ///
+    /// `on_page`: this plugin's page is the one shown, so actions on what is open there
+    /// make sense. Asked again whenever the user searches and something happened, so keep
+    /// it cheap.
+    fn actions(&self, _on_page: bool) -> Vec<SearchAction> {
+        Vec::new()
+    }
+
+    /// The user picked one of [`Self::actions`]. The app has already switched to this
+    /// plugin's page. Things may have changed since it was listed: check that it still
+    /// makes sense.
+    fn run_action(&mut self, _action_id: &str) {}
 
     /// The user clicked the hubba logo and this page is home: show its start view
     /// (for Tasks: the board with no task open).

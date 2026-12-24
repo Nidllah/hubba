@@ -136,6 +136,22 @@ fn palette_id() -> egui::Id {
     egui::Id::unique("hubba-palette")
 }
 
+/// Whether the person asked their computer for less movement. Then nothing slides, glides
+/// or glows: show the result at once.
+pub fn still(ctx: &egui::Context) -> bool {
+    ctx.global_style().animation_time <= 0.0
+}
+
+/// Tell every plugin, and egui's own animations, about [`still`].
+pub fn set_still(ctx: &egui::Context, still: bool) {
+    let time = if still {
+        0.0
+    } else {
+        egui::Style::default().animation_time
+    };
+    ctx.all_styles_mut(|s| s.animation_time = time);
+}
+
 /// The current palette (set by the app every frame).
 pub fn palette(ctx: &egui::Context) -> Palette {
     ctx.data(|d| d.get_temp(palette_id()))

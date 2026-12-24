@@ -126,6 +126,26 @@ fn search_location_and_sidebar() {
 }
 
 #[test]
+fn actions_in_the_search_bar() {
+    // A plugin from before there were actions has none, and doesn't mind being asked.
+    let (_, mut old) = testkit("actions-old");
+    assert!(old.actions(true).is_empty());
+    old.run_action("open");
+    assert_eq!(old.crash(), None);
+
+    let dir = data_dir("actions");
+    install(&dir, "testkit.wasm", TESTKIT_LATEST);
+    let (mut plugins, _) = load_all(&PluginContext::new(&dir), &[]);
+    let p = &mut plugins[0];
+    assert_eq!(p.actions(false).len(), 1);
+    let all = p.actions(true);
+    assert_eq!(all[1].title, "Switch it off");
+    assert_eq!(all[1].keywords, "lamp");
+    p.run_action(&all[0].id);
+    assert_eq!(p.location(), "one");
+}
+
+#[test]
 fn bad_files_and_taken_ids_are_reported_not_loaded() {
     let dir = data_dir("bad");
     install(&dir, "a.wasm", TESTKIT);

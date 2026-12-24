@@ -10,9 +10,11 @@ use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Shortcut};
 use hubba_core::theme::{self, soft, FilledButton, Nav, Palette, ThemedText};
 use hubba_core::{
-    Banner, BannerTone, JsonStore, Mark, MarkBox, NavStatus, Plugin, PluginContext, Sign,
+    Banner, BannerTone, JsonStore, Mark, MarkBox, NavStatus, Plugin, PluginContext, SearchAction,
+    Sign,
 };
 
+use crate::commands::{self, Doer};
 use crate::pictures::Pictures;
 use crate::settings::{
     Settings, BACK, FORWARD, GO_DEVICES, GO_SETTINGS, GO_TASKS, NEW_TASK, SEARCH,
@@ -63,10 +65,27 @@ enum Place {
 }
 
 struct Hit {
-    plugin: usize,
-    item_id: String,
+    does: Does,
+    /// The sign in front of it.
+    icon: &'static str,
     title: String,
-    subtitle: String,
+    /// To the right: where it is, or what it is about.
+    note: String,
+}
+
+/// What picking a [`Hit`] does.
+#[derive(Clone)]
+enum Does {
+    /// Show this plugin's page, with this item (none = just the page).
+    Open(usize, Option<String>),
+    /// Something the search bar can do (T-201).
+    Act(Doer, SearchAction),
+}
+
+/// An action with choices was picked: they are listed instead of what was found.
+struct Choosing {
+    doer: Doer,
+    action: SearchAction,
 }
 
 pub struct HubApp {
@@ -81,6 +100,11 @@ pub struct HubApp {
     query: String,
     hits: Vec<Hit>,
     hits_for: Option<String>,
+    /// Choosing one of an action's choices ("Move T-12 to another board").
+    choosing: Option<Choosing>,
+    /// What the search bar can do now, and where the window was when that was asked.
+    offered: Vec<(Doer, SearchAction)>,
+    offered_at: Option<Place>,
     /// One prepared search index per plugin (same order as `plugins`), kept between
     /// keystrokes and updated only when a plugin's data changes (T-85).
     indexes: Vec<SearchIndex>,
@@ -93,6 +117,7 @@ pub struct HubApp {
     /// The window is hidden in the tray.
     hidden: bool,
     applied_palette: Option<Palette>,
+    motion: crate::motion::Motion,
     /// Whose fonts and pictures are loaded ([`theme::Theme::id`]).
     applied_theme: &'static str,
     pictures: Pictures,
@@ -202,6 +227,9 @@ impl HubApp {
             query: String::new(),
             hits: Vec::new(),
             hits_for: None,
+            choosing: None,
+            offered: Vec::new(),
+            offered_at: None,
             indexes,
             highlighted: 0,
             last_refresh: Instant::now(),
@@ -209,6 +237,7 @@ impl HubApp {
             sync_hub: ctx.sync_hub(),
             hidden: false,
             applied_palette: None,
+            motion: crate::motion::Motion::default(),
             applied_theme: "",
             pictures: Pictures::default(),
             window_icon: crate::app_icon::WindowIcon::default(),
@@ -302,6 +331,9 @@ impl HubApp {
         self.selected = current
             .and_then(|c| ids.iter().position(|id| *id == c))
             .unwrap_or(0);
+        // Rows and choices point at plugins by their place in the list.
+        self.choosing = None;
+        self.offered_at = None;
         self.hits_for = None;
     }
 
@@ -322,11 +354,21 @@ impl HubApp {
     /// or a plugin's data changed: items are prepared once per change, not per keystroke
     /// (T-85), and nothing is prepared until the user actually searches.
     fn update_hits(&mut self) {
+        let same_query = self.hits_for.as_deref() == Some(self.query.as_str());
+        if let Some(c) = &self.choosing {
+            if !same_query {
+                self.hits = choices(c, &self.query, &self.plugins);
+                self.highlighted = 0;
+                self.hits_for = Some(self.query.clone());
+            }
+            return;
+        }
         if self.query.trim().is_empty() {
-            if self.hits_for.as_deref() != Some(self.query.as_str()) {
+            if !same_query {
                 self.hits_for = Some(self.query.clone());
                 self.highlighted = 0;
                 self.hits.clear();
+                self.offered_at = None;
             }
             return;
         }
@@ -340,60 +382,122 @@ impl HubApp {
                 crate::guard::guard(|| p.search_items()).unwrap_or_default()
             });
         }
-        if !data_changed && self.hits_for.as_deref() == Some(self.query.as_str()) {
+        data_changed |= self.update_offered(data_changed);
+        if !data_changed && same_query {
             return;
         }
-        if self.hits_for.as_deref() != Some(self.query.as_str()) {
+        if !same_query {
             self.highlighted = 0;
         }
         self.hits_for = Some(self.query.clone());
-        self.hits.clear();
         let m = Matcher::new(&self.query);
         // (score, plugin, item); no item = the plugin itself ("tasks" opens the board).
-        let mut scored: Vec<(i32, usize, Option<&hubba_core::SearchItem>)> = Vec::new();
+        let mut found: Vec<(i32, (usize, Option<&hubba_core::SearchItem>))> = Vec::new();
         for (pi, p) in self.plugins.iter().enumerate() {
             if !self.settings.get().is_enabled(p.id()) {
                 continue;
             }
             if let Some(s) = m.score_text(p.name()) {
-                scored.push((s + 50, pi, None));
+                found.push((s + 50, (pi, None)));
             }
             if !self.crashed.contains_key(p.id()) {
-                scored.extend(self.indexes[pi].search(&m).map(|(s, it)| (s, pi, Some(it))));
+                found.extend(
+                    self.indexes[pi]
+                        .search(&m)
+                        .map(|(s, it)| (s, (pi, Some(it)))),
+                );
             }
         }
-        scored.sort_by_key(|h| std::cmp::Reverse(h.0));
         let plugins = &self.plugins;
-        self.hits = scored
+        // Only the best become rows, so a long list of finds costs little.
+        found.sort_by_key(|h| std::cmp::Reverse(h.0));
+        found.truncate(commands::ROWS);
+        let found = found.into_iter().map(|(score, (pi, item))| {
+            let p = &plugins[pi];
+            let (title, about) = match item {
+                Some(it) => (it.title.as_str(), it.subtitle.as_str()),
+                None => (p.name(), "Open plugin"),
+            };
+            let hit = Hit {
+                does: Does::Open(pi, item.map(|it| it.id.clone())),
+                icon: p.icon(),
+                title: title.to_owned(),
+                note: format!("{} · {about}", p.name()),
+            };
+            (score, hit)
+        });
+        let done = commands::matching(&m, &self.offered)
             .into_iter()
-            .take(12)
-            .map(|(_, pi, item)| match item {
-                Some(it) => Hit {
-                    plugin: pi,
-                    item_id: it.id.clone(),
-                    title: it.title.clone(),
-                    subtitle: it.subtitle.clone(),
-                },
-                None => Hit {
-                    plugin: pi,
-                    item_id: String::new(),
-                    title: plugins[pi].name().into(),
-                    subtitle: "Open plugin".into(),
-                },
-            })
-            .collect();
+            .map(|(score, doer, a)| (score, act(doer, a, plugins)));
+        self.hits = commands::merge(done.collect(), found.collect());
         // The data can change under an unchanged query: keep the highlight on a result.
         self.highlighted = self.highlighted.min(self.hits.len().saturating_sub(1));
     }
 
-    fn open_hit(&mut self, i: usize) {
-        let Some(hit) = self.hits.get(i) else { return };
-        let (plugin, item) = (hit.plugin, hit.item_id.clone());
-        self.select(plugin);
-        if !item.is_empty() {
-            self.plugins[plugin].open_item(&item);
+    /// Ask what can be done now, when something may have changed that. Returns whether it
+    /// did.
+    fn update_offered(&mut self, data_changed: bool) -> bool {
+        let place = self.place();
+        if !data_changed && place.is_some() && self.offered_at == place {
+            return false;
         }
+        self.offered_at = place;
+        let mut offered = Vec::new();
+        for (i, p) in self.plugins.iter().enumerate() {
+            if !self.enabled(i) || self.crashed.contains_key(p.id()) {
+                continue;
+            }
+            let on_page = !self.show_settings && self.selected == i;
+            let actions = crate::guard::guard(|| p.actions(on_page)).unwrap_or_default();
+            offered.extend(actions.into_iter().map(|a| (Some(i), a)));
+        }
+        let themes = commands::themes(self.settings.get());
+        offered.extend(themes.into_iter().map(|a| (None, a)));
+        let changed = offered != self.offered;
+        self.offered = offered;
+        changed
+    }
+
+    /// Do what a row says. Returns whether the search goes on (there is a choice to make).
+    fn pick_hit(&mut self, i: usize) -> bool {
+        let Some(hit) = self.hits.get(i) else {
+            return false;
+        };
+        let picked = hit.does.clone();
+        self.end_search();
+        match picked {
+            Does::Open(plugin, item) => {
+                self.select(plugin);
+                if let Some(item) = item {
+                    self.plugins[plugin].open_item(&item);
+                }
+            }
+            Does::Act(doer, action) if !action.choices.is_empty() => {
+                self.choosing = Some(Choosing { doer, action });
+                return true;
+            }
+            Does::Act(Some(plugin), action) => {
+                self.select(plugin);
+                let p = &mut self.plugins[plugin];
+                let id = p.id();
+                if let Err(e) = crate::guard::guard(|| p.run_action(&action.id)) {
+                    self.crashed.insert(id, e);
+                }
+            }
+            Does::Act(None, action) => {
+                self.settings.update(|s| commands::run(s, &action.id));
+            }
+        }
+        false
+    }
+
+    /// Empty the search bar and close its list.
+    fn end_search(&mut self) {
         self.query.clear();
+        self.choosing = None;
+        self.hits.clear();
+        self.hits_for = None;
+        self.offered_at = None;
     }
 
     /// Returns where the plugins' rows end.
@@ -1312,9 +1416,10 @@ impl HubApp {
             }
         }
 
-        let hint = match shortcuts::hint(ui.ctx(), &SEARCH) {
-            Some(keys) => format!("Search everything…   ({keys})"),
-            None => "Search everything…".to_owned(),
+        let hint = match (&self.choosing, shortcuts::hint(ui.ctx(), &SEARCH)) {
+            (Some(c), _) => format!("{}…", c.action.title),
+            (None, Some(keys)) => format!("Search or do something…   ({keys})"),
+            (None, None) => "Search or do something…".to_owned(),
         };
         let mut field = TextEdit::singleline(&mut self.query)
             .id(search_id)
@@ -1328,23 +1433,44 @@ impl HubApp {
         let resp = ui.add(field);
         theme::search_line(ui.painter(), p, resp.rect, focused);
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.query.clear();
+            self.end_search();
         }
         self.update_hits();
 
+        let mut picked = None;
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.hits.is_empty() {
-            self.open_hit(self.highlighted);
-            return;
+            picked = Some(self.highlighted);
+        } else if self.choosing.is_some() || !self.query.trim().is_empty() {
+            let (row, list) = self.search_results(ui, p, resp.rect);
+            picked = row;
+            // Choosing is one step of something: a press anywhere else calls it off.
+            let elsewhere = |i: &egui::InputState| {
+                let at = i.pointer.interact_pos();
+                i.pointer.any_pressed()
+                    && at.is_some_and(|at| !list.contains(at) && !resp.rect.contains(at))
+            };
+            if self.choosing.is_some() && ui.input(elsewhere) {
+                self.end_search();
+            }
         }
-        if self.query.trim().is_empty() {
-            return;
+        if picked.is_some_and(|i| self.pick_hit(i)) {
+            ui.memory_mut(|m| m.request_focus(search_id));
+            // The choices, without a frame of nothing in between.
+            ui.ctx().request_repaint();
         }
+    }
 
-        // Results drop-down under the search box.
-        let mut open = None;
-        Area::new(Id::unique("hubba-search-results"))
+    /// The list under the search bar. Returns the row that was clicked, and where it is.
+    fn search_results(
+        &self,
+        ui: &egui::Ui,
+        p: &Palette,
+        field: egui::Rect,
+    ) -> (Option<usize>, egui::Rect) {
+        let mut clicked = None;
+        let area = Area::new(Id::unique("hubba-search-results"))
             .order(Order::Foreground)
-            .fixed_pos(resp.rect.left_bottom() + egui::vec2(0.0, 6.0))
+            .fixed_pos(field.left_bottom() + egui::vec2(0.0, 6.0))
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style())
                     .fill(p.panel)
@@ -1352,53 +1478,106 @@ impl HubApp {
                     .corner_radius(p.corner.dialog)
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
-                        ui.set_width(resp.rect.width());
+                        ui.set_width(field.width());
                         if self.hits.is_empty() {
                             ui.add_space(4.0);
                             ui.label(RichText::new("  Nothing found").color(p.muted));
                             ui.add_space(4.0);
                         }
                         for (i, h) in self.hits.iter().enumerate() {
-                            let (rect, r) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 40.0),
-                                Sense::click(),
-                            );
-                            if i == self.highlighted || r.hovered() {
-                                ui.painter().rect_filled(rect, p.corner.button, p.chip);
-                            }
-                            let left = rect.left_center() + egui::vec2(10.0, 0.0);
-                            ui.painter().text(
-                                left,
-                                egui::Align2::LEFT_CENTER,
-                                self.plugins[h.plugin].icon(),
-                                egui::FontId::proportional(p.size.item),
-                                p.muted,
-                            );
-                            ui.painter().text(
-                                left + egui::vec2(24.0, 0.0),
-                                egui::Align2::LEFT_CENTER,
-                                &h.title,
-                                egui::FontId::proportional(p.size.item),
-                                p.text,
-                            );
-                            let sub = format!("{} · {}", self.plugins[h.plugin].name(), h.subtitle);
-                            ui.painter().text(
-                                rect.right_center() - egui::vec2(10.0, 0.0),
-                                egui::Align2::RIGHT_CENTER,
-                                sub,
-                                egui::FontId::proportional(p.size.small),
-                                p.muted,
-                            );
-                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                open = Some(i);
+                            if hit_row(ui, p, h, i == self.highlighted) {
+                                clicked = Some(i);
                             }
                         }
                     });
             });
-        if let Some(i) = open {
-            self.open_hit(i);
-        }
+        (clicked, area.response.rect)
     }
+}
+
+/// A row for something the search bar can do. It has an arrow, not its plugin's icon, so
+/// it never looks like something found.
+fn act(doer: Doer, a: &SearchAction, plugins: &[Box<dyn Plugin>]) -> Hit {
+    let note = match doer {
+        Some(i) if a.place.is_empty() => plugins[i].name(),
+        _ => &a.place,
+    };
+    Hit {
+        does: Does::Act(doer, a.clone()),
+        icon: "→",
+        title: a.title.clone(),
+        note: note.to_owned(),
+    }
+}
+
+/// The rows while choosing: all of them until something is typed.
+fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> Vec<Hit> {
+    let m = Matcher::new(query);
+    let mut fit: Vec<_> = c
+        .action
+        .choices
+        .iter()
+        .filter_map(|a| {
+            if m.is_empty() {
+                Some((0, a))
+            } else {
+                m.score_action(a).map(|s| (s, a))
+            }
+        })
+        .collect();
+    fit.sort_by_key(|h| std::cmp::Reverse(h.0));
+    fit.into_iter()
+        .take(commands::ROWS)
+        .map(|(_, a)| act(c.doer, a, plugins))
+        .collect()
+}
+
+/// One row in the search bar's list. True when it was clicked.
+fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
+    let size = egui::vec2(ui.available_width(), 40.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), highlighted, &h.title)
+    });
+    if highlighted || r.hovered() {
+        ui.painter().rect_filled(rect, p.corner.button, p.chip);
+    }
+    let left = rect.left_center() + egui::vec2(10.0, 0.0);
+    ui.painter().text(
+        left,
+        egui::Align2::LEFT_CENTER,
+        h.icon,
+        egui::FontId::proportional(p.size.item),
+        if matches!(h.does, Does::Act(..)) {
+            p.accent
+        } else {
+            p.muted
+        },
+    );
+    // One line each. The note gets at most half, the title what is left.
+    let line = |text: &str, size: f32, color: Color32, width: f32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            egui::TextFormat::simple(egui::FontId::proportional(size), color),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        ui.painter().layout_job(job)
+    };
+    let paint = |x: f32, text: std::sync::Arc<egui::Galley>| {
+        let at = egui::pos2(x, rect.center().y - text.size().y / 2.0);
+        ui.painter().galley(at, text, p.text);
+    };
+    let (from, to) = (left.x + 24.0, rect.right() - 10.0);
+    let note = line(&h.note, p.size.small, p.muted, (to - from) / 2.0);
+    let title = line(
+        &h.title,
+        p.size.item,
+        p.text,
+        to - from - note.size().x - 12.0,
+    );
+    paint(from, title);
+    paint(to - note.size().x, note);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// The most often plugins' `refresh` runs, however busy the window is.
@@ -1445,6 +1624,7 @@ impl eframe::App for HubApp {
             for index in &mut self.indexes {
                 index.mark_stale();
             }
+            self.offered_at = None;
             if self.settings.reload_if_changed() {
                 self.hits_for = None; // a plugin may have been switched on or off
             }
@@ -1511,6 +1691,7 @@ impl eframe::App for HubApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.motion.follow(ui.ctx());
         let p = self.palette(&ui.ctx().clone());
         self.install_shortcuts(ui.ctx());
         self.back_and_forward(&ui.ctx().clone());

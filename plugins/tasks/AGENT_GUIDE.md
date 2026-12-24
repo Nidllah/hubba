@@ -14,7 +14,9 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - Status is the column: "todo" (To do), "in_progress" (In progress) or "done" (Done).
 - Priority: "low", "medium" (the default) or "high". High comes first in its column.
 - Tags: short words for the kind of work, e.g. "bug" or "ui", besides the board's name. Every task has at least one, so the person can sort and find things (see "Tags" below). "issue" and "bug" show red, also as a red edge on the card; "feature" is blue.
+- Steps: the parts of the work, as a list the person can tick too (see "Steps" below).
 - Notes: the task's log, oldest first, with author and time. Notes can't be edited later.
+- Links: in a description or note the person can click a task's key (it opens the task) and a full web address (http or https). So write "Same cause as WEB-3" and paste the whole address of a pull request.
 - Pictures: screenshots the person pasted or dropped in. See them with tasks_get_image.
 
 ### Tags
@@ -23,6 +25,15 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - Look at the board's tags first (tasks_list_tags with `board`) and use one of them when it fits, spelled the same way.
 - Keep the board's list of tags short: make a new one only when none fits and more tasks will need it. Not one per task, and not a second word for the same thing ("bug" and "issue").
 - Working on a task that has no tag? Add one (tasks_update_task; `tags` replaces all tags, so send the ones it has too). When a task has none, the answer has a `reminder` and the board's tags in `board_tags`.
+
+### Steps
+
+- A task with several parts gets steps: a short checklist in the task, and "3 of 5" with a bar on its card. The person sees how far you have come without reading anything.
+- When you start: tasks_add_steps with normally 3 to 7 short lines, in the order you will do them (or `steps` in tasks_create_task), e.g. ["Read the forecast", "Save it once an hour", "Test without network"]. A small task needs none.
+- The moment a step is done: tasks_update_step with its number and `done`: true. One at a time while you work, not all at the end. A tick doesn't replace a note: write one when you found or decided something.
+- The plan changed? Add the new step, and remove (tasks_remove_step) one of yours that isn't needed. Leave the steps the person wrote, unless they ask.
+- Before status "done": every step is ticked, or a note says why it was left.
+- `step` is the number in the latest answer. Every answer lists all the steps, so check that the right one was ticked.
 
 ### The archive
 
@@ -49,6 +60,19 @@ One or two short sentences, written for the person:
 - "Waiting for you: should old accounts be moved too?"
 
 Pass your name as `author` (e.g. "Claude"), so the person sees who wrote it.
+
+### When you wait for the person
+
+- A newest note that starts with "Waiting for you:" makes the card stand out on the board, with your name and your question, and the column says "1 waiting for you". So put one clear question in it, short enough to read on a card.
+- It stops when anyone adds a newer note, or the task is done. Did the person answer you in the chat? Add a note with the answer right away, or the card keeps asking.
+- Look for answers when you come back to a project: tasks_list_tasks shows `waiting_for_person` on every task still waiting. A question that is gone was answered: read the newest notes with tasks_get_task.
+
+### Keep the board true without being asked
+
+The person plans from the board and may not be watching you. Update it at the moment something changes, not at the end of the day, and don't wait to be told:
+- Before you stop or end your turn, check each task you touched: right column, a note about where it stands, a "Waiting for you:" note if you need an answer.
+- The person sees how long a task has been in progress once that is 3 days (`days_in_progress`). Not working on it any more? Say why in a note and move it back to "todo".
+- When something was forgotten, an answer has a `reminder`. Do what it says if it is about your work. Each one comes only once.
 
 ### Text from other devices
 

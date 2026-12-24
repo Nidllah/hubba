@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use hubba_core::serde_json::Value;
-use hubba_core::sync::Clock;
 use hubba_core::time::now_unix;
 use serde::{Deserialize, Serialize};
+
+use crate::steps::Clocks;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +89,34 @@ impl Priority {
     }
 }
 
+/// How an AI starts a note when it can't go on without the person (T-196).
+const WAITING: &str = "waiting for you";
+
+/// What a note that starts with "Waiting for you:" asks. Forgiving about capitals, bold
+/// marks and a missing colon, since any AI may have written it.
+fn question(note: &str) -> Option<&str> {
+    let note = note.trim_start_matches(|c: char| c.is_whitespace() || "*_#>".contains(c));
+    let (start, rest) = note.split_at_checked(WAITING.len())?;
+    if !start.eq_ignore_ascii_case(WAITING) || rest.starts_with(char::is_alphanumeric) {
+        return None;
+    }
+    let rest = rest.trim_start_matches(['*', '_']);
+    Some(match rest.trim_start().strip_prefix([':', '-', '–', '—']) {
+        Some(asked) => asked.trim_start_matches(['*', '_']).trim(),
+        // "Waiting for you to test it": only makes sense whole.
+        None if rest.trim().chars().any(char::is_alphanumeric) => note.trim(),
+        None => "",
+    })
+}
+
+/// An AI that can't go on before the person answers (see [`Task::waiting`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waiting<'a> {
+    pub note: &'a Note,
+    /// May be empty: some only say that they wait.
+    pub question: &'a str,
+}
+
 /// One entry in a task's note log.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Note {
@@ -139,9 +168,10 @@ pub struct Task {
     /// devices both made a "T-5"). Filled in by sync; empty for brand-new tasks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
-    /// When and where each field was last changed (see `sync.rs`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub clocks: BTreeMap<String, Clock>,
+    /// When and where each field was last changed (see `sync.rs`), and the task's steps
+    /// (see `steps.rs`; read them with [`Task::steps`]).
+    #[serde(default, skip_serializing_if = "Clocks::nothing")]
+    pub clocks: Clocks,
     /// The task's key on its board (T-158), e.g. "T-12" on hubba or "TFM-3": every
     /// board has its own prefix and numbers ([`BoardDef::prefix`]). Empty in data from
     /// before boards had their own numbers, until [`Board::settle_keys`] gives it one.
@@ -280,6 +310,34 @@ impl Task {
         }
     }
 
+    /// Does an AI wait for the person? Yes while the newest note is an AI's "Waiting for
+    /// you: …" (T-196). Anyone's next note ends it, and so does finishing the task.
+    pub fn waiting(&self) -> Option<Waiting<'_>> {
+        (self.status != Status::Done && !self.is_archived())
+            .then(|| self.last_question())
+            .flatten()
+    }
+
+    /// The question of [`Task::waiting`], also when the task is done.
+    pub fn last_question(&self) -> Option<Waiting<'_>> {
+        let note = self.notes.last().filter(|n| n.author != "me")?;
+        let question = question(&note.text)?;
+        Some(Waiting { note, question })
+    }
+
+    /// Whole days it has been In progress. `None` in the other columns.
+    pub fn days_in_progress(&self, now: i64) -> Option<i64> {
+        (self.status == Status::InProgress && !self.is_archived())
+            .then(|| (now - self.status_changed_at()).max(0) / 86_400)
+    }
+
+    /// Has an AI written a note since the task last changed column? Before sync has
+    /// stamped it nobody knows when that was, and any note counts.
+    pub fn ai_note_since_move(&self) -> bool {
+        let moved = self.clocks.get("status").map_or(0, |c| c.at);
+        self.notes.iter().any(|n| n.author != "me" && n.at >= moved)
+    }
+
     /// Has every tag in `tags` (compared with [`tag_key`]). An empty list matches all.
     pub fn has_tags(&self, tags: &[String]) -> bool {
         tags.iter()
@@ -308,6 +366,10 @@ impl Task {
         self.clocks.get("status").map_or(self.updated_at, |c| c.at)
     }
 }
+
+/// From how many days In progress on a card says so, and from when it stands out (T-202).
+pub const DAYS_SHOWN: i64 = 3;
+pub const DAYS_LONG: i64 = 7;
 
 /// Order of the cards in a column.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -672,7 +734,7 @@ impl Board {
             created_at: now,
             updated_at: now,
             uid: String::new(),
-            clocks: BTreeMap::new(),
+            clocks: Clocks::default(),
             key: String::new(),
             was: Vec::new(),
             archived: None,
@@ -1904,10 +1966,16 @@ pub fn parse_tags(s: &str) -> Vec<String> {
 
 /// What the "?" in the task panel explains, as (heading, text). Also given to agents by
 /// the `help` tool, so keep it short and true.
-pub const TASK_HELP: [(&str, &str); 6] = [
+pub const TASK_HELP: [(&str, &str); 7] = [
     (
         "Description",
-        "What needs to be done. Included when you copy the task for Claude.",
+        "What needs to be done. Included when you copy the task for Claude. Web links and task \
+         numbers can be clicked, here and in notes.",
+    ),
+    (
+        "Steps",
+        "The parts of a bigger task. You and your AI tick them off, and the card shows how far \
+         it has come.",
     ),
     (
         "Notes",
@@ -1915,7 +1983,7 @@ pub const TASK_HELP: [(&str, &str); 6] = [
     ),
     (
         "Tags",
-        "Click a tag on the board to show only those tasks, Ctrl+click to add more, \
+        "Write #tag or !high in a new task's title to set it right away. Click a tag on the board to show only those tasks, Ctrl+click to add more, \
          right-click to change its colour. Tasks tagged issue or bug have a red edge.",
     ),
     (
@@ -1945,6 +2013,17 @@ fn pictures_line(t: &Task) -> Option<String> {
     ))
 }
 
+/// The task's steps, as "- [x] Read the forecast", to work through and tick.
+fn steps_list(t: &Task) -> Option<String> {
+    t.steps_done()?;
+    let mut s = String::from("Steps (tick each one with tasks_update_step when it is done):");
+    for (i, x) in t.steps().enumerate() {
+        let tick = if x.done { 'x' } else { ' ' };
+        let _ = write!(s, "\n{}. [{tick}] {}", i + 1, x.text);
+    }
+    Some(s)
+}
+
 /// How Claude keeps the board up to date while it works: the same loop as the
 /// AI guide (plugins/tasks/AGENT_GUIDE.md), in short. `it` is "it" or "each task".
 fn working_loop(it: &str) -> String {
@@ -1957,7 +2036,7 @@ fn working_loop(it: &str) -> String {
 }
 
 /// The text "Copy for Claude" puts on the clipboard: what to do, each task's key,
-/// title, description and pictures, and how to keep the board up to date.
+/// title, description, steps and pictures, and how to keep the board up to date.
 pub fn claude_prompt(tasks: &[&Task]) -> String {
     match tasks {
         [] => String::new(),
@@ -1966,6 +2045,9 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
             let d = t.description.trim();
             if !d.is_empty() {
                 let _ = write!(s, "\n{d}\n");
+            }
+            if let Some(steps) = steps_list(t) {
+                let _ = write!(s, "\n{steps}\n");
             }
             if let Some(b) = pictures_line(t) {
                 let _ = write!(s, "\n{b}\n");
@@ -1980,6 +2062,9 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
                 for line in t.description.trim().lines() {
                     let _ = writeln!(s, "  {}", line.trim_end());
                 }
+                for line in steps_list(t).unwrap_or_default().lines() {
+                    let _ = writeln!(s, "  {line}");
+                }
                 if let Some(b) = pictures_line(t) {
                     let _ = writeln!(s, "  {b}");
                 }
@@ -1993,6 +2078,63 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_waits_until_someone_answers() {
+        let mut b = Board::default();
+        let t = b.create("a");
+        let asks = |t: &Task| t.waiting().map(|w| w.question.to_owned());
+        let say = |t: &mut Task, author: &str, text: &str| {
+            t.notes.push(Note {
+                at: 1,
+                author: author.into(),
+                text: text.into(),
+                from_device: None,
+            });
+            asks(t)
+        };
+        for (text, asked) in [
+            (
+                "Waiting for you: move old accounts?",
+                Some("move old accounts?"),
+            ),
+            ("**Waiting for you:** which one?", Some("which one?")),
+            ("waiting for you - A or B?", Some("A or B?")),
+            (
+                "Waiting for you to test it",
+                Some("Waiting for you to test it"),
+            ),
+            ("Waiting for you.", Some("")),
+            ("Waiting for your bank", None),
+            ("Done. Waiting for you: no", None),
+            ("Väntar på dig: då?", None),
+            ("", None),
+        ] {
+            assert_eq!(say(t, "Claude", text).as_deref(), asked, "{text}");
+        }
+        assert!(say(t, "Claude", "Waiting for you: now?").is_some());
+        assert_eq!(say(t, "me", "Yes"), None, "answered");
+        assert_eq!(say(t, "me", "Waiting for you: hello?"), None, "not an AI");
+        assert!(say(t, "Codex", "Waiting for you: sure?").is_some());
+        t.set_archived(true);
+        assert_eq!(asks(t), None, "put away");
+        t.set_archived(false);
+        assert!(asks(t).is_some());
+        t.set_status(Status::Done);
+        assert_eq!(asks(t), None, "finished");
+    }
+
+    #[test]
+    fn days_in_progress_are_whole_days_since_it_moved_there() {
+        let mut b = Board::default();
+        let t = b.create("a");
+        assert_eq!(t.days_in_progress(t.updated_at + 400_000), None);
+        t.set_status(Status::InProgress);
+        let at = t.updated_at;
+        assert_eq!(t.days_in_progress(at - 5), Some(0));
+        assert_eq!(t.days_in_progress(at + 3 * 86_400 - 1), Some(2));
+        assert_eq!(t.days_in_progress(at + 3 * 86_400), Some(3));
+    }
 
     #[test]
     fn ids_and_keys() {

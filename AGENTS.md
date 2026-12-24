@@ -32,6 +32,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/theme/fjord.rs …   A theme each (its fonts and pictures are in assets/themes/)
   src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
+  src/web.rs             Web addresses in text: where one ends, which site it goes to
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the
                            fonts a theme brings
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
@@ -55,11 +56,13 @@ crates/hubba-app/      The binary `hubba`
   AGENT_GUIDE.md         The app's part of what an AI is told about hubba (see guide.rs)
   src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba guide`, `hubba where`
   src/app.rs             Window: sidebar, search bar, central plugin area
+  src/commands.rs        What the search bar (Ctrl+K) lists: things found + things it can do
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
+  src/motion.rs          The computer's "less movement" setting (plugins ask `theme::still`)
   src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
   src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
@@ -84,12 +87,19 @@ plugins/tasks/         The first plugin: a task board
   src/view.rs            Tag filter + column sort on this computer (view.json)
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/board_ui.rs        "New board" and "Board settings": name, tags (rename, colour), delete
+  src/glide.rs           Cards glide to a new place and glow, also when an AI moved them
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
+  src/actions.rs         What the search bar can do here: new task, move the open one…
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
+  src/steps.rs           Steps in a task: each one merged on its own, kept by older hubbas
+  src/steps_ui.rs        The checklist in the open task, "3 of 5" and the bar on its card
   src/example.rs         The made-up board Settings > Appearance shows the themes with
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
+  src/links.rs           Web links and task keys in notes and descriptions can be clicked
+  src/quick.rs           "#bug !high" in a new task's title: what it means, suggestions
+  src/quick_ui.rs        The "New task" field, and what is shown under it before Enter
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
   src/lib.rs             Plugin impl + agent tools
@@ -343,6 +353,7 @@ cargo run -- tools        # see its agent tools
 | `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
 | `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |
 | `open_item` | user picked one of your search results | select/show that item |
+| `actions` / `run_action` | while the user searches / picks one | things the search bar (Ctrl+K) can do right now ("Move T-12 to Done"). Start with the verb, offer only what can be undone and would change something; each must be an agent tool too |
 | `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON (a plain JSON string is sent as plain text) or an error string |
 | `agent_guide` | when an AI connects, and by `hubba_guide` | plain-English how-to for AIs; first paragraph = the short version (see below) |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
