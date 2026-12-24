@@ -30,8 +30,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::history;
 
 /// How long to wait for another process that is saving. It needs a few hundredths of a
-/// second, so this only runs out if it hangs.
-const TURN_WAIT: Duration = Duration::from_secs(5);
+/// second, so this only runs out if it hangs. In the interpreter Miri one save takes
+/// seconds, so there a turn is worth waiting much longer for.
+const TURN_WAIT: Duration = Duration::from_secs(if cfg!(miri) { 600 } else { 5 });
 /// How long to keep trying when the file can't be read or replaced (on Windows a virus
 /// scanner or a backup program may hold it for a moment).
 const FILE_WAIT: Duration = Duration::from_secs(1);
@@ -714,6 +715,7 @@ mod tests {
 
     #[test]
     fn many_writers_at_once_lose_nothing() {
+        const EACH: u32 = if cfg!(miri) { 10 } else { 50 };
         let dir = temp_dir("many-writers");
         let path = dir.join("data.json");
         let writers: Vec<_> = (0..4)
@@ -721,7 +723,7 @@ mod tests {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     let mut s: JsonStore<List> = JsonStore::open(path);
-                    for n in 0..50 {
+                    for n in 0..EACH {
                         s.update(|d| d.items.push(w * 100 + n));
                     }
                 })
@@ -733,7 +735,7 @@ mod tests {
         let mut s: JsonStore<List> = JsonStore::open(&path);
         s.update(|d| d.items.sort_unstable());
         let all: Vec<u32> = (0..4)
-            .flat_map(|w| (0..50).map(move |n| w * 100 + n))
+            .flat_map(|w| (0..EACH).map(move |n| w * 100 + n))
             .collect();
         assert_eq!(s.get().items, all);
         let _ = fs::remove_dir_all(&dir);
