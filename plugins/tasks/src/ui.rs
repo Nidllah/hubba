@@ -17,7 +17,7 @@ use hubba_core::time::{now_unix, relative};
 use crate::conflict_ui::Choice;
 use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
-    TAG_COLORS,
+    DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
 };
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
@@ -744,7 +744,10 @@ const PICKER_PAD: f32 = 8.0;
 
 /// Something the person did on the board this frame, applied after drawing.
 pub(crate) enum Action {
+    /// A card was clicked: open its task, or close it again.
     Select(u64),
+    /// Open this task (it stays open if it is).
+    Open(u64),
     Move(u64, Status),
     /// A tag was clicked; `true` = with Ctrl (add to the filter).
     Tag(String, bool),
@@ -989,8 +992,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     // T-57: in narrow windows cards, headers and tags drew over each other. Now a
     // narrow page shows one column at a time, with a switch above it.
     let statuses: Vec<Status> = if plugin.ui.one_column {
-        let counts = Status::ALL.map(|s| board.column(s, view.sort(s), &shown).len());
-        column_switch(ui, p, &mut column, counts);
+        let cards = Status::ALL.map(|s| board.column(s, view.sort(s), &shown));
+        let waiting = cards.each_ref().map(|c| waiting_in(c));
+        column_switch(ui, p, &mut column, cards.map(|c| c.len()), waiting);
         ui.add_space(8.0);
         vec![column]
     } else {
@@ -1022,8 +1026,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     ui.horizontal_top(|ui| {
         for &status in &statuses {
             if aside(status) {
-                let count = board.column(status, view.sort(status), &shown).len();
-                placed.push(strip(ui, p, &lk, status, count, col_h, &mut actions));
+                let cards = board.column(status, view.sort(status), &shown);
+                placed.push(strip(ui, p, &lk, status, &cards, col_h, &mut actions));
                 continue;
             }
             let col_w = open
@@ -1078,6 +1082,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 None => name.bold(p),
                             }));
                             count_label(ui, p, status, cards.len());
+                            if let Some(id) = waiting_badge(ui, p, status, &cards, selected) {
+                                actions.push(Action::Open(id));
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 // ⌃/⌄ folds Done to its first cards (T-60).
                                 if can_fold(status) {
@@ -1320,6 +1327,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::Select(id) => {
                 plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
             }
+            Action::Open(id) => plugin.ui.selected = Some(id),
             Action::Move(id, status) => {
                 let mut from = status;
                 plugin.store.update(|b| {
@@ -1601,14 +1609,19 @@ fn strip(
     p: &Palette,
     lk: &BoardColors,
     status: Status,
-    count: usize,
+    cards: &[&Task],
     h: f32,
     actions: &mut Vec<Action>,
 ) -> egui::Rect {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(STRIP_W, h), Sense::click());
+    let (count, waiting) = (cards.len(), waiting_in(cards));
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Show this column again");
+        .on_hover_text(if waiting > 0 {
+            format!("{}. Show this column again", waiting_text(waiting))
+        } else {
+            "Show this column again".to_owned()
+        });
     let dropping =
         egui::DragAndDrop::has_payload_of_type::<u64>(ui.ctx()) && resp.contains_pointer();
     let stroke = if dropping {
@@ -1645,6 +1658,9 @@ fn strip(
         egui::epaint::TextShape::new(corner, galley, p.text)
             .with_angle(std::f32::consts::FRAC_PI_2),
     );
+    if waiting > 0 {
+        painter.circle_filled(egui::pos2(cx, rect.bottom() - 42.0), 5.0, p.warning);
+    }
     let c = if resp.hovered() {
         p.text
     } else {
@@ -1929,6 +1945,114 @@ fn count_label(ui: &mut egui::Ui, p: &Palette, status: Status, n: usize) {
     theme::badge(ui, p, text, fill);
 }
 
+/// How many of these cards wait for the person (T-196).
+fn waiting_in(cards: &[&Task]) -> usize {
+    cards.iter().filter(|t| t.waiting().is_some()).count()
+}
+
+fn waiting_text(n: usize) -> String {
+    format!("{n} waiting for you")
+}
+
+/// The task a click on "2 waiting for you" opens: the first that waits, or the one after
+/// the open task, so clicking again goes through them all.
+fn next_waiting(cards: &[&Task], open: Option<u64>) -> Option<u64> {
+    let ids: Vec<u64> = cards
+        .iter()
+        .filter(|t| t.waiting().is_some())
+        .map(|t| t.id)
+        .collect();
+    let at = ids.iter().position(|id| Some(*id) == open);
+    ids.get(at.map_or(0, |i| (i + 1) % ids.len())).copied()
+}
+
+/// "1 waiting for you" in a column's header, shorter where there is no room for all of it
+/// beside the column's buttons. Returns the task to open when it was clicked.
+fn waiting_badge(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    status: Status,
+    cards: &[&Task],
+    open: Option<u64>,
+) -> Option<u64> {
+    /// The narrowest the buttons to its right get: sort and copy.
+    const BUTTONS: f32 = 76.0;
+    let n = waiting_in(cards);
+    if n == 0 {
+        return None;
+    }
+    let id = egui::Id::unique(("tasks-waiting", status));
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let font = p.bold_font(p.size.small);
+    let room = ui.available_width() - BUTTONS;
+    let fits = |text: &String| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), p.text);
+        text.size().x + 12.0 <= room
+    };
+    let text = [waiting_text(n), format!("{n} waiting")]
+        .into_iter()
+        .find(fits)
+        .unwrap_or_else(|| n.to_string());
+    let fill = if hovered {
+        p.warning.lerp_to_gamma(p.text, 0.25)
+    } else {
+        p.warning
+    };
+    let text = RichText::new(text).size(p.size.small).bold(p);
+    let badge = theme::badge(ui, p, text.color(p.on_fill), fill);
+    let click = ui
+        .interact(badge.rect.expand2(egui::vec2(0.0, 4.0)), id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if n == 1 {
+            "An AI needs your answer. Click to open the task"
+        } else {
+            "AIs need your answer. Click to open the tasks one by one"
+        });
+    click.clicked().then(|| next_waiting(cards, open)).flatten()
+}
+
+/// Under a card's tags: what an AI asks the person (T-196), and how long the task has been
+/// In progress once that is long (T-202).
+fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) {
+    /// Longer questions end with "…"; the whole one is in the task's notes.
+    const ROWS: usize = 3;
+    let bold = |text: String, color| {
+        let text = RichText::new(text).size(p.size.small).bold(p).color(color);
+        egui::Label::new(text).wrap()
+    };
+    if let Some(w) = t.waiting() {
+        let who = match w.note.author.trim() {
+            "" | "agent" => "An AI",
+            name => name,
+        };
+        ui.add_space(2.0);
+        ui.add(bold(format!("{who} is waiting for you"), p.warning));
+        if !w.question.is_empty() {
+            let font = egui::FontId::proportional(p.size.note);
+            let mut text = w.question.split_whitespace().collect::<Vec<_>>().join(" ");
+            // It followed a colon in the note; here it starts a line.
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            let mut job = egui::text::LayoutJob::simple(text, font, p.text, ui.available_width());
+            job.wrap.max_rows = ROWS;
+            ui.add(egui::Label::new(job).wrap());
+        }
+    }
+    let days = t.days_in_progress(now_unix()).unwrap_or(0);
+    if days >= DAYS_SHOWN {
+        let color = if days >= DAYS_LONG {
+            p.warning
+        } else {
+            p.muted
+        };
+        ui.add_space(2.0);
+        ui.add(bold(format!("{days} days in progress"), color));
+    }
+}
+
 /// A card's priority. "High" may have a label of its own colour behind it.
 fn priority_label(ui: &mut egui::Ui, p: &Palette, t: &Task) {
     let loud = p.style.loud_high && t.priority == Priority::High;
@@ -2093,6 +2217,9 @@ fn card_body(
             }
         });
     }
+    if !c.old {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t));
+    }
     CardParts { key, chips }
 }
 
@@ -2103,6 +2230,7 @@ pub(crate) fn column_switch(
     p: &Palette,
     column: &mut Status,
     counts: [usize; 3],
+    waiting: [usize; 3],
 ) {
     let i = Status::ALL.iter().position(|s| s == column).unwrap_or(0);
     let n = Status::ALL.len();
@@ -2127,10 +2255,14 @@ pub(crate) fn column_switch(
                 .size(p.size.body)
                 .color(if on { p.text } else { p.muted });
             let text = if on { text.bold(p) } else { text };
-            if ui
-                .add(egui::Button::selectable(on, text).corner_radius(p.corner.button))
-                .clicked()
-            {
+            let mut b = ui.add(egui::Button::selectable(on, text).corner_radius(p.corner.button));
+            if waiting[k] > 0 {
+                // In the corner, so nothing moves when an AI starts or stops waiting.
+                let at = b.rect.right_top() + egui::vec2(-3.0, 3.0);
+                ui.painter().circle_filled(at, 4.0, p.warning);
+                b = b.on_hover_text(waiting_text(waiting[k]));
+            }
+            if b.clicked() {
                 *column = *s;
             }
         }
@@ -2147,20 +2279,27 @@ fn card_frame(
     p: &Palette,
     lk: &BoardColors,
     t: &Task,
-    selected: bool,
+    c: CardInfo,
     hovered: bool,
     lifted: bool,
 ) -> Frame {
+    let selected = !lifted && (c.selected || c.mark.is_some());
+    let waiting = !c.old && t.waiting().is_some();
     let pad = card_size(p, t.priority).0;
     let done = t.status == Status::Done && !lifted;
     let unboxed = done && p.style.done_unboxed && !hovered;
+    let fill = match (hovered, selected) {
+        (true, true) => lk.card_selected_hover,
+        (true, false) => lk.card_hover,
+        (false, true) => lk.card_selected,
+        (false, false) if done => lk.card_done,
+        (false, false) => lk.card,
+    };
     Frame::new()
-        .fill(match (hovered, selected) {
-            (true, true) => lk.card_selected_hover,
-            (true, false) => lk.card_hover,
-            (false, true) => lk.card_selected,
-            (false, false) if done => lk.card_done,
-            (false, false) => lk.card,
+        .fill(if waiting && !selected {
+            fill.lerp_to_gamma(p.warning, 0.08)
+        } else {
+            fill
         })
         .stroke(match (lifted, selected) {
             (true, _) => Stroke::new(1.5, p.accent),
@@ -2173,6 +2312,7 @@ fn card_frame(
                 };
                 Stroke::new(width, lk.card_selected_line)
             }
+            (false, false) if waiting => Stroke::new(2.0, p.warning),
             (false, false) if unboxed => Stroke::new(1.0, Color32::TRANSPARENT),
             (false, false) => Stroke::new(1.0, lk.card_line),
         })
@@ -2313,7 +2453,7 @@ fn card(
             ui.multiply_opacity(0.6);
         }
         let shadow = ui.painter().add(egui::Shape::Noop);
-        let inner = card_frame(p, lk, t, c.selected || marked, hovered, false).show(ui, |ui| {
+        let inner = card_frame(p, lk, t, c, hovered, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             card_body(ui, p, board, view, t, c)
         });
@@ -2370,7 +2510,7 @@ fn card(
                 .fixed_pos(pos - grab)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
-                    let inner = card_frame(p, lk, t, false, false, true).show(ui, |ui| {
+                    let inner = card_frame(p, lk, t, c, false, true).show(ui, |ui| {
                         // Frame margins: 14 + 12 and the 1.5 stroke on both sides.
                         ui.set_width(width - 29.0);
                         if t.status == Status::Done {
@@ -3062,6 +3202,28 @@ mod tests {
         assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 30.0), 3);
         // A "+N" chip too wide to share a row leaves only the first row of tags.
         assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 70.0), 2);
+    }
+
+    #[test]
+    fn clicking_the_badge_goes_through_the_waiting_tasks() {
+        let mut b = Board::default();
+        for asks in [true, false, true] {
+            let t = b.create("x");
+            t.notes.push(super::Note {
+                at: 1,
+                author: "Claude".into(),
+                text: if asks { "Waiting for you: ok?" } else { "Done" }.into(),
+                from_device: None,
+            });
+        }
+        let cards: Vec<&super::Task> = b.tasks.iter().collect();
+        assert_eq!(super::waiting_in(&cards), 2);
+        let next = |open| super::next_waiting(&cards, open);
+        assert_eq!(next(None), Some(1));
+        assert_eq!(next(Some(2)), Some(1));
+        assert_eq!(next(Some(1)), Some(3));
+        assert_eq!(next(Some(3)), Some(1));
+        assert_eq!(super::next_waiting(&cards[1..2], None), None);
     }
 
     #[test]
