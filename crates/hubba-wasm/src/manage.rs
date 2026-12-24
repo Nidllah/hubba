@@ -1,7 +1,8 @@
 //! What the person sees of `github.rs`, `install.rs` and `login.rs`: one dialog that shows
 //! everything about a plugin before it is installed, the buttons beside an installed one,
 //! and the login. The app draws [`Manager::dialogs`] over any page, and the rest in
-//! Settings.
+//! Settings. What an AI suggests waits in [`Manager::suggestion`], a strip on every page; a
+//! link the person pasted opens the dialog at once.
 //!
 //! Nothing is installed or updated without a click here, and an update that wants more than
 //! the installed version shows what before it is put in place.
@@ -22,11 +23,16 @@ use crate::github::{self, Fetch, Link, Online, Release};
 use crate::install::{self, Changes, Installed, Now, Offer};
 use crate::login::{self, Login, Logins};
 use crate::permissions::Permissions;
+use crate::readme::{self, Story};
+use crate::suggest::Suggestions;
 use crate::WasmPlugin;
 
 /// Look for new versions again after this long, when the list is open.
 const LOOK_AGAIN: Duration = Duration::from_mins(10);
 const WIDTH: f32 = 460.0;
+/// What the plugin says about itself, beside what it wants.
+const STORY_WIDTH: f32 = 400.0;
+const STORY_GAP: f32 = 24.0;
 
 /// What the list needs to know about one of the user's own plugins.
 #[derive(Clone, Debug)]
@@ -87,6 +93,7 @@ struct Found {
     offer: Offer,
     /// For an update: what it has that the installed version doesn't.
     changes: Option<Changes>,
+    story: Story,
 }
 
 /// The fields for one login.
@@ -229,9 +236,21 @@ struct Shown {
     update: Option<(Installed, Changes)>,
     /// It takes the place of a file of the user's own.
     own_file: bool,
+    story: Shelf,
     forms: Vec<Form>,
     ai: bool,
     error: Option<String>,
+}
+
+/// What its README says, ready to draw.
+#[derive(Default)]
+struct Shelf {
+    text: Vec<String>,
+    /// Not handed to the graphics card yet.
+    new: Vec<egui::ColorImage>,
+    pictures: Vec<egui::TextureHandle>,
+    /// The picture that is shown large.
+    at: usize,
 }
 
 /// The dialogs about the user's plugins and what is known about newer versions.
@@ -245,6 +264,11 @@ pub struct Manager {
     looked: Option<Instant>,
     permissions: Permissions,
     logins: Logins,
+    suggestions: Suggestions,
+    /// The oldest plugin an AI suggests that waits for an answer.
+    suggested: Option<Link>,
+    /// What the person looks at, by the name they or the AI gave.
+    looks_at: Option<Link>,
 }
 
 impl Manager {
@@ -254,7 +278,11 @@ impl Manager {
 
     /// The same with another GitHub (for tests).
     pub fn with(ctx: &PluginContext, web: Web) -> Self {
+        let mut suggestions = Suggestions::open(ctx.data_dir());
         Self {
+            suggested: suggestions.waiting().into_iter().next(),
+            suggestions,
+            looks_at: None,
             ctx: ctx.clone(),
             web,
             open: None,
@@ -284,6 +312,54 @@ impl Manager {
             eprintln!("hubba: can't fetch a plugin: {e}");
         }
         told
+    }
+
+    /// An AI may have suggested something (in another process). Like a plugin's `refresh`.
+    pub fn refresh(&mut self) {
+        self.suggested = self.suggestions.waiting().into_iter().next();
+    }
+
+    /// The strip along the top of every page while a plugin that an AI suggests waits for an
+    /// answer. It says where the plugin comes from and nothing else: whatever more there is
+    /// to read is somebody's text, and comes with the dialog.
+    pub fn suggestion(&mut self, ui: &mut Ui, p: &Palette) {
+        let Some(link) = self.suggested.clone() else {
+            return;
+        };
+        let (mut yes, mut no) = (false, false);
+        let mix = |t| p.bg.lerp_to_gamma(p.accent, t);
+        egui::Panel::top(egui::Id::unique("hubba-suggestion"))
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(mix(0.16))
+                    .inner_margin(Margin::symmetric(24, 8))
+                    .stroke(Stroke::new(1.0, mix(0.45))),
+            )
+            .show(ui, |ui| {
+                egui::Sides::new().shrink_left().truncate().show(
+                    ui,
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new("Your AI suggests a plugin").bold(p));
+                            let to = format!("github.com/{link}");
+                            let text = RichText::new(&to).size(p.size.note).color(p.accent);
+                            ui.hyperlink_to(text, format!("https://{to}"));
+                        });
+                    },
+                    |ui| {
+                        yes = filled(ui, p, "Look at it", p.accent);
+                        no = plain(ui, p, "No thanks");
+                    },
+                );
+            });
+        if no {
+            self.suggestions.decline(&link);
+            self.refresh();
+        } else if yes {
+            self.look_up(&link.to_string());
+        }
     }
 
     /// The list of plugins is shown: look for newer versions now and then.
@@ -415,7 +491,11 @@ impl Manager {
             let running = WasmPlugin::load(&file, ctx)?;
             let offer = Offer::new(release, bytes, ctx)?;
             let changes = Some(offer.changes(&have, &running));
-            Ok(Found { offer, changes })
+            Ok(Found {
+                offer,
+                changes,
+                story: Story::default(),
+            })
         });
         self.open = Some(Open::Fetching {
             link: String::new(),
@@ -434,11 +514,13 @@ impl Manager {
             return;
         };
         let what = format!("Looking at {link}…");
+        self.looks_at = Some(link.clone());
         let found = self.fetch(move |web, ctx| {
             let release = github::look_up(web, &link)?;
             let bytes = github::download(web, &release)?;
             let offer = Offer::new(release, bytes, ctx)?;
             Ok(Found {
+                story: readme::fetch(web, &offer.release),
                 offer,
                 changes: None,
             })
@@ -491,7 +573,16 @@ impl Manager {
         update: Option<&'static str>,
         running: &[(&str, &str)],
     ) -> Result<Box<Shown>, String> {
-        let Found { offer, changes } = found;
+        let Found {
+            offer,
+            changes,
+            story,
+        } = found;
+        let story = Shelf {
+            text: story.text,
+            new: story.pictures,
+            ..Shelf::default()
+        };
         let now = offer.now(self.ctx.data_dir(), running.iter().copied())?;
         let id = offer.plugin().id();
         let update = match (now, changes) {
@@ -510,6 +601,7 @@ impl Manager {
             (now, None) => {
                 return Ok(Box::new(Shown {
                     own_file: now == Now::OwnFile,
+                    story,
                     forms: self.forms(&offer, |_| true),
                     offer,
                     update: None,
@@ -526,6 +618,7 @@ impl Manager {
             forms: self.forms(&offer, new),
             ai: self.permissions.ai_may_use(id),
             own_file: false,
+            story,
             offer,
             update,
             error: None,
@@ -572,6 +665,12 @@ impl Manager {
             f.save(id, &mut self.logins);
         }
         self.newer.remove(id);
+        // Under the name it was asked for by, and the one it has (it may have been renamed).
+        let named = Link::parse(&shown.offer.release.repo.name);
+        for link in self.looks_at.take().into_iter().chain(named) {
+            self.suggestions.done(&link);
+        }
+        self.refresh();
         self.ctx.request_repaint();
         true
     }
@@ -704,13 +803,43 @@ impl Manager {
     ) {
         let (mut yes, mut no) = (false, false);
         let modal = dialog("offer", p).show(ctx, |ui| {
-            ui.set_width(WIDTH);
+            // What it says about itself stands beside what it wants, never above: nobody
+            // should have to scroll past pictures to see what they say yes to.
+            let both = STORY_WIDTH + STORY_GAP + WIDTH;
+            let story = !shown.story.is_empty();
+            let beside = story && ctx.content_rect().width() >= both + 80.0;
+            ui.set_width(if beside { both } else { WIDTH });
             shown.header(ui, p);
             // The buttons stay in sight in a small window.
             let most = (ctx.content_rect().height() - 220.0).max(120.0);
-            egui::ScrollArea::vertical()
-                .max_height(most)
-                .show(ui, |ui| shown.body(ui, p));
+            let area = |name: &str| {
+                egui::ScrollArea::vertical()
+                    .id_salt(name)
+                    .max_height(most)
+                    .auto_shrink([false, true])
+            };
+            if beside {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = STORY_GAP;
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.set_width(STORY_WIDTH);
+                        area("story").show(ui, |ui| shown.story(ui, p));
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.set_width(WIDTH);
+                        area("wants").show(ui, |ui| shown.body(ui, p));
+                    });
+                });
+            } else {
+                area("wants").show(ui, |ui| {
+                    shown.body(ui, p);
+                    if story {
+                        shown.story(ui, p);
+                    }
+                });
+            }
             if let Some(e) = &shown.error {
                 ui.add_space(8.0);
                 ui.label(RichText::new(e).color(p.danger));
@@ -894,14 +1023,24 @@ impl Shown {
                 });
             });
         });
-    }
-
-    fn body(&mut self, ui: &mut Ui, p: &Palette) {
-        let plugin = self.offer.plugin();
         if self.update.is_none() && !plugin.description().is_empty() {
             ui.add_space(6.0);
             ui.label(RichText::new(plugin.description()).color(p.text));
         }
+    }
+
+    /// What it is for, by whoever made it.
+    fn story(&mut self, ui: &mut Ui, p: &Palette) {
+        section(ui);
+        heading(ui, p, "In its maker's words");
+        self.story.ui(ui, p);
+        let to = format!("{}#readme", page(&self.offer.release.repo));
+        let more = RichText::new("Read more on GitHub").size(p.size.note);
+        ui.hyperlink_to(more.color(p.accent), to);
+    }
+
+    fn body(&mut self, ui: &mut Ui, p: &Palette) {
+        let plugin = self.offer.plugin();
         if self.own_file {
             section(ui);
             ui.label(
@@ -992,6 +1131,48 @@ impl Shown {
                     });
             });
         });
+    }
+}
+
+impl Shelf {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.pictures.is_empty() && self.new.is_empty()
+    }
+
+    fn ui(&mut self, ui: &mut Ui, p: &Palette) {
+        for img in std::mem::take(&mut self.new) {
+            let options = egui::TextureOptions::LINEAR;
+            self.pictures
+                .push(ui.ctx().load_texture("readme", img, options));
+        }
+        let fit = |t: &egui::TextureHandle, w: f32, h: f32| {
+            let corner = p.corner.button;
+            egui::Image::from_texture(t)
+                .max_size(egui::vec2(w, h))
+                .corner_radius(corner)
+        };
+        if let Some(t) = self.pictures.get(self.at) {
+            ui.add(fit(t, ui.available_width(), 230.0));
+        }
+        if self.pictures.len() > 1 {
+            ui.horizontal(|ui| {
+                for (i, t) in self.pictures.iter().enumerate() {
+                    let small = egui::Button::image(fit(t, 72.0, 44.0)).selected(i == self.at);
+                    if pointed(ui.add(small))
+                        .on_hover_text("Show this picture")
+                        .clicked()
+                    {
+                        self.at = i;
+                    }
+                }
+            });
+        }
+        if !self.pictures.is_empty() {
+            ui.add_space(4.0);
+        }
+        for t in &self.text {
+            ui.label(RichText::new(t).color(p.text));
+        }
     }
 }
 

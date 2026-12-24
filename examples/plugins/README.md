@@ -266,7 +266,27 @@ Others install your plugin by pasting the link to its repository in
 **Settings → Plugins → + Add from GitHub**. For that it needs:
 
 - a **public repository** of its own, one plugin in each;
-- a **release** (not a draft or pre-release) with **exactly one `.wasm` file** in it.
+- a **release** (not a draft or pre-release) with **exactly one `.wasm` file** in it;
+- a **README.md that says what it is for**, with pictures. hubba shows its beginning to people
+  before they install, next to what the plugin wants to reach.
+
+What hubba takes from the README, as it was at the release's tag:
+
+- **the text before the first `##` heading**, up to 700 characters. Two or three sentences on
+  what you can do with it, and perhaps a short list. How to build it goes further down;
+- **the first three pictures**, from anywhere in it: PNG or JPEG files in the same repository,
+  at most 5 MB each, about 1000 pixels wide and wider than they are high. Real pictures of the
+  plugin's page. SVG, GIF and pictures on other sites (badges too) are left out.
+
+```markdown
+# Weather for hubba
+
+The weather for the coming days, where you are. Rain is shown an hour before it comes.
+
+![This week](docs/week.png)
+
+## Build it yourself
+```
 
 ```
 git tag v1.0.0
