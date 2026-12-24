@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::github::{sha256, Release, Repo};
 use crate::login::Logins;
 use crate::permissions::Permissions;
+use crate::web::WebAddress;
 use crate::WasmPlugin;
 
 /// An installed plugin.
@@ -93,6 +94,8 @@ pub struct Offer {
 pub struct Changes {
     /// Addresses it didn't ask for before.
     pub hosts: Vec<String>,
+    /// Addresses it didn't show web pages from before, or that load from more hosts now.
+    pub web: Vec<WebAddress>,
     /// Names of logins that are new or work in another way now.
     pub logins: Vec<String>,
     /// Tools for AIs that are new or say something else now.
@@ -184,6 +187,13 @@ impl Offer {
                 .declared_hosts()
                 .iter()
                 .filter(|h| !had.contains(h))
+                .cloned()
+                .collect(),
+            web: self
+                .plugin
+                .declared_web()
+                .iter()
+                .filter(|w| w.is_new_after(running.declared_web()))
                 .cloned()
                 .collect(),
             logins: self
@@ -299,6 +309,7 @@ pub fn release(id: &str, data_dir: &Path) -> Option<Repo> {
 fn forget(id: &str, data_dir: &Path) -> Result<(), String> {
     Permissions::open(data_dir).forget(id);
     Logins::open(data_dir).forget(id);
+    crate::web::forget(data_dir, id);
     let ctx = PluginContext::new(data_dir);
     let data = ctx.plugin_dir(id);
     if !data.exists() {

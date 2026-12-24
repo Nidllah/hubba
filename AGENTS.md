@@ -33,6 +33,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
   src/web.rs             Web addresses in text: where one ends, which site it goes to
+  src/web_page.rs        A web page on a plugin's page: its place, how it is doing, its cookies
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the
                            fonts a theme brings
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
@@ -44,6 +45,7 @@ crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   src/manage.rs          The dialogs around that: add from GitHub, update, log in, remove
   src/http.rs, ws.rs     Requests and connections that stay open, to allowed hosts only
   src/login.rs           The user's own servers: address and key, never shown to the plugin
+  src/web.rs             Web pages it may show: declared, asked about per address, forgotten
   src/limits.rs          What a plugin may use: memory, work, files, text
   src/clean.rs           Makes a plugin's own texts safe to show and to give an AI
   tests/attacks.rs       Hostile plugins that try to get out; add yours here
@@ -74,6 +76,8 @@ crates/hubba-app/      The binary `hubba`
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
   src/app_icon.rs        The theme's icon in the taskbar, tray, Start menu / app menu
+  src/web/               Shows a web page over a plugin's page: WebView2 (Windows), WebKitGTK in
+                         a process of its own (Linux, `hubba web-view`)
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
   src/instance.rs        One window per data folder: a second start shows the first
   src/uninstall.rs       `hubba uninstall`: what is removed, Windows "Installed apps" entry

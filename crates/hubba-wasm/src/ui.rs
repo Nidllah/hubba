@@ -12,10 +12,12 @@ use hubba_core::egui::{
     RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
 };
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText, Tone};
+use hubba_core::web_page;
 use wasmi::{Caller, Linker};
 
 use crate::limits::{self, charge, cost, units};
 use crate::runtime::{read_start, read_str, Host, Res};
+use crate::web::Wish;
 
 /// One open container.
 pub enum Level {
@@ -52,10 +54,13 @@ pub struct FrameState {
     pub palette: Option<Palette>,
     /// Widgets drawn this frame (0 = the plugin has no page of its own).
     pub widgets: u32,
+    /// Where the visible page ends. `None` in Settings, where no web page fits.
+    pub bottom: Option<f32>,
 }
 
 /// Start a frame: the plugin's widgets go into a child of `ui`.
-pub fn begin(host: &mut Host, ui: &mut Ui) {
+pub fn begin(host: &mut Host, ui: &mut Ui, bottom: Option<f32>) {
+    host.frame.bottom = bottom;
     host.frame.palette = Some(theme::palette(ui.ctx()));
     host.frame.last = None;
     host.frame.widgets = 0;
@@ -389,6 +394,34 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
                 .hyperlink_to(text, url)
                 .on_hover_cursor(CursorIcon::PointingHand);
             remember(&mut c, r);
+            Ok(())
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "ui_web",
+        |mut c: Caller<'_, Host>, ptr: i32, len: i32, height: f32| -> Res<()> {
+            let url = read_str(&mut c, ptr, len, hubba_core::web::MAX_URL)?;
+            charge(&mut c, units(url.len()) * cost::TEXT)?;
+            let Some(bottom) = c.data().frame.bottom else {
+                return Err(wasmi::Error::new(
+                    "ui_web can only be used on the plugin's page",
+                ));
+            };
+            let wish = crate::web::wish(c.data_mut(), &url);
+            let (ui, p) = top(&mut c)?;
+            let no = match wish {
+                Wish::Wait => return Ok(()),
+                Wish::Page { url, also, data } => {
+                    let height = (height > 0.0).then_some(height);
+                    if web_page::show(ui, &url, &also, &data, height, bottom) {
+                        return Ok(());
+                    }
+                    "Only one web page can be shown at a time.".to_owned()
+                }
+                Wish::No(why) => why,
+            };
+            ui.add(egui::Label::new(RichText::new(no).color(p.warning)).wrap());
             Ok(())
         },
     )?;

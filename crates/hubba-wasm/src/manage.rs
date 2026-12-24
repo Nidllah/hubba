@@ -25,6 +25,7 @@ use crate::login::{self, Login, Logins};
 use crate::permissions::Permissions;
 use crate::readme::{self, Story};
 use crate::suggest::Suggestions;
+use crate::web::WebAddress;
 use crate::WasmPlugin;
 
 /// Look for new versions again after this long, when the list is open.
@@ -664,6 +665,12 @@ impl Manager {
         for f in shown.forms.iter_mut().filter(|f| !f.untouched()) {
             f.save(id, &mut self.logins);
         }
+        // An address they left out is asked about on the plugin's page, once they gave it.
+        for web in shown.web() {
+            if let Some(origin) = web.origin(id, &mut self.logins) {
+                self.permissions.decide_web(id, &origin, &web.also, true);
+            }
+        }
         self.newer.remove(id);
         // Under the name it was asked for by, and the one it has (it may have been renamed).
         let named = Link::parse(&shown.offer.release.repo.name);
@@ -958,10 +965,19 @@ fn name_of<'a>(id: &'a str, running: &[(&str, &'a str)]) -> &'a str {
 }
 
 impl Shown {
+    /// The addresses for web pages that are asked about here.
+    fn web(&self) -> &[WebAddress] {
+        match &self.update {
+            Some((_, changes)) => &changes.web,
+            None => self.offer.plugin().declared_web(),
+        }
+    }
+
     /// An update that wants nothing the installed version doesn't have.
     fn nothing_to_ask(&self) -> bool {
         self.update.as_ref().is_some_and(|(_, changes)| {
             changes.hosts.is_empty()
+                && changes.web.is_empty()
                 && changes.logins.is_empty()
                 && !changes.new_owner
                 // Only the AI reads those, and it isn't let in.
@@ -1081,13 +1097,30 @@ impl Shown {
                 ui.label(RichText::new(host).color(p.text));
             }
         }
+        let web = self.web();
+        if !web.is_empty() {
+            section(ui);
+            let title = match self.update {
+                Some(_) => "It now also wants to show web pages from",
+                None => "It can show web pages from",
+            };
+            heading(ui, p, title);
+            for w in web {
+                ui.label(RichText::new(w.name(plugin.logins())).color(p.text));
+                if let Some(also) = w.also_text() {
+                    note(ui, p, &also);
+                }
+            }
+            note(ui, p, "It can't see what is on them or how you sign in.");
+        }
+        let nothing = hosts.is_empty() && web.is_empty();
         if self.update.is_some() {
             note(ui, p, "The rest is the same as before.");
         } else {
-            if hosts.is_empty() {
+            if nothing {
                 section(ui);
             }
-            let only = if hosts.is_empty() && self.forms.is_empty() {
+            let only = if nothing && self.forms.is_empty() {
                 "It can't use the network, and it"
             } else {
                 "Nothing else. It"

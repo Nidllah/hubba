@@ -42,6 +42,7 @@ Generous for a real plugin; they are there for one that isn't.
 | `name`, `description`, `guide` | 40, 300 and 8000 characters; `name` and `description` are one line. Characters nobody can see are taken out |
 | `net` | 32 hosts: a plain name or IP address, no port or `https://`; other letters as `xn--…` |
 | `logins` | 8; `name` and `secret` 40 characters, `help` 200 |
+| `web` | 8 addresses, each with 16 hosts in `also` |
 | `tools` | 100; `description` 2048 characters, `input_schema` 20 kB |
 | `actions` | 50; `title` 100 characters, `keywords` 300 |
 | Log | 100 lines per call, 2000 characters each |
@@ -64,7 +65,7 @@ output: new methods are only ever added, and an empty answer means "the default"
 
 | `method` | Extra fields | Answer |
 |---|---|---|
-| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `net`: list of host names it wants to reach (see Network). `logins`: the user's own servers it works with (see Logins). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
+| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `net`: list of host names it wants to reach (see Network). `logins`: the user's own servers it works with (see Logins). `web`: addresses it shows web pages from (see Web pages). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
 | `tools` | | `[{"name", "description", "input_schema"}]`, like MCP tools. Exposed to AI agents as `<id>_<name>`. Always the same list: it is asked for once, without saved data (see above). |
 | `call_tool` | `name`, `args` (object) | Any JSON. A JSON string is shown to the agent as plain text. Return error `1` for a failed call. |
 | `search_items` | | `[{"id", "title", "subtitle", "keywords", "scopes"}]` for hubba's search bar. |
@@ -217,6 +218,45 @@ draws it again when a message comes (at most 20 times a second); otherwise the n
 | `ws_wait` | `(handle: i64, timeout_ms: i64) -> i32` | Like `ws_poll`, but waits up to `timeout_ms` for something, under the same rules as `http_wait`. |
 | `ws_closed` | `(handle: i64) -> i32` | After `-3`: the length of `{"error": "...", "permission": "ask" \| "refused"}`, given once. `-1` = not closed. |
 | `ws_close` | `(handle: i64)` | Close it. What was sent before goes out first. |
+
+## Web pages (`ui_web`)
+
+A plugin can show a finished web page inside its own page: a real browser view, with scripts,
+live connections and signing in. The addresses are declared in `info`:
+
+```json
+"web": [{"address": "https://status.example.com", "also": ["cdn.example.net"]},
+        {"address": "login:media"}]
+```
+
+- `address`: `http(s)://`, host and port; a path is left out. Or `login:<key>`: the address the
+  user gave for that login. Only the address: the key never goes to the page.
+- `also`: other hosts its pages may load things from. Each name covers its subdomains, as does
+  the host in `address`; ports don't matter. A name needs a dot in it.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `ui_web` | `(url_ptr, url_len, height: f32)` | The page at `url`: an `http(s)` address, or `login:<key>/<path>`. As wide as there is room and `height` points high (240-4000), or with `0` down to the end of the plugin's page. Call it on every frame it should be seen. Only during `ui`, and only the first one in a frame is shown. |
+
+hubba asks the user once per address, on the plugin's page or before a plugin from GitHub is
+installed, and again when an update wants more hosts in `also`. Until then, and when something is
+wrong, hubba shows what is the matter in its place. **Nothing comes back**: not what is on the page,
+not what is pressed, not whether it opened.
+
+What the page can do is up to hubba, not the plugin:
+
+- It can go anywhere on its own address (scheme, host and port), and nowhere else; frames in it
+  neither. A link out of it that the user presses is offered to them for their browser.
+- Requests of any kind to a host that isn't its own or in `also` are stopped before they are sent.
+- No camera, microphone, location, notifications, downloads or new windows.
+- Its cookies are kept per plugin and address in `<data>/my-plugins/.web/`, where no plugin can
+  read them. The user can delete them in Settings, and they go with the plugin.
+- It is closed when it hasn't been seen for five minutes.
+
+Two things to know when you say yes to one: the plugin chooses which page at that address is
+opened, also when you are signed in there; and what it puts in the `url` is read by that server.
+
+This came with hubba 0.2.32: an older one can't start a plugin that uses `ui_web`.
 
 ## Drawing (`ui_*` imports, only during `ui` / `settings_ui`)
 

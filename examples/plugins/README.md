@@ -10,6 +10,25 @@ example: quick notes your AI can add, list and delete.
 > The built-in plugins (`plugins/tasks`, `plugins/devices`) are made differently: they
 > are compiled into hubba. Use this folder's way for anything you build for yourself.
 
+## First: what a plugin's page can show
+
+Check this before you plan the page (or promise it to someone).
+
+| You want | |
+|---|---|
+| Text, buttons, switches, sliders, text fields, progress bars, coloured labels, links, cards, lists, grids | **Yes**, with hubba's own widgets. They can change live. |
+| Something the user switches or reads on their own server or on the internet | **Yes**: fetch it with `http` or `ws` and show it with the widgets. |
+| A whole web page that already exists | **Yes**, since hubba 0.2.32: `web_page`. You can't read it or change it. |
+| Pictures, charts, maps, video, sound, your own shapes, fonts or colours | **No**, unless a finished web page has it. |
+| A web page of your own inside the plugin file | **No**: a page comes from an address. |
+| Files, other programs or other plugins on the computer | **No**, never. |
+
+**hubba's own widgets first.** They are there at once, look like the rest of hubba in every
+theme, work on every computer, and your AI can use the same data through your tools. **A web
+page only when a finished one already exists** and is what the user wants to see, such as the
+dashboard of a media server at home. It takes a few hundred MB of memory while it is shown, and
+some computers can't show it. See "Showing a web page" below.
+
 ## 1. Once: get Rust and the WebAssembly target
 
 ```
@@ -139,7 +158,7 @@ Widgets: `heading`, `label`, `muted`, `strong`, `text(.., Text::SMALL | Text::MO
 `section`, `button`, `primary_button`, `quiet_button`, `link_button`, `danger_button`,
 `remove_button`, `hyperlink`, `toggle`, `checkbox`, `text_input`, `multiline_input`,
 `password_input`, `slider`, `progress`, `chip`, `chip_colored`, `chip_button`,
-`separator`, `space`, `tooltip`. Layout: `row` (side by side), `column`, `card`,
+`separator`, `space`, `tooltip`, `web_page` (see "Showing a web page"). Layout: `row` (side by side), `column`, `card`,
 `card_selected`, `tile(width, ..)` (cards of a fixed width: put several in a `row` for a
 grid), `enabled(false, ..)` (greyed out). `jot/src/lib.rs` has a complete page.
 
@@ -343,6 +362,65 @@ if self.unsent.is_some() {
 }
 ```
 
+### Showing a web page
+
+Only when a finished page already exists (see the table at the top). Name its address in `info`,
+and show it last on your page:
+
+```rust
+use hubba_plugin::{Info, Ui, WebAddress};
+
+// In `Info`:
+web: &[WebAddress {
+    address: "https://status.example.com",
+    also: &["cdn.example.net"], // other hosts its pages load things from; often none: `&[]`
+}],
+
+fn ui(&mut self, ui: &mut Ui) {
+    ui.heading("Status");
+    ui.web_page("https://status.example.com/overview"); // fills the rest of the page
+}
+```
+
+**A page on the user's own server:** you don't know its address, so ask for it with a login that
+has no key, and write `login:` in both places. (Do you also fetch things from that server? Use the
+same login, with its key. The page never gets the key: the user signs in on the page itself.)
+
+```rust
+logins: &[Login { key: "media", name: "Media server", address: "http://media.local:8096", ..Login::EMPTY }],
+web: &[WebAddress { address: "login:media", also: &[] }],
+
+ui.web_page("login:media/web/home");
+```
+
+What you need to know:
+
+- **hubba asks the user once per address**, above your page. Until they say yes there is nothing
+  to see, and hubba explains why: you don't have to. They can take it back in Settings, and delete
+  the sign-in there.
+- It works like in a browser: scripts, live updates, signing in. hubba remembers the sign-in.
+- **You get nothing back.** You can't read the page, press anything on it, or know if it opened.
+  To show or change something yourself, use `http` or `ws` too.
+- The page stays at its address (`https://`, name and port). A link that leads out of it offers to
+  open in the browser instead. So a page that sends people to another site to sign in doesn't work.
+- It only loads things from its own host and those in `also`, with their subdomains. Something
+  missing on it? Open it in a browser with the developer tools (F12), look under Network which
+  other hosts it uses, and add those it needs. The user sees the list.
+- No camera, microphone, location, notifications, downloads or new windows.
+- One page at a time. `web_page_of_height(url, 400.0)` leaves room below it, but the mouse wheel
+  scrolls the web page when it is over it, so prefer `web_page`, last on your page.
+- **It needs hubba 0.2.32.** An older hubba can't start the plugin at all: say so in its README.
+
+What the user sees where there is no web view, in place of the page:
+
+- **Windows** 10 and 11 nearly always have it (WebView2). If not: a link to get it from Microsoft.
+- **Linux** needs WebKitGTK. If it is missing: the command that installs it, such as
+  `sudo apt install libwebkit2gtk-4.1-0`.
+- **The Steam Deck** doesn't have it, and **macOS** isn't supported yet: hubba says so.
+
+"Open in your browser" is always there too. The rest of your page works as usual, so put what
+matters most in hubba's own widgets.
+
 ## 4. Build and install
 
 ```
@@ -400,7 +478,7 @@ The weather for the coming days, where you are. Rain is shown an hour before it 
 - the README's first lines say what the plugin is for;
 - its pictures are PNG or JPEG files, and committed;
 - no key, address or name of your own in the code, the pictures or an earlier commit;
-- the README says that it needs hubba 0.2.31 or later.
+- the README says that it needs hubba 0.2.31 or later (0.2.32 if it shows a web page).
 
 The first time, with [GitHub's `gh`](https://cli.github.com) (commit `Cargo.lock` too):
 
@@ -444,7 +522,8 @@ file in a `.history` folder.
 
 It can't reach anything else either: not your files, programs or other plugins' data, and on
 the network only the hosts you allowed and the servers you logged in to. It never sees the keys
-you log in with, but it can do there what the key allows. The exact limits are in
+you log in with, but it can do there what the key allows. It can't see what is on the web
+pages it shows. The exact limits are in
 [`ABI.md`](../../crates/hubba-plugin/ABI.md#limits); the attacks they are tested against
 are in `crates/hubba-wasm/tests/attacks.rs`.
 

@@ -25,6 +25,7 @@ mod readme;
 mod runtime;
 pub mod suggest;
 mod ui;
+pub mod web;
 mod ws;
 
 use std::cell::{Cell, RefCell};
@@ -102,6 +103,7 @@ pub fn load_all(ctx: &PluginContext, taken: &[&str]) -> (Vec<WasmPlugin>, Vec<Lo
     if ctx.background_services() {
         // So people find where plugin files go (only the window creates it).
         let _ = std::fs::create_dir_all(&dir);
+        web::finish_forgetting(ctx.data_dir());
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .into_iter()
@@ -205,6 +207,8 @@ struct Info {
     net: Vec<String>,
     /// The user's own servers it wants to use (each needs their address and key).
     logins: Vec<Login>,
+    /// Addresses it wants to show web pages from (each needs the user's yes).
+    web: Vec<web::WebAddress>,
 }
 
 /// The [`Plugin`] trait hands out `&'static str`s. Plugin files are loaded at runtime, so
@@ -305,6 +309,8 @@ pub struct WasmPlugin {
     net: Vec<String>,
     /// Logins it asks the user for (`info.logins`).
     logins: Vec<Login>,
+    /// Addresses it may ask to show web pages from (`info.web`).
+    web: Vec<web::WebAddress>,
     /// What the user had given for them when it started.
     given: RefCell<Vec<Option<login::Given>>>,
     /// The user's network decisions, opened on first use (only plugins with `net`).
@@ -392,6 +398,10 @@ impl WasmPlugin {
         for why in wrong {
             eprintln!("hubba plugin {}: {why}", info.id);
         }
+        let (web, wrong) = web::read(info.web, &logins);
+        for why in wrong {
+            eprintln!("hubba plugin {}: {why}", info.id);
+        }
         let title = clean::line(&info.settings_title, 40);
         let icon = clean::line(&info.icon, 8);
         Ok(Self {
@@ -407,6 +417,7 @@ impl WasmPlugin {
             tool_fuel: FUEL_TOOL,
             net,
             logins,
+            web,
             given: RefCell::default(),
             permissions: RefCell::new(None),
             id: intern(&info.id),
@@ -605,6 +616,7 @@ impl WasmPlugin {
             self.id.clone_into(&mut host.id);
             host.net.clone_from(&self.net);
             host.logins.clone_from(&self.logins);
+            host.web.clone_from(&self.web);
             let mut fresh = match Instance::start(&self.module, host) {
                 Ok(i) => i,
                 Err(e) => {
@@ -648,13 +660,14 @@ impl WasmPlugin {
     }
 
     /// Let the plugin draw its page (`"ui"`) or settings (`"settings_ui"`) into `ui`.
-    /// Returns how many widgets it drew, or `None` if it isn't running.
-    fn draw(&self, ui: &mut egui::Ui, method: &str) -> Option<u32> {
+    /// `bottom`: where the visible page ends. Returns how many widgets it drew, or `None` if
+    /// it isn't running.
+    fn draw(&self, ui: &mut egui::Ui, method: &str, bottom: Option<f32>) -> Option<u32> {
         let mut state = self.state.borrow_mut();
         self.start(&mut state, FUEL_WINDOW, true).ok()?;
         let instance = state.instance.as_mut()?;
         instance.store.data().sockets.drawing();
-        ui::begin(instance.store.data_mut(), ui);
+        ui::begin(instance.store.data_mut(), ui, bottom);
         let result = instance.request(&json!({"method": method}), FUEL_WINDOW);
         let widgets = ui::end(instance.store.data_mut(), ui);
         let slow = instance.used(FUEL_WINDOW) > SLOW_FRAME;
@@ -758,24 +771,9 @@ impl WasmPlugin {
                     }
                 });
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let allow = ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Allow").color(ui::text_on(p.accent)).bold(&p),
-                            )
-                            .filled(&p, p.accent),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if allow.clicked() {
-                        self.allow_host(&host, true);
-                    }
-                    if theme::text_button(ui, "Don't allow", p.size.body, theme::Tone::Quiet)
-                        .clicked()
-                    {
-                        self.allow_host(&host, false);
-                    }
-                });
+                if let Some(answer) = web::allow_or_not(ui, &p) {
+                    self.allow_host(&host, answer);
+                }
             });
             ui.add_space(12.0);
         }
@@ -1020,27 +1018,29 @@ impl Plugin for WasmPlugin {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        const MARGIN: egui::Margin = egui::Margin::symmetric(24, 20);
+        let height = ui.available_height();
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(24, 20))
-                    .show(ui, |ui| {
-                        if let Some(err) = self.crash() {
-                            self.crash_card(ui, &err);
-                            return;
-                        }
-                        self.login_card(ui);
-                        self.network_cards(ui);
-                        if self.draw(ui, "ui") == Some(0) {
-                            self.info_card(ui);
-                        }
-                    });
+                let bottom = ui.cursor().top() + height - f32::from(MARGIN.bottom);
+                egui::Frame::new().inner_margin(MARGIN).show(ui, |ui| {
+                    if let Some(err) = self.crash() {
+                        self.crash_card(ui, &err);
+                        return;
+                    }
+                    self.login_card(ui);
+                    self.network_cards(ui);
+                    self.web_cards(ui);
+                    if self.draw(ui, "ui", Some(bottom)) == Some(0) {
+                        self.info_card(ui);
+                    }
+                });
             });
     }
 
     fn has_settings(&self) -> bool {
-        self.has_settings || !self.net.is_empty()
+        self.has_settings || !self.net.is_empty() || !self.web.is_empty()
     }
 
     fn settings_title(&self) -> &'static str {
@@ -1050,6 +1050,12 @@ impl Plugin for WasmPlugin {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         if !self.net.is_empty() {
             self.network_settings(ui);
+            if self.has_settings || !self.web.is_empty() {
+                ui.add_space(12.0);
+            }
+        }
+        if !self.web.is_empty() {
+            self.web_settings(ui);
             if self.has_settings {
                 ui.add_space(12.0);
             }
@@ -1061,7 +1067,7 @@ impl Plugin for WasmPlugin {
             let p = theme::palette(ui.ctx());
             ui.label(RichText::new(format!("It stopped working: {err}")).color(p.warning));
         } else {
-            self.draw(ui, "settings_ui");
+            self.draw(ui, "settings_ui", None);
         }
     }
 }

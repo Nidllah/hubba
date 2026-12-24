@@ -331,6 +331,57 @@ fn log_in_while_installing_or_later() {
     assert!(w.version().is_none() && address(&w).is_none());
 }
 
+/// Web pages are part of what is shown before installing, and more of them is a question.
+#[test]
+fn web_pages_are_asked_about() {
+    let mut w = Window::new("web");
+    let file = |web: hubba_core::serde_json::Value| {
+        let info = json!({"id": "lamps", "name": "Lamps", "web": web,
+            "logins": [{"key": "home", "name": "Lamp box"}]});
+        plugin(&info, &json!([]))
+    };
+    let decided = |w: &Window| Permissions::open(&w.dir).of("lamps").web;
+    let one = json!({"address": "https://a.com", "also": ["cdn.com"]});
+    w.hub.publish("anna/lamps", 7, 70, 1, &file(json!([one])));
+    w.look_up("anna/lamps");
+    w.wait_for("IT CAN SHOW WEB PAGES FROM");
+    assert!(w.sees("https://a.com") && w.sees("load things from cdn.com"));
+    assert!(decided(&w).is_empty());
+    w.click("Install");
+    assert_eq!(
+        decided(&w).keys().collect::<Vec<_>>(),
+        ["https://a.com:443"]
+    );
+    let p = &w.plugins()[0];
+    assert!(p.undecided_web().is_empty() && p.has_settings());
+
+    // The same again needs no question; one more host does, and so does another address.
+    w.hub.publish("anna/lamps", 7, 70, 2, &file(json!([one])));
+    w.later();
+    w.click("Update to 2");
+    w.wait_for("Version 2");
+    let more = json!({"address": "https://a.com", "also": ["cdn.com", "maps.org"]});
+    let own = json!({"address": "login:home"});
+    w.hub
+        .publish("anna/lamps", 7, 70, 3, &file(json!([more, own])));
+    w.later();
+    w.click("Update to 3");
+    w.wait_for("IT NOW ALSO WANTS TO SHOW WEB PAGES FROM");
+    assert!(w.sees("maps.org") && w.sees("Your own Lamp box"));
+    assert_eq!(w.version().as_deref(), Some("v2"));
+    w.click("Allow and update");
+    let p = &w.plugins()[0];
+    // The box's address isn't given yet: that is asked about when it is.
+    assert!(p.undecided_web().is_empty() && decided(&w).len() == 1);
+    p.log_in("home", "http://lamps.local", "").unwrap();
+    assert_eq!(p.undecided_web()[0].0, "http://lamps.local:80");
+
+    w.click("More");
+    w.click("Remove…");
+    w.click("Remove");
+    assert!(decided(&w).is_empty());
+}
+
 /// Handed over to someone else on GitHub: the same plugin, but not the same person.
 #[test]
 fn a_new_owner_is_worth_a_question() {

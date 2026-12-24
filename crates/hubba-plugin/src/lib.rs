@@ -90,6 +90,31 @@ pub struct Info {
     /// The user's own servers the plugin works with, such as their Home Assistant. hubba
     /// asks the user for the address and key, and the plugin never sees the key.
     pub logins: &'static [Login],
+    /// Addresses the plugin shows finished web pages from, with [`Ui::web_page`]. Only
+    /// these, and only after the user allowed each one. Needs hubba 0.2.32. Build your page
+    /// from hubba's own widgets if you can: a web page is for when a good one already
+    /// exists.
+    pub web: &'static [WebAddress],
+}
+
+/// An address the plugin shows web pages from ([`Info::web`]):
+///
+/// ```ignore
+/// web: &[WebAddress {
+///     address: "https://www.example.com",
+///     also: &["cdn.example.net"],
+/// }],
+/// ```
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct WebAddress {
+    /// `https://www.example.com`, without a path: the page can go anywhere on that address
+    /// and nowhere else. Or `login:<key>`: the address the user gave for that one of your
+    /// [`Info::logins`]. (Only the address. The user signs in on the page itself.)
+    pub address: &'static str,
+    /// Other hosts its pages load things from (pictures, scripts, maps), if they do. Each
+    /// name covers its subdomains, and so does the host in `address`. The user sees the
+    /// list; anything else a page asks for is blocked.
+    pub also: &'static [&'static str],
 }
 
 /// Something the user logs in to ([`Info::logins`]). hubba asks for the address and the key,
