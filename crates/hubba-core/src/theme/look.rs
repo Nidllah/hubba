@@ -928,6 +928,21 @@ mod tests {
         }
     }
 
+    /// The empty part of a progress bar ([`crate::theme::progress`]), on a card and on the page.
+    #[test]
+    fn a_progress_bar_shows_how_much_is_left() {
+        for theme in crate::theme::THEMES {
+            for strength in [Strength::Light, Strength::Medium, Strength::Strong] {
+                let p = theme.palette(hex(0x5b6cff), strength);
+                let bar = p.unfilled();
+                for (behind, least) in [(p.panel, 35), (p.bg, 20)] {
+                    let apart: u32 = (0..3).map(|i| u32::from(bar[i].abs_diff(behind[i]))).sum();
+                    assert!(apart >= least, "{}: {bar:?} on {behind:?}", theme.id);
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_tag_keeps_a_short_straight_edge() {
         let round = Corners::HUBBA;

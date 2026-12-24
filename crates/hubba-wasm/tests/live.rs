@@ -207,6 +207,11 @@ fn servers_that_misbehave() {
     let away = "HTTP/1.1 302 Found\r\nLocation: ws://localhost/\r\nContent-Length: 0\r\n\r\n";
     let away = hears(answer(away));
     assert!(away.contains("answered 302"), "{away}");
+    let off = TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = off.local_addr().unwrap();
+    drop(off);
+    let nobody = hears(format!("ws://{nobody}/"));
+    assert!(nobody.contains("127.0.0.1 doesn't answer."), "{nobody}");
     let mute = hears(answer(""));
     assert!(mute.starts_with("closed"), "{mute}");
     let (huge, _) = server(|ws| {

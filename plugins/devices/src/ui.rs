@@ -2306,11 +2306,10 @@ fn transfer_row(ui: &mut egui::Ui, p: &Palette, t: &TransferView, send: &dyn Fn(
                 });
             });
             if matches!(t.state, TransferState::Running | TransferState::Waiting) && t.size > 0 {
-                ui.add(
-                    ProgressBar::new(t.done as f32 / t.size as f32)
-                        .desired_height(6.0)
-                        .fill(p.accent),
-                );
+                let bar = ProgressBar::new(t.done as f32 / t.size as f32)
+                    .desired_height(6.0)
+                    .fill(p.accent);
+                theme::progress(ui, p, bar);
             }
         });
 }
