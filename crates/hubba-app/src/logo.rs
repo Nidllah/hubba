@@ -30,23 +30,31 @@ fn stroke(painter: &Painter, pts: Vec<Pos2>, width: f32, color: Color32) {
     painter.add(PathShape::line(pts, Stroke::new(width, color)));
 }
 
-/// The app icon (indigo h on a dark rounded tile) filling `rect` (a square).
-/// `edge` outlines the tile so it doesn't vanish on a dark sidebar.
-pub fn paint_mark(painter: &Painter, rect: Rect, edge: Color32) {
+/// The logo filling `rect` (a square). In the dark theme it is the app icon: an indigo h on
+/// a dark tile, which `edge` outlines so it doesn't vanish on the sidebar. In the light
+/// theme, where that black tile looks out of place, it is a white h on an indigo tile.
+pub fn paint_mark(painter: &Painter, rect: Rect, dark: bool, edge: Color32) {
+    let (fill, letter) = if dark {
+        (TILE, INDIGO)
+    } else {
+        (INDIGO, Color32::WHITE)
+    };
     let s = rect.width() / 100.0;
     let p = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
     let tile = Rect::from_min_max(p(4.0, 4.0), p(96.0, 96.0));
     let radius = CornerRadius::same((24.0 * s).round() as u8);
-    painter.rect_filled(tile, radius, TILE);
-    painter.rect_stroke(
-        tile,
-        radius,
-        Stroke::new(1.0, edge),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect_filled(tile, radius, fill);
+    if dark {
+        painter.rect_stroke(
+            tile,
+            radius,
+            Stroke::new(1.0, edge),
+            egui::StrokeKind::Inside,
+        );
+    }
     let w = 15.0 * s;
-    stroke(painter, vec![p(34.0, 23.0), p(34.0, 77.0)], w, INDIGO);
+    stroke(painter, vec![p(34.0, 23.0), p(34.0, 77.0)], w, letter);
     let mut shoulder = arc(p(50.0, 53.0), 16.0 * s, PI, 2.0 * PI);
     shoulder.push(p(66.0, 77.0));
-    stroke(painter, shoulder, w, INDIGO);
+    stroke(painter, shoulder, w, letter);
 }

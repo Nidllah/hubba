@@ -142,13 +142,18 @@ fn all_clocks(t: &Task) -> VersionVector {
         .fold(VersionVector::new(), |acc, c| join(&acc, &c.vv))
 }
 
+/// What the clock of [`ARCHIVED`] holds for a task in the archive.
+pub fn archived_hash() -> u64 {
+    value_hash(&json!(true))
+}
+
 /// An older hubba dropped whether the task is archived but kept its clock, whose hash
 /// says which it was. Without this, passing through such a device would look like
 /// someone took the task out of the archive.
 fn recover_archived(t: &mut Task) {
     if t.archived.is_none() {
         if let Some(c) = t.clocks.get(ARCHIVED) {
-            t.archived = Some(c.h == value_hash(&json!(true)));
+            t.archived = Some(c.h == archived_hash());
         }
     }
 }
@@ -434,6 +439,18 @@ fn merge_task(
             continue;
         };
         match compare(&l.vv, &r.vv) {
+            // One history, two values: before hubba's own processes took turns (T-204), a
+            // change could be undone on one device after it was shared, and the next one
+            // there got the same number. Settle it like any change made on two devices.
+            Causality::Same if l.h != r.h => {
+                let remote_wins = r.wins_over(&l);
+                note_conflict(lt, rt, f, (&l, r), remote_wins, found);
+                if remote_wins {
+                    set(lt, f, &get(rt, f));
+                    lt.clocks.insert(f.to_owned(), r.clone());
+                    changed = true;
+                }
+            }
             Causality::Same | Causality::After => {}
             Causality::Before => {
                 set(lt, f, &get(rt, f));
@@ -445,25 +462,9 @@ fn merge_task(
                 let mut clock = if remote_wins { r.clone() } else { l.clone() };
                 clock.vv = join(&l.vv, &r.vv);
                 if l.h != r.h {
-                    let (lv, rv) = (get(lt, f), get(rt, f));
-                    // Not worth asking about for some fields: the newest wins.
-                    if !is_quiet(f) {
-                        let ((wv, wc), (ov, oc)) = if remote_wins {
-                            ((rv.clone(), r), (lv, &l))
-                        } else {
-                            ((lv, &l), (rv.clone(), r))
-                        };
-                        found.push(Conflict {
-                            id: conflict_id(&lt.uid, f, l.h, r.h),
-                            task: lt.uid.clone(),
-                            field: f.to_owned(),
-                            versions: [version(wv, wc), version(ov, oc)],
-                            resolved: false,
-                            outcome: None,
-                        });
-                    }
+                    note_conflict(lt, rt, f, (&l, r), remote_wins, found);
                     if remote_wins {
-                        set(lt, f, &rv);
+                        set(lt, f, &get(rt, f));
                     }
                 }
                 lt.clocks.insert(f.to_owned(), clock);
@@ -581,6 +582,51 @@ fn merge_task(
         }
     }
     changed
+}
+
+/// Field `f` was changed on two devices at once (`clocks`: here, there): keep both versions
+/// until someone picks one. Not worth asking about for some fields: the newest wins.
+fn note_conflict(
+    lt: &Task,
+    rt: &Task,
+    f: &str,
+    (l, r): (&Clock, &Clock),
+    remote_wins: bool,
+    found: &mut Vec<Conflict>,
+) {
+    if is_quiet(f) {
+        return;
+    }
+    let (ours, theirs) = (version(get(lt, f), l), version(get(rt, f), r));
+    found.push(Conflict {
+        id: conflict_id(&lt.uid, f, l.h, r.h),
+        task: lt.uid.clone(),
+        field: f.to_owned(),
+        versions: if remote_wins {
+            [theirs, ours]
+        } else {
+            [ours, theirs]
+        },
+        resolved: false,
+        outcome: None,
+    });
+}
+
+/// Which numbers ([`Task::id`]) [`merge`] changed, old to new: `before` is [`numbers`] from
+/// just before it.
+pub fn renumbered(before: &HashMap<String, u64>, b: &Board) -> HashMap<u64, u64> {
+    b.tasks
+        .iter()
+        .chain(&b.deleted)
+        .filter_map(|t| Some((*before.get(&t.uid)?, t.id)))
+        .filter(|(old, new)| old != new)
+        .collect()
+}
+
+/// Every task's number, by uid.
+pub fn numbers(b: &Board) -> HashMap<String, u64> {
+    let all = b.tasks.iter().chain(&b.deleted);
+    all.map(|t| (t.uid.clone(), t.id)).collect()
 }
 
 fn version(value: Value, c: &Clock) -> Version {
@@ -746,6 +792,34 @@ mod tests {
             v
         };
         assert_eq!(strip(a), strip(b), "both devices end up the same");
+    }
+
+    /// A change that was shared and then undone on disk (T-204): the next change got the
+    /// same number in its clock, and the devices never agreed again.
+    #[test]
+    fn a_change_undone_after_it_was_shared_is_settled() {
+        let (mut a, ma, mut b, mb) = setup();
+        let old = a.clone();
+        a.tasks[0].title = "First".into();
+        a.tasks[0].description = "Same on both".into();
+        sync(&mut a, &ma, &mut b, &mb);
+        a = old;
+        a.tasks[0].title = "Second".into();
+        a.tasks[0].description = "Same on both".into();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.tasks[0].title, b.tasks[0].title);
+        assert_eq!(a.open_conflicts(None).count(), 1);
+        assert_eq!(b.open_conflicts(None).count(), 1);
+        let c = a.open_conflicts(None).next().unwrap();
+        let mut both = c.versions.clone().map(|v| v.value.to_string());
+        both.sort();
+        assert_eq!(both, ["\"First\"", "\"Second\""]);
+        // Settled once, it stays settled.
+        let id = a.tasks[0].id;
+        resolve(&mut a, id, Keep::Other, "test").unwrap();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(b.open_conflicts(None).count(), 0);
+        assert_eq!(a.tasks[0].title, b.tasks[0].title);
     }
 
     fn setup() -> (Board, Me, Board, Me) {
@@ -1219,6 +1293,44 @@ mod tests {
         stamp(&mut a, &ma);
         let t = a.get(1).unwrap();
         assert_eq!((t.status, t.archived), (Status::InProgress, Some(false)));
+    }
+
+    /// An idea nobody went on with (T-186): the same rules as for a finished task.
+    #[test]
+    fn an_unfinished_task_in_the_archive() {
+        for s in [Status::Todo, Status::InProgress] {
+            let (mut a, ma, mut b, mb) = setup();
+            a.get_mut(1).unwrap().set_status(s);
+            sync(&mut a, &ma, &mut b, &mb);
+            assert!(a.get_mut(1).unwrap().set_archived(true));
+            sync(&mut a, &ma, &mut b, &mb);
+            let t = b.get(1).unwrap();
+            assert!(t.is_archived() && t.status == s);
+            assert!((now_unix() - t.archive_time()).abs() < 60);
+            // By way of a hubba that doesn't know archives, nothing is lost.
+            let mut c = Board::default();
+            merge(&mut c, through_old_hubba(&a));
+            stamp(&mut c, &me("c"));
+            assert!(c.get(1).unwrap().is_archived());
+            // A changed text leaves it there; put back, it is in the same column.
+            b.get_mut(1).unwrap().title = "Better title".into();
+            sync(&mut a, &ma, &mut b, &mb);
+            assert!(a.get(1).unwrap().is_archived());
+            assert!(b.get_mut(1).unwrap().set_archived(false));
+            sync(&mut a, &ma, &mut b, &mb);
+            let t = a.get(1).unwrap();
+            assert!(!t.is_archived() && t.status == s);
+            // Put away here while it is moved there: it stays on the board.
+            a.get_mut(1).unwrap().set_archived(true);
+            stamp(&mut a, &ma);
+            b.get_mut(1).unwrap().set_status(Status::Done);
+            sync(&mut a, &ma, &mut b, &mb);
+            for x in [&a, &b] {
+                let t = x.get(1).unwrap();
+                assert!(!t.is_archived() && t.status == Status::Done);
+                assert!(x.conflicts.is_empty());
+            }
+        }
     }
 
     #[test]

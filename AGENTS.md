@@ -21,7 +21,8 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/search.rs          Fuzzy, word-order-independent search (with tests)
   src/shortcuts.rs       Keyboard shortcuts the user can change; a plugin lists its own
                            in `Plugin::shortcuts` and asks `shortcuts::pressed`
-  src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
+  src/storage.rs         JsonStore: atomic JSON files that reload when changed outside; the
+                           window and every `hubba mcp` take turns saving (a lock per file)
   src/history.rs         Old versions of those files: which ones are kept, compressed
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme/look.rs      What a theme is: colours, corners, text sizes, fonts, pictures
@@ -37,10 +38,16 @@ crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md =
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   src/github.rs          Find and download a plugin from its own GitHub repository
   src/install.rs         What is installed from where, checked at every start; update, remove
+  src/readme.rs          What a plugin's README says it is for: first lines, pictures
+  src/suggest.rs         Plugins an AI suggests: only a link, and a no is remembered
+  src/manage.rs          The dialogs around that: add from GitHub, update, log in, remove
   src/http.rs, ws.rs     Requests and connections that stay open, to allowed hosts only
+  src/login.rs           The user's own servers: address and key, never shown to the plugin
   src/limits.rs          What a plugin may use: memory, work, files, text
   src/clean.rs           Makes a plugin's own texts safe to show and to give an AI
   tests/attacks.rs       Hostile plugins that try to get out; add yours here
+                         (tests/logins.rs: that try to get the user's key)
+  tests/manage.rs        Clicks through the dialogs, with a pretend GitHub (tests/common/)
   tests/fixtures/        Plugin files built once for each plugin API: never rebuild them
                          (only testkit-latest.wasm, today's build, may be rebuilt)
 examples/plugins/      How to write your own plugin + `jot`, a complete example
@@ -53,7 +60,8 @@ crates/hubba-app/      The binary `hubba`
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
-  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes
+  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
+  src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
@@ -65,8 +73,9 @@ crates/hubba-app/      The binary `hubba`
   src/instance.rs        One window per data folder: a second start shows the first
   src/uninstall.rs       `hubba uninstall`: what is removed, Windows "Installed apps" entry
   src/uninstall_ui.rs    The small "Uninstall hubba" window (asks first)
+  tests/several_agents.rs  Several `hubba mcp` processes at once lose nothing
   assets/                App icon (PNG) for the window and the tray
-plugins/tasks/         The first plugin: Jira-style task board
+plugins/tasks/         The first plugin: a task board
   AGENT_GUIDE.md         How an AI should use the boards and keep the person in the loop
   src/model.rs           Data and rules, no UI (easy to test)
   src/images.rs          Picture files (pasted screenshots), synced only to devices that ask
@@ -75,9 +84,10 @@ plugins/tasks/         The first plugin: Jira-style task board
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/board_ui.rs        "New board" and "Board settings": name, tags (rename, colour), delete
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
-  src/archive_ui.rs      The archive page: finished tasks put away from Done, per board
+  src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
+  src/example.rs         The made-up board Settings > Appearance shows the themes with
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
@@ -119,7 +129,11 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
 3. **Store data only through `ctx.store(...)` (`JsonStore`).** Never write files
    elsewhere. (Binary files such as pictures go under `ctx.plugin_dir(<id>)`, with only
    a small reference in the JSON; see the tasks plugin's `images.rs`.) This keeps data in one folder and lets the window and the MCP server share
-   it. To sync a plugin's data between computers, publish it with
+   it. They are separate processes that save the same files, so change data only inside
+   `store.update(|data| …)`: decide what to write from the `data` it hands you, never from
+   something read earlier. When a tool looks something up first and changes it in a second
+   step, keep `let held = store.hold()?` until it's done, or another process may save in
+   between. A tool must not answer "done" when `store.unsaved()` says it isn't. To sync a plugin's data between computers, publish it with
    `ctx.sync_hub().publish(doc, json)` and merge what `take_inbox(doc)` returns (only in
    the window, i.e. when `ctx.background_services()`); see the tasks plugin's `sync.rs`.
 4. **Separate data from UI.** Put data types and operations in `model.rs` with unit tests;
@@ -184,7 +198,9 @@ Rules for the plugin file API (`crates/hubba-plugin`, `crates/hubba-wasm`):
 - **Plugin files are other people's code.** Every import charges for the work it causes and
   caps what it is given (`limits.rs`); text a plugin shows or tells an AI goes through
   `clean.rs`. An installed plugin's id belongs to its GitHub repository (by number), and its
-  file is checked before it starts (`install.rs`). A new import or field gets an attack in `crates/hubba-wasm/tests/attacks.rs`.
+  file is checked before it starts (`install.rs`). An AI can use an installed plugin only
+  after the user said yes for that plugin (`Plugin::open_to_ai`). A new import or field gets
+  an attack in `crates/hubba-wasm/tests/attacks.rs`.
 
 ## Adding a built-in plugin, step by step
 

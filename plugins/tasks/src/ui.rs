@@ -19,7 +19,7 @@ use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
     TAG_COLORS,
 };
-use crate::view::{place, share_room, View, FOLD_RANGE};
+use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
 
 pub const ADD_NOTE: Shortcut = Shortcut {
@@ -43,9 +43,10 @@ pub struct UiState {
     /// The task panel's "?" box is open.
     help_open: bool,
     /// The open board's archive is shown instead of its columns (T-159), with the text
-    /// in its search field.
+    /// in its search field and the only column whose tasks are shown (T-186).
     pub archive_open: bool,
     pub archive_search: String,
+    pub archive_only: Option<Status>,
     /// The open board's older versions are shown instead of its columns (T-178).
     pub versions: Option<crate::versions_ui::Versions>,
     /// Board picker: search text, and a board being renamed (old name, new name).
@@ -73,6 +74,17 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// Sync gave tasks new numbers (two devices had made one with the same number), old
+    /// to new: keep pointing at the same tasks. Otherwise what is typed in the open task
+    /// would go on in another one.
+    pub(crate) fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
+        let ids = [&mut self.selected, &mut self.draft.id, &mut self.conflict];
+        for id in ids.into_iter().flatten() {
+            *id = moved.get(id).copied().unwrap_or(*id);
+        }
+        self.safety.renumbered(moved);
+    }
+
     /// The column a narrow window shows (T-57).
     pub(crate) fn shown_column(&mut self) -> &mut Status {
         &mut self.column
@@ -96,12 +108,27 @@ struct Draft {
     /// The title before it was edited: Esc and an empty title go back to it.
     title_before: String,
     description: String,
+    /// The person is in this field right now.
+    title_focused: bool,
+    description_focused: bool,
     /// The "new tag" field in the tag picker's "+ Add" list.
     new_tag: String,
     new_note: String,
 }
 
 impl Draft {
+    /// Show what is saved in the fields the person isn't in. While they write a note, an
+    /// agent may change the description; an old one left in its field would be saved over
+    /// it with the next letter typed there (T-204).
+    fn follow(&mut self, t: &Task) {
+        if !self.title_focused && self.title != t.title {
+            self.title.clone_from(&t.title);
+        }
+        if !self.description_focused && self.description != t.description {
+            self.description.clone_from(&t.description);
+        }
+    }
+
     /// Show task `t`. `saved_note` is its unfinished note from [`View::note_drafts`],
     /// used when another task was shown before; the same task keeps what is typed.
     fn load(&mut self, t: &Task, saved_note: Option<&String>) {
@@ -115,6 +142,8 @@ impl Draft {
             title: t.title.clone(),
             title_before: t.title.clone(),
             description: t.description.clone(),
+            title_focused: false,
+            description_focused: false,
             new_tag: String::new(),
             new_note: keep_note,
         };
@@ -448,6 +477,21 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     });
 }
 
+/// The page's title and the board, for [`crate::ExampleBoard`]. `new_task`: with the field
+/// for a new task beside the title.
+pub(crate) fn example(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, new_task: bool) {
+    if new_task {
+        header(plugin, ui, p);
+    } else {
+        ui.horizontal(|ui| {
+            board_picker(plugin, ui, p);
+            board_menu(plugin, ui, p);
+        });
+    }
+    ui.add_space(12.0);
+    board(plugin, ui, p);
+}
+
 /// The page title, "Tasks: hubba ▾": click to switch board (each board is its own
 /// workspace) or make a new one. Renaming and deleting are in the "···" next to it.
 fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
@@ -716,7 +760,7 @@ pub(crate) enum Action {
     ResetWidths,
     /// Double-click on a folded column's bottom edge.
     ResetFold(Status),
-    /// Put these Done tasks in the archive (T-159).
+    /// Put these tasks in the archive (T-159).
     Archive(Vec<u64>),
     /// Move this task to another board (T-184).
     ToBoard(u64, String),
@@ -1007,8 +1051,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     {
                         let ui = &mut prepared.content_ui;
                         back = ui.painter().add(egui::Shape::Noop);
-                        // A folded column is only as tall as its few cards (T-60).
-                        if !folded {
+                        // Done opened fills the page. Folded it is only as tall as its few
+                        // cards (T-60), and the others always follow their cards (T-191).
+                        if can_fold(status) && !folded {
                             ui.set_min_height(ui.available_height().max(200.0));
                         }
                         // Below its buttons, so they get their own clicks.
@@ -1034,16 +1079,17 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             }));
                             count_label(ui, p, status, cards.len());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                // ⌃/⌄ folds the column to its first cards (T-60).
-                                let b =
-                                    icon_button(ui, p, if folded { Dir::Down } else { Dir::Up })
-                                        .on_hover_text(if folded {
-                                            "Show all cards in this column"
-                                        } else {
-                                            "Fold this column: show only the first cards"
-                                        });
-                                if b.clicked() {
-                                    actions.push(Action::Fold(status, !folded));
+                                // ⌃/⌄ folds Done to its first cards (T-60).
+                                if can_fold(status) {
+                                    let dir = if folded { Dir::Down } else { Dir::Up };
+                                    let b = icon_button(ui, p, dir).on_hover_text(if folded {
+                                        "Show all cards in this column"
+                                    } else {
+                                        "Fold this column: show only the first cards"
+                                    });
+                                    if b.clicked() {
+                                        actions.push(Action::Fold(status, !folded));
+                                    }
                                 }
                                 // A small text button, so it fits narrow columns too.
                                 // Done has one more button (archive), so it runs out sooner.
@@ -1155,8 +1201,11 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             ScrollArea::vertical()
                                 .id_salt(("tasks-col", status))
                                 .max_height(room)
-                                .auto_shrink([false, false])
+                                .auto_shrink([false, !can_fold(status)])
                                 .show(ui, |ui| {
+                                    if cards.is_empty() {
+                                        ui.set_min_height(EMPTY_H);
+                                    }
                                     card_list(
                                         ui,
                                         p,
@@ -1185,15 +1234,23 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         }
                     }
                     let response = prepared.allocate_space(col);
-                    if egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx())
-                        && response.contains_pointer()
-                    {
+                    // A card can be let go anywhere below a short column too (T-191).
+                    let drop =
+                        egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx()).then(|| {
+                            let lane = egui::vec2(col_w, col_h.max(response.rect.height()));
+                            col.interact(
+                                egui::Rect::from_min_size(response.rect.min, lane),
+                                egui::Id::unique(("tasks-column-drop", status)),
+                                Sense::hover(),
+                            )
+                        });
+                    if drop.as_ref().is_some_and(egui::Response::contains_pointer) {
                         prepared.frame.stroke = Stroke::new(1.5, p.accent);
                     }
                     prepared.paint(col);
                     let band = theme::column_back(p, response.rect, head, status_color(p, status));
                     col.painter().set(back, band);
-                    if let Some(id) = response.dnd_release_payload::<u64>() {
+                    if let Some(id) = drop.and_then(|d| d.dnd_release_payload::<u64>()) {
                         actions.push(Action::Move(*id, status));
                     }
                     if let Some((h, all)) = fold_sizes {
@@ -1300,6 +1357,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::OpenArchive => {
                 plugin.ui.archive_open = true;
                 plugin.ui.archive_search.clear();
+                plugin.ui.archive_only = None;
             }
             Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
             Action::ToBoard(id, to) => crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to),
@@ -1479,6 +1537,10 @@ fn top_bar(ui: &egui::Ui, p: &Palette, status: Status) -> bool {
 
 /// Height of the row with "142 archived" under Done's cards.
 const ARCHIVED_H: f32 = 16.0;
+
+/// Room for cards in a column without any: about one card, so it still looks like a place
+/// to drop one.
+const EMPTY_H: f32 = 84.0;
 
 /// Width of a column set aside as a slim strip.
 const STRIP_W: f32 = 40.0;
@@ -2334,11 +2396,10 @@ fn card(
             copy(ui, copy_key(t), claude_prompt(&[t]));
             ui.close();
         }
-        if t.status == Status::Done
-            && ui
-                .button("Archive")
-                .on_hover_text("Put it away from the Done column. Nothing is deleted")
-                .clicked()
+        if ui
+            .button("Archive")
+            .on_hover_text("Put it away from the board. Nothing is deleted")
+            .clicked()
         {
             actions.push(Action::Archive(vec![t.id]));
             ui.close();
@@ -2589,6 +2650,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.draft.load(&task, saved_note);
         plugin.ui.external_change = false;
     }
+    plugin.ui.draft.follow(&task);
     let conflict = plugin.board().has_conflict(&task);
     let on_boards: Vec<String> = plugin.board().boards_of(&task).cloned().collect();
     let all_tags = offered_tags(plugin.board(), &task, &on_boards);
@@ -2636,6 +2698,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if title.gained_focus() {
         draft.title_before.clone_from(&draft.title);
     }
+    draft.title_focused = title.has_focus();
     let left = edit::left(&title);
     let back = left == Some(Left::Esc) || (left.is_some() && draft.title.trim().is_empty());
     if back {
@@ -2707,7 +2770,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             .color(p.muted),
                     );
                     if theme::text_button(ui, "Put back", p.size.note, theme::Tone::Link)
-                        .on_hover_text("Back to the Done column")
+                        .on_hover_text(format!("Back to {}", task.status.label()))
                         .clicked()
                     {
                         store.update(|b| b.set_archived(&[id], false));
@@ -2794,6 +2857,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .desired_rows(5)
                     .desired_width(f32::INFINITY),
             );
+            draft.description_focused = desc.has_focus();
             if desc.changed() {
                 let v = draft.description.clone();
                 store.update(|b| {
@@ -2951,7 +3015,22 @@ fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
 
 #[cfg(test)]
 mod tests {
-    use super::{offered_tags, tags_that_fit, Board};
+    use super::{offered_tags, tags_that_fit, Board, Draft};
+
+    #[test]
+    fn fields_nobody_is_in_show_what_is_saved() {
+        let mut b = Board::default();
+        b.create("Old");
+        let mut d = Draft::default();
+        d.load(b.get(1).unwrap(), None);
+        d.title_focused = true;
+        d.title = "Being typ".into();
+        let t = b.get_mut(1).unwrap();
+        (t.title, t.description) = ("New".into(), "From an agent".into());
+        d.follow(b.get(1).unwrap());
+        assert_eq!(d.title, "Being typ");
+        assert_eq!(d.description, "From an agent");
+    }
 
     #[test]
     fn no_board_is_offered_as_a_tag() {

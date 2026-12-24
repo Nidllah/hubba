@@ -1,4 +1,4 @@
-//! Task keys (T-158): every board numbers its own tasks, like Jira. hubba's first board
+//! Task keys (T-158): every board numbers its own tasks. hubba's first board
 //! keeps "T-1", "T-2"…; a board called "TFM Leaderboard" has "TFM-1", "TFM-2"… Before
 //! this, all boards shared one "T-" counter, so the numbers of one project ran on into
 //! another's and an agent could mix them up.

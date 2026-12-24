@@ -1,6 +1,8 @@
 //! How the board is shown on this computer: the tag filter and each column's order.
 //! Saved as `view.json` (not synced: each computer keeps its own view).
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{tag_key, Sort, Status};
@@ -25,12 +27,8 @@ pub struct View {
     /// one is always open (T-59, there is no "all tasks").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
-    /// Folded columns (T-60): show a few cards that fade out. None = the default
-    /// (only Done is folded).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collapsed_todo: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collapsed_in_progress: Option<bool>,
+    /// Is Done folded (T-60): a few cards that fade out? None = the default (folded).
+    /// The other columns can't be: they are as long as their cards (T-191).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collapsed_done: Option<bool>,
     /// Columns set aside as a slim strip at their place (T-60). Default: none.
@@ -72,6 +70,12 @@ pub fn place(s: Status) -> usize {
     }
 }
 
+/// Can this column be folded, and its height chosen? Only Done, which keeps growing. To do
+/// and In progress are as long as their cards (T-191).
+pub fn can_fold(s: Status) -> bool {
+    s == Status::Done
+}
+
 /// Kept in range and without a long tail of decimals in `view.json`.
 fn tidy(v: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
     (v.clamp(*range.start(), *range.end()) * 10.0).round() / 10.0
@@ -111,6 +115,14 @@ pub fn share_room(widths: &[f32], room: f32, min: f32) -> Vec<f32> {
 }
 
 impl View {
+    /// Tasks got new numbers, old to new: their unfinished notes stay with them.
+    pub fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
+        self.note_drafts = std::mem::take(&mut self.note_drafts)
+            .into_iter()
+            .map(|(id, text)| (moved.get(&id).copied().unwrap_or(id), text))
+            .collect();
+    }
+
     pub fn width(&self, s: Status) -> f32 {
         self.widths[place(s)].map_or(NORMAL_WIDTH, |w| tidy(w, WIDTH_RANGE))
     }
@@ -120,6 +132,7 @@ impl View {
         self.widths[place(s)] = width.map(|w| tidy(w, WIDTH_RANGE));
     }
 
+    /// How much of Done shows while it is folded.
     pub fn fold_height(&self, s: Status) -> f32 {
         self.fold_heights[place(s)].map_or(FOLD_HEIGHT, |h| tidy(h, FOLD_RANGE))
     }
@@ -146,22 +159,16 @@ impl View {
         v.unwrap_or(Sort::default_for(s))
     }
 
-    /// Is this column folded? Done is folded until someone opens it.
+    /// Is this column folded? Done is until someone opens it, the others never are.
     pub fn collapsed(&self, s: Status) -> bool {
-        let v = match s {
-            Status::Todo => self.collapsed_todo,
-            Status::InProgress => self.collapsed_in_progress,
-            Status::Done => self.collapsed_done,
-        };
-        v.unwrap_or(s == Status::Done)
+        can_fold(s) && self.collapsed_done.unwrap_or(true)
     }
 
+    /// Does nothing for a column that can't be folded (see [`can_fold`]).
     pub fn set_collapsed(&mut self, s: Status, collapsed: bool) {
-        *match s {
-            Status::Todo => &mut self.collapsed_todo,
-            Status::InProgress => &mut self.collapsed_in_progress,
-            Status::Done => &mut self.collapsed_done,
-        } = Some(collapsed);
+        if can_fold(s) {
+            self.collapsed_done = Some(collapsed);
+        }
     }
 
     /// Is this column set aside as a slim strip?
@@ -250,11 +257,21 @@ mod tests {
         assert!(v.collapsed(Status::Done));
         assert!(!v.collapsed(Status::Todo));
         v.set_collapsed(Status::Done, false);
-        v.set_collapsed(Status::Todo, true);
         let back: View = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
         assert!(!back.collapsed(Status::Done));
-        assert!(back.collapsed(Status::Todo));
-        assert!(!back.collapsed(Status::InProgress));
+    }
+
+    /// To do and In progress could be folded before T-191: a view saved then still opens,
+    /// with those columns as long as their cards.
+    #[test]
+    fn only_done_can_be_folded() {
+        let old = r#"{"collapsed_todo":true,"collapsed_in_progress":true,
+            "collapsed_done":true,"fold_heights":[300.0,null,420.0]}"#;
+        let mut v: View = serde_json::from_str(old).unwrap();
+        assert_eq!(Status::ALL.map(|s| v.collapsed(s)), [false, false, true]);
+        assert!((v.fold_height(Status::Done) - 420.0).abs() < 0.01);
+        v.set_collapsed(Status::Todo, true);
+        assert!(!v.collapsed(Status::Todo));
     }
 
     #[test]

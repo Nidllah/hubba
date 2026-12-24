@@ -40,6 +40,7 @@ Generous for a real plugin; they are there for one that isn't.
 | Text in one widget / text field | 100 kB (the rest is cut) / 1 MB |
 | `name`, `description`, `guide` | 40, 300 and 8000 characters; `name` and `description` are one line. Characters nobody can see are taken out |
 | `net` | 32 hosts: a plain name or IP address, no port or `https://`; other letters as `xn--…` |
+| `logins` | 8; `name` and `secret` 40 characters, `help` 200 |
 | `tools` | 100; `description` 2048 characters, `input_schema` 20 kB |
 | Log | 100 lines per call, 2000 characters each |
 
@@ -61,7 +62,7 @@ output: new methods are only ever added, and an empty answer means "the default"
 
 | `method` | Extra fields | Answer |
 |---|---|---|
-| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `net`: list of host names it wants to reach (see Network). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
+| `info` | | `{"id", "name", "icon", "description", "guide", "has_settings", "settings_title"}`. `has_settings`: the plugin draws a section on the Settings page (`settings_ui`). `net`: list of host names it wants to reach (see Network). `logins`: the user's own servers it works with (see Logins). `id`: 1-32 chars `a-z 0-9 _`, starting with a letter, never changes (data folder and tool names use it). Only `id` and `name` are required. |
 | `tools` | | `[{"name", "description", "input_schema"}]`, like MCP tools. Exposed to AI agents as `<id>_<name>`. Always the same list: it is asked for once, without saved data (see above). |
 | `call_tool` | `name`, `args` (object) | Any JSON. A JSON string is shown to the agent as plain text. Return error `1` for a failed call. |
 | `search_items` | | `[{"id", "title", "subtitle", "keywords", "scopes"}]` for hubba's search bar. |
@@ -100,7 +101,9 @@ sidebar.
 A plugin can only reach the hosts in its `info.net`, and each only after the user allowed
 it. hubba asks on the plugin's page in the window ("<name> wants to reach <host>",
 Allow / Don't allow), once per declared host, and the user can change the answer later
-under Settings (a switch per host in the plugin's section). The answers live in
+under Settings (a switch per host in the plugin's section). For a plugin installed from
+GitHub, all of them are shown before it is installed and Install allows them; an update that
+declares more asks about those first. The answers live in
 `<data>/my-plugins/permissions.json`, outside the plugin's folder. Requests run in the
 background and never block the window.
 
@@ -119,6 +122,49 @@ over `http://`: use the device's address or its local name (`nas.local`), or `ht
 | `http_request` | `(ptr, len) -> i64` | Start a request: JSON `{"method": "GET", "url", "headers": {..}, "body": "text", "timeout_ms": 30000}` (`method`, `headers`, `body`, `timeout_ms` optional; methods GET, HEAD, DELETE, POST, PUT, PATCH; `http`/`https` only). Returns a handle. |
 | `http_poll` | `(handle: i64) -> i32` | `-1` = not done yet, else the length of the answer (then `result_read`): `{"status", "headers", "body"}` (any status, body as text, at most 16 MB) or `{"error": "...", "permission": "ask" \| "refused"}`. Each answer is given once. |
 | `http_wait` | `(handle: i64, timeout_ms: i64) -> i32` | Like `http_poll`, but waits up to `timeout_ms`. Only a tool call can wait, 120 s in all; in the window it never waits. |
+
+### Logins: the user's own servers
+
+For a server whose address only the user knows, or that wants a key (Home Assistant, say).
+hubba asks for both in its own window and keeps them; the plugin never sees the key. **Never
+ask for a key or password on the plugin's own page.** Declared in `info`:
+
+```json
+"logins": [{
+  "key": "home",
+  "name": "Home Assistant",
+  "address": "http://homeassistant.local:8123",
+  "secret": "Long-lived access token",
+  "help": "In Home Assistant: your profile, Security, Long-lived access tokens.",
+  "header": "Authorization: Bearer {secret}",
+  "first_message": "{\"type\": \"auth\", \"access_token\": \"{secret}\"}"
+}]
+```
+
+- `key`: the plugin's name for it, written like an `id`. `name`, `secret` (what the server
+  calls its key) and `help` are shown to the user; `address` is only a suggestion. One at
+  home (`homeassistant.local`, `192.168.1.5`) is filled in for the user, one on the internet
+  is only shown as an example.
+- `header` is sent with every request. `first_message` is what hubba says first on every
+  `ws_*` connection. `{secret}` stands once in each: that is where the key goes, and only
+  there. One of the two is enough. The header must be one that is meant for a key
+  (`Authorization`, `X-Api-Key`, `Private-Token`…).
+- With no `secret`, `header` and `first_message`, only the address is asked for.
+
+The plugin then uses `login:<key>/<path>` as the `url`, for `http_request`
+(`login:home/api/states`) and `ws_open` (`login:home/api/websocket`) alike. Its host doesn't
+have to be in `net`: giving the address was the user's yes. Until the user has logged in, the
+answer is an `error` with `"permission": "ask"`, and hubba shows a "Log in" card above the
+plugin's page. When they change the login or take it back, its connections are closed and the
+plugin is started again, so it holds on to nothing from the old server.
+
+The key goes to that server only (scheme, name and port), not to where it redirects, and is
+replaced by `•••` where the server repeats it. What hubba can't stop: with the key in place,
+the plugin can do on that server whatever the key allows. Advise users to make a key that
+allows no more than the plugin needs. A key that belongs in the address (`?api_key=`) isn't
+supported.
+
+hubba has this since after 0.2.28; an older one answers such a `url` with an `error`.
 
 ### Connections that stay open (`ws_*` imports)
 
@@ -157,7 +203,7 @@ light). Strings are `(ptr, len)`; "last widget" means the one added just before.
 | `ui_toggle` | `(ptr, len, on: i32) -> i32` | On/off switch with a label; returns the state after this frame. |
 | `ui_checkbox` | `(ptr, len, on: i32) -> i32` | Same, as a checkbox. |
 | `ui_text_input` | `(hint_ptr, hint_len, value_ptr, value_len, flags: i32) -> i32` | Text field showing `value`. `-1` = unchanged, else the length of the new text (then `result_read`). Flags: 1 multiline, 2 password. |
-| `ui_slider` | `(ptr, len, value: f64, min: f64, max: f64, step: f64) -> f64` | The value after this frame. `step` 0 = any value. |
+| `ui_slider` | `(ptr, len, value: f64, min: f64, max: f64, step: f64) -> f64` | The value after this frame. `step` 0 = any value. A value outside the range comes back as it is until the user moves the slider. |
 | `ui_progress` | `(fraction: f32, ptr, len)` | Progress bar (0.0-1.0) with optional text. |
 | `ui_chip` | `(ptr, len, rgb: i32, flags: i32) -> i32` | Small rounded label. `rgb` `0xRRGGBB` or `-1` = default. Flags: 1 clickable (then returns `1` when clicked). |
 | `ui_separator` | `()` | Thin line. |

@@ -228,6 +228,12 @@ pub trait Plugin {
         None
     }
 
+    /// May AIs use this plugin? If not, they don't get its tools, its guide or its search
+    /// results. (A plugin from someone else waits for the person's yes.)
+    fn open_to_ai(&self) -> bool {
+        true
+    }
+
     /// How this plugin's sidebar entry looks right now (T-53): normal, quietly green
     /// ("something is live", e.g. a device connected) or asking for attention.
     /// No counts in the sidebar: they are clutter.
