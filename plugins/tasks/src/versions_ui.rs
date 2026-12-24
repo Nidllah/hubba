@@ -133,6 +133,7 @@ fn details(b: &Board, now: &Task, ch: &Changed) -> String {
             }
             format!("Description back to:\n{text}")
         }
+        "steps" => "Steps go back to how they were".into(),
         _ => "A removed picture comes back".into(),
     };
     ch.fields.iter().map(line).collect::<Vec<_>>().join("\n")

@@ -7,7 +7,7 @@
 //! everywhere, and syncs like one.
 //!
 //! Restoring only brings back, it throws nothing newer away: tasks made since stay, and
-//! so do notes and pictures added since.
+//! so do steps, notes and pictures added since.
 
 use hubba_core::history::Copy;
 use hubba_core::serde_json;
@@ -22,7 +22,7 @@ pub struct Changed {
     pub id: u64,
     /// The task as it was, with today's number and key.
     pub then: Task,
-    /// What differs: names as in [`crate::sync::FIELDS`], and "images".
+    /// What differs: names as in [`crate::sync::FIELDS`], "images" and "steps".
     pub fields: Vec<&'static str>,
 }
 
@@ -162,6 +162,9 @@ fn differs(then: &Task, now: &Task) -> Vec<&'static str> {
     if then.images().any(|i| !now.images().any(|n| n.id == i.id)) {
         v.push("images");
     }
+    if now.steps_differ(then) {
+        v.push("steps");
+    }
     v
 }
 
@@ -195,7 +198,7 @@ pub fn compare(now: &Board, then: &Board, board: &str) -> Comparison {
     c
 }
 
-/// Give `t` the contents it had. Notes and pictures are only added.
+/// Give `t` the contents it had. Steps, notes and pictures are only added.
 fn put_back(t: &mut Task, then: &Task) {
     t.title.clone_from(&then.title);
     t.description.clone_from(&then.description);
@@ -212,6 +215,7 @@ fn put_back(t: &mut Task, then: &Task) {
             t.add_image(i.clone());
         }
     }
+    t.restore_steps(then);
     for n in &then.notes {
         let h = note_hash(n);
         if !t.taken_back.contains(&h) && !t.notes.iter().any(|x| note_hash(x) == h) {
@@ -282,6 +286,16 @@ pub fn undo(now: &mut Board, before: &Before) {
             .collect();
         for id in brought {
             t.remove_image(&id);
+        }
+        let brought: Vec<String> = old
+            .clocks
+            .steps
+            .iter()
+            .filter(|s| s.is_removed())
+            .map(|s| s.id.clone())
+            .collect();
+        for id in brought {
+            t.remove_step(&id, true);
         }
         put_back(t, old);
     }

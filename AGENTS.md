@@ -81,6 +81,8 @@ plugins/tasks/         The first plugin: a task board
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
+  src/steps.rs           Steps in a task: each one merged on its own, kept by older hubbas
+  src/steps_ui.rs        The checklist in the open task, "3 of 5" and the bar on its card
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
   src/links.rs           Web links and task keys in notes and descriptions can be clicked
   src/quick.rs           "#bug !high" in a new task's title: what it means, suggestions

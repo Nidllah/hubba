@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use hubba_core::serde_json::Value;
-use hubba_core::sync::Clock;
 use hubba_core::time::now_unix;
 use serde::{Deserialize, Serialize};
+
+use crate::steps::Clocks;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -167,9 +168,10 @@ pub struct Task {
     /// devices both made a "T-5"). Filled in by sync; empty for brand-new tasks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
-    /// When and where each field was last changed (see `sync.rs`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub clocks: BTreeMap<String, Clock>,
+    /// When and where each field was last changed (see `sync.rs`), and the task's steps
+    /// (see `steps.rs`; read them with [`Task::steps`]).
+    #[serde(default, skip_serializing_if = "Clocks::nothing")]
+    pub clocks: Clocks,
     /// The task's key on its board (T-158), e.g. "T-12" on hubba or "TFM-3": every
     /// board has its own prefix and numbers ([`BoardDef::prefix`]). Empty in data from
     /// before boards had their own numbers, until [`Board::settle_keys`] gives it one.
@@ -732,7 +734,7 @@ impl Board {
             created_at: now,
             updated_at: now,
             uid: String::new(),
-            clocks: BTreeMap::new(),
+            clocks: Clocks::default(),
             key: String::new(),
             was: Vec::new(),
             archived: None,
@@ -1964,11 +1966,16 @@ pub fn parse_tags(s: &str) -> Vec<String> {
 
 /// What the "?" in the task panel explains, as (heading, text). Also given to agents by
 /// the `help` tool, so keep it short and true.
-pub const TASK_HELP: [(&str, &str); 6] = [
+pub const TASK_HELP: [(&str, &str); 7] = [
     (
         "Description",
         "What needs to be done. Included when you copy the task for Claude. Web links and task \
          numbers can be clicked, here and in notes.",
+    ),
+    (
+        "Steps",
+        "The parts of a bigger task. You and your AI tick them off, and the card shows how far \
+         it has come.",
     ),
     (
         "Notes",
@@ -2006,6 +2013,17 @@ fn pictures_line(t: &Task) -> Option<String> {
     ))
 }
 
+/// The task's steps, as "- [x] Read the forecast", to work through and tick.
+fn steps_list(t: &Task) -> Option<String> {
+    t.steps_done()?;
+    let mut s = String::from("Steps (tick each one with tasks_update_step when it is done):");
+    for (i, x) in t.steps().enumerate() {
+        let tick = if x.done { 'x' } else { ' ' };
+        let _ = write!(s, "\n{}. [{tick}] {}", i + 1, x.text);
+    }
+    Some(s)
+}
+
 /// How Claude keeps the board up to date while it works: the same loop as the
 /// AI guide (plugins/tasks/AGENT_GUIDE.md), in short. `it` is "it" or "each task".
 fn working_loop(it: &str) -> String {
@@ -2018,7 +2036,7 @@ fn working_loop(it: &str) -> String {
 }
 
 /// The text "Copy for Claude" puts on the clipboard: what to do, each task's key,
-/// title, description and pictures, and how to keep the board up to date.
+/// title, description, steps and pictures, and how to keep the board up to date.
 pub fn claude_prompt(tasks: &[&Task]) -> String {
     match tasks {
         [] => String::new(),
@@ -2027,6 +2045,9 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
             let d = t.description.trim();
             if !d.is_empty() {
                 let _ = write!(s, "\n{d}\n");
+            }
+            if let Some(steps) = steps_list(t) {
+                let _ = write!(s, "\n{steps}\n");
             }
             if let Some(b) = pictures_line(t) {
                 let _ = write!(s, "\n{b}\n");
@@ -2040,6 +2061,9 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
                 let _ = writeln!(s, "- {}: {}", t.key(), t.title.trim());
                 for line in t.description.trim().lines() {
                     let _ = writeln!(s, "  {}", line.trim_end());
+                }
+                for line in steps_list(t).unwrap_or_default().lines() {
+                    let _ = writeln!(s, "  {line}");
                 }
                 if let Some(b) = pictures_line(t) {
                     let _ = writeln!(s, "  {b}");
