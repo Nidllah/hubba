@@ -88,6 +88,34 @@ impl Priority {
     }
 }
 
+/// How an AI starts a note when it can't go on without the person (T-196).
+const WAITING: &str = "waiting for you";
+
+/// What a note that starts with "Waiting for you:" asks. Forgiving about capitals, bold
+/// marks and a missing colon, since any AI may have written it.
+fn question(note: &str) -> Option<&str> {
+    let note = note.trim_start_matches(|c: char| c.is_whitespace() || "*_#>".contains(c));
+    let (start, rest) = note.split_at_checked(WAITING.len())?;
+    if !start.eq_ignore_ascii_case(WAITING) || rest.starts_with(char::is_alphanumeric) {
+        return None;
+    }
+    let rest = rest.trim_start_matches(['*', '_']);
+    Some(match rest.trim_start().strip_prefix([':', '-', '–', '—']) {
+        Some(asked) => asked.trim_start_matches(['*', '_']).trim(),
+        // "Waiting for you to test it": only makes sense whole.
+        None if rest.trim().chars().any(char::is_alphanumeric) => note.trim(),
+        None => "",
+    })
+}
+
+/// An AI that can't go on before the person answers (see [`Task::waiting`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waiting<'a> {
+    pub note: &'a Note,
+    /// May be empty: some only say that they wait.
+    pub question: &'a str,
+}
+
 /// One entry in a task's note log.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Note {
@@ -267,6 +295,34 @@ impl Task {
         }
     }
 
+    /// Does an AI wait for the person? Yes while the newest note is an AI's "Waiting for
+    /// you: …" (T-196). Anyone's next note ends it, and so does finishing the task.
+    pub fn waiting(&self) -> Option<Waiting<'_>> {
+        (self.status != Status::Done)
+            .then(|| self.last_question())
+            .flatten()
+    }
+
+    /// The question of [`Task::waiting`], also when the task is done.
+    pub fn last_question(&self) -> Option<Waiting<'_>> {
+        let note = self.notes.last().filter(|n| n.author != "me")?;
+        let question = question(&note.text)?;
+        Some(Waiting { note, question })
+    }
+
+    /// Whole days it has been In progress. `None` in the other columns.
+    pub fn days_in_progress(&self, now: i64) -> Option<i64> {
+        (self.status == Status::InProgress)
+            .then(|| (now - self.status_changed_at()).max(0) / 86_400)
+    }
+
+    /// Has an AI written a note since the task last changed column? Before sync has
+    /// stamped it nobody knows when that was, and any note counts.
+    pub fn ai_note_since_move(&self) -> bool {
+        let moved = self.clocks.get("status").map_or(0, |c| c.at);
+        self.notes.iter().any(|n| n.author != "me" && n.at >= moved)
+    }
+
     /// Has every tag in `tags` (compared with [`tag_key`]). An empty list matches all.
     pub fn has_tags(&self, tags: &[String]) -> bool {
         tags.iter()
@@ -295,6 +351,10 @@ impl Task {
         self.clocks.get("status").map_or(self.updated_at, |c| c.at)
     }
 }
+
+/// From how many days In progress on a card says so, and from when it stands out (T-202).
+pub const DAYS_SHOWN: i64 = 3;
+pub const DAYS_LONG: i64 = 7;
 
 /// Order of the cards in a column.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1979,6 +2039,59 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_waits_until_someone_answers() {
+        let mut b = Board::default();
+        let t = b.create("a");
+        let asks = |t: &Task| t.waiting().map(|w| w.question.to_owned());
+        let say = |t: &mut Task, author: &str, text: &str| {
+            t.notes.push(Note {
+                at: 1,
+                author: author.into(),
+                text: text.into(),
+                from_device: None,
+            });
+            asks(t)
+        };
+        for (text, asked) in [
+            (
+                "Waiting for you: move old accounts?",
+                Some("move old accounts?"),
+            ),
+            ("**Waiting for you:** which one?", Some("which one?")),
+            ("waiting for you - A or B?", Some("A or B?")),
+            (
+                "Waiting for you to test it",
+                Some("Waiting for you to test it"),
+            ),
+            ("Waiting for you.", Some("")),
+            ("Waiting for your bank", None),
+            ("Done. Waiting for you: no", None),
+            ("Väntar på dig: då?", None),
+            ("", None),
+        ] {
+            assert_eq!(say(t, "Claude", text).as_deref(), asked, "{text}");
+        }
+        assert!(say(t, "Claude", "Waiting for you: now?").is_some());
+        assert_eq!(say(t, "me", "Yes"), None, "answered");
+        assert_eq!(say(t, "me", "Waiting for you: hello?"), None, "not an AI");
+        assert!(say(t, "Codex", "Waiting for you: sure?").is_some());
+        t.set_status(Status::Done);
+        assert_eq!(asks(t), None, "finished");
+    }
+
+    #[test]
+    fn days_in_progress_are_whole_days_since_it_moved_there() {
+        let mut b = Board::default();
+        let t = b.create("a");
+        assert_eq!(t.days_in_progress(t.updated_at + 400_000), None);
+        t.set_status(Status::InProgress);
+        let at = t.updated_at;
+        assert_eq!(t.days_in_progress(at - 5), Some(0));
+        assert_eq!(t.days_in_progress(at + 3 * 86_400 - 1), Some(2));
+        assert_eq!(t.days_in_progress(at + 3 * 86_400), Some(3));
+    }
 
     #[test]
     fn ids_and_keys() {

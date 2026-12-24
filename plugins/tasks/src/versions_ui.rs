@@ -261,7 +261,7 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(8.0);
         let view = drawn_view(&v);
         let counts = Status::ALL.map(|s| shown.column(s, &view).len());
-        crate::ui::column_switch(ui, p, plugin.ui.shown_column(), counts);
+        crate::ui::column_switch(ui, p, plugin.ui.shown_column(), counts, [0; 3]);
         ui.add_space(8.0);
         let status = *plugin.ui.shown_column();
         let size = ui.available_size();
