@@ -426,7 +426,8 @@ mod tests {
         assert!(at.x > 0.0 && at.x < 200.0);
         // The next move comes before the first one is over.
         draw(&mut g, 1.06, Some(&cols([&[2, 3], &[4], &[1]], &[1])));
-        assert_eq!(g.flights()[0].at, at);
+        // `powi` rounds differently from one system to another.
+        assert!(g.flights()[0].at.distance(at) < 0.01);
     }
 
     #[test]
