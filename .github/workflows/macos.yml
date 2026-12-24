@@ -9,14 +9,16 @@ name: macOS
 # - the newest release gets its macOS file, if it has none yet. Until then the updater in
 #   hubba on a Mac says "up to date" (updater.rs, file_for).
 #
-# The later start times are second and third tries: with nothing left to do they end
+# GitHub starts scheduled runs late: Nightly, set to 02:17 UTC, has started around 08:50 UTC.
+# So these times (UTC) are set for the night: on time or up to 7 h late, they miss the
+# afternoon. The later ones are second and third tries: with nothing left to do they end
 # without asking for a Mac. By hand: gh workflow run macos.yml --ref main
 
 on:
   schedule:
-    - cron: "17 5 * * *"
-    - cron: "17 7 * * *"
-    - cron: "17 9 * * *"
+    - cron: "17 22 * * *"
+    - cron: "17 0 * * *"
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 permissions:
