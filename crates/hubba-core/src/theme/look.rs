@@ -78,8 +78,8 @@ pub static HUBBA_LIGHT: Theme = Theme {
     name_font: None,
 };
 
-/// How much a theme tones down the details, so the eye goes to what matters. One value for
-/// the whole app, whatever the theme; each theme says what a step means ([`Theme::details`]).
+/// How much a theme tones down the details, so the eye goes to what matters. The person
+/// picks one for dark and one for light mode; each theme says what a step means ([`Theme::details`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Strength {
@@ -925,6 +925,21 @@ mod tests {
             assert_eq!(medium, theme.palette(accent, Strength::Light));
             assert_eq!(medium, theme.palette(accent, Strength::Strong));
             assert_eq!(medium, (theme.palette)(accent));
+        }
+    }
+
+    /// The empty part of a progress bar ([`crate::theme::progress`]), on a card and on the page.
+    #[test]
+    fn a_progress_bar_shows_how_much_is_left() {
+        for theme in crate::theme::THEMES {
+            for strength in [Strength::Light, Strength::Medium, Strength::Strong] {
+                let p = theme.palette(hex(0x5b6cff), strength);
+                let bar = p.unfilled();
+                for (behind, least) in [(p.panel, 35), (p.bg, 20)] {
+                    let apart: u32 = (0..3).map(|i| u32::from(bar[i].abs_diff(behind[i]))).sum();
+                    assert!(apart >= least, "{}: {bar:?} on {behind:?}", theme.id);
+                }
+            }
         }
     }
 

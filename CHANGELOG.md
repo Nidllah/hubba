@@ -20,6 +20,46 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.29 (2026-12-24)
+
+### Features
+
+- **Install plugins from GitHub.** Paste a link under Settings → Plugins and see what it wants before you say yes.
+  - You see the start of its README and up to three pictures next to everything it wants to reach.
+  - Each plugin has its own Update button. Nothing updates by itself, and hubba asks again if an update wants to reach more than before.
+  - Your AI can only use an installed plugin if you allow it. That is off from the start.
+  - Remove is in the plugin's ⋯ menu. What the plugin saved is put aside, not deleted.
+- **hubba logs in for your plugins.** You give hubba the address and the key, and the plugin never sees the key.
+  - The key is only sent to the server you chose, and no AI tool can show or change it.
+  - The plugin can still do whatever that key allows on that server, so only log in for plugins you trust.
+  - The key is kept in a file on your computer. The file is not encrypted.
+- **Your AI can suggest a plugin.** A strip at the top lets you look at it or say no thanks.
+  - Only you can install it. If you say no, that plugin isn't suggested again.
+- **Archive any task.** Right-click a card in any column and choose Archive.
+  - Filter the archive by To do, In progress or Done.
+  - Put back returns a task to the column it came from.
+  - Only finished tasks are archived by themselves, as before.
+- **See a theme before you use it.** Settings → Appearance shows a small board in your dark and your light theme.
+  - You can pick a light theme while you stay in the dark one, and the other way around.
+  - Quieter details is now set separately for dark and light.
+
+### Improvements
+
+- **Columns follow their tasks.** To do and In progress are now as long as their cards.
+  - A long column stops at the bottom of the window and scrolls from there.
+  - You can drop a card anywhere below a short column. Done still folds as before.
+- **New logos.** Fjord, Folio and hubba light each have their own logo.
+- **Livelier own plugins.** They now refresh once a second even when you don't touch the window.
+
+### Bug fixes
+
+- **Tasks are never overwritten.** When you and your AI saved at the same moment, one change could vanish.
+  - Now they wait for each other. This covers tasks, notes, moves and settings.
+  - Restart Claude and other AI apps after the update, or they keep running the old hubba without this fix.
+  - If something can't be saved, your AI is now told so instead of believing it is done.
+- **Your text stays in the right task.** It could end up in another one if a paired computer synced just then.
+- **Sliders in own plugins keep their value.** Just showing one could change it, for example dim a lamp to 1 %.
+
 ## 0.2.28 (2026-12-24)
 
 ### Features

@@ -1773,6 +1773,7 @@ version = "0.2.0"
 dependencies = [
  "directories",
  "eframe",
+ "egui_system_font_provider",
  "hubba-core",
  "hubba-devices",
  "hubba-tasks",
@@ -1857,6 +1858,7 @@ version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "hubba-core",
+ "image",
  "rcgen",
  "rustls",
  "rustls-platform-verifier",
