@@ -103,7 +103,8 @@ plugin's folder. (An AI can read the pages in `target/doc/hubba_plugin/`.)
 
 More you can add (all optional, see `Plugin` there): `ui` (the plugin's page, see
 below), `settings_ui` (a section on the Settings page, with `has_settings: true` in
-`info`), `search_items` and `search_revision` (the search bar), `open_item`, `go_home`,
+`info`), `search_items` and `search_revision` (the search bar), `actions` and `run_action`
+(things the search bar can do, like "Turn off the lamps"), `open_item`, `go_home`,
 `location` (back/forward buttons), `nav_status` (the sidebar dot).
 
 ### The plugin's page

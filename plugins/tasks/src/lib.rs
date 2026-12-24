@@ -7,6 +7,7 @@
 //! Files: `model.rs` (data + rules, no UI), `images.rs` (picture files), `view.rs` (filter + sort on this computer),
 //! `ui.rs` (the board), `board_ui.rs` (Board settings, with its tags), this file (glue).
 
+mod actions;
 mod archive_ui;
 mod board_ui;
 mod conflict_ui;
@@ -41,7 +42,9 @@ use hubba_core::sync::SyncHub;
 
 use hubba_core::plugin::args;
 use hubba_core::serde_json::{json, Value};
-use hubba_core::{JsonStore, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+use hubba_core::{
+    JsonStore, Plugin, PluginContext, SearchAction, SearchItem, ToolResult, ToolSpec,
+};
 
 pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
 pub use sync::Keep;
@@ -1275,6 +1278,14 @@ impl Plugin for TasksPlugin {
         if let Some(t) = self.board().find_key(item_id) {
             self.ui.selected = Some(t.id);
         }
+    }
+
+    fn actions(&self, on_page: bool) -> Vec<SearchAction> {
+        actions::list(self, on_page)
+    }
+
+    fn run_action(&mut self, action_id: &str) {
+        self.ui.asked = Some(action_id.to_owned());
     }
 
     fn go_home(&mut self) {

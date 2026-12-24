@@ -180,6 +180,17 @@ pub struct SearchItem {
     pub scopes: Vec<String>,
 }
 
+/// Something hubba's search bar (Ctrl+K) can do in the plugin.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct Action {
+    /// Handed back to [`Plugin::run_action`] when the user picks it.
+    pub id: String,
+    /// What happens, starting with the verb: "Turn off the lamps".
+    pub title: String,
+    /// Searchable but not shown.
+    pub keywords: String,
+}
+
 /// How the plugin's sidebar entry looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NavStatus {
@@ -231,6 +242,16 @@ pub trait Plugin: Sized + 'static {
 
     /// The user picked one of the plugin's search results.
     fn open_item(&mut self, _item_id: &str) {}
+
+    /// What the search bar can do in the plugin right now, at most 50. `on_page`: the
+    /// plugin's page is the one shown. Enter does it at once, so only offer what the user
+    /// can undo or do the other way again. An AI doesn't see these: make each one a tool too.
+    fn actions(&self, _on_page: bool) -> Vec<Action> {
+        Vec::new()
+    }
+
+    /// The user picked one of [`Plugin::actions`]; the plugin's page is shown now.
+    fn run_action(&mut self, _action_id: &str) {}
 
     /// Show the start view.
     fn go_home(&mut self) {}

@@ -42,6 +42,7 @@ Generous for a real plugin; they are there for one that isn't.
 | `net` | 32 hosts: a plain name or IP address, no port or `https://`; other letters as `xn--…` |
 | `logins` | 8; `name` and `secret` 40 characters, `help` 200 |
 | `tools` | 100; `description` 2048 characters, `input_schema` 20 kB |
+| `actions` | 50; `title` 100 characters, `keywords` 300 |
 | Log | 100 lines per call, 2000 characters each |
 
 An `id` can't be, or start with, another plugin's id and `_` (tools are named
@@ -67,6 +68,8 @@ output: new methods are only ever added, and an empty answer means "the default"
 | `call_tool` | `name`, `args` (object) | Any JSON. A JSON string is shown to the agent as plain text. Return error `1` for a failed call. |
 | `search_items` | | `[{"id", "title", "subtitle", "keywords", "scopes"}]` for hubba's search bar. |
 | `open_item` | `id` | The user picked a search result: show it. |
+| `actions` | `on_page` (bool) | `[{"id", "title", "keywords"}]`: what the search bar can do in the plugin right now ("Turn off the lamps"). `on_page`: the plugin's page is the one shown. Only what the user can undo: Enter does it at once. |
+| `run_action` | `id` | The user picked one of the `actions`: do it. The plugin's page is shown. |
 | `go_home` | | Show the start view. |
 | `go_to_location` | `location` | Show a place the plugin reported with `set_location` (back/forward buttons). |
 | `refresh` | | Called before tool calls and about once a second in the window: reload data that may have changed (see `store_generation`). |

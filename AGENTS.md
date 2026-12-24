@@ -56,6 +56,7 @@ crates/hubba-app/      The binary `hubba`
   AGENT_GUIDE.md         The app's part of what an AI is told about hubba (see guide.rs)
   src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba guide`, `hubba where`
   src/app.rs             Window: sidebar, search bar, central plugin area
+  src/commands.rs        What the search bar (Ctrl+K) lists: things found + things it can do
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
@@ -87,6 +88,7 @@ plugins/tasks/         The first plugin: a task board
   src/board_ui.rs        "New board" and "Board settings": name, tags (rename, colour), delete
   src/glide.rs           Cards glide to a new place and glow, also when an AI moved them
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
+  src/actions.rs         What the search bar can do here: new task, move the open one…
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
@@ -350,6 +352,7 @@ cargo run -- tools        # see its agent tools
 | `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
 | `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |
 | `open_item` | user picked one of your search results | select/show that item |
+| `actions` / `run_action` | while the user searches / picks one | things the search bar (Ctrl+K) can do right now ("Move T-12 to Done"). Start with the verb, offer only what can be undone and would change something; each must be an agent tool too |
 | `tools` / `call_tool` | MCP `tools/list` / `tools/call` | args are JSON; return JSON (a plain JSON string is sent as plain text) or an error string |
 | `agent_guide` | when an AI connects, and by `hubba_guide` | plain-English how-to for AIs; first paragraph = the short version (see below) |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
