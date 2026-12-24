@@ -20,6 +20,27 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.32 (2026-12-24)
+
+### Features
+
+- **Web pages inside your own plugins.** A plugin can show a finished web page on its page in hubba.
+  - It works like in a browser: you can click, scroll and sign in, and it updates live.
+  - hubba asks you before it shows a new address. You can change your mind in Settings.
+  - Your sign-in is remembered. The plugin can't read the page or how you sign in, and you can make
+    hubba forget the sign-in in Settings.
+  - The page can only load things from the addresses you said yes to.
+  - On Linux it needs WebKitGTK. If it is missing, hubba shows the command that installs it, such as
+    `sudo apt install libwebkit2gtk-4.1-0`.
+  - It doesn't work on macOS yet, and the Steam Deck normally lacks what it needs. There you can open
+    the page in your browser instead.
+  - Plugins that show a web page need hubba 0.2.32 or newer.
+
+### Improvements
+
+- **Clearer guide for building plugins.** It now starts with what a plugin's page can and can't show.
+  - The guide your AI reads says the same, so it can pick the right way from the start.
+
 ## 0.2.31 (2026-12-24)
 
 ### Features
