@@ -10,6 +10,7 @@
 mod archive_ui;
 mod board_ui;
 mod conflict_ui;
+mod example;
 mod glide;
 mod images;
 mod keys;
@@ -32,6 +33,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub use example::ExampleBoard;
 pub use ui::start_new_task;
 
 use hubba_core::shortcuts::Shortcut;
@@ -149,6 +151,25 @@ impl TasksPlugin {
             for_agents: sync.is_none(),
             sync,
             hub,
+            search: hubba_core::search::SearchIndex::default(),
+            agent_view: None,
+            keys_checked: None,
+            archive_checked: None,
+            reminded: HashSet::new(),
+            reminded_quiet: HashSet::new(),
+        }
+    }
+
+    /// A board that is only looked at (see [`ExampleBoard`]): no files, no sync.
+    fn fixed(board: Board, view: View) -> Self {
+        Self {
+            store: JsonStore::fixed(board),
+            view: JsonStore::fixed(view),
+            images: images::Images::new(std::path::PathBuf::new()),
+            ui: ui::UiState::default(),
+            for_agents: false,
+            sync: None,
+            hub: Arc::new(SyncHub::new(std::path::PathBuf::new())),
             search: hubba_core::search::SearchIndex::default(),
             agent_view: None,
             keys_checked: None,

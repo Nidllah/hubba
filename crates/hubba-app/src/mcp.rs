@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use hubba_core::plugin::args;
 use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Keys};
-use hubba_core::theme::{self, Strength, THEMES};
+use hubba_core::theme::{self, Strength, Theme, THEMES};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
@@ -35,12 +35,31 @@ fn quieter(s: Strength) -> &'static str {
     }
 }
 
+/// The theme with this id, if it is of the kind asked for (`Some(true)` = dark).
+fn find_theme(id: &str, dark: Option<bool>) -> Result<&'static Theme, String> {
+    let fits = |t: &Theme| dark.is_none_or(|d| t.dark == d);
+    theme::find(id).filter(|t| fits(t)).ok_or_else(|| {
+        let fitting = THEMES.iter().filter(|t| fits(t));
+        let ids: Vec<&str> = fitting.map(|t| t.id).collect();
+        let kind = match dark {
+            Some(true) => "dark ",
+            Some(false) => "light ",
+            None => "",
+        };
+        format!("no {kind}theme `{id}`. Themes: {}", ids.join(", "))
+    })
+}
+
 /// The app's own tools (not from a plugin), in MCP's `tools/list` shape.
 fn hub_tools() -> Vec<Value> {
     let accents: Vec<&str> = ACCENTS.iter().map(|a| a.1).collect();
     let themes: Vec<&str> = (["dark", "light"].into_iter())
         .chain(THEMES.iter().map(|t| t.id))
         .collect();
+    let of_kind = |dark| -> Vec<&str> {
+        let kind = THEMES.iter().filter(|t| t.dark == dark);
+        kind.map(|t| t.id).collect()
+    };
     vec![
         json!({
             "name": "hubba_guide",
@@ -70,15 +89,19 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), how much a theme tones down details (`quieter_details`; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
             "name": "hubba_update_settings",
             "description": "Change app settings. Only the fields you pass are changed. The open window picks it up within a second.",
             "inputSchema": {"type": "object", "properties": {
-                "theme": {"type": "string", "enum": themes, "description": "A theme by its id, or \"dark\" / \"light\" for the dark or light theme the user picked last"},
-                "quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "How much the theme tones down tags, task numbers and buttons. Shown only in themes other than hubba's own two"},
+                "theme": {"type": "string", "enum": themes, "description": "Switch to a theme now, by its id, or \"dark\" / \"light\" for the dark or light theme the user picked last"},
+                "dark_theme": {"type": "string", "enum": of_kind(true), "description": "Pick the theme for dark mode without switching to it. It shows at once if hubba is in dark mode"},
+                "light_theme": {"type": "string", "enum": of_kind(false), "description": "The same for light mode"},
+                "quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "How much the theme in use tones down tags, task numbers and buttons. Shown only in themes other than hubba's own two"},
+                "dark_quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "The same for the dark theme, also while hubba is in light mode"},
+                "light_quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "The same for the light theme, also while hubba is in dark mode"},
                 "accent": {"type": "string", "enum": accents, "description": "Accent colour of hubba's own two themes; the others have their own"},
                 "sidebar_width": {"type": "integer", "minimum": sidebar::NARROWEST as i64, "maximum": sidebar::WIDEST as i64, "description": "How wide the window's sidebar is"},
                 "sidebar_icons": {"type": "boolean", "description": "The sidebar shows only icons (true) or names too (false). A narrow window always shows only icons"},
@@ -371,7 +394,11 @@ impl Server {
                 .iter()
                 .map(|t| json!({"id": t.id, "name": t.name, "dark": t.dark}))
                 .collect::<Vec<_>>(),
-            "quieter_details": quieter(s.strength),
+            "dark_theme": s.theme_of(true).id,
+            "light_theme": s.theme_of(false).id,
+            "quieter_details": quieter(s.strength_of(s.dark)),
+            "dark_quieter_details": quieter(s.strength_of(true)),
+            "light_quieter_details": quieter(s.strength_of(false)),
             "accent": accent,
             "sidebar_width": s.sidebar_width,
             "sidebar_icons": s.sidebar_icons,
@@ -403,17 +430,30 @@ impl Server {
         match args::str(a, "theme") {
             Some("dark") => look.dark = true,
             Some("light") => look.dark = false,
-            Some(id) => look.set_theme(theme::find(id).ok_or_else(|| {
-                let ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
-                format!("no theme `{id}`. Themes: {}", ids.join(", "))
-            })?),
+            Some(id) => {
+                let theme = find_theme(id, None)?;
+                look.pick_theme(theme);
+                look.dark = theme.dark;
+            }
             None => {}
         }
-        if let Some(name) = args::str(a, "quieter_details") {
-            look.strength = Strength::ALL
-                .into_iter()
-                .find(|s| quieter(*s) == name)
-                .ok_or_else(|| format!("unknown quieter_details `{name}`"))?;
+        for (key, dark) in [("dark_theme", true), ("light_theme", false)] {
+            if let Some(id) = args::str(a, key) {
+                look.pick_theme(find_theme(id, Some(dark))?);
+            }
+        }
+        for (key, dark) in [
+            ("quieter_details", look.dark),
+            ("dark_quieter_details", true),
+            ("light_quieter_details", false),
+        ] {
+            if let Some(name) = args::str(a, key) {
+                let strength = Strength::ALL
+                    .into_iter()
+                    .find(|s| quieter(*s) == name)
+                    .ok_or_else(|| format!("unknown {key} `{name}`"))?;
+                look.set_strength(dark, strength);
+            }
         }
         let accent = match args::str(a, "accent") {
             Some(name) => Some(
@@ -457,6 +497,7 @@ impl Server {
             s.dark_theme = look.dark_theme;
             s.light_theme = look.light_theme;
             s.strength = look.strength;
+            s.light_strength = look.light_strength;
             if let Some(c) = accent {
                 s.accent = c;
             }
@@ -942,11 +983,28 @@ mod tests {
         assert_eq!(r["structuredContent"]["theme"], "fjord");
         assert_eq!(r["structuredContent"]["dark"], true);
         assert_eq!(r["structuredContent"]["quieter_details"], "a_lot");
+        // Both modes can be set up without leaving the one in use.
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"light_theme": "folio", "light_quieter_details": "a_little"}),
+        );
+        let s = &r["structuredContent"];
+        assert_eq!(s["theme"], "fjord");
+        assert_eq!(s["light_theme"], "folio");
+        assert_eq!(s["quieter_details"], "a_lot");
+        assert_eq!(s["light_quieter_details"], "a_little");
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"light_theme": "fjord"}),
+        );
+        assert_eq!(r["isError"], true, "a dark theme");
         let mut theme = |id: &str| {
             let r = tool(&mut server, "hubba_update_settings", json!({"theme": id}));
             r["structuredContent"]["theme"].clone()
         };
-        assert_eq!(theme("light"), "hubba-light");
+        assert_eq!(theme("light"), "folio");
         assert_eq!(theme("dark"), "fjord", "the dark theme picked last");
         assert_eq!(theme("banana"), Value::Null);
         let r = tool(

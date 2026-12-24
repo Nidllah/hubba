@@ -16,6 +16,9 @@ hubba-tasks.workspace = true
 hubba-devices.workspace = true
 hubba-wasm.workspace = true
 eframe.workspace = true
+# The one eframe itself uses for characters no bundled font has; for the theme previews,
+# which are drawn in an egui of their own.
+egui_system_font_provider = "0.38"
 serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true

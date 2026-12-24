@@ -1,13 +1,15 @@
-//! Settings → Appearance: a small picture of every theme, and how much a theme tones down
-//! the details (T-180).
+//! Settings → Appearance: a small picture of every theme (T-180), and the task board in the
+//! two that are picked, with how much each tones down the details (T-192).
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, StrokeKind};
 use hubba_core::theme::{self, hex, Palette, Strength, Theme, ThemedText, THEMES};
 use hubba_core::JsonStore;
 
 use crate::settings::{Settings, ACCENTS};
+use crate::theme_preview::ThemePreview;
 
-/// The themes to choose from, dark ones first.
+/// The themes to choose from, dark ones first. One is picked for each mode; the mode hubba
+/// is in stays.
 pub fn chooser(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings>) {
     let mut pick = None;
     for (name, dark) in [("Dark", true), ("Light", false)] {
@@ -16,7 +18,7 @@ pub fn chooser(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings
             ui.spacing_mut().item_spacing = vec2(GAP, 8.0);
             let size = tile_size(ui.available_width());
             for t in THEMES.iter().filter(|t| t.dark == dark) {
-                let on = settings.get().theme().id == t.id;
+                let on = settings.get().theme_of(dark).id == t.id;
                 if tile(ui, p, t, settings.get(), on, size) {
                     pick = Some(*t);
                 }
@@ -25,9 +27,10 @@ pub fn chooser(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings
         ui.add_space(6.0);
     }
     if let Some(t) = pick {
-        settings.update(|s| s.set_theme(t));
+        settings.update(|s| s.pick_theme(t));
     }
-    if settings.get().theme().is_hubbas_own() {
+    let own = |dark| settings.get().theme_of(dark).is_hubbas_own();
+    if own(true) || own(false) {
         accents(ui, p, settings);
     }
 }
@@ -65,7 +68,7 @@ fn tile(
             (Color32::TRANSPARENT, Stroke::NONE)
         };
         painter.rect(rect, p.corner.card, fill, line, StrokeKind::Inside);
-        let look = t.palette(hex(settings.accent), settings.strength);
+        let look = t.palette(hex(settings.accent), settings.strength_of(t.dark));
         let picture = Rect::from_min_max(
             rect.min + vec2(6.0, 6.0),
             pos2(rect.right() - 6.0, rect.bottom() - 28.0),
@@ -180,21 +183,137 @@ fn accents(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings>) {
     });
 }
 
-/// "Quieter details": only for the themes that have details to tone down.
-pub fn strength(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings>) {
-    if settings.get().theme().is_hubbas_own() {
-        return;
-    }
-    let about = "Tones down tags, numbers and small tools.";
-    theme::group(ui, p, "◆", "Quieter details", about, |ui| {
-        let now = settings.get().strength;
-        let names = Strength::ALL.map(Strength::name);
-        ui.scope(|ui| {
-            ui.set_max_width(320.0);
-            let on = Strength::ALL.iter().position(|s| *s == now).unwrap_or(1);
-            if let Some(i) = theme::switch(ui, p, &names, on, p.accent) {
-                settings.update(|s| s.strength = Strength::ALL[i]);
+/// The previews on the Appearance page: dark, light. Empty while the page isn't open, so
+/// their fonts and pictures don't stay in memory.
+#[derive(Default)]
+pub struct Previews([Option<ThemePreview>; 2]);
+
+/// How wide the settings are when the previews are beside them.
+pub const SETTINGS_W: f32 = 640.0;
+pub const BESIDE_GAP: f32 = 22.0;
+
+/// How wide the previews are beside the settings, on a page `room` wide. `None`: there is no
+/// room for them there, they go under the themes.
+pub fn beside(room: f32) -> Option<f32> {
+    let left = room - SETTINGS_W - BESIDE_GAP;
+    (left >= 420.0).then_some(left.min(700.0))
+}
+
+/// The task board in the dark and the light theme that are picked, each with its own
+/// "Quieter details" (T-192). `beside` the settings they are under each other. Under the
+/// themes they are side by side, so both are on the screen at the same time.
+pub fn previews(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    settings: &mut JsonStore<Settings>,
+    previews: &mut Previews,
+    beside: bool,
+) {
+    let quieter = MODES.map(|dark| !settings.get().theme_of(dark).is_hubbas_own());
+    let about = if quieter.contains(&true) {
+        "Quieter details tones down tags, numbers and small tools."
+    } else {
+        ""
+    };
+    theme::group(ui, p, "◆", "Preview", about, |ui| {
+        if beside || ui.available_width() < 440.0 {
+            for (i, dark) in MODES.into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(8.0);
+                }
+                ui.horizontal(|ui| {
+                    ui.set_min_height(44.0);
+                    preview_name(ui, p, settings.get(), dark);
+                    if quieter[i] {
+                        let width = ui.available_width().min(250.0);
+                        ui.add_space(ui.available_width() - width);
+                        strength(ui, p, settings, dark, width);
+                    }
+                });
+                previews.show(ui, p, settings.get(), i);
+            }
+            return;
+        }
+        // Row by row, so the two pictures start at the same height.
+        ui.columns(2, |uis| {
+            for (ui, dark) in uis.iter_mut().zip(MODES) {
+                ui.horizontal(|ui| preview_name(ui, p, settings.get(), dark));
+            }
+        });
+        if quieter.contains(&true) {
+            ui.columns(2, |uis| {
+                for (i, ui) in uis.iter_mut().enumerate().filter(|(i, _)| quieter[*i]) {
+                    let width = ui.available_width();
+                    strength(ui, p, settings, MODES[i], width);
+                }
+            });
+        }
+        ui.columns(2, |uis| {
+            for (i, ui) in uis.iter_mut().enumerate() {
+                previews.show(ui, p, settings.get(), i);
             }
         });
     });
+}
+
+/// Dark first, like the themes above. In the order of [`Previews`].
+const MODES: [bool; 2] = [true, false];
+
+impl Previews {
+    /// Draw number `i` as wide as there is room.
+    fn show(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &Settings, i: usize) {
+        let theme = settings.theme_of(MODES[i]);
+        let preview = match &mut self.0[i] {
+            Some(preview) if preview.theme() == theme.id => preview,
+            old => old.insert(ThemePreview::new(ui.ctx(), theme)),
+        };
+        let width = ui.available_width().floor();
+        let size = vec2(width, (width * 0.45).round().max(210.0));
+        preview.show(ui, p, &settings.palette_of(MODES[i]), size);
+    }
+}
+
+/// "Dark  Fjord  In use now"
+fn preview_name(ui: &mut egui::Ui, p: &Palette, settings: &Settings, dark: bool) {
+    let mode = if dark { "Dark" } else { "Light" };
+    ui.label(RichText::new(mode).size(p.size.note).bold(p).color(p.muted));
+    let name = settings.theme_of(dark).name;
+    ui.label(RichText::new(name).size(p.size.row).bold(p).color(p.text));
+    if settings.dark == dark {
+        let text = RichText::new("In use now").size(p.size.small);
+        theme::badge(ui, p, text.color(p.accent), p.accent.gamma_multiply(0.14));
+    }
+}
+
+/// "Quieter details" for the dark or the light theme.
+fn strength(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    settings: &mut JsonStore<Settings>,
+    dark: bool,
+    width: f32,
+) {
+    let now = settings.get().strength_of(dark);
+    let names = Strength::ALL.map(Strength::name);
+    let on = Strength::ALL.iter().position(|s| *s == now).unwrap_or(1);
+    ui.push_id(dark, |ui| {
+        ui.set_max_width(width);
+        if let Some(i) = theme::switch(ui, p, &names, on, p.accent) {
+            settings.update(|s| s.set_strength(dark, Strength::ALL[i]));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews_are_beside_the_settings_when_they_fit() {
+        // The page's room in the smallest window, a new one, and a maximised one.
+        assert_eq!(beside(360.0), None);
+        assert_eq!(beside(830.0), None);
+        assert_eq!(beside(1440.0), Some(700.0));
+        assert_eq!(beside(1100.0), Some(438.0));
+    }
 }
