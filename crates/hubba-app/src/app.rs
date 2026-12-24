@@ -93,6 +93,7 @@ pub struct HubApp {
     /// The window is hidden in the tray.
     hidden: bool,
     applied_palette: Option<Palette>,
+    motion: crate::motion::Motion,
     /// Whose fonts and pictures are loaded ([`theme::Theme::id`]).
     applied_theme: &'static str,
     pictures: Pictures,
@@ -204,6 +205,7 @@ impl HubApp {
             sync_hub: ctx.sync_hub(),
             hidden: false,
             applied_palette: None,
+            motion: crate::motion::Motion::default(),
             applied_theme: "",
             pictures: Pictures::default(),
             crashed: std::collections::HashMap::new(),
@@ -1411,6 +1413,7 @@ impl eframe::App for HubApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.motion.follow(ui.ctx());
         let p = self.palette(&ui.ctx().clone());
         self.install_shortcuts(ui.ctx());
         self.back_and_forward(&ui.ctx().clone());
