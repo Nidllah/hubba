@@ -206,7 +206,8 @@ mod tests {
                 modifiers: egui::Modifiers::COMMAND,
             }]
         };
-        hubba_core::shortcuts::Bindings::new(p.shortcuts(), &Default::default()).install(&ctx);
+        hubba_core::shortcuts::Bindings::new(p.shortcuts(), &hubba_core::shortcuts::Saved::new())
+            .install(&ctx);
         frame(&mut p, &ctx, vec![]);
         p.ui.selected = Some(1);
         let key = p.board().get(1).unwrap().key();
@@ -234,8 +235,15 @@ mod tests {
         frame(&mut p, &ctx, undo());
         assert_eq!(get(&p), (Status::Done, before.1, false));
 
-        p.call_tool("create_board", json!({"name": "shop"}))
-            .unwrap();
+        for name in ["home", "shop"] {
+            p.call_tool("create_board", json!({ "name": name }))
+                .unwrap();
+        }
+        pick(&mut p, &ctx, &format!("Move {key} to home"));
+        assert_eq!(p.ui.selected, None, "it isn't on this board any more");
+        p.ui.selected = Some(1);
+        let key = p.board().get(1).unwrap().key();
+        assert!(!titles(&p, true).contains(&format!("Move {key} to home")));
         pick(&mut p, &ctx, &format!("Move {key} to shop"));
         let on_shop = |p: &TasksPlugin| {
             let b = p.board();

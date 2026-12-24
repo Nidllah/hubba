@@ -100,7 +100,8 @@ register!(Weather);
 
 More you can add (all optional, see the docs on `Plugin`): `ui` (the plugin's page, see
 below), `settings_ui` (a section on the Settings page, with `has_settings: true` in
-`info`), `search_items` and `search_revision` (the search bar), `open_item`, `go_home`,
+`info`), `search_items` and `search_revision` (the search bar), `actions` and `run_action`
+(things the search bar can do, like "Turn off the lamps"), `open_item`, `go_home`,
 `location` (back/forward buttons), `nav_status` (the sidebar dot).
 
 ### The plugin's page

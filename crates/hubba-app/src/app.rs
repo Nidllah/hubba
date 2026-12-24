@@ -104,7 +104,7 @@ pub struct HubApp {
     choosing: Option<Choosing>,
     /// What the search bar can do now, and where the window was when that was asked.
     offered: Vec<(Doer, SearchAction)>,
-    offered_at: Option<Option<Place>>,
+    offered_at: Option<Place>,
     /// One prepared search index per plugin (same order as `plugins`), kept between
     /// keystrokes and updated only when a plugin's data changes (T-85).
     indexes: Vec<SearchIndex>,
@@ -421,10 +421,10 @@ impl HubApp {
     /// did.
     fn update_offered(&mut self, data_changed: bool) -> bool {
         let place = self.place();
-        if !data_changed && self.offered_at.as_ref() == Some(&place) {
+        if !data_changed && place.is_some() && self.offered_at == place {
             return false;
         }
-        self.offered_at = Some(place);
+        self.offered_at = place;
         let mut offered = Vec::new();
         for (i, p) in self.plugins.iter().enumerate() {
             if !self.enabled(i) || self.crashed.contains_key(p.id()) {
@@ -446,9 +446,9 @@ impl HubApp {
         let Some(hit) = self.hits.get(i) else {
             return false;
         };
-        let does = hit.does.clone();
+        let picked = hit.does.clone();
         self.end_search();
-        match does {
+        match picked {
             Does::Open(plugin, item) => {
                 self.select(plugin);
                 if let Some(item) = item {
@@ -1480,9 +1480,12 @@ fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> Vec<Hit> {
         .action
         .choices
         .iter()
-        .filter_map(|a| match m.is_empty() {
-            true => Some((0, a)),
-            false => m.score_action(a).map(|s| (s, a)),
+        .filter_map(|a| {
+            if m.is_empty() {
+                Some((0, a))
+            } else {
+                m.score_action(a).map(|s| (s, a))
+            }
         })
         .collect();
     fit.sort_by_key(|h| std::cmp::Reverse(h.0));

@@ -192,7 +192,12 @@ impl Matcher {
             .tokens
             .iter()
             .any(|t| verb.starts_with(t.text.as_str()));
-        Some(if asked { score } else { score - AFTER_FINDS })
+        if asked {
+            return Some(score);
+        }
+        // Not asked for, and only there if it was a typo ("high" in "light"): leave it out.
+        let sure = i32::try_from(self.tokens.len()).unwrap_or(i32::MAX) * 35;
+        (score >= sure).then_some(score - AFTER_FINDS)
     }
 
     fn score_prepared(&self, item: &Prepared) -> Option<i32> {
@@ -811,6 +816,8 @@ mod tests {
             "a board name asks for its tasks"
         );
         assert_eq!(score("").0, None);
+        let light = Matcher::new("high").score_action(&action("Theme: hubba light"));
+        assert_eq!(light, None, "a typo away, and nobody asked for a theme");
     }
 
     #[test]
