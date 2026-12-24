@@ -1000,10 +1000,19 @@ impl Plugin for WasmPlugin {
     }
 
     fn call_tool(&mut self, name: &str, args: Value) -> ToolResult {
-        match self.call(
+        let result = self.call(
             &json!({"method": "call_tool", "name": name, "args": args}),
             self.tool_fuel,
-        ) {
+        );
+        // Never say it's done when it only happened in this process's memory.
+        let mut state = self.state.borrow_mut();
+        let running = state.instance.as_mut().map(|i| i.store.data_mut());
+        if let Some(why) = running.and_then(Host::take_unsaved) {
+            return Err(format!(
+                "this could not be saved ({why}): look at what is there now before you try again"
+            ));
+        }
+        match result {
             Ok(v) => Ok(v),
             Err(Fail::Answer(e)) => Err(e),
             Err(Fail::Crash(e)) => Err(format!("the {} plugin stopped working: {e}", self.name)),

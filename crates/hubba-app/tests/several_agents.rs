@@ -1,5 +1,6 @@
 //! Several `hubba mcp` processes at once (an AI app starts one each), like the window and an
-//! AI: they change the same files and must never undo each other's work (T-204).
+//! AI: they change the same files and must never undo each other's work (T-204). The same for
+//! the files of the user's own plugins (T-207).
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
@@ -78,5 +79,29 @@ fn several_agents_at_once_lose_no_task() {
     let saved = std::fs::read(data.join("plugins/tasks/tasks.json")).unwrap();
     let saved: Value = serde_json::from_slice(&saved).unwrap();
     assert_eq!(saved["tasks"].as_array().unwrap().len(), AGENTS * TASKS);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn several_agents_at_once_lose_nothing_in_an_own_plugin() {
+    let data = std::env::temp_dir().join(format!("hubba-agents-own-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(data.join("my-plugins")).unwrap();
+    let plugin = include_bytes!("../../hubba-wasm/tests/fixtures/testkit-latest.wasm");
+    std::fs::write(data.join("my-plugins/testkit.wasm"), plugin).unwrap();
+    std::thread::scope(|s| {
+        for a in 0..AGENTS {
+            let data = &data;
+            s.spawn(move || {
+                let calls: Vec<_> = (0..TASKS)
+                    .map(|n| ("testkit_push", json!({"value": [a, n]})))
+                    .collect();
+                agent(data, &calls)
+            });
+        }
+    });
+    let saved = std::fs::read(data.join("plugins/testkit/data.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), AGENTS * TASKS);
     let _ = std::fs::remove_dir_all(&data);
 }

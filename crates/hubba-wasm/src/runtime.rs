@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hubba_core::serde_json::value::RawValue;
 use hubba_core::serde_json::{self, json, Value};
+use hubba_core::storage::Held;
 use hubba_core::{JsonStore, NavStatus, PluginContext};
 use serde::{Deserialize, Serialize};
 use wasmi::errors::{ErrorKind, LinkerError};
@@ -71,6 +72,13 @@ pub struct Host {
     output: Vec<u8>,
     result: Vec<u8>,
     stores: HashMap<String, JsonStore<Text>>,
+    /// Files nobody else can save now, and how many times the plugin asked for each. Let
+    /// go of when the call ends, at the latest.
+    held: HashMap<String, (Held, u32)>,
+    /// Fuel put aside while it holds a file (see `store_hold`).
+    put_aside: u64,
+    /// How long it may still wait for others to finish saving in this call.
+    turn_wait: Duration,
     limits: Limits,
     panic: Option<String>,
     /// Log lines it may still write in this call.
@@ -106,6 +114,9 @@ impl Host {
             output: Vec::new(),
             result: Vec::new(),
             stores: HashMap::new(),
+            held: HashMap::new(),
+            put_aside: 0,
+            turn_wait: Duration::ZERO,
             limits: Limits::default(),
             panic: None,
             log_lines: 0,
@@ -281,6 +292,43 @@ impl Host {
             .or_insert_with(|| ctx.store(id, name)))
     }
 
+    /// Load the newest `name` and keep everyone else from saving it until the answer is
+    /// dropped. `None`: they take too long.
+    fn turn(&mut self, name: &str) -> Res<Option<Held>> {
+        let wait = self.turn_wait;
+        let store = self.store(name)?;
+        if let Ok(held) = store.hold_within(Duration::ZERO) {
+            return Ok(Some(held));
+        }
+        let start = Instant::now();
+        let held = store.hold_within(wait).ok();
+        self.turn_wait = wait.saturating_sub(start.elapsed());
+        Ok(held)
+    }
+
+    /// Others wait for a file it holds, so it can't wait for the network meanwhile.
+    fn holds_nothing(&self) -> Res<()> {
+        if self.held.is_empty() {
+            return Ok(());
+        }
+        Err(wasmi::Error::new(
+            "it waited for the network in the middle of saving (inside `update`): \
+             get the answer first, then save",
+        ))
+    }
+
+    /// Why something it saved isn't in the file, if so. That change is dropped.
+    pub fn take_unsaved(&mut self) -> Option<String> {
+        let mut why = None;
+        for store in self.stores.values_mut() {
+            if let Some(reason) = store.unsaved().map(str::to_owned) {
+                store.forget_unsaved();
+                why = Some(reason);
+            }
+        }
+        why
+    }
+
     /// Is there room to save `len` bytes as `name`?
     fn room_for(&self, name: &str, len: usize) -> Res<()> {
         let (mut files, mut total) = (1, units(len));
@@ -400,14 +448,20 @@ impl Instance {
             Some("call_tool") => WAIT,
             _ => Duration::ZERO,
         };
+        host.put_aside = 0;
+        host.turn_wait = if host.ctx.background_services() {
+            limits::TURN_WAIT_WINDOW
+        } else {
+            limits::TURN_WAIT_TOOL
+        };
         self.store
             .set_fuel(fuel)
             .map_err(|e| Fail::Crash(e.to_string()))?;
-        let status = self
-            .call
-            .call(&mut self.store, len)
-            .map_err(|e| Fail::Crash(describe(&e, self.store.data_mut())))?;
+        let status = self.call.call(&mut self.store, len);
         let host = self.store.data_mut();
+        // Whatever happened, nobody has to wait for it any more.
+        host.held.clear();
+        let status = status.map_err(|e| Fail::Crash(describe(&e, host)))?;
         host.input = Vec::new();
         let output = std::mem::take(&mut host.output);
         match status {
@@ -639,8 +693,62 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
                 return Ok(0);
             }
             host.room_for(&name, bytes.len())?;
-            host.store(&name)?.update(|v| *v = value);
+            // If others take too long, hubba keeps the change and saves it later.
+            let _turn = host.turn(&name)?;
+            host.store(&name)?
+                .update_within(Duration::ZERO, |v| *v = value);
             Ok(0)
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "store_hold",
+        |mut c: Caller<'_, Host>, p: i32, n: i32| -> Res<i32> {
+            charge(&mut c, cost::FILE_HOLD)?;
+            let name = read_str(&mut c, p, n, 100)?;
+            let host = c.data_mut();
+            if host.sealed {
+                return Ok(0);
+            }
+            if let Some((_, times)) = host.held.get_mut(&name) {
+                *times += 1;
+                return Ok(0);
+            }
+            let Some(turn) = host.turn(&name)? else {
+                return Ok(-1);
+            };
+            let first = host.held.is_empty();
+            host.held.insert(name, (turn, 1));
+            if first {
+                // The window may be waiting: no more work now than a call there may do.
+                let left = c.get_fuel()?;
+                let now = left.min(FUEL_WINDOW);
+                c.data_mut().put_aside = left - now;
+                c.set_fuel(now)?;
+            }
+            Ok(0)
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "store_release",
+        |mut c: Caller<'_, Host>, p: i32, n: i32| -> Res<()> {
+            charge(&mut c, cost::POLL)?;
+            let name = read_str(&mut c, p, n, 100)?;
+            let host = c.data_mut();
+            let Some((_, times)) = host.held.get_mut(&name) else {
+                return Ok(());
+            };
+            *times -= 1;
+            if *times == 0 {
+                host.held.remove(&name);
+            }
+            if host.held.is_empty() {
+                let back = std::mem::take(&mut host.put_aside);
+                let left = c.get_fuel()?;
+                c.set_fuel(left + back)?;
+            }
+            Ok(())
         },
     )?;
     l.func_wrap(
@@ -732,6 +840,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         |mut c: Caller<'_, Host>, handle: i64, timeout_ms: i64| -> Res<i32> {
             charge(&mut c, cost::POLL)?;
             let host = c.data_mut();
+            host.holds_nothing()?;
             let wait = host.patience(timeout_ms);
             let start = Instant::now();
             let answer = host.requests.poll(handle, wait);
@@ -785,6 +894,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         |mut c: Caller<'_, Host>, handle: i64, timeout_ms: i64| -> Res<i32> {
             charge(&mut c, cost::POLL)?;
             let host = c.data_mut();
+            host.holds_nothing()?;
             let wait = host.patience(timeout_ms);
             let start = Instant::now();
             let answer = host.next_message(handle, wait);

@@ -26,7 +26,8 @@ hubba new-plugin "Weather"
 
 This makes a folder `weather/` with a plugin that already builds and works: a page, two
 tools and saved data. (Or copy `jot/` from here and set
-`hubba-plugin = { git = "https://github.com/Nidllah/hubba" }` in its `Cargo.toml`.)
+`hubba-plugin = { git = "https://github.com/Nidllah/hubba" }` in its `Cargo.toml`. That is the
+newest, so it may need a newer hubba than yours; `new-plugin` takes the one that fits.)
 
 ## 3. Write the plugin
 
@@ -144,7 +145,8 @@ grid), `enabled(false, ..)` (greyed out). `jot/src/lib.rs` has a complete page.
 
 Rules:
 
-- Save data only with `JsonStore` (JSON files in the plugin's own folder).
+- Save data only with `JsonStore` (JSON files in the plugin's own folder), and change it only
+  inside `update`. See "Saving without losing anything" below.
 - Reach the internet or your network only with `hubba_plugin::http` (and `ws`), and only the hosts
   listed in `net` in `info` (e.g. `net: &["api.open-meteo.com"]`). hubba asks the user
   once per host, on your plugin's page; until they say yes a request answers with
@@ -170,6 +172,50 @@ Rules:
 - A tool returns `Ok(json)` or `Err("what went wrong, for the AI")`.
 - Test your logic with plain `cargo test`: outside hubba, `JsonStore` keeps files in
   memory (see the test at the end of `jot/src/lib.rs`).
+
+### Saving without losing anything
+
+hubba's window and the user's AI run your plugin **at the same time**, with the same files.
+`update` lets one of them save at a time and hands you the newest data. So decide what to
+change from what it hands you, never from something you read before:
+
+```rust
+// Right: `d` is the newest, and nobody else can save until this is done.
+self.data.update(|d| d.lamps.push(lamp));
+
+// Wrong: a lamp the AI adds between these two lines is gone.
+let mut lamps = self.data.get().lamps.clone();
+lamps.push(lamp);
+self.data.update(|d| d.lamps = lamps);
+```
+
+- **Change only what the user changed**, not the whole file: `update(|d| d.city = city)`.
+- **Find things by their id**, not by their place in a list. Someone else may have added or
+  removed one since you drew it: `d.lamps.retain(|l| l.id != id)`, not `d.lamps.remove(3)`.
+- **Check inside `update` too**, and let it answer:
+
+```rust
+let added = self.data.update(|d| {
+    let is_new = !d.lamps.iter().any(|l| l.id == lamp.id);
+    if is_new {
+        d.lamps.push(lamp);
+    }
+    is_new
+});
+if !added {
+    return Err("that lamp is already there".into());
+}
+```
+
+- **Never wait for the network inside `update`.** The window may be waiting for you, so hubba
+  stops a plugin that does. Get the answer first, then save it.
+- Call `reload_if_changed()` on every file in `refresh`, to show what the other one saved.
+
+You don't have to handle a file that can't be saved: the window tries again, and an AI is told
+that it wasn't saved, whatever your tool answered.
+
+This needs hubba 0.2.31. A plugin built with an older `hubba-plugin` keeps working, but two that
+save at the same moment can undo each other: build it again to fix that.
 
 ### Talking to the user's own server
 
@@ -354,7 +400,7 @@ The weather for the coming days, where you are. Rain is shown an hour before it 
 - the README's first lines say what the plugin is for;
 - its pictures are PNG or JPEG files, and committed;
 - no key, address or name of your own in the code, the pictures or an earlier commit;
-- if it uses `logins`, the README says that it needs hubba 0.2.29 or later (`ws`: 0.2.28).
+- the README says that it needs hubba 0.2.31 or later.
 
 The first time, with [GitHub's `gh`](https://cli.github.com) (commit `Cargo.lock` too):
 

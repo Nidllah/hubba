@@ -88,7 +88,7 @@ impl Plugin for Testkit {
 
     fn tools(&self) -> Vec<Tool> {
         [
-            "echo", "fail", "panic", "spin", "grow", "save", "load", "now",
+            "echo", "fail", "panic", "spin", "grow", "save", "load", "now", "push",
         ]
         .iter()
         .map(|n| Tool::new(n, "test", json!({"type": "object"})))
@@ -116,6 +116,24 @@ impl Plugin for Testkit {
                 let value = args.get("value").cloned().unwrap_or(Value::Null);
                 self.data.update(|d| *d = value);
                 Ok(json!("saved"))
+            }
+            // Add `value` to the list that is saved.
+            "push" => {
+                let value = args.get("value").cloned().unwrap_or(Value::Null);
+                Ok(json!(self.data.update(|d| {
+                    if !d.is_array() {
+                        *d = json!([]);
+                    }
+                    let all = d.as_array_mut().expect("made a list above");
+                    all.push(value);
+                    all.len()
+                })))
+            }
+            "wait_while_saving" => {
+                let r = self
+                    .data
+                    .update(|_| hubba_plugin::http::get("https://127.0.0.1/").wait());
+                Ok(json!(r.is_ok()))
             }
             "load" => Ok(self.data.get().clone()),
             "now" => Ok(json!(hubba_plugin::now_ms())),
@@ -206,6 +224,9 @@ impl Plugin for Testkit {
     fn run_action(&mut self, action_id: &str) {
         match action_id {
             "open" => self.open = "one".into(),
+            "push 3" => {
+                let _ = self.call_tool("push", json!({"value": 3}));
+            }
             _ => self.on = false,
         }
     }

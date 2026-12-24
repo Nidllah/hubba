@@ -324,7 +324,12 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// If it can't be saved, the change is kept in memory and tried again later; see
     /// [`Self::unsaved`].
     pub fn update<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> R {
-        let turn = self.hold();
+        self.update_within(TURN_WAIT, f)
+    }
+
+    /// The same, but wait at most this long for someone else who is saving.
+    pub fn update_within<R>(&mut self, wait: Duration, f: impl FnOnce(&mut T) -> R) -> R {
+        let turn = self.hold_within(wait);
         let r = f(&mut self.data);
         // `turn` lives until the file is written.
         let saved = turn.and_then(|_turn| self.write());
@@ -336,10 +341,15 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// dropped, for a job of several steps (look something up, then change it). Keep it
     /// short: the window may be waiting.
     pub fn hold(&mut self) -> io::Result<Held> {
+        self.hold_within(TURN_WAIT)
+    }
+
+    /// The same, but wait at most this long for someone else who is saving.
+    pub fn hold_within(&mut self, wait: Duration) -> io::Result<Held> {
         if let Some(turn) = self.turn.upgrade() {
             return Ok(Held(turn));
         }
-        let turn = Arc::new(Turn::take(&self.lock_file, TURN_WAIT)?);
+        let turn = Arc::new(Turn::take(&self.lock_file, wait)?);
         self.catch_up()?;
         self.turn = Arc::downgrade(&turn);
         Ok(Held(turn))

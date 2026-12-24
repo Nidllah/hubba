@@ -35,6 +35,7 @@ Generous for a real plugin; they are there for one that isn't.
 | Memory, all its memories together | 256 MB |
 | Work per call in the window / per tool call | about 0.5 s / 10 s. What hubba does for the plugin (saving, laying out text) counts too |
 | `refresh` over time | a few percent of one processor core; over that it is called less often |
+| Holding a file (`store_hold`) | about 0.5 s of work |
 | Saved files | 256 files, 16 MB each, 64 MB together |
 | The plugin's answer to `hubba_call` / a server's answer to `http_request` | 8 MB / 16 MB |
 | Text in one widget / text field | 100 kB (the rest is cut) / 1 MB |
@@ -89,6 +90,8 @@ output: new methods are only ever added, and an empty answer means "the default"
 | `store_read` | `(name_ptr, name_len) -> i32` | Read the JSON file `name` (e.g. `settings.json`: `A-Z a-z 0-9 _ -`, ends in `.json`) from the plugin's data folder. Returns its length (then `result_read`), or `-1` if it doesn't exist yet. |
 | `store_write` | `(name_ptr, name_len, ptr, len) -> i32` | Save JSON to `name` (atomically, with history). `0` ok, `-1` bad name or not JSON. |
 | `store_generation` | `(name_ptr, name_len) -> i64` | A number that changes whenever the file changes (also by another process, e.g. hubba's MCP server). Cheap: use it in `refresh` to decide whether to read again. |
+| `store_hold` | `(name_ptr, name_len) -> i32` | Take the turn to change `name` (see Saving). `0` ok, `-1` someone else keeps it too long: go on, hubba saves it later. |
+| `store_release` | `(name_ptr, name_len)` | Let the others go on. |
 | `now_ms` | `() -> i64` | Milliseconds since 1970-01-01 UTC. |
 | `random` | `() -> i64` | 64 random bits (for ids). |
 | `request_repaint` | `()` | Ask the window to redraw soon. |
@@ -98,6 +101,30 @@ output: new methods are only ever added, and an empty answer means "the default"
 
 `set_*` values are kept by hubba, so it never has to call the plugin just to draw the
 sidebar.
+
+### Saving
+
+hubba's window and every `hubba mcp` (an AI app starts one each) run the plugin at the same
+time, with the same files. A change is "read the file, change it, write all of it back", so
+two at once would undo each other. **Always change a file in this order:**
+
+1. `store_hold`. The others now wait before they save it.
+2. `store_generation`, and `store_read` if it isn't the number you had.
+3. Change the data you have now, and `store_write` it.
+4. `store_generation`, to remember the number of what you wrote.
+5. `store_release`.
+
+Keep it short, because the window may be waiting. While a plugin holds a file, the call has
+at most the work of a call in the window left, and `http_wait` and `ws_wait` stop the plugin.
+What is still held when the call ends is let go of. Each `store_hold` needs its own
+`store_release`.
+
+If others keep the file for too long (2 s in the window, 5 s in a tool call), hubba keeps
+what the plugin wrote and saves it as soon as it can. In a tool call it is dropped instead,
+and the AI is told that it wasn't saved, whatever the plugin answered.
+
+`store_hold` and `store_release` came with hubba 0.2.31: an older one can't start a plugin
+that uses them. A plugin without them still works, but can lose a change when two save at once.
 
 ## Network (`http_*` and `ws_*` imports)
 
