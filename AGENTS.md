@@ -451,6 +451,9 @@ link to the full notes on GitHub. No task ids, PR numbers or internals. `python3
   talking between your own computers).
 - Bump `MINOR` in `Cargo.toml` (e.g. `0.1.0` → `0.2.0`) when a milestone lands, like a new
   plugin or a big feature. Never change `PATCH` by hand.
+- hubba installs an update only if the download matches the checksum GitHub shows for that
+  release file (`digest`, which GitHub adds by itself). Don't replace a file in a published
+  release while people may be downloading it: make a new release.
 - Release tags stay `build-<N>` because installed apps use them to find updates. Don't
   rename them.
 

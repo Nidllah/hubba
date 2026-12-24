@@ -19,7 +19,7 @@ use crate::settings::{
 };
 use crate::sidebar;
 use crate::tray::{Request, Requests, Tray};
-use crate::updater::{Note, State};
+use crate::updater::{Note, Refusal, State};
 
 /// The sections in the Settings page's menu, top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -698,6 +698,12 @@ impl HubApp {
         self.show_settings = true;
     }
 
+    /// Settings where updates are, to read why one was not installed.
+    fn open_updates(&mut self) {
+        self.open_settings();
+        self.settings_section = SettingsSection::General;
+    }
+
     /// The sidebar with icons only: the logo and one icon per page, names on hover. Returns
     /// where the plugins' icons end.
     fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) -> f32 {
@@ -754,6 +760,11 @@ impl HubApp {
                         self.updater.fail(e);
                     }
                 }
+                State::Refused { .. }
+                    if nav_icon(ui, p, "⚠", "Update not installed", NavStatus::Idle, true) =>
+                {
+                    self.open_updates();
+                }
                 _ => {}
             }
         });
@@ -775,6 +786,7 @@ impl HubApp {
                 0,
             ),
             State::Installed { .. } => ("↻ Restart to finish update".to_owned(), 2),
+            State::Refused { .. } => ("⚠ Update not installed".to_owned(), 3),
             _ => return,
         };
         ui.add_space(4.0);
@@ -790,6 +802,7 @@ impl HubApp {
                         self.updater.fail(e);
                     }
                 }
+                3 => self.open_updates(),
                 _ => {}
             }
         }
@@ -1147,11 +1160,24 @@ impl HubApp {
                 State::Installed { build } => {
                     format!("Version {} installed. Restart to use it.", v(*build))
                 }
+                State::Refused { build, .. } => {
+                    format!("Version {} was not installed.", v(*build))
+                }
                 State::Failed(e) => format!("Update failed: {e}"),
                 _ => String::new(),
             };
             ui.label(RichText::new(msg).color(p.muted));
         });
+        if let State::Refused { build, why } = state {
+            ui.label(RichText::new(why.text()).color(p.warning));
+            // Not for a file that was wrong: a link would only lead to the same file.
+            if why == Refusal::NoChecksum {
+                ui.hyperlink_to(
+                    "Download it yourself from GitHub →",
+                    crate::updater::release_url(build),
+                );
+            }
+        }
         let mut auto = self.settings.get().check_updates;
         if ui
             .checkbox(&mut auto, "Check for updates automatically")
