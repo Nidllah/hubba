@@ -352,17 +352,27 @@ impl TasksPlugin {
         };
         let work = |b: &mut Board| {
             let mut changed = sync::stamp(b, &me);
-            for r in &remotes {
-                changed |= sync::merge(b, r.clone());
+            let mut moved = HashMap::new();
+            if !remotes.is_empty() {
+                let before = sync::numbers(b);
+                for r in &remotes {
+                    changed |= sync::merge(b, r.clone());
+                }
+                moved = sync::renumbered(&before, b);
             }
             changed |= sync::stamp(b, &me);
-            changed
+            (changed, moved)
         };
         // Try on a copy first so the file is only written when something changed.
         let mut probe = self.store.get().clone();
-        if work(&mut probe) {
-            self.store.update(work);
+        if work(&mut probe).0 {
+            let (_, moved) = self.store.update(work);
             self.ui.external_change = true;
+            if !moved.is_empty() {
+                // What the window has open or half-done stays with its task.
+                self.ui.renumbered(&moved);
+                self.view.update(|v| v.renumbered(&moved));
+            }
         }
         s.done = Some(self.store.generation());
         match sync::to_share(self.store.get()) {
@@ -1584,7 +1594,48 @@ impl Plugin for TasksPlugin {
     }
 
     fn call_tool(&mut self, name: &str, a: Value) -> ToolResult {
-        self.store.reload_if_changed();
+        // A tool that changes something looks a task up and then changes it, so nobody
+        // else may save in between (T-204). Not while a picture is read and packed: that
+        // takes too long, and the window may be waiting.
+        let held = if only_reads(name) || name == "add_image" {
+            self.store.reload_if_changed();
+            None
+        } else {
+            let held = self.store.hold().map_err(|e| {
+                format!("nothing was changed, the saved tasks can't be reached right now ({e}): wait a moment and try again")
+            })?;
+            Some(held)
+        };
+        let r = self.checked_tool(name, a);
+        drop(held);
+        // Never say it's done when it only happened in this process's memory.
+        if self.for_agents {
+            if let Some(why) = self.store.unsaved().map(str::to_owned) {
+                self.store.forget_unsaved();
+                return Err(format!(
+                    "this could not be saved ({why}): look at what is there now before you try again"
+                ));
+            }
+        }
+        r
+    }
+
+    fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
+        ui::show(self, ui);
+        self.sync_soon(ui.ctx());
+    }
+}
+
+/// Tools that never change the tasks.
+fn only_reads(tool: &str) -> bool {
+    ["list_", "get_", "look_at_", "copy_", "help"]
+        .iter()
+        .any(|p| tool.starts_with(p))
+}
+
+impl TasksPlugin {
+    /// [`Plugin::call_tool`], with the newest data loaded.
+    fn checked_tool(&mut self, name: &str, a: Value) -> ToolResult {
         // Old data that the window hasn't moved over yet (T-158): keys first, so the
         // agent never sees a number that is about to change.
         if self.has_old_keys() {
@@ -1601,11 +1652,6 @@ impl Plugin for TasksPlugin {
         let r = self.run_tool(name, a);
         self.agent_view = None;
         r
-    }
-
-    fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
-        ui::show(self, ui);
-        self.sync_soon(ui.ctx());
     }
 }
 
@@ -3344,6 +3390,105 @@ mod tests {
             "renamed, same keys"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-204: the window saves (a move, a sync) while an AI makes tasks and notes. Every
+    /// one is there afterwards, with a key of its own.
+    #[test]
+    fn nothing_is_lost_when_the_window_and_an_agent_save_at_once() {
+        let dir = std::env::temp_dir().join(format!("hubba-at-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut agent = TasksPlugin::new(&PluginContext::new(&dir));
+        agent
+            .call_tool("create_task", json!({"title": "First"}))
+            .unwrap();
+        let mut window = TasksPlugin::new(&PluginContext::new(&dir).with_background_services(true));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        let clicking = std::thread::spawn(move || {
+            let mut n = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                n += 1;
+                window
+                    .store
+                    .update(|b| b.get_mut(1).unwrap().description = format!("{n}"));
+                window.refresh();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            n
+        });
+        let mut keys = BTreeSet::new();
+        for n in 0..40 {
+            let t = agent
+                .call_tool("create_task", json!({"title": format!("Task {n}")}))
+                .unwrap();
+            let key = t["key"].as_str().unwrap().to_owned();
+            agent
+                .call_tool("add_note", json!({"id": key, "text": "Started"}))
+                .unwrap();
+            assert!(keys.insert(key), "a key was given twice");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let clicks = clicking.join().unwrap();
+        let p = TasksPlugin::new(&PluginContext::new(&dir));
+        assert_eq!(p.board().tasks.len(), 41);
+        assert!(p.board().tasks[1..].iter().all(|t| t.notes.len() == 1));
+        assert_eq!(p.board().get(1).unwrap().description, clicks.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_agent_is_told_when_nothing_could_be_saved() {
+        let dir = std::env::temp_dir().join(format!("hubba-not-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        p.call_tool("create_task", json!({"title": "One"})).unwrap();
+        // A folder where the new file is written: saving fails.
+        let in_the_way = p.store.path().with_extension("json.new");
+        std::fs::create_dir(&in_the_way).unwrap();
+        let e = p
+            .call_tool("create_task", json!({"title": "Two"}))
+            .unwrap_err();
+        assert!(e.contains("could not be saved"), "{e}");
+        assert_eq!(p.board().tasks.len(), 1, "not in memory only");
+        std::fs::remove_dir(&in_the_way).unwrap();
+        p.call_tool("create_task", json!({"title": "Two"})).unwrap();
+        assert_eq!(p.board().tasks.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two computers made a task each while apart, and got the same number. The one
+    /// renumbered here is open in the window: it stays open, with its unfinished note.
+    #[test]
+    fn an_open_task_stays_open_when_sync_renumbers_it() {
+        let root = std::env::temp_dir().join(format!("hubba-renumber-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ctx = PluginContext::new(&root).with_background_services(true);
+        let mut p = TasksPlugin::new(&ctx);
+        p.call_tool("create_task", json!({"title": "Mine"}))
+            .unwrap();
+        p.refresh();
+        p.ui.selected = Some(1);
+        p.view
+            .update(|v| v.note_drafts.insert(1, "half a thou".into()));
+
+        let mut theirs = Board::default();
+        theirs.create("Theirs").created_at -= 100;
+        let laptop = sync::Me {
+            id: "laptop".into(),
+            name: "Laptop".into(),
+        };
+        sync::stamp(&mut theirs, &laptop);
+        let hub = ctx.sync_hub();
+        hub.deliver(sync::DOC, "Laptop", sync::to_share(&theirs).unwrap());
+        p.refresh();
+        assert_eq!(p.board().get(1).unwrap().title, "Theirs");
+        let open = p.ui.selected.unwrap();
+        assert_eq!(p.board().get(open).unwrap().title, "Mine");
+        let drafts = &p.view.get().note_drafts;
+        assert_eq!(drafts.get(&open).unwrap(), "half a thou");
+        assert_eq!(drafts.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Two computers: a picture added on A reaches B (only because B asks for it), and A

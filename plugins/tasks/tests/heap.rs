@@ -48,7 +48,9 @@ fn check(name: &str, budget: &Budget, run: impl FnOnce()) {
 // 0.21 MB: the prepared index (~80 KB for 300 tasks) now stays between keystrokes;
 // list -> 32 012 / 3.3 MB / 0.98 MB.
 // 2026-12-14, T-158 task keys per board: every task has two more fields (its key and its
-// old keys, 48 bytes), fill peak 0.46 -> 0.49 MB.)
+// old keys, 48 bytes), fill peak 0.46 -> 0.49 MB.
+// 2026-12-24, T-196 + T-204: a note on a task still in To do is answered with a reminder
+// (5 allocations each), and every save takes the file lock (1 each), fill -> 28 970.)
 #[test]
 fn heap_budget() {
     let dir = common::temp_dir("heap");
@@ -56,7 +58,7 @@ fn heap_budget() {
     check(
         "fill",
         &Budget {
-            blocks: 28_700,
+            blocks: 30_400,
             bytes: 73_600_000,
             peak: 513_000,
         },

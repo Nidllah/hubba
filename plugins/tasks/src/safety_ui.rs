@@ -6,6 +6,8 @@
 //! new change (it syncs like any move), and only happens while the card is still where
 //! it was moved to: if someone or something moved it since, it is left alone.
 
+use std::collections::HashMap;
+
 use hubba_core::egui::{
     self, Align, Align2, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke,
 };
@@ -104,6 +106,28 @@ pub struct Safety {
 }
 
 impl Safety {
+    /// Tasks got new numbers, old to new (see `UiState::renumbered`).
+    pub(crate) fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
+        let to_new = |id: &mut u64| *id = moved.get(id).copied().unwrap_or(*id);
+        self.moves.iter_mut().for_each(|m| to_new(&mut m.id));
+        for r in [&mut self.asking, &mut self.pending] {
+            match r {
+                Some(Removal::Task(id) | Removal::Picture(id, _)) => to_new(id),
+                Some(Removal::Board(_) | Removal::EmptyTrash) | None => {}
+            }
+        }
+        match self.toast.as_mut().and_then(|t| t.undo.as_mut()) {
+            Some(
+                Undo::Task(id) | Undo::Picture(id, _) | Undo::Moved(id, ..) | Undo::Note(id, _),
+            ) => to_new(id),
+            Some(Undo::Tag { tasks: ids, .. } | Undo::Archive(ids)) => {
+                ids.iter_mut().for_each(to_new);
+            }
+            Some(Undo::Restore(before)) => before.renumbered(moved),
+            Some(Undo::Board(..)) | None => {}
+        }
+    }
+
     /// A card was moved by hand: Ctrl+Z can move it back (T-68).
     pub fn record_move(&mut self, id: u64, from: Status, to: Status) {
         if from != to {
