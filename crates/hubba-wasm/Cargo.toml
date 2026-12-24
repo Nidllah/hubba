@@ -10,6 +10,8 @@ publish.workspace = true
 hubba-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Pictures in a plugin's README (the tasks plugin has it already).
+image.workspace = true
 wasmi.workspace = true
 ureq.workspace = true
 # Checksums of downloaded plugins (the devices plugin has it already).

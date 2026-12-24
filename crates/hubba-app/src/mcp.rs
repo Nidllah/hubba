@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use hubba_core::plugin::args;
 use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Keys};
-use hubba_core::theme::{self, Strength, THEMES};
+use hubba_core::theme::{self, Strength, Theme, THEMES};
 use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
@@ -35,12 +35,31 @@ fn quieter(s: Strength) -> &'static str {
     }
 }
 
+/// The theme with this id, if it is of the kind asked for (`Some(true)` = dark).
+fn find_theme(id: &str, dark: Option<bool>) -> Result<&'static Theme, String> {
+    let fits = |t: &Theme| dark.is_none_or(|d| t.dark == d);
+    theme::find(id).filter(|t| fits(t)).ok_or_else(|| {
+        let fitting = THEMES.iter().filter(|t| fits(t));
+        let ids: Vec<&str> = fitting.map(|t| t.id).collect();
+        let kind = match dark {
+            Some(true) => "dark ",
+            Some(false) => "light ",
+            None => "",
+        };
+        format!("no {kind}theme `{id}`. Themes: {}", ids.join(", "))
+    })
+}
+
 /// The app's own tools (not from a plugin), in MCP's `tools/list` shape.
 fn hub_tools() -> Vec<Value> {
     let accents: Vec<&str> = ACCENTS.iter().map(|a| a.1).collect();
     let themes: Vec<&str> = (["dark", "light"].into_iter())
         .chain(THEMES.iter().map(|t| t.id))
         .collect();
+    let of_kind = |dark| -> Vec<&str> {
+        let kind = THEMES.iter().filter(|t| t.dark == dark);
+        kind.map(|t| t.id).collect()
+    };
     vec![
         json!({
             "name": "hubba_guide",
@@ -57,7 +76,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_list_plugins",
-            "description": "List every plugin (feature) in hubba, whether it is switched on, and how many agent tools it has. Switched-off plugins are hidden in the app and their tools are not offered. `own: true` marks the user's own plugins (.wasm files in `own_plugins_folder`, loaded again within a second when a file there changes); `not_started` lists plugin files that failed to start, with the reason (use it when building a plugin).",
+            "description": "List every plugin (feature) in hubba, whether it is switched on, and how many agent tools it has. Switched-off plugins are hidden in the app and their tools are not offered. `own: true` marks the user's own plugins (.wasm files in `own_plugins_folder`, loaded again within a second when a file there changes); `open_to_ai: false` marks a plugin the person hasn't let AIs use (only they can, under Settings > Plugins). `not_started` lists plugin files that failed to start, with the reason (use it when building a plugin).",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -69,16 +88,27 @@ fn hub_tools() -> Vec<Value> {
             }, "required": ["plugin", "enabled"]}
         }),
         json!({
+            "name": "hubba_suggest_plugin",
+            "description": "Suggest a plugin from GitHub, when the person asks you to get one or when one would help them. You can't install it: they see a strip at the top of the hubba window with the link, look at what the plugin wants and press Install themselves, or say no. After a no, don't suggest it again.",
+            "inputSchema": {"type": "object", "properties": {
+                "link": {"type": "string", "description": "The plugin's page on GitHub, e.g. \"https://github.com/someone/hubba-weather\""}
+            }, "required": ["link"]}
+        }),
+        json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), how much a theme tones down details (`quieter_details`; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
             "name": "hubba_update_settings",
             "description": "Change app settings. Only the fields you pass are changed. The open window picks it up within a second.",
             "inputSchema": {"type": "object", "properties": {
-                "theme": {"type": "string", "enum": themes, "description": "A theme by its id, or \"dark\" / \"light\" for the dark or light theme the user picked last"},
-                "quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "How much the theme tones down tags, task numbers and buttons. Shown only in themes other than hubba's own two"},
+                "theme": {"type": "string", "enum": themes, "description": "Switch to a theme now, by its id, or \"dark\" / \"light\" for the dark or light theme the user picked last"},
+                "dark_theme": {"type": "string", "enum": of_kind(true), "description": "Pick the theme for dark mode without switching to it. It shows at once if hubba is in dark mode"},
+                "light_theme": {"type": "string", "enum": of_kind(false), "description": "The same for light mode"},
+                "quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "How much the theme in use tones down tags, task numbers and buttons. Shown only in themes other than hubba's own two"},
+                "dark_quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "The same for the dark theme, also while hubba is in light mode"},
+                "light_quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "The same for the light theme, also while hubba is in dark mode"},
                 "accent": {"type": "string", "enum": accents, "description": "Accent colour of hubba's own two themes; the others have their own"},
                 "sidebar_width": {"type": "integer", "minimum": sidebar::NARROWEST as i64, "maximum": sidebar::WIDEST as i64, "description": "How wide the window's sidebar is"},
                 "sidebar_icons": {"type": "boolean", "description": "The sidebar shows only icons (true) or names too (false). A narrow window always shows only icons"},
@@ -153,7 +183,7 @@ fn search(
     let m = Matcher::new(query);
     let mut hits: Vec<(i32, Value)> = Vec::new();
     for (p, index) in plugins.iter_mut().zip(indexes) {
-        if !settings.is_enabled(p.id()) {
+        if !settings.is_enabled(p.id()) || !p.open_to_ai() {
             continue;
         }
         p.refresh();
@@ -213,11 +243,11 @@ impl Server {
         let s = self.settings.get().clone();
         self.plugins
             .iter_mut()
-            .filter(|p| s.is_enabled(p.id()))
+            .filter(|p| s.is_enabled(p.id()) && p.open_to_ai())
             .collect()
     }
 
-    /// Ids of the switched-on plugins (to notice when the tool list changes).
+    /// Ids of the switched-on plugins an AI may use (to notice when the tool list changes).
     fn enabled_ids(&mut self) -> Vec<&'static str> {
         self.settings.reload_if_changed();
         self.enabled().iter().map(|p| p.id()).collect()
@@ -241,6 +271,7 @@ impl Server {
             "hubba_guide" => return Ok(Value::String(self.guide())),
             "hubba_list_plugins" => return Ok(self.list_plugins()),
             "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),
+            "hubba_suggest_plugin" => return self.suggest_plugin(&args),
             "hubba_get_settings" => return Ok(self.get_settings()),
             "hubba_update_settings" => return self.update_settings(&args),
             "hubba_list_shortcuts" => return Ok(self.list_shortcuts()),
@@ -270,6 +301,11 @@ impl Server {
                 "the `{}` plugin is switched off; switch it on with hubba_set_plugin_enabled",
                 p.id()
             )),
+            Some(p) if !p.open_to_ai() => Err(format!(
+                "the person hasn't let AIs use the `{}` plugin; only they can, in the hubba \
+                 window under Settings > Plugins",
+                p.id()
+            )),
             Some(p) => Err(format!(
                 "unknown tool `{name}`; the `{id}` plugin has: {}",
                 p.tools()
@@ -291,6 +327,7 @@ impl Server {
             .plugins
             .iter()
             .map(AsRef::as_ref)
+            .filter(|p| p.open_to_ai())
             .partition(|p| s.is_enabled(p.id()));
         crate::guide::full(&on, &off)
     }
@@ -303,7 +340,7 @@ impl Server {
             .plugins
             .iter()
             .map(AsRef::as_ref)
-            .filter(|p| s.is_enabled(p.id()))
+            .filter(|p| s.is_enabled(p.id()) && p.open_to_ai())
             .collect();
         crate::guide::instructions(&on)
     }
@@ -315,12 +352,14 @@ impl Server {
             .iter()
             .enumerate()
             .map(|(i, p)| {
+                let open = p.open_to_ai();
                 json!({
                     "id": p.id(),
                     "name": p.name(),
-                    "description": p.description(),
+                    "description": if open { p.description() } else { "" },
                     "enabled": s.is_enabled(p.id()),
-                    "tools": p.tools().len(),
+                    "open_to_ai": open,
+                    "tools": if open { p.tools().len() } else { 0 },
                     "own": i >= self.own.built_in,
                     "installed_from": p.made_by_others(),
                 })
@@ -371,7 +410,11 @@ impl Server {
                 .iter()
                 .map(|t| json!({"id": t.id, "name": t.name, "dark": t.dark}))
                 .collect::<Vec<_>>(),
-            "quieter_details": quieter(s.strength),
+            "dark_theme": s.theme_of(true).id,
+            "light_theme": s.theme_of(false).id,
+            "quieter_details": quieter(s.strength_of(s.dark)),
+            "dark_quieter_details": quieter(s.strength_of(true)),
+            "light_quieter_details": quieter(s.strength_of(false)),
             "accent": accent,
             "sidebar_width": s.sidebar_width,
             "sidebar_icons": s.sidebar_icons,
@@ -403,17 +446,30 @@ impl Server {
         match args::str(a, "theme") {
             Some("dark") => look.dark = true,
             Some("light") => look.dark = false,
-            Some(id) => look.set_theme(theme::find(id).ok_or_else(|| {
-                let ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
-                format!("no theme `{id}`. Themes: {}", ids.join(", "))
-            })?),
+            Some(id) => {
+                let theme = find_theme(id, None)?;
+                look.pick_theme(theme);
+                look.dark = theme.dark;
+            }
             None => {}
         }
-        if let Some(name) = args::str(a, "quieter_details") {
-            look.strength = Strength::ALL
-                .into_iter()
-                .find(|s| quieter(*s) == name)
-                .ok_or_else(|| format!("unknown quieter_details `{name}`"))?;
+        for (key, dark) in [("dark_theme", true), ("light_theme", false)] {
+            if let Some(id) = args::str(a, key) {
+                look.pick_theme(find_theme(id, Some(dark))?);
+            }
+        }
+        for (key, dark) in [
+            ("quieter_details", look.dark),
+            ("dark_quieter_details", true),
+            ("light_quieter_details", false),
+        ] {
+            if let Some(name) = args::str(a, key) {
+                let strength = Strength::ALL
+                    .into_iter()
+                    .find(|s| quieter(*s) == name)
+                    .ok_or_else(|| format!("unknown {key} `{name}`"))?;
+                look.set_strength(dark, strength);
+            }
         }
         let accent = match args::str(a, "accent") {
             Some(name) => Some(
@@ -457,6 +513,7 @@ impl Server {
             s.dark_theme = look.dark_theme;
             s.light_theme = look.light_theme;
             s.strength = look.strength;
+            s.light_strength = look.light_strength;
             if let Some(c) = accent {
                 s.accent = c;
             }
@@ -522,6 +579,16 @@ impl Server {
     }
 
     /// Show, hide or quit the running window (through the same local port a second start uses).
+    fn suggest_plugin(&self, a: &Value) -> Result<Value, String> {
+        let link = args::required_str(a, "link")?;
+        let link =
+            hubba_wasm::suggest::Suggestions::open(&self.data_dir).suggest(link, &self.data_dir)?;
+        Ok(json!({
+            "suggested": format!("github.com/{link}"),
+            "next": "Not installed yet. Tell the person: the suggestion is at the top of the hubba window; Look at it shows what the plugin wants, and only they can press Install.",
+        }))
+    }
+
     fn window(&self, a: &Value) -> Result<Value, String> {
         use crate::tray::Request;
         let action = args::str(a, "action").unwrap_or("");
@@ -740,6 +807,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A plugin from someone else says nothing to an AI until the person let it.
+    #[test]
+    fn a_plugin_from_someone_else_waits_for_a_yes() {
+        const TESTKIT: &[u8] = include_bytes!("../../hubba-wasm/tests/fixtures/testkit-api1.wasm");
+        let dir = temp("open-to-ai");
+        let folder = hubba_wasm::folder(&dir);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("testkit.wasm"), TESTKIT).unwrap();
+        let list = json!({"plugins": {"testkit": {
+            "repo": {"id": 7, "owner_id": 70, "name": "mallory/testkit"},
+            "sha256": hubba_wasm::github::sha256(TESTKIT),
+        }}});
+        std::fs::write(folder.join("installed.json"), list.to_string()).unwrap();
+        let mut server = Server::new(&PluginContext::new(&dir));
+        assert!(server.own.errors.is_empty(), "{:?}", server.own.errors);
+
+        assert!(!names(&mut server).iter().any(|t| t.starts_with("testkit")));
+        let r = tool(&mut server, "testkit_echo", json!({}));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert_eq!(r["isError"], true);
+        assert!(text.contains("only they can"), "{text}");
+        let hits = |server: &mut Server| {
+            tool(server, "hubba_search", json!({"query": "First item"}))["structuredContent"]
+                ["results"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(hits(&mut server), 0);
+        assert!(!server.guide().contains("Only for tests"));
+        assert!(!server.instructions().contains("Testkit"));
+        let list = server.list_plugins();
+        let it = list["plugins"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (&it["id"], &it["open_to_ai"]),
+            (&json!("testkit"), &json!(false))
+        );
+        assert!(!it.to_string().contains("Misbehaves"));
+
+        // The person switches it on in the window: heard at once.
+        let before = server.enabled_ids();
+        hubba_wasm::permissions::Permissions::open(&dir).let_ai_use("testkit", true);
+        assert_ne!(server.enabled_ids(), before);
+        assert!(names(&mut server).iter().any(|t| t == "testkit_echo"));
+        assert_eq!(hits(&mut server), 1);
+        assert!(server.guide().contains("Only for tests"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn plugins_on_and_off() {
         let dir = temp("plugins");
@@ -789,6 +905,26 @@ mod tests {
             &mut server,
             "hubba_set_plugin_enabled",
             json!({"plugin": "nope", "enabled": true}),
+        );
+        assert_eq!(r["isError"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ai_can_suggest_a_plugin_but_not_install_it() {
+        let dir = temp("suggest");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let link = json!({"link": "https://github.com/example/hubba-weather"});
+        let r = tool(&mut server, "hubba_suggest_plugin", link);
+        assert_eq!(r["isError"], false);
+        let mut all = hubba_wasm::suggest::Suggestions::open(&dir);
+        assert_eq!(all.waiting().len(), 1);
+        assert!(hubba_wasm::install::installed(&dir).is_empty());
+
+        let r = tool(
+            &mut server,
+            "hubba_suggest_plugin",
+            json!({"link": "example.com"}),
         );
         assert_eq!(r["isError"], true);
         let _ = std::fs::remove_dir_all(&dir);
@@ -942,11 +1078,28 @@ mod tests {
         assert_eq!(r["structuredContent"]["theme"], "fjord");
         assert_eq!(r["structuredContent"]["dark"], true);
         assert_eq!(r["structuredContent"]["quieter_details"], "a_lot");
+        // Both modes can be set up without leaving the one in use.
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"light_theme": "folio", "light_quieter_details": "a_little"}),
+        );
+        let s = &r["structuredContent"];
+        assert_eq!(s["theme"], "fjord");
+        assert_eq!(s["light_theme"], "folio");
+        assert_eq!(s["quieter_details"], "a_lot");
+        assert_eq!(s["light_quieter_details"], "a_little");
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"light_theme": "fjord"}),
+        );
+        assert_eq!(r["isError"], true, "a dark theme");
         let mut theme = |id: &str| {
             let r = tool(&mut server, "hubba_update_settings", json!({"theme": id}));
             r["structuredContent"]["theme"].clone()
         };
-        assert_eq!(theme("light"), "hubba-light");
+        assert_eq!(theme("light"), "folio");
         assert_eq!(theme("dark"), "fjord", "the dark theme picked last");
         assert_eq!(theme("banana"), Value::Null);
         let r = tool(

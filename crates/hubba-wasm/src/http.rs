@@ -17,6 +17,8 @@ use serde::Deserialize;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
+use crate::login::{Hide, Key};
+
 /// Most requests one plugin may have running at once.
 const MAX_RUNNING: usize = 8;
 /// Most answers kept that say why a request never started. A plugin that doesn't pick them
@@ -39,6 +41,9 @@ pub struct Request {
     body: Option<String>,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    /// Of the user's login, when it goes to their server (see `login.rs`).
+    #[serde(skip)]
+    key: Option<Key>,
 }
 
 impl Request {
@@ -46,15 +51,38 @@ impl Request {
         &self.url
     }
 
-    pub fn headers(&self) -> &BTreeMap<String, String> {
-        &self.headers
+    /// Its headers, and the user's key if it goes to their server.
+    pub fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let own = self.headers.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        own.chain(self.key.as_ref().and_then(|k| k.header_for(&self.url)))
+    }
+
+    /// Send it to the user's own server (`url`), with their key.
+    pub fn log_in(&mut self, url: String, key: Option<Key>) {
+        self.url = url;
+        if let Some((name, _)) = key.as_ref().and_then(|k| k.header_for(&self.url)) {
+            self.headers
+                .retain(|k, _| !k.trim().eq_ignore_ascii_case(name));
+        }
+        self.key = key;
+    }
+
+    pub fn first_message(&self) -> Option<&str> {
+        self.key.as_ref()?.first_message()
+    }
+
+    /// Takes the user's key out of what comes back.
+    pub fn hide(&self) -> Hide {
+        self.key.as_ref().map_or_default(|k| k.hide().clone())
     }
 
     /// The same, to open a connection (`ws.rs`). Its address is checked as `http(s)://`.
     pub fn for_connection(mut self) -> Result<Self, Value> {
-        self.url = crate::ws::as_http(&self.url).ok_or_else(
-            || json!({"error": "only ws:// and wss:// addresses can be connected to"}),
-        )?;
+        if crate::login::split(&self.url).is_none() {
+            self.url = crate::ws::as_http(&self.url).ok_or_else(
+                || json!({"error": "only ws:// and wss:// addresses can be connected to"}),
+            )?;
+        }
         match crate::ws::own_header(&self.headers) {
             Some(name) => Err(json!({"error": format!("the header `{name}` is written by hubba")})),
             None => Ok(self),
@@ -231,12 +259,13 @@ const MAX_REDIRECTS: usize = 10;
 fn run(mut r: Request, may: &dyn Fn(&Target) -> bool) -> Value {
     let timeout = Duration::from_millis(r.timeout_ms.unwrap_or(30_000).clamp(1, MAX_TIMEOUT_MS));
     let deadline = Instant::now() + timeout;
+    let hide = r.hide();
     r.method = r.method.to_ascii_uppercase();
     for _ in 0..=MAX_REDIRECTS {
         let left = deadline.saturating_duration_since(Instant::now());
         let mut res = match send(&r, left.max(Duration::from_millis(1))) {
             Ok(res) => res,
-            Err(e) => return json!({"error": e}),
+            Err(e) => return json!({"error": hide.from(e)}),
         };
         let status = res.status().as_u16();
         let onward = res
@@ -249,7 +278,7 @@ fn run(mut r: Request, may: &dyn Fn(&Target) -> bool) -> Value {
             // send the plugin's request (and what it says) somewhere else (T-153).
             match redirect(&mut r, status, &location, may) {
                 Ok(()) => continue,
-                Err(e) => return json!({"error": e}),
+                Err(e) => return json!({"error": hide.from(e)}),
             }
         }
         let headers: BTreeMap<String, String> = res
@@ -258,7 +287,7 @@ fn run(mut r: Request, may: &dyn Fn(&Target) -> bool) -> Value {
             .map(|(k, v)| {
                 (
                     k.as_str().to_owned(),
-                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    hide.from(String::from_utf8_lossy(v.as_bytes()).into_owned()),
                 )
             })
             .collect();
@@ -266,7 +295,7 @@ fn run(mut r: Request, may: &dyn Fn(&Target) -> bool) -> Value {
             Ok(body) => json!({
                 "status": status,
                 "headers": headers,
-                "body": String::from_utf8_lossy(&body),
+                "body": hide.from(String::from_utf8_lossy(&body).into_owned()),
             }),
             Err(e) => json!({"error": format!("reading the answer failed: {e}")}),
         };
@@ -288,7 +317,9 @@ fn redirect(
             "{from} answered with a redirect that isn't an address"
         ));
     };
-    if !may(&target) {
+    // The user's own server may send it on to itself: typing its address was the yes.
+    let home = r.key.as_ref().is_some_and(|k| k.is_for(&url));
+    if !home && !may(&target) {
         let place = if target.plain {
             format!("http://{} (not encrypted)", target.host)
         } else {
@@ -330,7 +361,7 @@ fn send(r: &Request, timeout: Duration) -> Result<ureq::http::Response<ureq::Bod
             .config()
             .timeout_global(Some(timeout))
             .build();
-            for (k, v) in &r.headers {
+            for (k, v) in r.headers() {
                 b = b.header(k, v);
             }
             b.call()
@@ -344,14 +375,14 @@ fn send(r: &Request, timeout: Duration) -> Result<ureq::http::Response<ureq::Bod
             .config()
             .timeout_global(Some(timeout))
             .build();
-            for (k, v) in &r.headers {
+            for (k, v) in r.headers() {
                 b = b.header(k, v);
             }
             b.send(r.body.as_deref().unwrap_or_default())
         }
         other => return Err(format!("unsupported method {other}")),
     };
-    result.map_err(|e| e.to_string())
+    result.map_err(|e| explain(&Target::of(&r.url).map_or_default(|t| t.host), &e))
 }
 
 /// Headers hubba writes itself. `Host` most of all: with another name there, a server that
@@ -400,8 +431,45 @@ pub fn valid_host(host: &str) -> bool {
         && !last.starts_with(|c: char| c.is_ascii_digit())
 }
 
+/// Why a request to `host` failed, in words for the user: a plugin shows them as they are.
+pub fn explain(host: &str, e: &ureq::Error) -> String {
+    use ureq::{Error, Timeout};
+    match e {
+        Error::HostNotFound => not_found(host),
+        Error::ConnectionFailed | Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
+            no_answer(host)
+        }
+        Error::Timeout(_) => format!("{host} took too long to answer"),
+        Error::Io(e) => broken(host, e),
+        e => format!("no answer from {host} that makes sense: {e}"),
+    }
+}
+
+pub fn not_found(host: &str) -> String {
+    format!("{host} can't be found. Is the address right, and is this computer online?")
+}
+
+fn no_answer(host: &str) -> String {
+    format!("{host} doesn't answer. Is it switched on, and are the address and port right?")
+}
+
+/// The network said no.
+pub fn broken(host: &str, e: &std::io::Error) -> String {
+    use std::io::ErrorKind as Kind;
+    match e.kind() {
+        Kind::ConnectionRefused
+        | Kind::HostUnreachable
+        | Kind::NetworkUnreachable
+        | Kind::NetworkDown
+        | Kind::TimedOut => no_answer(host),
+        // Said by hubba itself (see `stays_outside`), or about the certificate.
+        Kind::Other | Kind::InvalidData => e.to_string(),
+        _ => format!("the connection to {host} broke: {e}"),
+    }
+}
+
 /// Names that are meant for the home network.
-fn home_name(host: &str) -> bool {
+pub fn home_name(host: &str) -> bool {
     !host.contains('.')
         || [
             ".local",
@@ -420,7 +488,7 @@ fn home_name(host: &str) -> bool {
 }
 
 /// Is this address on the home network or this computer?
-fn home_address(ip: IpAddr) -> bool {
+pub fn home_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
@@ -456,7 +524,10 @@ impl Resolver for Names {
         config: &ureq::config::Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let found = self.0.resolve(uri, config, timeout)?;
+        let found = self.0.resolve(uri, config, timeout).map_err(|e| match e {
+            ureq::Error::Io(_) => ureq::Error::HostNotFound,
+            e => e,
+        })?;
         // Through a proxy, it is the proxy that looks the name up.
         if config.proxy().is_none() {
             stays_outside(uri, found.iter().map(std::net::SocketAddr::ip))?;
@@ -485,7 +556,28 @@ pub fn stays_outside(
 
 #[cfg(test)]
 mod tests {
-    use super::{redirect, resolve, stays_outside, valid_host, Request, Target};
+    use super::{explain, redirect, resolve, stays_outside, valid_host, Request, Target};
+
+    #[test]
+    fn a_failed_request_is_explained_in_plain_words() {
+        use std::io::{Error as Io, ErrorKind};
+        use ureq::Error;
+        let says = |e: &Error| explain("nas.local", e);
+        for e in [
+            Error::Io(Io::from(ErrorKind::ConnectionRefused)),
+            Error::Io(Io::from(ErrorKind::HostUnreachable)),
+            Error::Timeout(ureq::Timeout::Connect),
+            Error::ConnectionFailed,
+        ] {
+            assert!(says(&e).starts_with("nas.local doesn't answer."), "{e}");
+        }
+        assert!(says(&Error::HostNotFound).starts_with("nas.local can't be found."));
+        let slow = says(&Error::Timeout(ureq::Timeout::Global));
+        assert_eq!(slow, "nas.local took too long to answer");
+        let uri = "http://example.com/".parse().unwrap();
+        let home = stays_outside(&uri, ["192.168.1.1".parse().unwrap()]).unwrap_err();
+        assert!(says(&home).starts_with("example.com leads to a device"));
+    }
 
     #[test]
     fn targets() {

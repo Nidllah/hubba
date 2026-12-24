@@ -169,7 +169,8 @@ impl Ui {
         }
     }
 
-    /// A slider from `min` to `max`. Returns `true` when it was moved.
+    /// A slider from `min` to `max`. Returns `true` when the user moved it (also while they
+    /// are still dragging: wait a moment before you send it somewhere).
     pub fn slider(&mut self, text: &str, value: &mut f64, min: f64, max: f64) -> bool {
         self.slider_step(text, value, min, max, 0.0)
     }

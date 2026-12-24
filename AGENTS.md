@@ -38,10 +38,16 @@ crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md =
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   src/github.rs          Find and download a plugin from its own GitHub repository
   src/install.rs         What is installed from where, checked at every start; update, remove
+  src/readme.rs          What a plugin's README says it is for: first lines, pictures
+  src/suggest.rs         Plugins an AI suggests: only a link, and a no is remembered
+  src/manage.rs          The dialogs around that: add from GitHub, update, log in, remove
   src/http.rs, ws.rs     Requests and connections that stay open, to allowed hosts only
+  src/login.rs           The user's own servers: address and key, never shown to the plugin
   src/limits.rs          What a plugin may use: memory, work, files, text
   src/clean.rs           Makes a plugin's own texts safe to show and to give an AI
   tests/attacks.rs       Hostile plugins that try to get out; add yours here
+                         (tests/logins.rs: that try to get the user's key)
+  tests/manage.rs        Clicks through the dialogs, with a pretend GitHub (tests/common/)
   tests/fixtures/        Plugin files built once for each plugin API: never rebuild them
                          (only testkit-latest.wasm, today's build, may be rebuilt)
 examples/plugins/      How to write your own plugin + `jot`, a complete example
@@ -54,7 +60,8 @@ crates/hubba-app/      The binary `hubba`
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
-  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes
+  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
+  src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
@@ -80,6 +87,7 @@ plugins/tasks/         The first plugin: a task board
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
+  src/example.rs         The made-up board Settings > Appearance shows the themes with
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
@@ -190,7 +198,9 @@ Rules for the plugin file API (`crates/hubba-plugin`, `crates/hubba-wasm`):
 - **Plugin files are other people's code.** Every import charges for the work it causes and
   caps what it is given (`limits.rs`); text a plugin shows or tells an AI goes through
   `clean.rs`. An installed plugin's id belongs to its GitHub repository (by number), and its
-  file is checked before it starts (`install.rs`). A new import or field gets an attack in `crates/hubba-wasm/tests/attacks.rs`.
+  file is checked before it starts (`install.rs`). An AI can use an installed plugin only
+  after the user said yes for that plugin (`Plugin::open_to_ai`). A new import or field gets
+  an attack in `crates/hubba-wasm/tests/attacks.rs`.
 
 ## Adding a built-in plugin, step by step
 
@@ -457,6 +467,9 @@ link to the full notes on GitHub. No task ids, PR numbers or internals. `python3
   talking between your own computers).
 - Bump `MINOR` in `Cargo.toml` (e.g. `0.1.0` → `0.2.0`) when a milestone lands, like a new
   plugin or a big feature. Never change `PATCH` by hand.
+- hubba installs an update only if the download matches the checksum GitHub shows for that
+  release file (`digest`, which GitHub adds by itself). Don't replace a file in a published
+  release while people may be downloading it: make a new release.
 - Release tags stay `build-<N>` because installed apps use them to find updates. Don't
   rename them.
 

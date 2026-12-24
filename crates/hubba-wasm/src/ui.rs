@@ -302,7 +302,9 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let (ui, _) = top(&mut c)?;
             let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
             let mut v = if v.is_finite() { v } else { lo };
-            let mut s = egui::Slider::new(&mut v, lo..=hi);
+            // A value outside the range (a lamp that is off has brightness 0) is shown, not
+            // changed: to the plugin a change means that the user moved it.
+            let mut s = egui::Slider::new(&mut v, lo..=hi).clamping(egui::SliderClamping::Edits);
             if !text.is_empty() {
                 s = s.text(text);
             }
@@ -319,7 +321,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
         "ui_progress",
         |mut c: Caller<'_, Host>, f: f32, ptr: i32, len: i32| -> Res<()> {
             let text = shown(&mut c, ptr, len)?;
-            let (ui, _) = top(&mut c)?;
+            let (ui, p) = top(&mut c)?;
             let mut bar = egui::ProgressBar::new(if f.is_finite() {
                 f.clamp(0.0, 1.0)
             } else {
@@ -329,7 +331,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             if !text.is_empty() {
                 bar = bar.text(text);
             }
-            let r = ui.add(bar);
+            let r = theme::progress(ui, &p, bar);
             remember(&mut c, r);
             Ok(())
         },

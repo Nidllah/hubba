@@ -3,6 +3,9 @@
 //! The user allows each host once. Until then (or if they say no) a request ends with an
 //! error whose [`HttpError::permission`] says so; show that on your page.
 //!
+//! For a server of the user's own, or one that wants a key, declare a [`crate::Login`] and use
+//! `login:<key>/<path>` as the address.
+//!
 //! Requests never block hubba's window. Start one, keep the [`Request`], and look for the
 //! answer with [`Request::poll`] in `refresh` or `ui` (hubba redraws when it arrives):
 //!
@@ -64,7 +67,7 @@ impl Response {
 pub struct HttpError {
     /// Plain text, fine to show to the user or an AI.
     pub message: String,
-    /// `Some("ask")`: waiting for the user to allow the host. `Some("refused")`: they
+    /// `Some("ask")`: waiting for the user to allow the host or log in. `Some("refused")`: they
     /// said no. `None`: a network problem (no connection, timeout, bad address…).
     pub permission: Option<String>,
 }

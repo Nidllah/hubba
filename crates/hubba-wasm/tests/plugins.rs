@@ -384,6 +384,16 @@ fn network_only_to_declared_hosts_the_user_allowed() {
     let r = fetch(&mut p, &format!("{url}here"));
     assert_eq!(r["body"], "hello", "{r}");
 
+    // A server that is off: the plugin shows this text to the user.
+    let off = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = off.local_addr().unwrap();
+    drop(off);
+    let r = fetch(&mut p, &format!("http://{nobody}/"));
+    assert_eq!(
+        r["error"],
+        "127.0.0.1 doesn't answer. Is it switched on, and are the address and port right?"
+    );
+
     // Not declared: never reachable, whatever the user said.
     let r = fetch(&mut p, &format!("http://localhost:{port}/"));
     assert!(
@@ -396,4 +406,20 @@ fn network_only_to_declared_hosts_the_user_allowed() {
     p.allow_host("localhost", true);
     assert_eq!(p.network_decisions().allowed_hosts, ["127.0.0.1"]);
     assert!(fetch(&mut p, "file:///etc/passwd")["error"].is_string());
+}
+
+/// A value a slider can't show stays as it is until the user moves it. (A lamp that is off
+/// has brightness 0. If drawing it made that 1, the plugin would switch the lamp.)
+#[test]
+fn drawing_a_slider_changes_nothing() {
+    let (_, mut p) = testkit_from("slider", TESTKIT_LATEST);
+    let ctx = hubba_core::egui::Context::default();
+    // On the page: a slider from 0 to 1, and one from 0 to 10 in whole steps.
+    for level in [0.5, 7.25, -3.0] {
+        p.call_tool("level", json!({ "to": level })).unwrap();
+        for _ in 0..3 {
+            draw(&ctx, &mut p, false);
+        }
+        assert_eq!(p.call_tool("level", json!({})), Ok(json!(level)));
+    }
 }

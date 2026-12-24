@@ -6,7 +6,7 @@
 //! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`, how it
 //! draws things in `style.rs`, and each theme has a file of its own (`fjord.rs`).
 
-use egui::{Color32, Frame, Margin, RichText, Stroke, Ui};
+use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui};
 
 mod cabaret;
 mod draw;
@@ -48,6 +48,16 @@ pub fn find(id: &str) -> Option<&'static Theme> {
 }
 
 impl Palette {
+    /// The empty part of a progress bar: clear on a card and on the page, and easy to read
+    /// text on. (A light theme may have nearly black lines, a dark one chips like its cards.)
+    fn unfilled(&self) -> Color32 {
+        if self.dark {
+            self.line
+        } else {
+            self.chip
+        }
+    }
+
     /// Turn this palette into egui's global style.
     pub fn apply(&self, ctx: &egui::Context) {
         let mut v = if self.dark {
@@ -143,6 +153,15 @@ pub fn card(p: &Palette, selected: bool) -> Frame {
         .stroke(Stroke::new(1.0, if selected { p.accent } else { p.line }))
         .corner_radius(p.corner.card)
         .inner_margin(Margin::same(12))
+}
+
+/// Add a progress bar. Its empty part is as visible on a card as on the page: egui paints it
+/// like a text field, which in some themes has the colour of a card.
+pub fn progress(ui: &mut Ui, p: &Palette, bar: egui::ProgressBar) -> egui::Response {
+    let field = std::mem::replace(&mut ui.visuals_mut().extreme_bg_color, p.unfilled());
+    let response = ui.add(bar);
+    ui.visuals_mut().extreme_bg_color = field;
+    response
 }
 
 /// A small rounded label, for tags.
@@ -268,6 +287,19 @@ pub fn group<R>(
     about: &str,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    group_with(ui, p, icon, title, about, |_| {}, add)
+}
+
+/// The same with something at the right end of the title's row (drawn from the right).
+pub fn group_with<R>(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: &str,
+    title: &str,
+    about: &str,
+    beside: impl FnOnce(&mut Ui),
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let r = Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0, p.line))
@@ -284,6 +316,7 @@ pub fn group<R>(
                         .title(p)
                         .color(p.text),
                 );
+                ui.with_layout(Layout::right_to_left(Align::Center), beside);
             });
             if !about.is_empty() {
                 ui.add(
@@ -527,7 +560,7 @@ pub fn fade_fold(
     let clicked = ui
         .allocate_ui_with_layout(
             egui::vec2(content.width(), 20.0),
-            egui::Layout::top_down(egui::Align::Center),
+            Layout::top_down(Align::Center),
             |ui| {
                 text_button(ui, if open { "▴" } else { "▾" }, p.size.icon, Tone::Quiet)
                     .on_hover_text(if open { "Show less" } else { "Show all" })
