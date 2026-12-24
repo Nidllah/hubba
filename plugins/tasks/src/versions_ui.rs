@@ -504,7 +504,7 @@ fn column(
                     view,
                     &cards,
                     None,
-                    Some(&shown.marks),
+                    crate::ui::Kept::Old(&shown.marks),
                     &mut Vec::new(),
                 );
             });

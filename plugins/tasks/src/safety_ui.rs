@@ -15,12 +15,12 @@ use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::{now_unix, relative};
 
-use crate::model::{deleted_at, tag_key, Note, Status, Task, TRASH_DAYS};
+use crate::model::{deleted_at, tag_key, Note, Priority, Status, Task, TRASH_DAYS};
 use crate::TasksPlugin;
 
 pub const UNDO: Shortcut = Shortcut {
     id: "tasks.undo",
-    name: "Tasks: undo the last card move or delete",
+    name: "Tasks: undo the last card change or delete",
     defaults: &["Ctrl+Z"],
     while_typing: false,
 };
@@ -28,15 +28,21 @@ pub const UNDO: Shortcut = Shortcut {
 /// How long the "Undo" notice stays, in seconds.
 const TOAST_SECS: f64 = 8.0;
 
-/// How many card moves Ctrl+Z can take back.
+/// How many card changes Ctrl+Z can take back.
 const KEEP_MOVES: usize = 30;
 
-/// A card moved from one column to another here, in this window.
+/// A card changed by hand on the board, in this window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Move {
     id: u64,
-    from: Status,
-    to: Status,
+    change: Change,
+}
+
+/// What it was, and what it was changed to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Column(Status, Status),
+    Priority(Priority, Priority),
 }
 
 /// Something that removes data. Asked about first with [`ask`].
@@ -93,7 +99,7 @@ pub struct Safety {
     pending: Option<Removal>,
     /// The trash is open instead of the board.
     pub trash_open: bool,
-    /// Card moves Ctrl+Z can take back, oldest first.
+    /// Card changes Ctrl+Z can take back, oldest first.
     moves: Vec<Move>,
 }
 
@@ -122,10 +128,18 @@ impl Safety {
 
     /// A card was moved by hand: Ctrl+Z can move it back (T-68).
     pub fn record_move(&mut self, id: u64, from: Status, to: Status) {
-        if from == to {
-            return;
+        if from != to {
+            self.record(id, Change::Column(from, to));
         }
-        self.moves.push(Move { id, from, to });
+    }
+
+    /// The same for its priority, from its right-click menu (T-198).
+    pub fn record_priority(&mut self, id: u64, from: Priority, to: Priority) {
+        self.record(id, Change::Priority(from, to));
+    }
+
+    fn record(&mut self, id: u64, change: Change) {
+        self.moves.push(Move { id, change });
         if self.moves.len() > KEEP_MOVES {
             self.moves.remove(0);
         }
@@ -216,7 +230,7 @@ pub fn archive(plugin: &mut TasksPlugin, ctx: &egui::Context, ids: Vec<u64>) {
     show_toast(plugin, ctx, text, Some(Undo::Archive(ids)));
 }
 
-/// Ctrl+Z with no delete to take back: move the newest moved card back (T-68).
+/// Ctrl+Z with no delete to take back: undo the newest card change (T-68).
 fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
     let Some(m) = plugin.ui.safety.moves.pop() else {
         return;
@@ -226,15 +240,27 @@ fn undo_move(plugin: &mut TasksPlugin, ctx: &egui::Context) {
     plugin.store.update(|b| {
         if let Some(t) = b.get_mut(m.id) {
             key = t.key();
-            if t.status == m.to {
-                t.set_status(m.from);
+            back = match m.change {
+                Change::Column(from, to) if t.status == to => {
+                    t.set_status(from);
+                    true
+                }
+                Change::Priority(from, to) if t.priority == to => {
+                    t.priority = from;
+                    true
+                }
+                _ => false,
+            };
+            if back {
                 t.touch();
-                back = true;
             }
         }
     });
     let text = if back {
-        format!("{key} moved back to {}", m.from.label())
+        match m.change {
+            Change::Column(from, _) => format!("{key} moved back to {}", from.label()),
+            Change::Priority(from, _) => format!("{key} is back to {} priority", from.label()),
+        }
     } else {
         format!("{key} has changed since, so it was left where it is")
     };
@@ -368,7 +394,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     dialog(plugin, ui, p);
     toast(plugin, ui, p);
-    // Ctrl+Z that the "Undo" notice didn't take: move the last moved card back.
+    // Ctrl+Z that the "Undo" notice didn't take: undo the last card change.
     if plugin.ui.safety.asking.is_none() && shortcuts::pressed(ui.ctx(), &UNDO) {
         undo_move(plugin, ui.ctx());
     }
@@ -894,6 +920,27 @@ mod tests {
         // Nothing left to take back.
         undo_move(&mut p, &ctx);
         assert_eq!(status(&p, 1), Status::Done);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_z_takes_back_a_priority_too() {
+        let (dir, mut p) = plugin("undo-priority");
+        let ctx = egui::Context::default();
+        let set = |p: &mut TasksPlugin, to| {
+            p.store.update(|b| b.get_mut(1).map(|t| t.priority = to));
+        };
+        set(&mut p, Priority::High);
+        p.ui.safety
+            .record_priority(1, Priority::Medium, Priority::High);
+        undo_move(&mut p, &ctx);
+        assert_eq!(p.board().get(1).unwrap().priority, Priority::Medium);
+        // Changed by an agent since: left alone.
+        p.ui.safety
+            .record_priority(1, Priority::Medium, Priority::High);
+        set(&mut p, Priority::Low);
+        undo_move(&mut p, &ctx);
+        assert_eq!(p.board().get(1).unwrap().priority, Priority::Low);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -60,6 +60,7 @@ crates/hubba-app/      The binary `hubba`
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
+  src/motion.rs          The computer's "less movement" setting (plugins ask `theme::still`)
   src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
   src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
@@ -83,6 +84,7 @@ plugins/tasks/         The first plugin: a task board
   src/view.rs            Tag filter + column sort on this computer (view.json)
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/board_ui.rs        "New board" and "Board settings": name, tags (rename, colour), delete
+  src/glide.rs           Cards glide to a new place and glow, also when an AI moved them
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)

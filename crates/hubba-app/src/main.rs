@@ -30,6 +30,7 @@ mod history;
 mod instance;
 mod logo;
 mod mcp;
+mod motion;
 mod new_plugin;
 mod pictures;
 mod plugins;

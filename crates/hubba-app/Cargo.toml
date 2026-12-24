@@ -37,6 +37,10 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 # Same winit as eframe; only to run the window through Xwayland under Wayland (T-76).
 winit = { version = "0.30", default-features = false, features = ["x11"] }
 
+# Whether animations are switched off in Windows (motion.rs). Already here through others.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [build-dependencies]
 winresource = "0.1.34"
 

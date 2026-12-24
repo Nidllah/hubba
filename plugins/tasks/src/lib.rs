@@ -11,6 +11,7 @@ mod archive_ui;
 mod board_ui;
 mod conflict_ui;
 mod example;
+mod glide;
 mod images;
 mod keys;
 mod model;
