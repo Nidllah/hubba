@@ -23,6 +23,7 @@ mod ai_yaml;
 mod app;
 mod autostart;
 mod claude;
+mod commands;
 mod gpu;
 mod guard;
 mod guide;

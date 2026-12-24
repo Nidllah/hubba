@@ -38,7 +38,9 @@ use std::time::Instant;
 use hubba_core::egui::{self, RichText};
 use hubba_core::serde_json::{self, json, Value};
 use hubba_core::theme::{self, FilledButton, ThemedText};
-use hubba_core::{NavStatus, Plugin, PluginContext, SearchItem, ToolResult, ToolSpec};
+use hubba_core::{
+    NavStatus, Plugin, PluginContext, SearchAction, SearchItem, ToolResult, ToolSpec,
+};
 use serde::Deserialize;
 use wasmi::Module;
 
@@ -950,6 +952,34 @@ impl Plugin for WasmPlugin {
         self.send(&json!({"method": "open_item", "id": item_id}), FUEL_WINDOW);
     }
 
+    fn actions(&self, on_page: bool) -> Vec<SearchAction> {
+        let request = json!({"method": "actions", "on_page": on_page});
+        let Ok(Value::Array(actions)) = self.call(&request, FUEL_WINDOW) else {
+            return Vec::new();
+        };
+        actions
+            .into_iter()
+            .take(MAX_ACTIONS)
+            .filter_map(|v| serde_json::from_value::<WireAction>(v).ok())
+            .map(|a| SearchAction {
+                id: a.id,
+                title: clean::line(&a.title, 100),
+                keywords: clean::line(&a.keywords, 300),
+                // `place` stays empty, so the plugin's name is shown: it can't look like
+                // hubba's own.
+                ..SearchAction::default()
+            })
+            .filter(|a| !a.title.is_empty())
+            .collect()
+    }
+
+    fn run_action(&mut self, action_id: &str) {
+        self.send(
+            &json!({"method": "run_action", "id": action_id}),
+            FUEL_WINDOW,
+        );
+    }
+
     fn go_home(&mut self) {
         self.send(&json!({"method": "go_home"}), FUEL_WINDOW);
     }
@@ -1031,6 +1061,8 @@ impl Plugin for WasmPlugin {
 const MAX_HOSTS: usize = 32;
 const MAX_TOOLS: usize = 100;
 const MAX_SEARCH_ITEMS: usize = 20_000;
+/// Most things it can offer to do from the search bar.
+const MAX_ACTIONS: usize = 50;
 /// Longest `input_schema`, as JSON.
 const MAX_SCHEMA: usize = 20_000;
 
@@ -1062,6 +1094,14 @@ struct WireTool {
     #[serde(default)]
     description: String,
     input_schema: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct WireAction {
+    id: String,
+    title: String,
+    #[serde(default)]
+    keywords: String,
 }
 
 #[derive(Deserialize)]

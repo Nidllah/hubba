@@ -1,5 +1,5 @@
 use hubba_plugin::{
-    args, json, register, ws, Info, JsonStore, Login, NavStatus, Plugin, SearchItem, Text, Tool,
+    args, json, register, ws, Action, Info, JsonStore, Login, NavStatus, Plugin, SearchItem, Text, Tool,
     ToolResult, Ui, Value,
 };
 
@@ -185,6 +185,29 @@ impl Plugin for Testkit {
 
     fn open_item(&mut self, item_id: &str) {
         self.open = item_id.to_owned();
+    }
+
+    fn actions(&self, on_page: bool) -> Vec<Action> {
+        let mut all = vec![Action {
+            id: "open".into(),
+            title: "Open the first".into(),
+            ..Action::default()
+        }];
+        if on_page {
+            all.push(Action {
+                id: "off".into(),
+                title: "Switch it off".into(),
+                keywords: "lamp".into(),
+            });
+        }
+        all
+    }
+
+    fn run_action(&mut self, action_id: &str) {
+        match action_id {
+            "open" => self.open = "one".into(),
+            _ => self.on = false,
+        }
     }
 
     fn go_home(&mut self) {

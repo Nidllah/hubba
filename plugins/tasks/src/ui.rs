@@ -35,6 +35,8 @@ pub const ADD_NOTE: Shortcut = Shortcut {
 #[derive(Default)]
 pub struct UiState {
     pub selected: Option<u64>,
+    /// Picked in the search bar (Ctrl+K), done when the page is drawn (T-201).
+    pub(crate) asked: Option<String>,
     /// Set when another process changed the data, so text drafts get refreshed.
     pub external_change: bool,
     pub(crate) new_title: String,
@@ -262,6 +264,8 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             plugin.ui.versions = None;
         }
     }
+
+    crate::actions::run(plugin, ui.ctx());
 
     // Pictures saved in the background: attach them to their task.
     for (task, img) in plugin.ui.pictures.poll(ui.ctx()) {
@@ -1360,17 +1364,11 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 // Not one frame with the card back where it was taken.
                 ui.ctx().request_discard("a card was dropped");
             }
-            Action::Move(id, status) => move_card(plugin, id, status),
+            Action::Move(id, status) => {
+                move_card(plugin, id, status);
+            }
             Action::Priority(id, to) => {
-                let from = plugin.store.update(|b| {
-                    let t = b.get_mut(id).filter(|t| t.priority != to)?;
-                    let from = std::mem::replace(&mut t.priority, to);
-                    t.touch();
-                    Some(from)
-                });
-                if let Some(from) = from {
-                    plugin.ui.safety.record_priority(id, from, to);
-                }
+                set_priority(plugin, id, to);
             }
             Action::Tag(tag, add) => plugin.view.update(|v| {
                 if add {
@@ -1405,7 +1403,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-fn move_card(plugin: &mut TasksPlugin, id: u64, to: Status) {
+/// Returns whether it was somewhere else. Ctrl+Z takes it back.
+pub(crate) fn move_card(plugin: &mut TasksPlugin, id: u64, to: Status) -> bool {
     let from = plugin.store.update(|b| {
         let t = b.get_mut(id).filter(|t| t.status != to)?;
         let from = t.status;
@@ -1416,6 +1415,21 @@ fn move_card(plugin: &mut TasksPlugin, id: u64, to: Status) {
     if let Some(from) = from {
         plugin.ui.safety.record_move(id, from, to);
     }
+    from.is_some()
+}
+
+/// Returns whether it had another one. Ctrl+Z takes it back.
+pub(crate) fn set_priority(plugin: &mut TasksPlugin, id: u64, to: Priority) -> bool {
+    let from = plugin.store.update(|b| {
+        let t = b.get_mut(id).filter(|t| t.priority != to)?;
+        let from = std::mem::replace(&mut t.priority, to);
+        t.touch();
+        Some(from)
+    });
+    if let Some(from) = from {
+        plugin.ui.safety.record_priority(id, from, to);
+    }
+    from.is_some()
 }
 
 #[derive(Clone, Copy)]

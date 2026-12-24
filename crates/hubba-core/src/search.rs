@@ -22,7 +22,10 @@ use std::collections::HashMap;
 
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-use crate::plugin::SearchItem;
+use crate::plugin::{SearchAction, SearchItem};
+
+/// Puts an action below everything found (see [`Matcher::score_action`]).
+const AFTER_FINDS: i32 = 1_000_000;
 
 const FILLER: &[&str] = &["och", "and", "&", "+", "med", "with", "the"];
 
@@ -167,6 +170,29 @@ impl Matcher {
             return None;
         }
         self.score_prepared(&Prepared::new(item))
+    }
+
+    /// Score something the search bar can do. `None` = no match. Higher = better.
+    ///
+    /// Enter does it at once, so it only competes with what the search finds when the query
+    /// has its first word, or the start of it ("mov done"). Otherwise ("done") it comes
+    /// after everything found.
+    pub fn score_action(&self, action: &SearchAction) -> Option<i32> {
+        let score = self.score_item(&SearchItem {
+            title: action.title.clone(),
+            keywords: action.keywords.clone(),
+            ..Default::default()
+        })?;
+        let title = normalize(&action.title);
+        let verb = title
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|w| !w.is_empty())
+            .unwrap_or_default();
+        let asked = self
+            .tokens
+            .iter()
+            .any(|t| verb.starts_with(t.text.as_str()));
+        Some(if asked { score } else { score - AFTER_FINDS })
     }
 
     fn score_prepared(&self, item: &Prepared) -> Option<i32> {
@@ -760,6 +786,31 @@ mod tests {
             let indexed: Vec<Option<i32>> = index.scores(&m).collect();
             assert_eq!(direct, indexed, "{q}");
         }
+    }
+
+    #[test]
+    fn actions_compete_with_finds_only_when_asked_for() {
+        let action = |title: &str| SearchAction {
+            title: title.into(),
+            ..Default::default()
+        };
+        let done = action("Move T-12 to Done");
+        let task = item("1", "Remove what is done from the list");
+        let score = |q: &str| {
+            let m = Matcher::new(q);
+            (m.score_action(&done), m.score_item(&task))
+        };
+        let (a, t) = score("done");
+        assert!(a < t, "a word in it is not enough: {a:?} {t:?}");
+        let (a, t) = score("done mov");
+        assert!(a.unwrap() > t.unwrap(), "{a:?} {t:?}");
+        assert_eq!(score("move shop").0, None, "every word must be there");
+        assert_eq!(
+            score("@hubba done").0,
+            None,
+            "a board name asks for its tasks"
+        );
+        assert_eq!(score("").0, None);
     }
 
     #[test]
