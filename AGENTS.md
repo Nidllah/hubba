@@ -77,7 +77,7 @@ plugins/tasks/         The first plugin: a task board
   src/board_ui.rs        "New board" and "Board settings": name, tags (rename, colour), delete
   src/glide.rs           Cards glide to a new place and glow, also when an AI moved them
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
-  src/archive_ui.rs      The archive page: finished tasks put away from Done, per board
+  src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)

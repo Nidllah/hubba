@@ -44,9 +44,10 @@ pub struct UiState {
     /// The task panel's "?" box is open.
     help_open: bool,
     /// The open board's archive is shown instead of its columns (T-159), with the text
-    /// in its search field.
+    /// in its search field and the only column whose tasks are shown (T-186).
     pub archive_open: bool,
     pub archive_search: String,
+    pub archive_only: Option<Status>,
     /// The open board's older versions are shown instead of its columns (T-178).
     pub versions: Option<crate::versions_ui::Versions>,
     /// Board picker: search text, and a board being renamed (old name, new name).
@@ -725,7 +726,7 @@ pub(crate) enum Action {
     ResetWidths,
     /// Double-click on a folded column's bottom edge.
     ResetFold(Status),
-    /// Put these Done tasks in the archive (T-159).
+    /// Put these tasks in the archive (T-159).
     Archive(Vec<u64>),
     /// Move this task to another board (T-184).
     ToBoard(u64, String),
@@ -1370,6 +1371,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             Action::OpenArchive => {
                 plugin.ui.archive_open = true;
                 plugin.ui.archive_search.clear();
+                plugin.ui.archive_only = None;
             }
             Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
             Action::ToBoard(id, to) => crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to),
@@ -2643,11 +2645,10 @@ fn card(
             copy(ui, copy_key(t), claude_prompt(&[t]));
             ui.close();
         }
-        if t.status == Status::Done
-            && ui
-                .button("Archive")
-                .on_hover_text("Put it away from the Done column. Nothing is deleted")
-                .clicked()
+        if ui
+            .button("Archive")
+            .on_hover_text("Put it away from the board. Nothing is deleted")
+            .clicked()
         {
             actions.push(Action::Archive(vec![t.id]));
             ui.close();
@@ -3031,7 +3032,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             .color(p.muted),
                     );
                     if theme::text_button(ui, "Put back", p.size.note, theme::Tone::Link)
-                        .on_hover_text("Back to the Done column")
+                        .on_hover_text(format!("Back to {}", task.status.label()))
                         .clicked()
                     {
                         store.update(|b| b.set_archived(&[id], false));

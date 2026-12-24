@@ -28,7 +28,8 @@ The task boards are where the person keeps track of work. hubba's developer reco
 
 - hubba archives a task by itself when it has been Done for 14 days (each board can have another number of days, or never: tasks_set_auto_archive), so the Done column stays short. Nothing is deleted: an archived task keeps its key, notes and pictures.
 - tasks_list_tasks leaves archived tasks out (`archived_left_out` says how many matched). Looking for something that was done earlier? Call it again with `archived`: true.
-- tasks_archive_done cleans up a whole Done column, tasks_archive_task takes one task. Only when the person asks. tasks_unarchive_task puts a task back.
+- The person can also archive a task that isn't finished: an idea they put away for now. tasks_get_task then shows `parked`. Don't start on it or bring it back unless the person asks. Want to suggest something that is already there? Say that the idea is in the archive instead of making a new task. List them with `archived`: true and `status`: "todo" or "in_progress".
+- tasks_archive_done cleans up a whole Done column, tasks_archive_task takes one task, from any column. Only when the person asks. tasks_unarchive_task puts a task back in the column it was in.
 
 ### Boards
 

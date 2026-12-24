@@ -142,13 +142,18 @@ fn all_clocks(t: &Task) -> VersionVector {
         .fold(VersionVector::new(), |acc, c| join(&acc, &c.vv))
 }
 
+/// What the clock of [`ARCHIVED`] holds for a task in the archive.
+pub fn archived_hash() -> u64 {
+    value_hash(&json!(true))
+}
+
 /// An older hubba dropped whether the task is archived but kept its clock, whose hash
 /// says which it was. Without this, passing through such a device would look like
 /// someone took the task out of the archive.
 fn recover_archived(t: &mut Task) {
     if t.archived.is_none() {
         if let Some(c) = t.clocks.get(ARCHIVED) {
-            t.archived = Some(c.h == value_hash(&json!(true)));
+            t.archived = Some(c.h == archived_hash());
         }
     }
 }
@@ -1219,6 +1224,44 @@ mod tests {
         stamp(&mut a, &ma);
         let t = a.get(1).unwrap();
         assert_eq!((t.status, t.archived), (Status::InProgress, Some(false)));
+    }
+
+    /// An idea nobody went on with (T-186): the same rules as for a finished task.
+    #[test]
+    fn an_unfinished_task_in_the_archive() {
+        for s in [Status::Todo, Status::InProgress] {
+            let (mut a, ma, mut b, mb) = setup();
+            a.get_mut(1).unwrap().set_status(s);
+            sync(&mut a, &ma, &mut b, &mb);
+            assert!(a.get_mut(1).unwrap().set_archived(true));
+            sync(&mut a, &ma, &mut b, &mb);
+            let t = b.get(1).unwrap();
+            assert!(t.is_archived() && t.status == s);
+            assert!((now_unix() - t.archive_time()).abs() < 60);
+            // By way of a hubba that doesn't know archives, nothing is lost.
+            let mut c = Board::default();
+            merge(&mut c, through_old_hubba(&a));
+            stamp(&mut c, &me("c"));
+            assert!(c.get(1).unwrap().is_archived());
+            // A changed text leaves it there; put back, it is in the same column.
+            b.get_mut(1).unwrap().title = "Better title".into();
+            sync(&mut a, &ma, &mut b, &mb);
+            assert!(a.get(1).unwrap().is_archived());
+            assert!(b.get_mut(1).unwrap().set_archived(false));
+            sync(&mut a, &ma, &mut b, &mb);
+            let t = a.get(1).unwrap();
+            assert!(!t.is_archived() && t.status == s);
+            // Put away here while it is moved there: it stays on the board.
+            a.get_mut(1).unwrap().set_archived(true);
+            stamp(&mut a, &ma);
+            b.get_mut(1).unwrap().set_status(Status::Done);
+            sync(&mut a, &ma, &mut b, &mb);
+            for x in [&a, &b] {
+                let t = x.get(1).unwrap();
+                assert!(!t.is_archived() && t.status == Status::Done);
+                assert!(x.conflicts.is_empty());
+            }
+        }
     }
 
     #[test]

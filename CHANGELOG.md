@@ -20,6 +20,35 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.28 (2026-12-24)
+
+### Features
+
+- **A sidebar you can resize.** Drag its edge to make it wider or narrower, or all the way in for only icons.
+  - Drag it out again or double-click the edge to get the names back.
+  - The theme's picture keeps its size and stays centred on its motif.
+  - Your AI can change the sidebar for you too.
+- **Connect Hermes with one click.** Press Connect next to Hermes under Settings → AI, then restart Hermes.
+  - Only hubba's own part of Hermes' settings changes, and the old file is saved as a backup.
+- **Your own plugins can listen live.** A plugin can keep a connection open and hear at once when something happens.
+  - It only reaches addresses you have said yes to. The connection closes if you change your mind or turn the plugin off.
+  - Plugin authors find the new functions in the plugin guide. A plugin that uses them needs this version of hubba.
+
+### Improvements
+
+- **A quieter network sign.** The bottom of the sidebar shows a small wifi or cable symbol instead of a long number.
+  - Green, orange or red tells you how things are.
+  - Click it to see the status, and to trust the network or stop trusting it.
+  - The number is still on the Networks page.
+- **Safer plugins.** A plugin that misbehaves can no longer fill the memory or the disk, or freeze the window.
+  - It can't take over another plugin's data or permissions either.
+  - For plugin authors: a plugin's list of tools must now always be the same. The new limits are in the plugin guide.
+- **Off means off.** A plugin you have turned off isn't started at all, and it leaves the memory at once.
+
+### Bug fixes
+
+- **Windows shows your network's name.** It only said "Wifi" or "Cable" before, but now the real name shows.
+
 ## 0.2.27 (2026-12-23)
 
 ### Features
