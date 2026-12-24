@@ -1,6 +1,6 @@
 [package]
 name = "hubba-tasks"
-description = "Jira-style task board for coding work (Todo / In progress / Done, notes per task)."
+description = "Task board for a person and their AI (To do / In progress / Done, notes per task)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

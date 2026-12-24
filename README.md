@@ -7,7 +7,7 @@ goes in there: turn plugins on or off, or write your own.
 
 It ships with two plugins to start with:
 
-- **Tasks**: a simple Jira-style board (*To do*, *In progress*, *Done*) with priorities,
+- **Tasks**: a simple board (*To do*, *In progress*, *Done*) with priorities,
   tags, pictures and a log of notes. Drag cards between columns. Boards sync between
   your own computers, and nothing is ever lost: if a task was changed on two computers
   at once, hubba shows both versions side by side and lets you choose.

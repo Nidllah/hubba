@@ -19,7 +19,7 @@ use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
     TAG_COLORS,
 };
-use crate::view::{place, share_room, View, FOLD_RANGE};
+use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
 
 pub const ADD_NOTE: Shortcut = Shortcut {
@@ -1036,8 +1036,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     {
                         let ui = &mut prepared.content_ui;
                         back = ui.painter().add(egui::Shape::Noop);
-                        // A folded column is only as tall as its few cards (T-60).
-                        if !folded {
+                        // Done opened fills the page. Folded it is only as tall as its few
+                        // cards (T-60), and the others always follow their cards (T-191).
+                        if can_fold(status) && !folded {
                             ui.set_min_height(ui.available_height().max(200.0));
                         }
                         // Below its buttons, so they get their own clicks.
@@ -1063,16 +1064,17 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             }));
                             count_label(ui, p, status, cards.len());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                // ⌃/⌄ folds the column to its first cards (T-60).
-                                let b =
-                                    icon_button(ui, p, if folded { Dir::Down } else { Dir::Up })
-                                        .on_hover_text(if folded {
-                                            "Show all cards in this column"
-                                        } else {
-                                            "Fold this column: show only the first cards"
-                                        });
-                                if b.clicked() {
-                                    actions.push(Action::Fold(status, !folded));
+                                // ⌃/⌄ folds Done to its first cards (T-60).
+                                if can_fold(status) {
+                                    let dir = if folded { Dir::Down } else { Dir::Up };
+                                    let b = icon_button(ui, p, dir).on_hover_text(if folded {
+                                        "Show all cards in this column"
+                                    } else {
+                                        "Fold this column: show only the first cards"
+                                    });
+                                    if b.clicked() {
+                                        actions.push(Action::Fold(status, !folded));
+                                    }
                                 }
                                 // A small text button, so it fits narrow columns too.
                                 // Done has one more button (archive), so it runs out sooner.
@@ -1184,8 +1186,11 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             ScrollArea::vertical()
                                 .id_salt(("tasks-col", status))
                                 .max_height(room)
-                                .auto_shrink([false, false])
+                                .auto_shrink([false, !can_fold(status)])
                                 .show(ui, |ui| {
+                                    if cards.is_empty() {
+                                        ui.set_min_height(EMPTY_H);
+                                    }
                                     card_list(
                                         ui,
                                         p,
@@ -1214,15 +1219,23 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         }
                     }
                     let response = prepared.allocate_space(col);
-                    if egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx())
-                        && response.contains_pointer()
-                    {
+                    // A card can be let go anywhere below a short column too (T-191).
+                    let drop =
+                        egui::DragAndDrop::has_payload_of_type::<u64>(col.ctx()).then(|| {
+                            let lane = egui::vec2(col_w, col_h.max(response.rect.height()));
+                            col.interact(
+                                egui::Rect::from_min_size(response.rect.min, lane),
+                                egui::Id::unique(("tasks-column-drop", status)),
+                                Sense::hover(),
+                            )
+                        });
+                    if drop.as_ref().is_some_and(egui::Response::contains_pointer) {
                         prepared.frame.stroke = Stroke::new(1.5, p.accent);
                     }
                     prepared.paint(col);
                     let band = theme::column_back(p, response.rect, head, status_color(p, status));
                     col.painter().set(back, band);
-                    if let Some(id) = response.dnd_release_payload::<u64>() {
+                    if let Some(id) = drop.and_then(|d| d.dnd_release_payload::<u64>()) {
                         actions.push(Action::Move(*id, status));
                     }
                     if let Some((h, all)) = fold_sizes {
@@ -1509,6 +1522,10 @@ fn top_bar(ui: &egui::Ui, p: &Palette, status: Status) -> bool {
 
 /// Height of the row with "142 archived" under Done's cards.
 const ARCHIVED_H: f32 = 16.0;
+
+/// Room for cards in a column without any: about one card, so it still looks like a place
+/// to drop one.
+const EMPTY_H: f32 = 84.0;
 
 /// Width of a column set aside as a slim strip.
 const STRIP_W: f32 = 40.0;
