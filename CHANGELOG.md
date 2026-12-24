@@ -20,6 +20,25 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.31 (2026-12-24)
+
+### Features
+
+- **Your AI looks after the board by itself.** hubba can add a short text to your AI's own instructions.
+  - hubba asks when you connect an AI. Nothing is added until you press "Add it".
+  - Is your AI already connected? Tick the box under Settings → AI.
+  - Only hubba's own part of the file is changed, and a copy of the file is saved first. Untick the
+    box to take the text out again.
+  - For Cursor (Grok Build) and Hermes, you copy the text and paste it in yourself.
+
+### Bug fixes
+
+- **Your own plugins no longer lose changes.** You and your AI can now save at the same moment.
+  - Before, one could overwrite what the other had just saved.
+  - If something can't be saved, your AI is told, instead of believing it worked.
+  - Plugins you have already built keep working. Build them again to get this fix. They then need
+    hubba 0.2.31 or newer.
+
 ## 0.2.30 (2026-12-24)
 
 ### Features
