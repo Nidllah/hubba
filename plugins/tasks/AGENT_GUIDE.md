@@ -15,6 +15,7 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - Priority: "low", "medium" (the default) or "high". High comes first in its column.
 - Tags: short words for the kind of work, e.g. "bug" or "ui", besides the board's name. Every task has at least one, so the person can sort and find things (see "Tags" below). "issue" and "bug" show red, also as a red edge on the card; "feature" is blue.
 - Notes: the task's log, oldest first, with author and time. Notes can't be edited later.
+- Links: in a description or note the person can click a task's key (it opens the task) and a full web address (http or https). So write "Same cause as WEB-3" and paste the whole address of a pull request.
 - Pictures: screenshots the person pasted or dropped in. See them with tasks_get_image.
 
 ### Tags

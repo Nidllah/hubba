@@ -383,6 +383,13 @@ impl Board {
         self.tasks.iter().find(|t| t.has_key(key))
     }
 
+    /// The task a key in some text means: the one that has it, else the one that had it
+    /// before it was moved to another board.
+    pub fn linked(&self, key: &str) -> Option<&Task> {
+        let had = |t: &&Task| t.was.iter().any(|w| w.eq_ignore_ascii_case(key));
+        self.find_key(key).or_else(|| self.tasks.iter().find(had))
+    }
+
     /// Give task `id` its key now, if it has none or isn't numbered on its board yet
     /// (made a moment ago, or moved to another board). Cheaper than
     /// [`Board::settle_keys`]; that one also catches everything this leaves.
