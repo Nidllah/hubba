@@ -125,6 +125,17 @@ jobs:
           cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
           mkdir -p target/release
           cp target/x86_64-unknown-linux-gnu/release/hubba target/release/hubba
+      # The tests above run plugins in a debug build, where wasmi (their engine) works another
+      # way. Its fast way needs the compiler to turn calls into jumps, which nothing promises:
+      # on Windows without LTO the first plugin overflows the stack and hubba is gone.
+      - name: A plugin in the release build
+        shell: bash
+        run: |
+          export HUBBA_DATA_DIR="$RUNNER_TEMP/hubba-plugin"
+          mkdir -p "$HUBBA_DATA_DIR/my-plugins"
+          cp crates/hubba-wasm/tests/fixtures/testkit-latest.wasm "$HUBBA_DATA_DIR/my-plugins/testkit.wasm"
+          target/release/hubba tools > "$RUNNER_TEMP/tools.txt"
+          grep -q testkit "$RUNNER_TEMP/tools.txt"
       # Start-up time, memory, idle CPU, threads and size of the release build, compared
       # with ci/perf/budget.json (fails when something got heavier than allowed). ~45 s.
       - name: Resource budget

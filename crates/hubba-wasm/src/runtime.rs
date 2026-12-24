@@ -95,6 +95,8 @@ pub struct Host {
     pub net: Vec<String>,
     /// Logins it asks the user for (`info.logins`).
     pub logins: Vec<Login>,
+    /// Addresses it may show web pages from (`info.web`).
+    pub web: Vec<crate::web::WebAddress>,
     /// What it tried to reach that the user hasn't decided on yet: hosts, or
     /// "http://<host>" for one it wants without encryption.
     pub asked: std::collections::BTreeSet<String>,
@@ -128,6 +130,7 @@ impl Host {
             frame: crate::ui::FrameState::default(),
             net: Vec::new(),
             logins: Vec::new(),
+            web: Vec::new(),
             asked: std::collections::BTreeSet::new(),
             permissions: None,
             given: None,
@@ -173,6 +176,28 @@ impl Host {
         self.given
             .get_or_insert_with(|| Logins::open(data_dir))
             .given(&self.id, login)
+    }
+
+    pub(crate) fn data_dir(&self) -> &std::path::Path {
+        self.ctx.data_dir()
+    }
+
+    /// The address the user gave for one of the `logins`.
+    pub(crate) fn login_address(&mut self, key: &str) -> Option<String> {
+        let data_dir = self.ctx.data_dir();
+        self.given
+            .get_or_insert_with(|| Logins::open(data_dir))
+            .address(&self.id, key)
+    }
+
+    /// May it show web pages from here?
+    pub(crate) fn web_verdict(
+        &mut self,
+        origin: &str,
+        also: &[String],
+    ) -> crate::permissions::Verdict {
+        let id = self.id.clone();
+        self.permissions().of(&id).web(origin, also)
     }
 
     /// May a connection to `place` stay open?

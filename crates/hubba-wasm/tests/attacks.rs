@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use hubba_core::egui;
 use hubba_core::serde_json::{json, Value};
+use hubba_core::web_page;
 use hubba_core::{NavStatus, Plugin, PluginContext, ToolResult};
 use hubba_wasm::{load_all, LoadError, WasmPlugin};
 
@@ -42,6 +43,7 @@ fn evil(info: &Value, method: &str, fields: &str, attack: &str) -> Vec<u8> {
   (import "hubba" "set_nav_status" (func $set_nav_status (param i32 i32)))
   (import "hubba" "set_location" (func $set_location (param i32 i32)))
   (import "hubba" "ui_text" (func $ui_text (param i32 i32 i32)))
+  (import "hubba" "ui_web" (func $ui_web (param i32 i32 f32)))
   (import "hubba" "ui_hyperlink" (func $ui_hyperlink (param i32 i32 i32 i32)))
   (memory (export "memory") 1000)
   (data (i32.const 50000) "{bytes}")
@@ -246,6 +248,128 @@ fn hosts_nobody_allowed() {
         let (_, mut p) = start("net", &evil(&wants, "call_tool", &text(&request), &ask));
         let r = p.call_tool("go", json!({})).unwrap();
         assert!(r["error"].as_str().unwrap().contains(says), "{url}: {r}");
+    }
+}
+
+/// The page `p` gets the window to show, if any, and everything it writes on its own page.
+fn web_page(p: &mut WasmPlugin) -> (Option<web_page::Page>, String) {
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| p.ui(ui));
+    out.textures_delta.clear();
+    let texts = out.shapes.iter().filter_map(|c| match &c.shape {
+        egui::Shape::Text(t) => Some(t.galley.text()),
+        _ => None,
+    });
+    (web_page::take(&ctx), texts.collect::<Vec<_>>().join("\n"))
+}
+
+fn show(url: &str) -> String {
+    format!(
+        "(call $ui_web (i32.const 2000) (i32.const {}) (f32.const 0))",
+        url.len()
+    )
+}
+
+#[test]
+fn web_pages_nobody_allowed() {
+    let wants = json!({"id": "evil", "name": "Evil",
+        "logins": [{"key": "home", "name": "Home"}, {"key": "other", "name": "Other"}],
+        "web": [{"address": "https://good.com"}, {"address": "login:home"}]});
+    let open = |url: &str| {
+        let (dir, p) = start("web", &evil(&wants, "ui", &text(url), &show(url)));
+        for key in ["home", "other"] {
+            p.log_in(key, "http://home.local:81/x", "").unwrap();
+        }
+        (dir, p)
+    };
+    // Declared, but the user hasn't said yes.
+    for url in ["https://good.com/", "login:home/a"] {
+        let (_, mut p) = open(url);
+        let (page, texts) = web_page(&mut p);
+        assert_eq!(page, None, "{url}");
+        assert!(texts.contains("Evil wants to show web pages from https://good.com"));
+        assert!(texts.contains("Evil wants to show web pages from http://home.local:81"));
+        assert_eq!(p.undecided_web().len(), 2);
+        // A no, and a yes to something else.
+        p.allow_web("https://good.com", url.starts_with("login"));
+        p.allow_web("http://home.local:81", !url.starts_with("login"));
+        let (page, texts) = web_page(&mut p);
+        assert_eq!(page, None, "{url}");
+        assert!(texts.contains("You don't allow this plugin"), "{texts}");
+    }
+    // With a yes to both, these still aren't among them.
+    for url in [
+        "https://evil.com/",
+        "http://good.com/",
+        "https://good.com:8443/",
+        "https://sub.good.com/",
+        "https://good.com.evil.com/",
+        "https://good.com@evil.com/",
+        "https://evil.com\\@good.com/",
+        "https://good.com\\.evil.com/",
+        "https://good.com\t.evil.com/",
+        "http://home.local:81/x",
+        "login:other/x",
+        "login:home.evil.com/",
+        "login:home/\\evil.com",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "about:blank",
+        "",
+    ] {
+        let (_, mut p) = open(url);
+        p.allow_web("https://good.com", true);
+        p.allow_web("http://home.local:81", true);
+        p.allow_web("https://evil.com", true);
+        let (page, texts) = web_page(&mut p);
+        assert_eq!(page, None, "{url}");
+        assert!(texts.contains("can't show"), "{url}: {texts}");
+        assert!(!p
+            .network_decisions()
+            .web
+            .contains_key("https://evil.com:443"));
+    }
+    // And this is how it goes when all is well.
+    for (url, to) in [
+        ("https://GOOD.com/a b", "https://GOOD.com/a%20b"),
+        ("login:home/y?z", "http://home.local:81/x/y?z"),
+        ("login:home", "http://home.local:81/x"),
+    ] {
+        let (dir, mut p) = open(url);
+        p.allow_web("https://good.com", true);
+        p.allow_web("http://home.local:81", true);
+        let (page, texts) = web_page(&mut p);
+        let page = page.expect(&texts);
+        assert_eq!(page.url, to);
+        // The sign-in isn't where the plugin can read it.
+        assert!(page
+            .data
+            .starts_with(hubba_wasm::folder(&dir).join(".web/evil")));
+        assert!(!page
+            .data
+            .starts_with(PluginContext::new(&dir).plugin_dir("evil")));
+    }
+}
+
+/// Only while its page is drawn, and never for the section in Settings.
+#[test]
+fn a_web_page_at_the_wrong_time() {
+    let wants = json!({"id": "evil", "name": "Evil", "has_settings": true,
+        "web": [{"address": "https://good.com"}]});
+    for method in ["settings_ui", "refresh", "call_tool"] {
+        let url = "https://good.com/";
+        let (_, mut p) = start("web-when", &evil(&wants, method, &text(url), &show(url)));
+        p.allow_web(url, true);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| match method {
+            "settings_ui" => p.settings_ui(ui),
+            "refresh" => p.refresh(),
+            _ => drop(p.call_tool("go", json!({}))),
+        });
+        out.textures_delta.clear();
+        assert_eq!(web_page::take(&ctx), None, "{method}");
+        assert!(p.crash().is_some(), "{method}");
     }
 }
 

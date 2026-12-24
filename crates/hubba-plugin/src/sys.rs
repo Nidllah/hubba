@@ -36,6 +36,7 @@ mod imports {
         pub fn ui_progress(fraction: f32, ptr: *const u8, len: i32);
         pub fn ui_chip(ptr: *const u8, len: i32, colour: i32, flags: i32) -> i32;
         pub fn ui_hyperlink(tp: *const u8, tl: i32, up: *const u8, ul: i32);
+        pub fn ui_web(up: *const u8, ul: i32, height: f32);
         pub fn ui_separator();
         pub fn ui_space(px: f32);
         pub fn ui_tooltip(ptr: *const u8, len: i32);
@@ -188,6 +189,10 @@ mod imp {
 
     pub fn ui_chip(text: &str, colour: i32, flags: i32) -> bool {
         unsafe { h::ui_chip(text.as_ptr(), len(text.as_bytes()), colour, flags) != 0 }
+    }
+
+    pub fn ui_web(url: &str, height: f32) {
+        unsafe { h::ui_web(url.as_ptr(), len(url.as_bytes()), height) };
     }
 
     pub fn ui_hyperlink(text: &str, url: &str) {
@@ -358,6 +363,7 @@ mod imp {
         false
     }
     pub fn ui_hyperlink(_text: &str, _url: &str) {}
+    pub fn ui_web(_url: &str, _height: f32) {}
     pub fn ui_separator() {}
     pub fn ui_space(_px: f32) {}
     pub fn ui_tooltip(_text: &str) {}

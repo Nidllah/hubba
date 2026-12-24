@@ -11,6 +11,7 @@
 //! - [`search`]: the fuzzy, word-order-independent matcher used by the global search bar.
 //! - [`shortcuts`]: keyboard shortcuts the user can change.
 //! - [`sync`]: hand data to other devices (via the devices plugin) and merge theirs.
+//! - [`web_page`]: a web page inside a plugin's page.
 //! - [`theme`]: colours and small widgets so plugins look like the rest of the app.
 //!
 //! Plugins depend only on this crate. `egui` and `serde_json` are re-exported so plugins
@@ -27,6 +28,7 @@ pub mod sync;
 pub mod theme;
 pub mod time;
 pub mod web;
+pub mod web_page;
 
 /// Version of the plugin API (the [`Plugin`] trait and the types it uses).
 ///

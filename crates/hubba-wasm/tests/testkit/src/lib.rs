@@ -1,6 +1,6 @@
 use hubba_plugin::{
     args, json, register, ws, Action, Info, JsonStore, Login, NavStatus, Plugin, SearchItem, Text,
-    Tool, ToolResult, Ui, Value,
+    Tool, ToolResult, Ui, Value, WebAddress,
 };
 
 pub struct Testkit {
@@ -13,6 +13,8 @@ pub struct Testkit {
     level: f64,
     live: Option<ws::Connection>,
     heard: Vec<String>,
+    /// The web page on its page, if any.
+    web: String,
 }
 
 impl Testkit {
@@ -64,6 +66,16 @@ impl Plugin for Testkit {
                     first_message: "",
                 },
             ],
+            web: &[
+                WebAddress {
+                    address: "https://example.com",
+                    also: &["cdn.example.net"],
+                },
+                WebAddress {
+                    address: "login:printer",
+                    also: &[],
+                },
+            ],
         }
     }
 
@@ -78,6 +90,7 @@ impl Plugin for Testkit {
             level: 0.5,
             live: None,
             heard: Vec::new(),
+            web: String::new(),
         }
     }
 
@@ -180,6 +193,10 @@ impl Plugin for Testkit {
                     self.level = to;
                 }
                 Ok(json!(self.level))
+            }
+            "web" => {
+                args::required_str(&args, "url")?.clone_into(&mut self.web);
+                Ok(Value::Null)
             }
             "crash_ui" => {
                 self.crash_in_frame = true;
@@ -289,6 +306,9 @@ impl Plugin for Testkit {
         ui.separator();
         ui.space(4.0);
         let _ = (ui.hovered(), ui.available_width());
+        if !self.web.is_empty() {
+            ui.web_page(&self.web);
+        }
     }
 
     fn settings_ui(&mut self, ui: &mut Ui) {

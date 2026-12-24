@@ -21,9 +21,20 @@ pub struct PluginDecisions {
     pub refused_hosts: Vec<String>,
     /// Hosts it tried to reach over plain `http://`: the question says so.
     pub wants_http: Vec<String>,
+    /// Web pages it may show, by address (`https://example.com:443`).
+    pub web: BTreeMap<String, WebDecision>,
     /// The user lets their AI use it. Only asked about plugins from others: a file of the
     /// user's own is open to it.
     pub ai: bool,
+}
+
+/// The user's answer about showing web pages from one address.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct WebDecision {
+    pub allowed: bool,
+    /// The other hosts that were part of the question.
+    pub also: Vec<String>,
 }
 
 /// The entry for reaching `host` without encryption.
@@ -48,6 +59,16 @@ impl PluginDecisions {
         match self.verdict(&target.host) {
             Verdict::Allowed if target.plain => self.verdict(&plain(&target.host)),
             v => v,
+        }
+    }
+
+    /// May the plugin show web pages from `origin`, which load things from `also` too? A
+    /// yes only counts for the hosts that were in the question.
+    pub fn web(&self, origin: &str, also: &[String]) -> Verdict {
+        match self.web.get(origin) {
+            Some(d) if !d.allowed => Verdict::Refused,
+            Some(d) if also.iter().all(|h| d.also.contains(h)) => Verdict::Allowed,
+            _ => Verdict::Ask,
         }
     }
 
@@ -127,6 +148,16 @@ impl Permissions {
                 }
             }
             d.set(entry, allow);
+        });
+    }
+
+    /// Remember the user's answer about web pages from `origin` that load from `also`.
+    pub fn decide_web(&mut self, id: &str, origin: &str, also: &[String], allowed: bool) {
+        self.store.update(|s| {
+            let d = s.plugins.entry(id.to_owned()).or_default();
+            let also = also.to_vec();
+            d.web
+                .insert(origin.to_owned(), WebDecision { allowed, also });
         });
     }
 
@@ -228,5 +259,28 @@ mod tests {
         assert_eq!(p.check("c", &http), Verdict::Ask);
         p.decide("c", "http://ha.local", false);
         assert_eq!(p.check("c", &https), Verdict::Refused);
+    }
+
+    #[test]
+    fn a_yes_to_a_web_page_is_for_what_was_asked() {
+        let (dir, mut p) = open("web");
+        let at = "https://a.b:443";
+        let (one, two) = (["c.d".to_owned()], ["c.d".to_owned(), "e.f".to_owned()]);
+        assert_eq!(p.of("x").web(at, &[]), Verdict::Ask);
+        p.decide_web("x", at, &one, true);
+        let mut again = Permissions::open(&dir);
+        assert_eq!(again.of("x").web(at, &one), Verdict::Allowed);
+        assert_eq!(
+            again.of("x").web(at, &[]),
+            Verdict::Allowed,
+            "it wants less"
+        );
+        assert_eq!(again.of("x").web(at, &two), Verdict::Ask, "it wants more");
+        for other in ["http://a.b:80", "https://a.b:8443", "https://c.d:443"] {
+            assert_eq!(p.of("x").web(other, &[]), Verdict::Ask);
+        }
+        assert_eq!(p.of("y").web(at, &one), Verdict::Ask);
+        p.decide_web("x", at, &one, false);
+        assert_eq!(p.of("x").web(at, &two), Verdict::Refused, "no is no");
     }
 }

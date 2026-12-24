@@ -141,6 +141,23 @@ impl Keys {
         s
     }
 
+    /// These keys pressed, as the window hears it.
+    pub fn press(&self) -> Event {
+        Event::Key {
+            key: self.key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                alt: self.alt,
+                ctrl: self.control || (self.command && !MAC),
+                shift: self.shift,
+                mac_cmd: self.command && MAC,
+                command: self.command,
+            },
+        }
+    }
+
     /// Why `shortcut` can't have these keys, in words for the user.
     pub fn allowed_for(&self, shortcut: &Shortcut) -> Result<(), &'static str> {
         let main = self.command || self.control || self.alt;
@@ -168,7 +185,7 @@ impl Keys {
             return Ok(());
         }
         // From here on: it must not type or edit anything in a text field.
-        let function = self.key.name().starts_with('F') && self.key.name().len() > 1;
+        let function = is_function(self.key);
         let alt_types = self.alt && (MAC || self.command) && !function;
         let edits = arrow
             || matches!(
@@ -192,6 +209,11 @@ impl fmt::Display for Keys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.write("Ctrl", self.key.name()))
     }
+}
+
+/// F1, F2 …
+fn is_function(key: Key) -> bool {
+    key.name().starts_with('F') && key.name().len() > 1
 }
 
 fn is_modifier(key: Key) -> bool {
@@ -333,6 +355,22 @@ pub fn pressed(ctx: &Context, s: &Shortcut) -> bool {
         }
         hit
     })
+}
+
+/// The keys that work on every page and don't type anything. They work in a web page on a
+/// plugin's page too, which has the keyboard to itself otherwise.
+pub fn everywhere(ctx: &Context) -> Vec<Keys> {
+    let Some(b) = ctx.data(|d| d.get_temp::<Arc<Bindings>>(bindings_id())) else {
+        return Vec::new();
+    };
+    let global = b.keys.iter().filter(|(id, _)| id.starts_with("hubba."));
+    let mut keys: Vec<Keys> = global
+        .flat_map(|(_, keys)| keys.iter().copied())
+        .filter(|k| k.command || k.control || k.alt || is_function(k.key))
+        .collect();
+    keys.sort_by_key(ToString::to_string);
+    keys.dedup();
+    keys
 }
 
 /// The keys of `s` for a hint or tooltip: "Ctrl+K". `None` if it has none.

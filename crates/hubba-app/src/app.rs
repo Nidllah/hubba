@@ -116,6 +116,8 @@ pub struct HubApp {
     sync_hub: std::sync::Arc<hubba_core::sync::SyncHub>,
     /// The window is hidden in the tray.
     hidden: bool,
+    /// The web page on a plugin's page, if one is shown.
+    web: crate::web::Web,
     applied_palette: Option<Palette>,
     motion: crate::motion::Motion,
     /// Whose fonts and pictures are loaded ([`theme::Theme::id`]).
@@ -236,6 +238,7 @@ impl HubApp {
             sync_arrivals: 0,
             sync_hub: ctx.sync_hub(),
             hidden: false,
+            web: crate::web::Web::default(),
             applied_palette: None,
             motion: crate::motion::Motion::default(),
             applied_theme: "",
@@ -1587,6 +1590,10 @@ const REFRESH_EVERY: Duration = Duration::from_secs(1);
 const SAFETY_NET: Duration = Duration::from_secs(60);
 
 impl eframe::App for HubApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        input.events.append(&mut self.web.take_keys());
+    }
+
     /// Runs before every frame, also while the window is hidden in the tray, so plugins
     /// (devices, sync) keep working without a visible window.
     ///
@@ -1632,6 +1639,9 @@ impl eframe::App for HubApp {
             self.sync_arrivals = arrivals;
         }
         self.update_icons(ctx, frame);
+        if self.hidden || ctx.input(|i| i.viewport().minimized == Some(true)) {
+            self.web.away(ctx);
+        }
         self.update_tray_note();
         // The user's own plugins are promised a `refresh` a second (ABI.md), also in a window
         // nobody touches: they may fetch something then, or connect again.
@@ -1690,7 +1700,7 @@ impl eframe::App for HubApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.motion.follow(ui.ctx());
         let p = self.palette(&ui.ctx().clone());
         self.install_shortcuts(ui.ctx());
@@ -1776,6 +1786,8 @@ impl eframe::App for HubApp {
             sidebar::Edge::Still => self.sidebar_moving = None,
         }
         self.plugin_dialogs(ui);
+        let unseen = self.hidden || ui.input(|i| i.viewport().minimized == Some(true));
+        self.web.update(ui.ctx(), frame, unseen);
         if let Some(place) = self.place() {
             self.history.visit(place);
         }

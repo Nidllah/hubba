@@ -124,6 +124,25 @@ impl Ui {
         sys::ui_hyperlink(text, url);
     }
 
+    /// A web page from one of the addresses in [`crate::Info::web`], as large as the rest of
+    /// the plugin's page. `url` is a full address or `login:<key>/<path>`. Call it on every
+    /// frame, last on the page, for as long as it should be seen.
+    ///
+    /// It works like a browser: scripts, live updates, signing in (hubba remembers it). hubba
+    /// asks the user before the first page from an address, and explains it when the page or
+    /// the computer's web view is missing. **The plugin gets nothing back**: it can't read or
+    /// change the page, or know what is pressed on it. One page at a time.
+    ///
+    /// Needs hubba 0.2.32: an older hubba can't start a plugin that uses this.
+    pub fn web_page(&mut self, url: &str) {
+        sys::ui_web(url, 0.0);
+    }
+
+    /// [`Ui::web_page`] with a height of its own (at least 240), to have widgets below it.
+    pub fn web_page_of_height(&mut self, url: &str, height: f32) {
+        sys::ui_web(url, height.max(1.0));
+    }
+
     // ---- Input ----
 
     /// An on/off switch with a label. Returns `true` when the user flipped it (then

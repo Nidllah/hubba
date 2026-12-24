@@ -47,6 +47,7 @@ mod uninstall;
 mod uninstall_ui;
 mod updater;
 mod watch;
+mod web;
 
 use std::path::PathBuf;
 
@@ -169,6 +170,10 @@ fn main() {
                 eprintln!("hubba: {err}");
                 std::process::exit(1);
             }
+        }
+        #[cfg(target_os = "linux")]
+        Some("web-view") => {
+            web::helper();
         }
         Some("mcp") => mcp::serve(&ctx),
         Some("tools") => {
