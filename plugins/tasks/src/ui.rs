@@ -21,6 +21,7 @@ use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
     DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
 };
+use crate::steps_ui;
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
 
@@ -119,6 +120,7 @@ struct Draft {
     description_focused: bool,
     /// The "new tag" field in the tag picker's "+ Add" list.
     new_tag: String,
+    steps: steps_ui::Typing,
     new_note: String,
 }
 
@@ -138,10 +140,16 @@ impl Draft {
     /// Show task `t`. `saved_note` is its unfinished note from [`View::note_drafts`],
     /// used when another task was shown before; the same task keeps what is typed.
     fn load(&mut self, t: &Task, saved_note: Option<&String>) {
-        let keep_note = if self.id == Some(t.id) {
-            std::mem::take(&mut self.new_note)
+        let (keep_note, steps) = if self.id == Some(t.id) {
+            (
+                std::mem::take(&mut self.new_note),
+                std::mem::take(&mut self.steps),
+            )
         } else {
-            saved_note.cloned().unwrap_or_default()
+            (
+                saved_note.cloned().unwrap_or_default(),
+                steps_ui::Typing::default(),
+            )
         };
         *self = Draft {
             id: Some(t.id),
@@ -151,6 +159,7 @@ impl Draft {
             title_focused: false,
             description_focused: false,
             new_tag: String::new(),
+            steps,
             new_note: keep_note,
         };
     }
@@ -2250,6 +2259,9 @@ fn card_body(
                         .color(soft(p.muted, p.detail.numbers)),
                 );
             }
+            if let Some(n) = steps_ui::on_card(t) {
+                steps_ui::count(ui, p, n);
+            }
         });
     });
     // Columns use a "justified" layout; switch to a plain one so wrapped text isn't stretched.
@@ -2264,6 +2276,10 @@ fn card_body(
             title = title.strikethrough();
         }
         ui.add(egui::Label::new(title).wrap());
+        if let Some(n) = steps_ui::on_card(t) {
+            ui.add_space(2.0);
+            steps_ui::bar(ui, p, n, c.selected);
+        }
     });
     // Not the open board's own tag: every card here has it (T-172).
     let own = view.board.as_deref().map(tag_key);
@@ -3007,6 +3023,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut to_board: Option<String> = None;
     // A task key that was clicked in the description or a note (T-203).
     let mut follow: Option<u64> = None;
+    let mut removed_step: Option<String> = None;
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -3148,6 +3165,13 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
 
             ui.add_space(12.0);
+            let (did, link) = steps_ui::section(ui, p, store.get(), &task, &mut draft.steps);
+            follow = follow.or(link);
+            if let Some(did) = did {
+                removed_step = store.update(|b| did.apply(b.get_mut(id)?));
+            }
+
+            ui.add_space(12.0);
             theme::section_heading(ui, p, "Pictures");
             if let Some(pic) = pictures.section(ui, p, images, &task) {
                 safety.request(crate::safety_ui::Removal::Picture(id, pic));
@@ -3229,6 +3253,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     crate::pictures_ui::drop_hint(ui, p, ui.max_rect().expand(8.0));
     if let Some(to) = to_board {
         crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to);
+    }
+    if let Some(step) = removed_step {
+        crate::safety_ui::step_removed(plugin, ui.ctx(), id, step);
     }
     if follow.is_some() {
         plugin.ui.selected = follow;

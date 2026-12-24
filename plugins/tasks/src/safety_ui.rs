@@ -78,6 +78,8 @@ enum Undo {
     Restore(Box<crate::restore::Before>),
     /// An unfinished note, added when its task was left (T-172).
     Note(u64, Note),
+    /// A step removed from a task (T-199).
+    Step(u64, String),
 }
 
 struct Toast {
@@ -116,7 +118,11 @@ impl Safety {
         }
         match self.toast.as_mut().and_then(|t| t.undo.as_mut()) {
             Some(
-                Undo::Task(id) | Undo::Picture(id, _) | Undo::Moved(id, ..) | Undo::Note(id, _),
+                Undo::Task(id)
+                | Undo::Picture(id, _)
+                | Undo::Moved(id, ..)
+                | Undo::Note(id, _)
+                | Undo::Step(id, _),
             ) => to_new(id),
             Some(Undo::Tag { tasks: ids, .. } | Undo::Archive(ids)) => {
                 ids.iter_mut().for_each(to_new);
@@ -302,6 +308,16 @@ pub fn note_added(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, note: 
     show_toast(plugin, ctx, "Note added".into(), Some(Undo::Note(id, note)));
 }
 
+/// A step was removed from a task: say so, with "Undo" (T-199).
+pub fn step_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, step: String) {
+    show_toast(
+        plugin,
+        ctx,
+        "Step removed".into(),
+        Some(Undo::Step(id, step)),
+    );
+}
+
 /// A board was taken back to an older version: say so, with "Undo" (T-178).
 pub fn restored(
     plugin: &mut TasksPlugin,
@@ -368,6 +384,11 @@ fn undo(plugin: &mut TasksPlugin, u: Undo) {
             if plugin.store.update(|b| b.take_back_note(id, &note)) {
                 crate::ui::reopen_with_note(plugin, id, &note.text);
             }
+        }
+        Undo::Step(id, step) => {
+            plugin
+                .store
+                .update(|b| b.get_mut(id).map(|t| t.remove_step(&step, false)));
         }
         Undo::Restore(before) => {
             plugin.store.update(|b| crate::restore::undo(b, &before));

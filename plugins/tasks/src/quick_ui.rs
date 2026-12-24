@@ -289,21 +289,22 @@ fn note(ui: &mut egui::Ui, p: &Palette, text: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hubba_core::egui::{pos2, vec2, Context, Event, PointerButton, RawInput, Rect};
     use hubba_core::{Plugin, PluginContext};
 
     use super::*;
     use crate::model::Priority;
 
-    struct Window {
+    /// The page in a window of 1300 × 900 that nobody sees, with a board of two tasks.
+    pub(crate) struct Window {
         dir: std::path::PathBuf,
-        ctx: Context,
-        plugin: TasksPlugin,
+        pub ctx: Context,
+        pub plugin: TasksPlugin,
     }
 
     impl Window {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("hubba-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let mut plugin = TasksPlugin::new(&PluginContext::new(&dir));
@@ -322,7 +323,7 @@ mod tests {
             Self { dir, ctx, plugin }
         }
 
-        fn frame(&mut self, events: Vec<Event>) -> Vec<egui::OutputCommand> {
+        pub fn frame(&mut self, events: Vec<Event>) -> Vec<egui::OutputCommand> {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1300.0, 900.0))),
                 events,
@@ -336,7 +337,7 @@ mod tests {
             full.platform_output.commands
         }
 
-        fn key(&mut self, key: Key) {
+        pub fn key(&mut self, key: Key) {
             let event = |pressed| Event::Key {
                 key,
                 physical_key: None,
@@ -348,7 +349,7 @@ mod tests {
             self.frame(vec![event(false)]);
         }
 
-        fn click(&mut self, pos: egui::Pos2) -> Vec<egui::OutputCommand> {
+        pub fn click(&mut self, pos: egui::Pos2) -> Vec<egui::OutputCommand> {
             let button = |pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -404,6 +405,8 @@ mod tests {
             let all = v.prev_pass.widgets.layers().flat_map(|(_, r)| r.iter());
             let mut links: Vec<Rect> = all
                 .filter(|r| r.sense == egui::Sense::click_and_drag())
+                // Not the fields, which are as wide as the panel.
+                .filter(|r| r.rect.width() < 200.0)
                 .filter(|r| r.rect.height() < 24.0 && r.rect.left() > 800.0)
                 .map(|r| r.rect)
                 .collect();

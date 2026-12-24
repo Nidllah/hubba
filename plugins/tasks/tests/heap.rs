@@ -50,7 +50,9 @@ fn check(name: &str, budget: &Budget, run: impl FnOnce()) {
 // 2026-12-14, T-158 task keys per board: every task has two more fields (its key and its
 // old keys, 48 bytes), fill peak 0.46 -> 0.49 MB.
 // 2026-12-24, T-196 + T-204: a note on a task still in To do is answered with a reminder
-// (5 allocations each), and every save takes the file lock (1 each), fill -> 28 970.)
+// (5 allocations each), and every save takes the file lock (1 each), fill -> 28 970.
+// 2026-12-24, T-199 steps: every task has room for a list of steps (24 bytes), fill peak
+// 0.50 -> 0.52 MB.)
 #[test]
 fn heap_budget() {
     let dir = common::temp_dir("heap");
@@ -60,7 +62,7 @@ fn heap_budget() {
         &Budget {
             blocks: 30_400,
             bytes: 73_600_000,
-            peak: 513_000,
+            peak: 548_000,
         },
         || common::fill(&mut p),
     );
