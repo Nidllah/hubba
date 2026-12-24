@@ -168,6 +168,8 @@ impl TasksPlugin {
             agent_view: None,
             keys_checked: None,
             archive_checked: None,
+            reminded: HashSet::new(),
+            reminded_quiet: HashSet::new(),
         }
     }
 
