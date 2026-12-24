@@ -439,6 +439,18 @@ fn merge_task(
             continue;
         };
         match compare(&l.vv, &r.vv) {
+            // One history, two values: before hubba's own processes took turns (T-204), a
+            // change could be undone on one device after it was shared, and the next one
+            // there got the same number. Settle it like any change made on two devices.
+            Causality::Same if l.h != r.h => {
+                let remote_wins = r.wins_over(&l);
+                note_conflict(lt, rt, f, (&l, r), remote_wins, found);
+                if remote_wins {
+                    set(lt, f, &get(rt, f));
+                    lt.clocks.insert(f.to_owned(), r.clone());
+                    changed = true;
+                }
+            }
             Causality::Same | Causality::After => {}
             Causality::Before => {
                 set(lt, f, &get(rt, f));
@@ -450,25 +462,9 @@ fn merge_task(
                 let mut clock = if remote_wins { r.clone() } else { l.clone() };
                 clock.vv = join(&l.vv, &r.vv);
                 if l.h != r.h {
-                    let (lv, rv) = (get(lt, f), get(rt, f));
-                    // Not worth asking about for some fields: the newest wins.
-                    if !is_quiet(f) {
-                        let ((wv, wc), (ov, oc)) = if remote_wins {
-                            ((rv.clone(), r), (lv, &l))
-                        } else {
-                            ((lv, &l), (rv.clone(), r))
-                        };
-                        found.push(Conflict {
-                            id: conflict_id(&lt.uid, f, l.h, r.h),
-                            task: lt.uid.clone(),
-                            field: f.to_owned(),
-                            versions: [version(wv, wc), version(ov, oc)],
-                            resolved: false,
-                            outcome: None,
-                        });
-                    }
+                    note_conflict(lt, rt, f, (&l, r), remote_wins, found);
                     if remote_wins {
-                        set(lt, f, &rv);
+                        set(lt, f, &get(rt, f));
                     }
                 }
                 lt.clocks.insert(f.to_owned(), clock);
@@ -586,6 +582,51 @@ fn merge_task(
         }
     }
     changed
+}
+
+/// Field `f` was changed on two devices at once (`clocks`: here, there): keep both versions
+/// until someone picks one. Not worth asking about for some fields: the newest wins.
+fn note_conflict(
+    lt: &Task,
+    rt: &Task,
+    f: &str,
+    (l, r): (&Clock, &Clock),
+    remote_wins: bool,
+    found: &mut Vec<Conflict>,
+) {
+    if is_quiet(f) {
+        return;
+    }
+    let (ours, theirs) = (version(get(lt, f), l), version(get(rt, f), r));
+    found.push(Conflict {
+        id: conflict_id(&lt.uid, f, l.h, r.h),
+        task: lt.uid.clone(),
+        field: f.to_owned(),
+        versions: if remote_wins {
+            [theirs, ours]
+        } else {
+            [ours, theirs]
+        },
+        resolved: false,
+        outcome: None,
+    });
+}
+
+/// Which numbers ([`Task::id`]) [`merge`] changed, old to new: `before` is [`numbers`] from
+/// just before it.
+pub fn renumbered(before: &HashMap<String, u64>, b: &Board) -> HashMap<u64, u64> {
+    b.tasks
+        .iter()
+        .chain(&b.deleted)
+        .filter_map(|t| Some((*before.get(&t.uid)?, t.id)))
+        .filter(|(old, new)| old != new)
+        .collect()
+}
+
+/// Every task's number, by uid.
+pub fn numbers(b: &Board) -> HashMap<String, u64> {
+    let all = b.tasks.iter().chain(&b.deleted);
+    all.map(|t| (t.uid.clone(), t.id)).collect()
 }
 
 fn version(value: Value, c: &Clock) -> Version {
@@ -751,6 +792,34 @@ mod tests {
             v
         };
         assert_eq!(strip(a), strip(b), "both devices end up the same");
+    }
+
+    /// A change that was shared and then undone on disk (T-204): the next change got the
+    /// same number in its clock, and the devices never agreed again.
+    #[test]
+    fn a_change_undone_after_it_was_shared_is_settled() {
+        let (mut a, ma, mut b, mb) = setup();
+        let old = a.clone();
+        a.tasks[0].title = "First".into();
+        a.tasks[0].description = "Same on both".into();
+        sync(&mut a, &ma, &mut b, &mb);
+        a = old;
+        a.tasks[0].title = "Second".into();
+        a.tasks[0].description = "Same on both".into();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.tasks[0].title, b.tasks[0].title);
+        assert_eq!(a.open_conflicts(None).count(), 1);
+        assert_eq!(b.open_conflicts(None).count(), 1);
+        let c = a.open_conflicts(None).next().unwrap();
+        let mut both = c.versions.clone().map(|v| v.value.to_string());
+        both.sort();
+        assert_eq!(both, ["\"First\"", "\"Second\""]);
+        // Settled once, it stays settled.
+        let id = a.tasks[0].id;
+        resolve(&mut a, id, Keep::Other, "test").unwrap();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(b.open_conflicts(None).count(), 0);
+        assert_eq!(a.tasks[0].title, b.tasks[0].title);
     }
 
     fn setup() -> (Board, Me, Board, Me) {
