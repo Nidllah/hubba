@@ -21,7 +21,9 @@ mod limits;
 pub mod login;
 pub mod manage;
 pub mod permissions;
+mod readme;
 mod runtime;
+pub mod suggest;
 mod ui;
 mod ws;
 

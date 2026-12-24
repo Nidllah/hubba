@@ -35,7 +35,8 @@ There are two kinds of plugins:
   To install a plugin somebody shares on GitHub: **Settings → Plugins → + Add from GitHub**
   and paste the link. hubba shows what it wants to reach before anything is installed, and
   your AI can't use it until you say so. Each plugin has its own **Update** button; nothing
-  updates by itself, and hubba asks again when an update wants more. To share yours, see
+  updates by itself, and hubba asks again when an update wants more. Your AI can suggest a
+  plugin too: it shows as a strip at the top of the window, and you say yes or no. To share yours, see
   [Share it on GitHub](examples/plugins/README.md#5-share-it-on-github).
 
 - **Built-in plugins** (Tasks, Devices) are compiled into hubba itself. Use this way to

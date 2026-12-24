@@ -222,7 +222,9 @@ mod tests {
 
 fn readme(id: &str, title: &str) -> String {
     format!(
-        "# {title}\n\nA hubba plugin.\n\n\
+        "# {title}\n\nTODO: what it is for, in two or three sentences. hubba shows this text, and the \
+         first three PNG or JPEG pictures below, to people before they install it from GitHub.\n\n\
+         ## Build it\n\n\
          Once: `rustup target add wasm32-unknown-unknown`\n\n\
          Test: `cargo test`\n\n\
          Build and install (the open hubba picks it up within a second):\n\n\
