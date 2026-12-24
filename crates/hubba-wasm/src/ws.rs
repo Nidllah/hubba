@@ -23,7 +23,9 @@ use tungstenite::client::ClientRequestBuilder;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{HandshakeError, Message, WebSocket};
 
-use crate::http::{Request, Target};
+use crate::http::Request;
+use crate::login::Hide;
+use crate::runtime::Place;
 
 /// Most connections one plugin may have open at once.
 const MAX_OPEN: usize = 4;
@@ -74,7 +76,7 @@ pub struct Sockets {
 }
 
 struct Socket {
-    target: Target,
+    place: Place,
     /// When the permission was last looked at.
     checked: Instant,
     line: Arc<Line>,
@@ -161,10 +163,10 @@ impl Line {
 impl Sockets {
     /// Open a connection (already checked against the permissions) or record why it can't
     /// be opened. Returns its handle.
-    pub fn open(&mut self, ctx: &PluginContext, request: Result<(Request, Target), Value>) -> i64 {
+    pub fn open(&mut self, ctx: &PluginContext, request: Result<(Request, Place), Value>) -> i64 {
         self.next += 1;
         let handle = self.next;
-        let opened = request.and_then(|(request, target)| {
+        let opened = request.and_then(|(request, place)| {
             if self.open.len() >= MAX_OPEN {
                 return Err(json!({"error": format!("more than {MAX_OPEN} connections at once")}));
             }
@@ -181,7 +183,7 @@ impl Sockets {
                 .spawn(move || run(&request, &theirs, going))
                 .map_err(|e| json!({"error": e.to_string()}))?;
             Ok(Socket {
-                target,
+                place,
                 checked: Instant::now(),
                 line,
                 out,
@@ -202,20 +204,20 @@ impl Sockets {
     }
 
     /// Where `handle` leads, if it is time to check that the user still allows it.
-    pub fn due_for_check(&mut self, handle: i64) -> Option<Target> {
+    pub fn due_for_check(&mut self, handle: i64) -> Option<Place> {
         let socket = self.open.get_mut(&handle)?;
         if socket.checked.elapsed() < RECHECK {
             return None;
         }
         socket.checked = Instant::now();
-        Some(socket.target.clone())
+        Some(socket.place.clone())
     }
 
     /// Every open connection and where it leads.
-    pub fn targets(&self) -> Vec<(i64, Target)> {
+    pub fn places(&self) -> Vec<(i64, Place)> {
         self.open
             .iter()
-            .map(|(h, s)| (*h, s.target.clone()))
+            .map(|(h, s)| (*h, s.place.clone()))
             .collect()
     }
 
@@ -300,7 +302,17 @@ type Connection = WebSocket<Box<dyn Stream>>;
 /// Connect and listen until it ends (on its own thread).
 fn run(request: &Request, line: &Arc<Line>, going: Receiver<String>) {
     let mut told = Instant::now();
-    let why = match connect(request, tls()) {
+    let hide = request.hide();
+    let connected = connect(request, tls()).and_then(|(mut connection, tcp)| {
+        // The login, before anything of the plugin's.
+        if let Some(first) = request.first_message() {
+            connection
+                .send(Message::text(first))
+                .map_err(|e| describe(&e))?;
+        }
+        Ok((connection, tcp))
+    });
+    let why = match connected {
         Err(e) => e,
         Ok((connection, tcp)) => {
             line.state().connected = true;
@@ -313,14 +325,14 @@ fn run(request: &Request, line: &Arc<Line>, going: Receiver<String>) {
                     .spawn(move || send(&theirs, &tcp, &their_line, &going))
             });
             let why = match writer {
-                Ok(_) => listen(&connection, &tcp, line, &mut told),
+                Ok(_) => listen(&connection, &tcp, line, &hide, &mut told),
                 Err(e) => e.to_string(),
             };
             let _ = tcp.shutdown(Shutdown::Both);
             why
         }
     };
-    line.state().closed = Some(json!({ "error": why }));
+    line.state().closed = Some(json!({ "error": hide.from(why) }));
     line.tell(&mut told);
 }
 
@@ -334,6 +346,7 @@ fn listen(
     connection: &Mutex<Connection>,
     tcp: &TcpStream,
     line: &Line,
+    hide: &Hide,
     told: &mut Instant,
 ) -> String {
     if let Err(e) = tcp.set_read_timeout(Some(QUIET)) {
@@ -344,7 +357,7 @@ fn listen(
         loop {
             match read(connection, tcp) {
                 Ok(Some(Message::Text(text))) => {
-                    if !line.deliver(text.as_str().to_owned()) {
+                    if !line.deliver(hide.from(text.as_str().to_owned())) {
                         return "closed".into();
                     }
                     line.tell(told);
@@ -516,6 +529,7 @@ mod tests {
 
     use super::{as_http, connect, own_header, tls, Poll, Sockets};
     use crate::http::Target;
+    use crate::runtime::Place;
 
     #[test]
     fn addresses() {
@@ -558,7 +572,7 @@ mod tests {
         let request = crate::http::parse(request.as_bytes()).unwrap();
         let request = request.for_connection().unwrap();
         let target = Target::of(request.url()).unwrap();
-        let handle = sockets.open(&PluginContext::new(""), Ok((request, target)));
+        let handle = sockets.open(&PluginContext::new(""), Ok((request, Place::Host(target))));
 
         let mut before = usize::MAX;
         while sent.load(Ordering::Relaxed) != before || before == 0 {

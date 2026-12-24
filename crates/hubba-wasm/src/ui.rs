@@ -302,7 +302,9 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let (ui, _) = top(&mut c)?;
             let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
             let mut v = if v.is_finite() { v } else { lo };
-            let mut s = egui::Slider::new(&mut v, lo..=hi);
+            // A value outside the range (a lamp that is off has brightness 0) is shown, not
+            // changed: to the plugin a change means that the user moved it.
+            let mut s = egui::Slider::new(&mut v, lo..=hi).clamping(egui::SliderClamping::Edits);
             if !text.is_empty() {
                 s = s.text(text);
             }
