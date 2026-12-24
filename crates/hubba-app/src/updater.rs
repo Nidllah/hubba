@@ -6,10 +6,17 @@
 //! background; if it is newer, the sidebar shows "Update to <version>". Clicking it downloads
 //! the new binary, swaps it in place of the running one and restarts.
 //!
+//! Before the swap, the downloaded file must have the checksum (sha256) GitHub gives for that
+//! release file. If it differs, the file is thrown away; if GitHub gives none, nothing is
+//! downloaded and the person gets a link instead. Either way the working version stays.
+//! GitHub works the checksum out by itself when a file is uploaded.
+//!
 //! Builds made on your own machine (`cargo run`) have no build number and never update.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use hubba_wasm::github;
 
 pub const REPO: &str = "Nidllah/hubba";
 
@@ -68,7 +75,7 @@ pub enum State {
     UpToDate,
     Available {
         build: u64,
-        url: String,
+        file: ReleaseFile,
         /// "What's new" of that version, as plain lines.
         notes: Vec<Note>,
     },
@@ -82,7 +89,56 @@ pub enum State {
     Installed {
         build: u64,
     },
+    /// The update could not be checked against GitHub's checksum, so it was not installed.
+    Refused {
+        build: u64,
+        why: Refusal,
+    },
     Failed(String),
+}
+
+/// A file in a release, as GitHub describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseFile {
+    url: String,
+    /// GitHub's checksum of it, `None` if it gave none.
+    sha256: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The downloaded file is not the one GitHub has.
+    WrongFile,
+    /// GitHub gave no checksum to compare with.
+    NoChecksum,
+}
+
+impl Refusal {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::WrongFile => {
+                "The downloaded file was not the same as the one on GitHub, so hubba threw it \
+                 away. You still have the version that works. Press Check for updates to try again."
+            }
+            Self::NoChecksum => {
+                "GitHub has no checksum for this file, so hubba can't tell if the download is \
+                 right and did not install it. You still have the version that works."
+            }
+        }
+    }
+}
+
+/// Why an update was not installed.
+#[derive(Debug, PartialEq)]
+enum Stopped {
+    Refused(Refusal),
+    Failed(String),
+}
+
+impl From<String> for Stopped {
+    fn from(e: String) -> Self {
+        Self::Failed(e)
+    }
 }
 
 /// Shared update status; work happens on background threads so the UI never waits.
@@ -143,8 +199,8 @@ impl Updater {
         std::thread::spawn(move || {
             let result = latest_release();
             me.set(match result {
-                Ok(Some((build, url, notes))) if Some(build) > current_build() => {
-                    State::Available { build, url, notes }
+                Ok(Some((build, file, notes))) if Some(build) > current_build() => {
+                    State::Available { build, file, notes }
                 }
                 Ok(_) => State::UpToDate,
                 Err(e) => State::Failed(e),
@@ -154,7 +210,7 @@ impl Updater {
 
     /// Download and install the available update. Returns immediately.
     pub fn install(&self) {
-        let State::Available { build, url, .. } = self.state() else {
+        let State::Available { build, file, .. } = self.state() else {
             return;
         };
         self.set(State::Downloading {
@@ -173,9 +229,10 @@ impl Updater {
                     me2.set(State::Downloading { build, done, total });
                 }
             };
-            me.set(match download_and_replace(&url, progress) {
+            me.set(match download_and_replace(&file, progress) {
                 Ok(()) => State::Installed { build },
-                Err(e) => State::Failed(e),
+                Err(Stopped::Refused(why)) => State::Refused { build, why },
+                Err(Stopped::Failed(e)) => State::Failed(e),
             });
         });
     }
@@ -340,20 +397,22 @@ fn friendly(what: &str, e: &ureq::Error) -> String {
     format!("{what}. Check your internet connection and press Check again. ({e})")
 }
 
-/// Where to download the file called `name` in a release. The macOS file is added later than
+/// The file called `name` in a release. The macOS file is added later than
 /// the others (see `macos.yml`): until it is there this is `None`, and hubba on a Mac says
 /// "up to date" and keeps the version it has.
-fn file_for(release: &serde_json::Value, name: &str) -> Option<String> {
-    release["assets"]
+fn file_for(release: &serde_json::Value, name: &str) -> Option<ReleaseFile> {
+    let file = release["assets"]
         .as_array()?
         .iter()
-        .find(|x| x["name"] == name)?["browser_download_url"]
-        .as_str()
-        .map(str::to_owned)
+        .find(|x| x["name"] == name)?;
+    Some(ReleaseFile {
+        url: file["browser_download_url"].as_str()?.to_owned(),
+        sha256: github::checksum(file),
+    })
 }
 
-/// (build number, download url, notes) of the newest release with a binary for this OS.
-fn latest_release() -> Result<Option<(u64, String, Vec<Note>)>, String> {
+/// (build number, file, notes) of the newest release with a binary for this OS.
+fn latest_release() -> Result<Option<(u64, ReleaseFile, Vec<Note>)>, String> {
     let Some(v) = get_release("latest")? else {
         return Ok(None);
     };
@@ -364,9 +423,9 @@ fn latest_release() -> Result<Option<(u64, String, Vec<Note>)>, String> {
     else {
         return Ok(None);
     };
-    let url = file_for(&v, asset_name().unwrap_or_default());
+    let file = file_for(&v, asset_name().unwrap_or_default());
     let notes = notes_lines(v["body"].as_str().unwrap_or_default());
-    Ok(url.map(|u| (build, u, notes)))
+    Ok(file.map(|f| (build, f, notes)))
 }
 
 /// "42%" (or "3.1 MB" while the size isn't known yet) for the progress text.
@@ -380,16 +439,10 @@ pub fn percent(done: u64, total: u64) -> String {
 /// Largest binary we accept.
 const MAX_DOWNLOAD: u64 = 300 * 1024 * 1024;
 
-fn download_and_replace(url: &str, progress: impl FnMut(u64, u64)) -> Result<(), String> {
+fn download_and_replace(file: &ReleaseFile, progress: impl FnMut(u64, u64)) -> Result<(), Stopped> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let tmp = exe.with_extension("update.tmp");
-    let size = download_to(url, &tmp, progress).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
-    if size < 1024 * 1024 {
-        let _ = std::fs::remove_file(&tmp);
-        return Err("downloaded file is too small, not installing it".into());
-    }
+    download_checked(file, &tmp, progress)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -397,7 +450,37 @@ fn download_and_replace(url: &str, progress: impl FnMut(u64, u64)) -> Result<(),
     }
     let r = self_replace::self_replace(&tmp).map_err(|e| format!("could not install update: {e}"));
     let _ = std::fs::remove_file(&tmp);
-    r
+    Ok(r?)
+}
+
+/// Download `file` into `path` and make sure it is the file GitHub has. Unless it is, nothing
+/// is left at `path`.
+fn download_checked(
+    file: &ReleaseFile,
+    path: &std::path::Path,
+    progress: impl FnMut(u64, u64),
+) -> Result<(), Stopped> {
+    let Some(expected) = &file.sha256 else {
+        return Err(Stopped::Refused(Refusal::NoChecksum));
+    };
+    let check = || {
+        let size = download_to(&file.url, path, progress)?;
+        // Read back from the disk: what is there now is what gets installed.
+        let sha256 = github::sha256_file(path)
+            .map_err(|e| format!("could not read the downloaded update: {e}"))?;
+        if sha256 != *expected {
+            return Err(Stopped::Refused(Refusal::WrongFile));
+        }
+        if size < 1024 * 1024 {
+            return Err("downloaded file is too small, not installing it"
+                .to_owned()
+                .into());
+        }
+        Ok(())
+    };
+    check().inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
 }
 
 /// Download `url` into `path`, reporting (bytes so far, total). When the connection
@@ -568,7 +651,7 @@ mod tests {
             "tag_name": "build-9",
             "assets": [file("hubba-linux-x64"), file("hubba-windows-x64.exe")],
         });
-        let url = |r: &serde_json::Value, name| super::file_for(r, name);
+        let url = |r: &serde_json::Value, name| super::file_for(r, name).map(|f| f.url);
         assert_eq!(
             url(&release, "hubba-linux-x64").unwrap(),
             "https://x/hubba-linux-x64"
@@ -594,15 +677,13 @@ mod tests {
         assert_eq!(super::percent(1_048_576, 0), "1.0 MB");
     }
 
-    /// A local server that cuts every connection after 1 MB: the download must continue
-    /// where it stopped (Range) and end up with exactly the right bytes.
-    #[test]
-    fn download_resumes_after_drops() {
+    /// A local server with one file that cuts every connection after 1 MB. Returns the
+    /// file's address and an unused path to download it to.
+    fn serve(data: &[u8]) -> (String, std::path::PathBuf) {
         use std::io::{BufRead, BufReader, Write};
-        let data: Vec<u8> = (0..3_500_000u32).map(|i| (i % 251) as u8).collect();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let served = data.clone();
+        let served = data.to_vec();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
@@ -631,9 +712,20 @@ mod tests {
                 let _ = stream.write_all(&rest[..rest.len().min(1_000_000)]);
             }
         });
-        let path = std::env::temp_dir().join(format!("hubba-dl-test-{port}"));
+        (
+            format!("http://127.0.0.1:{port}/x"),
+            std::env::temp_dir().join(format!("hubba-dl-test-{port}")),
+        )
+    }
+
+    /// The download must continue where it stopped (Range) and end up with exactly the
+    /// right bytes.
+    #[test]
+    fn download_resumes_after_drops() {
+        let data: Vec<u8> = (0..3_500_000u32).map(|i| (i % 251) as u8).collect();
+        let (url, path) = serve(&data);
         let mut last = (0, 0);
-        let size = super::download_to(&format!("http://127.0.0.1:{port}/x"), &path, |d, t| {
+        let size = super::download_to(&url, &path, |d, t| {
             last = (d, t);
         })
         .unwrap();
@@ -643,10 +735,74 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// Only the file GitHub described is kept; anything else is refused and removed.
+    #[test]
+    fn update_must_match_githubs_checksum() {
+        use super::{download_checked, github, Refusal, ReleaseFile, Stopped};
+        let data = vec![7u8; 1_500_000];
+        let (url, path) = serve(&data);
+        let file = |sha256: Option<String>| ReleaseFile {
+            url: url.clone(),
+            sha256,
+        };
+
+        let right = file(Some(github::sha256(&data)));
+        assert_eq!(download_checked(&right, &path, |_, _| {}), Ok(()));
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        std::fs::remove_file(&path).unwrap();
+
+        let wrong = file(Some(github::sha256(b"another file")));
+        assert_eq!(
+            download_checked(&wrong, &path, |_, _| {}),
+            Err(Stopped::Refused(Refusal::WrongFile))
+        );
+        assert!(!path.exists());
+
+        // Not even downloaded.
+        let mut asked = false;
+        assert_eq!(
+            download_checked(&file(None), &path, |_, _| asked = true),
+            Err(Stopped::Refused(Refusal::NoChecksum))
+        );
+        assert!(!asked && !path.exists());
+    }
+
+    #[test]
+    fn checksum_from_githubs_answer() {
+        let sum = |digest: serde_json::Value| {
+            let release = serde_json::json!({"assets": [
+                {"name": "hubba-linux-x64", "browser_download_url": "https://x", "digest": digest}
+            ]});
+            // The file is found either way: a missing checksum is told, not hidden.
+            super::file_for(&release, "hubba-linux-x64").unwrap().sha256
+        };
+        let hex = "Ab".repeat(32);
+        assert_eq!(
+            sum(format!("sha256:{hex}").into()),
+            Some(hex.to_lowercase())
+        );
+        for bad in [
+            serde_json::Value::Null,
+            "".into(),
+            "sha256:".into(),
+            "sha256:abc".into(),
+            hex.as_str().into(),
+            format!("sha512:{hex}").into(),
+        ] {
+            assert_eq!(sum(bad.clone()), None, "{bad}");
+        }
+    }
+
+    /// The newest real release: this computer's file has a checksum and downloads right.
     #[test]
     #[ignore = "needs internet"]
     fn ask_github() {
-        println!("{:?}", super::latest_release());
+        let (build, file, _) = super::latest_release().unwrap().unwrap();
+        println!("{build}: {file:?}");
+        let path = std::env::temp_dir().join(format!("hubba-ask-github-{}", std::process::id()));
+        let result = super::download_checked(&file, &path, |_, _| {});
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result, Ok(()));
     }
 }
 

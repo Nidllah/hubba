@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use wasmi::errors::{ErrorKind, LinkerError};
 use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, TrapCode, TypedFunc};
 
-use crate::http::Target;
+use crate::http::{Request, Target};
 use crate::limits::{self, charge, cost, units, Limits, FUEL_WINDOW};
+use crate::login::{self, Given, Login, Logins};
+use crate::permissions::Permissions;
 use crate::ws::Poll;
 
 /// The ABI versions this hubba can run. Never drop one: old plugin files must keep working.
@@ -47,6 +49,15 @@ pub fn engine() -> &'static Engine {
     })
 }
 
+/// Where a request or connection goes, and why it may.
+#[derive(Clone)]
+pub enum Place {
+    /// A host from `info.net` the user allowed.
+    Host(Target),
+    /// The user's own server, as they gave it for this login.
+    Login(Login, Given),
+}
+
 /// What hubba keeps for one plugin instance (the store's data).
 pub struct Host {
     /// The plugin's id once known (`info`); stores can't be opened before.
@@ -74,10 +85,13 @@ pub struct Host {
     pub frame: crate::ui::FrameState,
     /// Hosts the plugin said it wants to reach (`info.net`).
     pub net: Vec<String>,
+    /// Logins it asks the user for (`info.logins`).
+    pub logins: Vec<Login>,
     /// What it tried to reach that the user hasn't decided on yet: hosts, or
     /// "http://<host>" for one it wants without encryption.
     pub asked: std::collections::BTreeSet<String>,
-    permissions: Option<crate::permissions::Permissions>,
+    permissions: Option<Permissions>,
+    given: Option<Logins>,
     requests: crate::http::Requests,
     pub sockets: crate::ws::Sockets,
 }
@@ -102,17 +116,32 @@ impl Host {
             search_revision: None,
             frame: crate::ui::FrameState::default(),
             net: Vec::new(),
+            logins: Vec::new(),
             asked: std::collections::BTreeSet::new(),
             permissions: None,
+            given: None,
             requests: crate::http::Requests::default(),
             sockets: crate::ws::Sockets::default(),
         }
     }
 
-    /// Check a request against what the plugin declared and the user decided.
-    fn check_request(&mut self, request: &crate::http::Request) -> Result<Target, Value> {
+    /// Check a request against what the plugin declared and the user decided, and give it
+    /// the user's address and key if it is for one of the `logins`.
+    fn check_request(&mut self, mut request: Request) -> Result<(Request, Place), Value> {
         if self.sealed {
             return Err(json!({"error": "no network while hubba asks for `info` or `tools`"}));
+        }
+        if let Some((key, path)) = login::split(request.url()) {
+            let Some(login) = self.logins.iter().find(|l| l.key == key).cloned() else {
+                return Err(json!({
+                    "error": format!("{key:?} is not in this plugin's `logins` (in `info`)"),
+                }));
+            };
+            let given = self.given(&login).ok_or_else(|| login::missing(&login))?;
+            let (url, key) =
+                login::fill(&login, &given, path).map_err(|e| json!({ "error": e }))?;
+            request.log_in(url, key);
+            return Ok((request, Place::Login(login, given)));
         }
         let Some(target) = crate::http::Target::of(request.url()) else {
             return Err(json!({"error": "only http:// and https:// URLs can be reached"}));
@@ -123,17 +152,41 @@ impl Host {
                 "error": format!("{host} is not in this plugin's `net` list (in `info`)"),
             }));
         }
-        self.allowed(&target).map(|()| target)
+        self.allowed(&target)?;
+        Ok((request, Place::Host(target)))
+    }
+
+    /// What the user gave for a login, as it is now.
+    fn given(&mut self, login: &Login) -> Option<Given> {
+        let data_dir = self.ctx.data_dir();
+        self.given
+            .get_or_insert_with(|| Logins::open(data_dir))
+            .given(&self.id, login)
+    }
+
+    /// May a connection to `place` stay open?
+    fn still_allowed(&mut self, place: &Place) -> Result<(), Value> {
+        match place {
+            Place::Host(target) => self.allowed(target),
+            Place::Login(login, with) if self.given(login).as_ref() == Some(with) => Ok(()),
+            Place::Login(login, _) if self.given(login).is_some() => {
+                Err(json!({"error": "the user changed the login: connect again"}))
+            }
+            Place::Login(login, _) => Err(login::missing(login)),
+        }
+    }
+
+    fn permissions(&mut self) -> &mut Permissions {
+        let data_dir = self.ctx.data_dir();
+        self.permissions
+            .get_or_insert_with(|| Permissions::open(data_dir))
     }
 
     /// Has the user allowed the plugin to reach a host it declared?
     fn allowed(&mut self, target: &Target) -> Result<(), Value> {
-        use crate::permissions::{Permissions, Verdict};
+        use crate::permissions::Verdict;
         let host = target.host.clone();
-        let data_dir = self.ctx.data_dir().to_path_buf();
-        let permissions = self
-            .permissions
-            .get_or_insert_with(|| Permissions::open(&data_dir));
+        let id = self.id.clone();
         let (place, entry) = if target.plain {
             (
                 format!("{host} over http:// (not encrypted)"),
@@ -142,7 +195,7 @@ impl Host {
         } else {
             (host.clone(), host)
         };
-        match permissions.check(&self.id, target) {
+        match self.permissions().check(&id, target) {
             Verdict::Allowed => {
                 self.asked.remove(&entry);
                 Ok(())
@@ -168,8 +221,8 @@ impl Host {
 
     /// Close `handle` if the user took back their yes since it was opened.
     fn check_socket(&mut self, handle: i64) {
-        if let Some(target) = self.sockets.due_for_check(handle) {
-            if let Err(why) = self.allowed(&target) {
+        if let Some(place) = self.sockets.due_for_check(handle) {
+            if let Err(why) = self.still_allowed(&place) {
                 self.sockets.end(handle, why);
             }
         }
@@ -177,8 +230,8 @@ impl Host {
 
     /// The same for every open connection, now.
     pub fn check_sockets(&mut self) {
-        for (handle, target) in self.sockets.targets() {
-            if let Err(why) = self.allowed(&target) {
+        for (handle, place) in self.sockets.places() {
+            if let Err(why) = self.still_allowed(&place) {
                 self.sockets.end(handle, why);
             }
         }
@@ -205,7 +258,8 @@ impl Host {
     /// Where a redirect may take a request: declared, and allowed when it started.
     fn may_reach(&mut self) -> impl Fn(&crate::http::Target) -> bool + Send + 'static {
         use crate::permissions::Verdict;
-        let allowed = self.permissions.as_mut().map_or_default(|p| p.of(&self.id));
+        let id = self.id.clone();
+        let allowed = self.permissions().of(&id);
         let net = self.net.clone();
         move |t| net.contains(&t.host) && allowed.reach(t) == Verdict::Allowed
     }
@@ -654,7 +708,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let bytes = read_bytes(&mut c, ptr, len, limits::DATA)?;
             let host = c.data_mut();
             let request =
-                crate::http::parse(&bytes).and_then(|r| host.check_request(&r).map(|_| r));
+                crate::http::parse(&bytes).and_then(|r| host.check_request(r).map(|(r, _)| r));
             let ctx = host.ctx.clone();
             let may = host.may_reach();
             Ok(host.requests.start(&ctx, request, may))
@@ -697,7 +751,7 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let host = c.data_mut();
             let request = crate::http::parse(&bytes)
                 .and_then(crate::http::Request::for_connection)
-                .and_then(|r| host.check_request(&r).map(|target| (r, target)));
+                .and_then(|r| host.check_request(r));
             let ctx = host.ctx.clone();
             Ok(host.sockets.open(&ctx, request))
         },

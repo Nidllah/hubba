@@ -222,7 +222,9 @@ mod tests {
 
 fn readme(id: &str, title: &str) -> String {
     format!(
-        "# {title}\n\nA hubba plugin.\n\n\
+        "# {title}\n\nTODO: what it is for, in two or three sentences. hubba shows this text, and the \
+         first three PNG or JPEG pictures below, to people before they install it from GitHub.\n\n\
+         ## Build it\n\n\
          Once: `rustup target add wasm32-unknown-unknown`\n\n\
          Test: `cargo test`\n\n\
          Build and install (the open hubba picks it up within a second):\n\n\
@@ -235,6 +237,12 @@ fn readme(id: &str, title: &str) -> String {
 /// Check that `file` is a working plugin, then copy it into `my-plugins` as `<id>.wasm`
 /// (replacing an older version). Returns what to tell the user.
 pub fn install(file: &Path, data_dir: &Path) -> Result<String, String> {
+    if !file.exists() {
+        return Err(format!(
+            "there is no file {}. Did the build succeed?",
+            file.display()
+        ));
+    }
     // Started in a scratch folder, so checking it touches none of the user's data.
     let scratch = std::env::temp_dir().join(format!("hubba-check-{}", std::process::id()));
     let checked = hubba_wasm::WasmPlugin::load(file, &PluginContext::new(&scratch));
@@ -296,6 +304,8 @@ mod tests {
         assert!(scaffold("Reading list", &dir).is_err());
 
         let data = dir.join("data");
+        let missing = install(&dir.join("not-built.wasm"), &data).unwrap_err();
+        assert!(missing.contains("Did the build succeed?"), "{missing}");
         let bad = dir.join("bad.wasm");
         std::fs::write(&bad, b"nope").unwrap();
         assert!(install(&bad, &data).is_err());

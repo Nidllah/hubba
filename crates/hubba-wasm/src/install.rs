@@ -16,6 +16,7 @@ use hubba_core::{JsonStore, Plugin as _, PluginContext};
 use serde::{Deserialize, Serialize};
 
 use crate::github::{sha256, Release, Repo};
+use crate::login::Logins;
 use crate::permissions::Permissions;
 use crate::WasmPlugin;
 
@@ -92,6 +93,8 @@ pub struct Offer {
 pub struct Changes {
     /// Addresses it didn't ask for before.
     pub hosts: Vec<String>,
+    /// Names of logins that are new or work in another way now.
+    pub logins: Vec<String>,
     /// Tools for AIs that are new or say something else now.
     pub tools: Vec<String>,
     /// The repository has another owner than when it was installed.
@@ -182,6 +185,13 @@ impl Offer {
                 .iter()
                 .filter(|h| !had.contains(h))
                 .cloned()
+                .collect(),
+            logins: self
+                .plugin
+                .logins()
+                .iter()
+                .filter(|l| !running.logins().contains(l))
+                .map(|l| l.name.clone())
                 .collect(),
             tools: self
                 .plugin
@@ -288,6 +298,7 @@ pub fn release(id: &str, data_dir: &Path) -> Option<Repo> {
 /// to `plugins/.removed/<id>-<time>` (not deleted, in case the person wants it back).
 fn forget(id: &str, data_dir: &Path) -> Result<(), String> {
     Permissions::open(data_dir).forget(id);
+    Logins::open(data_dir).forget(id);
     let ctx = PluginContext::new(data_dir);
     let data = ctx.plugin_dir(id);
     if !data.exists() {

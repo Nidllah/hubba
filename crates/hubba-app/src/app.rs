@@ -19,7 +19,7 @@ use crate::settings::{
 };
 use crate::sidebar;
 use crate::tray::{Request, Requests, Tray};
-use crate::updater::{Note, State};
+use crate::updater::{Note, Refusal, State};
 
 /// The sections in the Settings page's menu, top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,7 +118,10 @@ pub struct HubApp {
     /// Unfold this plugin's settings section once (a plugin asked for it, T-46).
     unfold_plugin_settings: Option<String>,
     settings_section: SettingsSection,
+    theme_previews: crate::theme_ui::Previews,
     data_dir: std::path::PathBuf,
+    /// Installing, updating and logging in to the own plugins.
+    manager: hubba_wasm::manage::Manager,
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
     history: crate::history::History<Place>,
@@ -218,9 +221,11 @@ impl HubApp {
             can_hide: true,
             ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
             settings_section: SettingsSection::General,
+            theme_previews: crate::theme_ui::Previews::default(),
             fold_plugin_settings: true,
             unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
+            manager: hubba_wasm::manage::Manager::new(&ctx),
             uninstall_error: None,
             history: crate::history::History::default(),
             shortcuts_for: None,
@@ -438,6 +443,7 @@ impl HubApp {
     /// Strips along the top of every page, for what plugins want seen everywhere (see
     /// [`Plugin::banner`]).
     fn banners(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        self.manager.suggestion(ui, p);
         for i in 0..self.plugins.len() {
             if !self.enabled(i) || self.crashed.contains_key(self.plugins[i].id()) {
                 continue;
@@ -517,6 +523,8 @@ impl HubApp {
                 self.crashed.insert(id, e);
             }
         }
+        let all: Vec<_> = self.plugins.iter().map(|p| (p.id(), p.name())).collect();
+        self.manager.dialogs(ui, &all, &self.own.about);
     }
 
     /// Clicking the logo or the name: back to the Tasks board, with no task open (T-58).
@@ -700,6 +708,12 @@ impl HubApp {
         self.show_settings = true;
     }
 
+    /// Settings where updates are, to read why one was not installed.
+    fn open_updates(&mut self) {
+        self.open_settings();
+        self.settings_section = SettingsSection::General;
+    }
+
     /// The sidebar with icons only: the logo and one icon per page, names on hover. Returns
     /// where the plugins' icons end.
     fn sidebar_icons(&mut self, ui: &mut egui::Ui, p: &Palette) -> f32 {
@@ -756,6 +770,11 @@ impl HubApp {
                         self.updater.fail(e);
                     }
                 }
+                State::Refused { .. }
+                    if nav_icon(ui, p, "⚠", "Update not installed", NavStatus::Idle, true) =>
+                {
+                    self.open_updates();
+                }
                 _ => {}
             }
         });
@@ -777,6 +796,7 @@ impl HubApp {
                 0,
             ),
             State::Installed { .. } => ("↻ Restart to finish update".to_owned(), 2),
+            State::Refused { .. } => ("⚠ Update not installed".to_owned(), 3),
             _ => return,
         };
         ui.add_space(4.0);
@@ -792,6 +812,7 @@ impl HubApp {
                         self.updater.fail(e);
                     }
                 }
+                3 => self.open_updates(),
                 _ => {}
             }
         }
@@ -846,6 +867,7 @@ impl HubApp {
     /// The built-in settings page: a small menu of sections on the left, the chosen
     /// section on the right (scrolls on its own).
     fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        crate::theme_preview::prepare();
         Frame::new()
             .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
@@ -868,17 +890,35 @@ impl HubApp {
                         .id_salt(("settings_section", self.settings_section.name()))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                // Less in a narrow window, or the right part is cut off.
-                                ui.set_max_width(ui.available_width().min(640.0));
-                                self.settings_section_ui(ui, p);
+                            use crate::theme_ui::{beside, previews, BESIDE_GAP, SETTINGS_W};
+                            let room = ui.available_width();
+                            // Appearance shows the themes' previews to the right (T-192).
+                            let right = (self.settings_section == SettingsSection::Appearance)
+                                .then(|| beside(room))
+                                .flatten();
+                            ui.horizontal_top(|ui| {
+                                ui.vertical(|ui| {
+                                    // Less in a narrow window, or the right part is cut off.
+                                    ui.set_max_width(room.min(SETTINGS_W));
+                                    self.settings_section_ui(ui, p, right.is_some());
+                                });
+                                if let Some(width) = right {
+                                    ui.add_space(BESIDE_GAP - ui.spacing().item_spacing.x);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(width);
+                                        let (settings, shown) =
+                                            (&mut self.settings, &mut self.theme_previews);
+                                        previews(ui, p, settings, shown, true);
+                                    });
+                                }
                             });
                         });
                 });
             });
     }
 
-    fn settings_section_ui(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// `previews_beside`: the previews of Appearance have a place of their own.
+    fn settings_section_ui(&mut self, ui: &mut egui::Ui, p: &Palette, previews_beside: bool) {
         use hubba_core::theme::group;
         match self.settings_section {
             SettingsSection::General => {
@@ -900,7 +940,10 @@ impl HubApp {
                 group(ui, p, "☀", "Theme", "", |ui| {
                     crate::theme_ui::chooser(ui, p, &mut self.settings);
                 });
-                crate::theme_ui::strength(ui, p, &mut self.settings);
+                if !previews_beside {
+                    let (settings, shown) = (&mut self.settings, &mut self.theme_previews);
+                    crate::theme_ui::previews(ui, p, settings, shown, false);
+                }
                 // Plugin sections start folded every time the section is
                 // opened, even if they were left open (T-45).
                 let fold = std::mem::take(&mut self.fold_plugin_settings);
@@ -972,38 +1015,68 @@ impl HubApp {
         let mut toggled = None;
         let plugins = &self.plugins;
         let settings = &self.settings;
-        hubba_core::theme::group(
+        let (own, manager) = (&self.own, &mut self.manager);
+        manager.look_for_updates(&own.about);
+        let mut add = false;
+        hubba_core::theme::group_with(
             ui,
             p,
             "⚙",
             "Plugins",
             "Switched-off plugins are hidden from the sidebar and search, and agents can't \
              use their tools. Their data is kept.",
+            |ui| add = hubba_wasm::manage::add_button(ui, p),
             |ui| {
                 for (i, plugin) in plugins.iter().enumerate() {
+                    let about = i.checked_sub(own.built_in).and_then(|i| own.about.get(i));
                     if i > 0 {
                         ui.separator();
                     }
                     let on = settings.get().is_enabled(plugin.id());
+                    // The text leaves room for the buttons beside it (as wide as they were
+                    // last time). In a narrow window they get a row of their own.
+                    let id = egui::Id::unique(("plugin-row", plugin.id()));
+                    let beside = ui.data(|d| d.get_temp(id)).unwrap_or(60.0);
+                    let narrow = about.is_some() && ui.available_width() < 380.0;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(plugin.icon()).size(p.size.icon));
+                        let icon = RichText::new(plugin.icon()).size(p.size.icon);
+                        ui.add_sized([20.0, p.size.icon], egui::Label::new(icon));
                         ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - beside - 8.0).max(60.0));
                             ui.label(RichText::new(plugin.name()).bold(p));
                             let d = plugin.description();
-                            if !d.is_empty() {
-                                ui.label(RichText::new(d).size(p.size.note).color(p.muted));
+                            let version = about.and_then(hubba_wasm::manage::About::version);
+                            for text in [Some(d.to_owned()), version].into_iter().flatten() {
+                                if !text.is_empty() {
+                                    ui.label(RichText::new(text).size(p.size.note).color(p.muted));
+                                }
                             }
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let mut v = on;
-                            if ui.checkbox(&mut v, if on { "On" } else { "Off" }).changed() {
+                            let toggle = hubba_core::theme::toggle(ui, &mut v)
+                                .on_hover_text(if on { "On" } else { "Off" });
+                            if toggle.changed() {
                                 toggled = Some((i, v));
                             }
+                            if let Some(about) = about.filter(|_| !narrow) {
+                                manager.buttons(ui, p, about);
+                            }
+                            ui.min_rect().width()
                         });
+                        ui.data_mut(|d| d.insert_temp(id, r.inner));
                     });
+                    if let Some(about) = about.filter(|_| narrow) {
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            manager.buttons(ui, p, about);
+                        });
+                    }
                 }
             },
         );
+        if add {
+            self.manager.add();
+        }
         if let Some((i, v)) = toggled {
             let id = self.plugins[i].id();
             self.settings.update(|s| s.set_enabled(id, v));
@@ -1149,11 +1222,24 @@ impl HubApp {
                 State::Installed { build } => {
                     format!("Version {} installed. Restart to use it.", v(*build))
                 }
+                State::Refused { build, .. } => {
+                    format!("Version {} was not installed.", v(*build))
+                }
                 State::Failed(e) => format!("Update failed: {e}"),
                 _ => String::new(),
             };
             ui.label(RichText::new(msg).color(p.muted));
         });
+        if let State::Refused { build, why } = state {
+            ui.label(RichText::new(why.text()).color(p.warning));
+            // Not for a file that was wrong: a link would only lead to the same file.
+            if why == Refusal::NoChecksum {
+                ui.hyperlink_to(
+                    "Download it yourself from GitHub →",
+                    crate::updater::release_url(build),
+                );
+            }
+        }
         let mut auto = self.settings.get().check_updates;
         if ui
             .checkbox(&mut auto, "Check for updates automatically")
@@ -1330,6 +1416,7 @@ impl eframe::App for HubApp {
             ctx.request_repaint_after(REFRESH_EVERY.saturating_sub(since));
         } else {
             self.reload_own_plugins();
+            self.manager.refresh();
             for plugin in &mut self.plugins {
                 let id = plugin.id();
                 if self.settings.get().is_enabled(id) && !self.crashed.contains_key(id) {
@@ -1350,17 +1437,12 @@ impl eframe::App for HubApp {
             self.sync_arrivals = arrivals;
         }
         self.update_tray_note();
-        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
-        // The user's own plugins are promised a `refresh` a second (ABI.md), and may fetch
-        // something then.
+        // The user's own plugins are promised a `refresh` a second (ABI.md), also in a window
+        // nobody touches: they may fetch something then, or connect again.
         let own = self.plugins[self.own.built_in..]
             .iter()
             .any(|p| self.settings.get().is_enabled(p.id()) && !self.crashed.contains_key(p.id()));
-        ctx.request_repaint_after(if own && (self.hidden || minimized) {
-            REFRESH_EVERY
-        } else {
-            SAFETY_NET
-        });
+        ctx.request_repaint_after(if own { REFRESH_EVERY } else { SAFETY_NET });
         let due = self
             .last_update_check
             .is_none_or(|t| t.elapsed() >= Duration::from_hours(6));
@@ -1479,6 +1561,12 @@ impl eframe::App for HubApp {
                     });
                 }
             });
+        if self.hidden
+            || !self.show_settings
+            || self.settings_section != SettingsSection::Appearance
+        {
+            self.theme_previews = crate::theme_ui::Previews::default();
+        }
         // After the page, to lie on top of it.
         match sidebar::edge(ui, &p, side, saved, self.sidebar_moving) {
             sidebar::Edge::Moving(to) => self.sidebar_moving = Some(to),
@@ -1931,7 +2019,7 @@ fn brand(ui: &mut egui::Ui, p: &Palette, pictures: &Pictures, with_name: bool) -
     let (r, resp) = ui.allocate_exact_size(egui::vec2(width, mark), Sense::click());
     let mark_rect = egui::Rect::from_min_size(r.min, egui::vec2(mark, mark));
     if !pictures.paint_logo(ui.painter(), mark_rect) {
-        crate::logo::paint_mark(ui.painter(), mark_rect, p.line);
+        crate::logo::paint_mark(ui.painter(), mark_rect, p.dark, p.line);
     }
     if let (Some(galley), Some(size)) = (name, name_size) {
         let top = mark_rect.center().y - size.y / 2.0;

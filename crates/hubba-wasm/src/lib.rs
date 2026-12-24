@@ -18,8 +18,12 @@ pub mod github;
 mod http;
 pub mod install;
 mod limits;
+pub mod login;
+pub mod manage;
 pub mod permissions;
+mod readme;
 mod runtime;
+pub mod suggest;
 mod ui;
 mod ws;
 
@@ -39,6 +43,7 @@ use serde::Deserialize;
 use wasmi::Module;
 
 use limits::{FUEL_TOOL, FUEL_WINDOW};
+use login::{Login, Logins};
 use runtime::{Fail, Host, Instance};
 
 pub use runtime::SUPPORTED_API;
@@ -196,6 +201,8 @@ struct Info {
     settings_title: String,
     /// Hosts the plugin wants to reach (each needs the user's yes).
     net: Vec<String>,
+    /// The user's own servers it wants to use (each needs their address and key).
+    logins: Vec<Login>,
 }
 
 /// The [`Plugin`] trait hands out `&'static str`s. Plugin files are loaded at runtime, so
@@ -294,6 +301,10 @@ pub struct WasmPlugin {
     tool_fuel: u64,
     /// Hosts it may ask to reach (`info.net`).
     net: Vec<String>,
+    /// Logins it asks the user for (`info.logins`).
+    logins: Vec<Login>,
+    /// What the user had given for them when it started.
+    given: RefCell<Vec<Option<login::Given>>>,
     /// The user's network decisions, opened on first use (only plugins with `net`).
     permissions: RefCell<Option<permissions::Permissions>>,
     id: &'static str,
@@ -375,6 +386,10 @@ impl WasmPlugin {
                 net.push(host);
             }
         }
+        let (logins, wrong) = login::read(info.logins);
+        for why in wrong {
+            eprintln!("hubba plugin {}: {why}", info.id);
+        }
         let title = clean::line(&info.settings_title, 40);
         let icon = clean::line(&info.icon, 8);
         Ok(Self {
@@ -389,6 +404,8 @@ impl WasmPlugin {
             skipped: Cell::new(0),
             tool_fuel: FUEL_TOOL,
             net,
+            logins,
+            given: RefCell::default(),
             permissions: RefCell::new(None),
             id: intern(&info.id),
             icon: intern(if icon.is_empty() { "•" } else { &icon }),
@@ -449,15 +466,88 @@ impl WasmPlugin {
             let running = i.store.data_mut();
             running.asked.remove(&host);
             running.asked.remove(bare);
-            running.check_sockets();
+        }
+        self.access_changed();
+    }
+
+    /// The user allowed or took back something: connections that go against it are closed,
+    /// and the plugin can try again right away.
+    fn access_changed(&self) {
+        if let Some(i) = self.state.borrow_mut().instance.as_mut() {
+            i.store.data_mut().check_sockets();
         }
         self.send(&json!({"method": "refresh"}), FUEL_WINDOW);
         self.ctx.request_repaint();
     }
 
+    /// The user's own servers the plugin wants to use (`logins` in its `info`).
+    pub fn logins(&self) -> &[Login] {
+        &self.logins
+    }
+
+    /// The logins the user hasn't given yet.
+    pub fn missing_logins(&self) -> Vec<&Login> {
+        if self.logins.is_empty() {
+            return Vec::new();
+        }
+        let mut given = Logins::open(self.ctx.data_dir());
+        self.logins
+            .iter()
+            .filter(|l| given.given(self.id, l).is_none())
+            .collect()
+    }
+
+    /// The address the user gave for a login. (There is nothing that gives back the key.)
+    pub fn login_address(&self, key: &str) -> Option<String> {
+        Logins::open(self.ctx.data_dir()).address(self.id, key)
+    }
+
+    /// The user typed the address and key for a login. An empty `secret` keeps the key
+    /// there is, if the address still leads to the same server.
+    pub fn log_in(&self, key: &str, address: &str, secret: &str) -> Result<(), String> {
+        let login = self.logins.iter().find(|l| l.key == key);
+        let login = login.ok_or_else(|| format!("there is no login {key:?}"))?;
+        Logins::open(self.ctx.data_dir()).set(self.id, login, address, secret)?;
+        self.notice_logins();
+        self.access_changed();
+        Ok(())
+    }
+
+    /// Forget the address and key of a login.
+    pub fn log_out(&self, key: &str) {
+        Logins::open(self.ctx.data_dir()).remove(self.id, key);
+        self.notice_logins();
+        self.access_changed();
+    }
+
+    /// With another login it starts over: it may still be waiting to try again, or have the
+    /// lamps of another home in mind. What it saved stays. (The login may have been changed
+    /// in another hubba: the window and `hubba mcp` each run the plugin.)
+    fn notice_logins(&self) {
+        if self.logins.is_empty() {
+            return;
+        }
+        let mut all = Logins::open(self.ctx.data_dir());
+        let now: Vec<_> = self.logins.iter().map(|l| all.given(self.id, l)).collect();
+        if self.given.replace(now.clone()) != now {
+            let mut state = self.state.borrow_mut();
+            state.instance = None;
+            state.crashed = None;
+        }
+    }
+
     fn with_permissions<R>(&self, f: impl FnOnce(&mut permissions::Permissions) -> R) -> R {
         let mut slot = self.permissions.borrow_mut();
         f(slot.get_or_insert_with(|| permissions::Permissions::open(self.ctx.data_dir())))
+    }
+
+    /// What the list in Settings needs to know about it.
+    pub fn about(&self) -> manage::About {
+        let installed = self.from.and_then(|_| {
+            let mut all = install::installed(self.ctx.data_dir());
+            all.remove(self.id)
+        });
+        manage::About::new(self, installed)
     }
 
     /// The file this plugin was loaded from.
@@ -512,6 +602,7 @@ impl WasmPlugin {
             let mut host = Host::new(self.ctx.clone());
             self.id.clone_into(&mut host.id);
             host.net.clone_from(&self.net);
+            host.logins.clone_from(&self.logins);
             let mut fresh = match Instance::start(&self.module, host) {
                 Ok(i) => i,
                 Err(e) => {
@@ -602,6 +693,34 @@ impl WasmPlugin {
                 self.restart();
             }
         });
+    }
+
+    /// Says that the plugin waits for a login, above its page.
+    fn login_card(&self, ui: &mut egui::Ui) {
+        let missing = self.missing_logins();
+        let Some(login) = missing.first() else {
+            return;
+        };
+        let p = theme::palette(ui.ctx());
+        theme::card(&p, false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!("Log in to {}", login.name))
+                    .size(p.size.group)
+                    .title(&p),
+            );
+            ui.label(RichText::new(format!("{} needs it to work.", self.name)).color(p.muted));
+            ui.add_space(6.0);
+            let b = egui::Button::new(RichText::new("Log in…").color(p.on_fill).bold(&p));
+            if ui
+                .add(b.filled(&p, p.accent))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                manage::ask_to_log_in(ui.ctx(), self.id);
+            }
+        });
+        ui.add_space(12.0);
     }
 
     /// Asks once per declared host the user hasn't answered yet, above the plugin's page.
@@ -713,7 +832,17 @@ impl WasmPlugin {
             }
             if !tools.is_empty() {
                 ui.add_space(8.0);
-                theme::section_label(ui, &p, "Tools your AI can use");
+                let open = self.open_to_ai();
+                let title = if open {
+                    "Tools your AI can use"
+                } else {
+                    "Tools for your AI"
+                };
+                theme::section_label(ui, &p, title);
+                if !open {
+                    let off = "Switched off. You can let your AI use them in Settings > Plugins.";
+                    ui.label(RichText::new(off).color(p.muted));
+                }
                 for t in &tools {
                     ui.label(RichText::new(format!("{}_{}", self.id, t.name)).monospace());
                     ui.label(RichText::new(&t.description).color(p.muted));
@@ -721,9 +850,12 @@ impl WasmPlugin {
             }
             ui.add_space(8.0);
             ui.label(
-                RichText::new(format!("Your plugin · {}", self.file.display()))
-                    .small()
-                    .color(p.muted),
+                RichText::new(match self.from {
+                    Some(from) => format!("From {from}"),
+                    None => format!("Your plugin · {}", self.file.display()),
+                })
+                .small()
+                .color(p.muted),
             );
         });
     }
@@ -754,6 +886,10 @@ impl Plugin for WasmPlugin {
         self.from
     }
 
+    fn open_to_ai(&self) -> bool {
+        self.from.is_none() || self.with_permissions(|p| p.ai_may_use(self.id))
+    }
+
     fn nav_status(&self) -> NavStatus {
         if self.state.borrow().crashed.is_some() {
             return NavStatus::Attention;
@@ -762,6 +898,7 @@ impl Plugin for WasmPlugin {
     }
 
     fn refresh(&mut self) {
+        self.notice_logins();
         let window = self.ctx.background_services();
         if window && self.background.borrow_mut().left() < FUEL_WINDOW {
             self.skipped.set(self.skipped.get() + 1);
@@ -854,6 +991,7 @@ impl Plugin for WasmPlugin {
                             self.crash_card(ui, &err);
                             return;
                         }
+                        self.login_card(ui);
                         self.network_cards(ui);
                         if self.draw(ui, "ui") == Some(0) {
                             self.info_card(ui);

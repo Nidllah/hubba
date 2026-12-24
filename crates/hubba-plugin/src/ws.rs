@@ -3,14 +3,13 @@
 //!
 //! The hosts are the same as for requests ([`crate::Info::net`]), and the user allows each
 //! one once. `ws://` is to `wss://` what `http://` is to `https://`: not encrypted, and
-//! asked about separately.
+//! asked about separately. For a server of the user's own, declare a [`crate::Login`]: hubba
+//! then says the key first, before anything of yours.
 //!
 //! ```ignore
 //! // in refresh(): keep one connection open
 //! if self.live.is_none() && now_ms() > self.try_again {
-//!     let live = ws::connect("ws://homeassistant.local:8123/api/websocket");
-//!     live.send_json(&json!({"type": "auth", "access_token": self.token}));
-//!     self.live = Some(live);
+//!     self.live = Some(ws::connect("login:home/api/websocket"));
 //! }
 //! // at the start of ui() and refresh(): take in what came (hubba redraws your page when
 //! // something does)
@@ -53,7 +52,7 @@ pub enum Event {
     Closed(HttpError),
 }
 
-/// Open a connection to a `wss://` or `ws://` address.
+/// Open a connection to a `wss://` or `ws://` address, or to `login:<key>/<path>`.
 pub fn connect(url: &str) -> Connection {
     connect_with(url, &[])
 }
