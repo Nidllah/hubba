@@ -191,6 +191,23 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         }
     }
 
+    /// A value that is only looked at: it was not read from a file. Don't change it
+    /// ([`JsonStore::update`] would try to write a file without a name).
+    pub fn fixed(data: T) -> Self {
+        Self {
+            path: PathBuf::new(),
+            lock_file: PathBuf::new(),
+            data,
+            stamp: None,
+            history: false,
+            last_history: None,
+            tidying: Tidying::default(),
+            generation: 0,
+            turn: Weak::new(),
+            unsaved: None,
+        }
+    }
+
     /// Don't keep old versions of this file (for caches, status files, secrets).
     pub fn without_history(mut self) -> Self {
         self.history = false;

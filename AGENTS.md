@@ -62,7 +62,8 @@ crates/hubba-app/      The binary `hubba`
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
   src/motion.rs          The computer's "less movement" setting (plugins ask `theme::still`)
-  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes
+  src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
+  src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
@@ -91,6 +92,7 @@ plugins/tasks/         The first plugin: a task board
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
   src/steps.rs           Steps in a task: each one merged on its own, kept by older hubbas
   src/steps_ui.rs        The checklist in the open task, "3 of 5" and the bar on its card
+  src/example.rs         The made-up board Settings > Appearance shows the themes with
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
   src/links.rs           Web links and task keys in notes and descriptions can be clicked
   src/quick.rs           "#bug !high" in a new task's title: what it means, suggestions

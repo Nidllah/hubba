@@ -37,6 +37,7 @@ mod plugins;
 mod settings;
 mod shortcuts_ui;
 mod sidebar;
+mod theme_preview;
 mod theme_ui;
 mod tray;
 mod uninstall;
