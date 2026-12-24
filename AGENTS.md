@@ -38,6 +38,8 @@ crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md =
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   src/github.rs          Find and download a plugin from its own GitHub repository
   src/install.rs         What is installed from where, checked at every start; update, remove
+  src/readme.rs          What a plugin's README says it is for: first lines, pictures
+  src/suggest.rs         Plugins an AI suggests: only a link, and a no is remembered
   src/manage.rs          The dialogs around that: add from GitHub, update, log in, remove
   src/http.rs, ws.rs     Requests and connections that stay open, to allowed hosts only
   src/login.rs           The user's own servers: address and key, never shown to the plugin

@@ -69,6 +69,13 @@ fn hub_tools() -> Vec<Value> {
             }, "required": ["plugin", "enabled"]}
         }),
         json!({
+            "name": "hubba_suggest_plugin",
+            "description": "Suggest a plugin from GitHub, when the person asks you to get one or when one would help them. You can't install it: they see a strip at the top of the hubba window with the link, look at what the plugin wants and press Install themselves, or say no. After a no, don't suggest it again.",
+            "inputSchema": {"type": "object", "properties": {
+                "link": {"type": "string", "description": "The plugin's page on GitHub, e.g. \"https://github.com/someone/hubba-weather\""}
+            }, "required": ["link"]}
+        }),
+        json!({
             "name": "hubba_get_settings",
             "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), how much a theme tones down details (`quieter_details`; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
@@ -241,6 +248,7 @@ impl Server {
             "hubba_guide" => return Ok(Value::String(self.guide())),
             "hubba_list_plugins" => return Ok(self.list_plugins()),
             "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),
+            "hubba_suggest_plugin" => return self.suggest_plugin(&args),
             "hubba_get_settings" => return Ok(self.get_settings()),
             "hubba_update_settings" => return self.update_settings(&args),
             "hubba_list_shortcuts" => return Ok(self.list_shortcuts()),
@@ -530,6 +538,16 @@ impl Server {
     }
 
     /// Show, hide or quit the running window (through the same local port a second start uses).
+    fn suggest_plugin(&self, a: &Value) -> Result<Value, String> {
+        let link = args::required_str(a, "link")?;
+        let link =
+            hubba_wasm::suggest::Suggestions::open(&self.data_dir).suggest(link, &self.data_dir)?;
+        Ok(json!({
+            "suggested": format!("github.com/{link}"),
+            "next": "Not installed yet. Tell the person: the suggestion is at the top of the hubba window; Look at it shows what the plugin wants, and only they can press Install.",
+        }))
+    }
+
     fn window(&self, a: &Value) -> Result<Value, String> {
         use crate::tray::Request;
         let action = args::str(a, "action").unwrap_or("");
@@ -846,6 +864,26 @@ mod tests {
             &mut server,
             "hubba_set_plugin_enabled",
             json!({"plugin": "nope", "enabled": true}),
+        );
+        assert_eq!(r["isError"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ai_can_suggest_a_plugin_but_not_install_it() {
+        let dir = temp("suggest");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let link = json!({"link": "https://github.com/example/hubba-weather"});
+        let r = tool(&mut server, "hubba_suggest_plugin", link);
+        assert_eq!(r["isError"], false);
+        let mut all = hubba_wasm::suggest::Suggestions::open(&dir);
+        assert_eq!(all.waiting().len(), 1);
+        assert!(hubba_wasm::install::installed(&dir).is_empty());
+
+        let r = tool(
+            &mut server,
+            "hubba_suggest_plugin",
+            json!({"link": "example.com"}),
         );
         assert_eq!(r["isError"], true);
         let _ = std::fs::remove_dir_all(&dir);

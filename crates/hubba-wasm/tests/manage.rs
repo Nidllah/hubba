@@ -15,6 +15,7 @@ use hubba_core::{theme, Plugin as _, PluginContext};
 use hubba_wasm::login::{Login, Logins};
 use hubba_wasm::manage::{add_button, About, Manager};
 use hubba_wasm::permissions::Permissions;
+use hubba_wasm::suggest::Suggestions;
 use hubba_wasm::{install, load_all, WasmPlugin};
 
 const BUILT_IN: [(&str, &str); 2] = [("tasks", "Tasks"), ("devices", "Devices")];
@@ -25,6 +26,7 @@ struct Window {
     hub: Arc<Hub>,
     dir: PathBuf,
     seen: Vec<Node>,
+    width: f32,
 }
 
 impl Window {
@@ -40,6 +42,7 @@ impl Window {
             hub,
             dir,
             seen: Vec::new(),
+            width: 900.0,
         };
         window.draw(Vec::new());
         window
@@ -56,7 +59,10 @@ impl Window {
         let all = BUILT_IN.into_iter();
         let all: Vec<_> = all.chain(own.iter().map(|a| (a.id, a.name))).collect();
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 900.0))),
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(self.width, 900.0),
+            )),
             events,
             ..Default::default()
         };
@@ -64,6 +70,8 @@ impl Window {
         manager.look_for_updates(&own);
         let mut out = self.egui.run_ui(input, |ui| {
             let p = theme::palette(ui.ctx());
+            manager.refresh();
+            manager.suggestion(ui, &p);
             if add_button(ui, &p) {
                 manager.add();
             }
@@ -336,5 +344,87 @@ fn a_new_owner_is_worth_a_question() {
     w.later();
     w.click("Update to 2");
     w.wait_for("new owner");
+    assert_eq!(w.version().as_deref(), Some("v1"));
+}
+
+/// An AI can put a link at the top of the window, and that is all it can do.
+#[test]
+fn what_an_ai_suggests_waits_for_an_answer() {
+    const STRIP: &str = "Your AI suggests a plugin";
+    let mut w = Window::new("suggest");
+    w.hub
+        .publish("example/lamps", 7, 1, 1, &lamps(&["a.com"], &[]));
+    let mut ai = Suggestions::open(&w.dir);
+    let dir = w.dir.clone();
+    ai.suggest("https://github.com/example/lamps", &dir)
+        .unwrap();
+    ai.suggest("example/other", &dir).unwrap();
+
+    // One at a time. Looking installs nothing, and after a cancel it still waits.
+    w.wait_for(STRIP);
+    assert!(w.sees("github.com/example/lamps") && !w.sees("example/other"));
+    w.click("Look at it");
+    w.wait_for("a.com");
+    w.click("Cancel");
+    assert!(w.sees("github.com/example/lamps"));
+    assert_eq!(w.version(), None);
+
+    w.click("Look at it");
+    w.click("Install");
+    assert_eq!(w.version().as_deref(), Some("v1"));
+    assert!(
+        ai.suggest("example/lamps", &dir).is_err(),
+        "it is there already"
+    );
+
+    // The next one. A no is a no, until the person adds it themselves.
+    w.wait_for("github.com/example/other");
+    w.click("No thanks");
+    assert!(!w.sees(STRIP));
+    assert!(ai.suggest("example/other", &dir).is_err());
+
+    // A link they paste themselves opens the dialog at once, without a strip.
+    let other = json!({"id": "other", "name": "Other"});
+    w.hub
+        .publish("example/other", 8, 1, 1, &plugin(&other, &json!([])));
+    w.look_up("example/other");
+    w.wait_for("Install");
+    assert!(!w.sees(STRIP));
+}
+
+/// What it is for comes from its README, beside what it wants. It is only words and pictures.
+#[test]
+fn the_readme_is_shown_before_installing() {
+    let mut w = Window::new("readme");
+    w.hub
+        .publish("example/lamps", 7, 1, 1, &lamps(&["a.com"], &[]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = image::RgbaImage::from_pixel(64, 40, image::Rgba([9, 9, 9, 255]));
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let at = |path: &str| format!("/repositories/7/{path}?ref=v1");
+    let readme = "# Lamps\n\nSee **every lamp** at once.\n\n![](docs/my%20home.png)\n\n\
+                  ![](b.png) ![](broken.png) ![](gone.png)\n\n## Build\n\nNot this.";
+    w.hub.set(&at("readme"), readme);
+    w.hub.set(&at("contents/docs/my%20home.png"), png.clone());
+    w.hub.set(&at("contents/b.png"), png);
+    w.hub.set(&at("contents/broken.png"), "not a picture");
+
+    w.look_up("example/lamps");
+    w.wait_for("See every lamp at once.");
+    // The window is narrow here: what it wants comes first.
+    let top = |w: &Window, text: &str| {
+        let is = |n: &&Node| Window::text(n).contains(text);
+        w.seen.iter().find(is).and_then(Node::bounds).unwrap().y0
+    };
+    assert!(top(&w, "a.com") < top(&w, "See every lamp"));
+    assert!(w.sees("Read more on GitHub") && !w.sees("Not this"));
+
+    // In a wide one, side by side.
+    w.width = 1280.0;
+    w.draw(Vec::new());
+    w.draw(Vec::new());
+    assert!((top(&w, "IN ITS MAKER") - top(&w, "IT CAN REACH")).abs() < 40.0);
+    w.click("Install");
     assert_eq!(w.version().as_deref(), Some("v1"));
 }

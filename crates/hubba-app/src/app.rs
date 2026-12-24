@@ -439,6 +439,7 @@ impl HubApp {
     /// Strips along the top of every page, for what plugins want seen everywhere (see
     /// [`Plugin::banner`]).
     fn banners(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        self.manager.suggestion(ui, p);
         for i in 0..self.plugins.len() {
             if !self.enabled(i) || self.crashed.contains_key(self.plugins[i].id()) {
                 continue;
@@ -1363,6 +1364,7 @@ impl eframe::App for HubApp {
             ctx.request_repaint_after(REFRESH_EVERY.saturating_sub(since));
         } else {
             self.reload_own_plugins();
+            self.manager.refresh();
             for plugin in &mut self.plugins {
                 let id = plugin.id();
                 if self.settings.get().is_enabled(id) && !self.crashed.contains_key(id) {
