@@ -452,7 +452,9 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml`:
 All limits live in `ci/perf/budget.json` (and in `tests/heap.rs`); the job summary shows
 a table with each number, its baseline and its limit. To accept a change on purpose:
 `python3 ci/perf/measure.py <binary> [--bench] --update`, commit `budget.json`, and say
-why in the PR. `.github/workflows/nightly.yml` runs the slow checks every night: new
+why in the PR. The macOS size has a wider limit, since it is only measured after merging
+(`macos.yml`); the Linux and Windows sizes catch growth in the pull request.
+`.github/workflows/nightly.yml` runs the slow checks every night: new
 security advisories, the devices soak test, 10 minutes of idle, and Miri (undefined
 behaviour) on the pure-logic tests.
 
