@@ -382,7 +382,7 @@ fn send(r: &Request, timeout: Duration) -> Result<ureq::http::Response<ureq::Bod
         }
         other => return Err(format!("unsupported method {other}")),
     };
-    result.map_err(|e| e.to_string())
+    result.map_err(|e| explain(&Target::of(&r.url).map_or_default(|t| t.host), &e))
 }
 
 /// Headers hubba writes itself. `Host` most of all: with another name there, a server that
@@ -429,6 +429,43 @@ pub fn valid_host(host: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
         })
         && !last.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Why a request to `host` failed, in words for the user: a plugin shows them as they are.
+pub fn explain(host: &str, e: &ureq::Error) -> String {
+    use ureq::{Error, Timeout};
+    match e {
+        Error::HostNotFound => not_found(host),
+        Error::ConnectionFailed | Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
+            no_answer(host)
+        }
+        Error::Timeout(_) => format!("{host} took too long to answer"),
+        Error::Io(e) => broken(host, e),
+        e => format!("no answer from {host} that makes sense: {e}"),
+    }
+}
+
+pub fn not_found(host: &str) -> String {
+    format!("{host} can't be found. Is the address right, and is this computer online?")
+}
+
+fn no_answer(host: &str) -> String {
+    format!("{host} doesn't answer. Is it switched on, and are the address and port right?")
+}
+
+/// The network said no.
+pub fn broken(host: &str, e: &std::io::Error) -> String {
+    use std::io::ErrorKind as Kind;
+    match e.kind() {
+        Kind::ConnectionRefused
+        | Kind::HostUnreachable
+        | Kind::NetworkUnreachable
+        | Kind::NetworkDown
+        | Kind::TimedOut => no_answer(host),
+        // Said by hubba itself (see `stays_outside`), or about the certificate.
+        Kind::Other | Kind::InvalidData => e.to_string(),
+        _ => format!("the connection to {host} broke: {e}"),
+    }
 }
 
 /// Names that are meant for the home network.
@@ -487,7 +524,10 @@ impl Resolver for Names {
         config: &ureq::config::Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let found = self.0.resolve(uri, config, timeout)?;
+        let found = self.0.resolve(uri, config, timeout).map_err(|e| match e {
+            ureq::Error::Io(_) => ureq::Error::HostNotFound,
+            e => e,
+        })?;
         // Through a proxy, it is the proxy that looks the name up.
         if config.proxy().is_none() {
             stays_outside(uri, found.iter().map(std::net::SocketAddr::ip))?;
@@ -516,7 +556,28 @@ pub fn stays_outside(
 
 #[cfg(test)]
 mod tests {
-    use super::{redirect, resolve, stays_outside, valid_host, Request, Target};
+    use super::{explain, redirect, resolve, stays_outside, valid_host, Request, Target};
+
+    #[test]
+    fn a_failed_request_is_explained_in_plain_words() {
+        use std::io::{Error as Io, ErrorKind};
+        use ureq::Error;
+        let says = |e: &Error| explain("nas.local", e);
+        for e in [
+            Error::Io(Io::from(ErrorKind::ConnectionRefused)),
+            Error::Io(Io::from(ErrorKind::HostUnreachable)),
+            Error::Timeout(ureq::Timeout::Connect),
+            Error::ConnectionFailed,
+        ] {
+            assert!(says(&e).starts_with("nas.local doesn't answer."), "{e}");
+        }
+        assert!(says(&Error::HostNotFound).starts_with("nas.local can't be found."));
+        let slow = says(&Error::Timeout(ureq::Timeout::Global));
+        assert_eq!(slow, "nas.local took too long to answer");
+        let uri = "http://example.com/".parse().unwrap();
+        let home = stays_outside(&uri, ["192.168.1.1".parse().unwrap()]).unwrap_err();
+        assert!(says(&home).starts_with("example.com leads to a device"));
+    }
 
     #[test]
     fn targets() {

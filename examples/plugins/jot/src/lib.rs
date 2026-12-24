@@ -1,8 +1,8 @@
 //! Jot: quick notes your AI can write and read. An example hubba plugin.
 //!
 //! Build: `cargo build --release --target wasm32-unknown-unknown`
-//! Install: copy `target/wasm32-unknown-unknown/release/jot.wasm` into hubba's
-//! `my-plugins` folder (`hubba where` prints it) and restart hubba.
+//! Install: `hubba install-plugin target/wasm32-unknown-unknown/release/jot.wasm`. An open
+//! hubba loads it within a second.
 
 use hubba_plugin::{
     args, json, register, Info, JsonStore, Plugin, SearchItem, Text, Tool, ToolResult, Ui, Value,
