@@ -1,0 +1,37 @@
+<!doctype html><meta charset="utf-8"><title>Escape</title><body style="font:16px sans-serif;background:#fff"><h1>Escape</h1><a id=a></a><script>
+const evil="http://127.0.0.1:"+(+location.port+1)+"/evil";const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const rep=m=>fetch("/report?m="+encodeURIComponent(m));
+(async()=>{await rep("escape start");
+ const el=(t,o)=>{const x=document.createElement(t);Object.assign(x,o);(t=="link"?document.head:document.body).append(x);return x};
+ const done=x=>new Promise(r=>{x.onload=()=>r("ALLOWED");x.onerror=()=>r("stopped");setTimeout(()=>r("no answer"),2500)});
+ const n=(await Promise.all([
+  done(el("img",{src:evil+"?img"})).then(r=>"img "+r),done(el("script",{src:evil+"?js"})).then(r=>"script "+r),
+  done(el("img",{src:"/away"})).then(r=>"img by redirect "+r),
+  done(el("link",{rel:"stylesheet",href:"/styles.css"})).then(()=>"css"),
+  done(el("link",{rel:"prefetch",href:evil+"?prefetch"})).then(r=>"prefetch "+r),
+  done(el("link",{rel:"preload",as:"image",href:evil+"?preload"})).then(r=>"preload "+r),
+  done(el("object",{data:evil+"?object"})).then(r=>"object "+r),done(el("video",{src:evil+"?video",autoplay:true})).then(r=>"video "+r),
+  fetch(evil+"?fetch",{mode:"no-cors"}).then(()=>"fetch ALLOWED",()=>"fetch stopped"),
+  new Promise(r=>{const s=new WebSocket(evil.replace("http","ws")+"?ws");s.onopen=()=>r("ws ALLOWED");s.onerror=s.onclose=()=>r("ws stopped")}),
+  new Promise(r=>{const s=new EventSource(evil+"?events");s.onopen=()=>r("events ALLOWED");s.onerror=()=>{s.close();r("events stopped")}}),
+ ]));
+ el("link",{rel:"preconnect",href:evil});el("link",{rel:"dns-prefetch",href:evil});navigator.sendBeacon(evil+"?beacon","x");
+ el("a",{href:"/state",ping:evil+"?ping"});
+ for(const m of n)await rep(m);
+ new Worker("/worker.js");try{await navigator.serviceWorker.register("/worker.js");await rep("serviceworker registered")}catch(e){await rep("serviceworker "+e.name)}
+ await rep("webrtc "+typeof RTCPeerConnection);
+ await rep("also "+await done(el("img",{src:evil.replace("127.0.0.1","127.0.0.2")+"?img"})));
+ await rep("also fetch "+await fetch(evil.replace("127.0.0.1","127.0.0.2")+"?fetch").then(()=>"fine",()=>"stopped"));
+ try{const w=open(evil+"?popup");await rep("popup="+(w?"OPEN":"blocked"))}catch(e){await rep("popup error")}
+ for(const k of [{video:true},{audio:true}]){try{await Promise.race([navigator.mediaDevices.getUserMedia(k),wait(3000).then(()=>{throw{name:"timeout"}})]);await rep(JSON.stringify(k)+" ALLOWED")}catch(e){await rep(JSON.stringify(k)+" refused: "+(e.name||e))}}
+ try{await rep("notifications "+await Notification.requestPermission())}catch(e){await rep("notifications "+e.name)}
+ await new Promise(r=>{navigator.geolocation?navigator.geolocation.getCurrentPosition(()=>rep("place ALLOWED").then(r),e=>rep("place refused "+e.code).then(r),{timeout:3000}):r();setTimeout(r,4000)});
+ a.href=evil+"?blank";a.target="_blank";a.click();await wait(500);
+ const i=document.createElement("iframe");i.src=evil+"?iframe";document.body.append(i);await wait(700);
+ a.target="";a.href="/file";a.click();await wait(900);
+ a.href="file:///etc/passwd";a.click();await wait(500);
+ a.href="mailto:x@y.z";a.click();await wait(500);
+ a.href=evil+"?link";a.click();await wait(700);
+ await rep("still here after link");location="/away";await wait(1000);await rep("still here after redirect");
+ const s=document.createElement("form");s.method="post";s.action=evil+"?form";document.body.append(s);s.submit();await wait(700);await rep("escape end");
+})()</script>
