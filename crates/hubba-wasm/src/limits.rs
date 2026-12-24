@@ -5,6 +5,8 @@
 //! charges fuel for its work as well ([`charge`]). Otherwise a plugin could freeze the
 //! window from inside its limit. `tests/attacks.rs` tries all of this.
 
+use std::time::Duration;
+
 use wasmi::errors::LimiterError;
 use wasmi::{Caller, ResourceLimiter, TrapCode};
 
@@ -44,6 +46,11 @@ pub const FILES_TOTAL: u64 = 64 << 20;
 pub const FUEL_WINDOW: u64 = 300_000_000;
 pub const FUEL_TOOL: u64 = 5_000_000_000;
 
+/// Longest one call may wait for others who are saving the same files, all its waiting
+/// together. More than [`FUEL_WINDOW`] takes, which is the longest a plugin can hold one.
+pub const TURN_WAIT_WINDOW: Duration = Duration::from_secs(2);
+pub const TURN_WAIT_TOOL: Duration = Duration::from_secs(5);
+
 /// Fuel for what hubba does when a plugin calls an import, from measured times.
 pub mod cost {
     /// Copying bytes in and out: eight for one.
@@ -51,6 +58,8 @@ pub mod cost {
     pub const LOG: u64 = 2_000;
     /// Looking at a file's time stamp.
     pub const FILE_CHECK: u64 = 5_000;
+    /// Keeping others from saving a file.
+    pub const FILE_HOLD: u64 = 20_000;
     /// Writing a file (and its old version aside).
     pub const FILE_WRITE: u64 = 100_000;
     pub const REQUEST: u64 = 50_000;

@@ -180,6 +180,8 @@ impl Plugin for __TYPE__ {
                 if text.is_empty() {
                     return Err("the text is empty".into());
                 }
+                // Change data only in here, from what `d` holds: an AI and the window may
+                // save at the same time.
                 self.data.update(|d| d.items.push(text));
                 Ok(json!(self.data.get().items))
             }

@@ -34,6 +34,8 @@ fn evil(info: &Value, method: &str, fields: &str, attack: &str) -> Vec<u8> {
   (import "hubba" "log" (func $log (param i32 i32 i32)))
   (import "hubba" "now_ms" (func $now_ms (result i64)))
   (import "hubba" "store_write" (func $store_write (param i32 i32 i32 i32) (result i32)))
+  (import "hubba" "store_hold" (func $store_hold (param i32 i32) (result i32)))
+  (import "hubba" "store_release" (func $store_release (param i32 i32)))
   (import "hubba" "store_read" (func $store_read (param i32 i32) (result i32)))
   (import "hubba" "http_request" (func $http_request (param i32 i32) (result i64)))
   (import "hubba" "http_wait" (func $http_wait (param i64 i64) (result i32)))
@@ -471,6 +473,61 @@ fn work_hidden_in_what_hubba_does_for_it() {
         t.elapsed()
     );
     assert!(took < Duration::from_secs(30) && t.elapsed() < Duration::from_secs(30));
+}
+
+/// The window waits for a file that `hubba mcp` holds, so a plugin can't hold it for long.
+#[test]
+fn holding_a_file_so_the_window_stands_still() {
+    let fields = text("a.json{}") + &data(3000, "1");
+    let hold = "(drop (call $store_hold (i32.const 2000) (i32.const 6)))";
+    let let_go = "(call $store_release (i32.const 2000) (i32.const 6))";
+    let save = "(drop (call $store_write (i32.const 2000) (i32.const 6)
+        (i32.const 3000) (i32.const 1)))";
+    let work = |fuel: u32| busy(fuel).replace("i32.const 2000", "i32.const 2006");
+
+    // Never lets go: hubba does, when the call ends.
+    let (dir, _agent, r) = attack("holds", &fields, hold);
+    assert_eq!(r, Ok(Value::Null));
+    let mut other: hubba_core::JsonStore<Value> =
+        hubba_core::JsonStore::open(dir.join("plugins/evil/a.json"));
+    assert!(other.hold_within(Duration::ZERO).is_ok());
+
+    // Works on while it holds it: stopped long before a tool call's own limit.
+    let (dir, mut p) = start(
+        "holds-long",
+        &evil(
+            &info(),
+            "call_tool",
+            &fields,
+            &format!("{hold}{}", work(400_000_000)),
+        ),
+    );
+    stopped(&p.call_tool("go", json!({})), "too long");
+    let mut other: hubba_core::JsonStore<Value> =
+        hubba_core::JsonStore::open(dir.join("plugins/evil/a.json"));
+    let theirs = other.hold_within(Duration::ZERO).unwrap();
+
+    // The window, saving again and again while someone else holds the file.
+    let window = PluginContext::new(&dir).with_background_services(true);
+    let many = evil(&info(), "refresh", &fields, &times(50, save));
+    install(&dir, "evil.wasm", &many);
+    let (mut plugins, _) = load_all(&window, &[]);
+    let t = Instant::now();
+    plugins[0].refresh();
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    drop(theirs);
+
+    // Once it let go, a tool has the rest of its own work left.
+    let (_, mut p) = start(
+        "holds-short",
+        &evil(
+            &info(),
+            "call_tool",
+            &fields,
+            &format!("{hold}{hold}{let_go}{let_go}{let_go}{}", work(400_000_000)),
+        ),
+    );
+    assert_eq!(p.call_tool("go", json!({})), Ok(Value::Null));
 }
 
 #[test]

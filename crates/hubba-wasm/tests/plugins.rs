@@ -110,6 +110,71 @@ fn sees_changes_made_by_another_process() {
     assert_eq!(mcp[0].call_tool("load", json!({})), Ok(json!(1)));
 }
 
+/// The window and an AI's hubba both change the plugin's file, many times at once.
+#[test]
+fn two_that_save_at_once_lose_nothing() {
+    const EACH: usize = 60;
+    let (dir, mut p) = testkit_from("at-once", TESTKIT_LATEST);
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|s| {
+        for who in 0..3 {
+            let (dir, start) = (&dir, &start);
+            s.spawn(move || {
+                let ctx = PluginContext::new(dir).with_background_services(who == 0);
+                let (mut plugins, _) = load_all(&ctx, &[]);
+                start.wait();
+                for n in 0..EACH {
+                    let r = plugins[0].call_tool("push", json!({"value": [who, n]}));
+                    assert!(r.is_ok(), "{r:?}");
+                }
+            });
+        }
+    });
+    let all = p.call_tool("load", json!({})).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 3 * EACH);
+}
+
+/// Someone else keeps the file to themselves.
+#[test]
+fn what_cant_be_saved_is_told_or_saved_later() {
+    let (dir, mut agent) = testkit_from("busy", TESTKIT_LATEST);
+    agent.call_tool("push", json!({"value": 1})).unwrap();
+    let file = dir.join("plugins/testkit/data.json");
+    let mut other: hubba_core::JsonStore<hubba_core::serde_json::Value> =
+        hubba_core::JsonStore::open(&file);
+    let held = other.hold().unwrap();
+    let ctx = PluginContext::new(&dir).with_background_services(true);
+    let (mut window, _) = load_all(&ctx, &[]);
+    window[0].refresh();
+    std::thread::scope(|s| {
+        // An AI hears that it isn't saved, and it isn't done later behind its back.
+        s.spawn(|| {
+            let e = agent.call_tool("push", json!({"value": 2})).unwrap_err();
+            assert!(e.contains("could not be saved"), "{e}");
+            agent.refresh();
+            assert_eq!(agent.call_tool("load", json!({})), Ok(json!([1])));
+        });
+        // The window doesn't stand still for long.
+        let start = Instant::now();
+        window[0].run_action("push 3");
+        let took = start.elapsed();
+        assert!((1..4).contains(&took.as_secs()), "{took:?}");
+    });
+    drop(held);
+    // What the person did there is saved once it can be.
+    window[0].refresh();
+    agent.refresh();
+    assert_eq!(agent.call_tool("load", json!({})), Ok(json!([1, 3])));
+}
+
+#[test]
+fn waiting_for_the_network_while_saving_is_stopped() {
+    let (_, mut p) = testkit_from("wait-saving", TESTKIT_LATEST);
+    let e = p.call_tool("wait_while_saving", json!({})).unwrap_err();
+    assert!(e.contains("get the answer first"), "{e}");
+    assert_eq!(p.call_tool("push", json!({"value": 1})), Ok(json!(1)));
+}
+
 #[test]
 fn search_location_and_sidebar() {
     let (_, mut p) = testkit("search");

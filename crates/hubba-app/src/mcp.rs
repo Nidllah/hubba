@@ -435,9 +435,10 @@ impl Server {
         ai_apps::overview(&launch)
             .iter()
             .filter(|a| a.installed)
-            .map(
-                |a| json!({"id": a.target.id(), "name": a.target.name(), "hubba": a.state.label()}),
-            )
+            .map(|a| {
+                json!({"id": a.target.id(), "name": a.target.name(), "hubba": a.state.label(),
+                    "keep_board_up_to_date_text": a.instructions.label()})
+            })
             .collect()
     }
 
