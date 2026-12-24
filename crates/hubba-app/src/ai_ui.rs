@@ -10,10 +10,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText};
-use hubba_core::theme::{self, Palette, Tone};
+use hubba_core::theme::{self, Palette, ThemedText, Tone};
 
 use crate::ai_apps::{self, Status, Target};
 use crate::ai_config::State;
+use crate::ai_text::{Instructions, TEXT};
 use crate::claude::Launch;
 
 /// Look again when the page is used and the last look is older than this: an app may
@@ -23,7 +24,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(5);
 /// ✔ or ✖ and a sentence.
 type Lines = Vec<(bool, String)>;
 
-/// Connect or disconnect an app.
+/// Connect or disconnect an app, or change its instructions.
 type Work = (Target, fn(Target, &Launch) -> Lines);
 
 /// What a background thread sends back.
@@ -41,10 +42,14 @@ pub struct AiPanel {
     job: u64,
     shown_job: u64,
     looked: Option<Instant>,
-    /// Being connected or disconnected right now.
+    /// Being changed right now.
     busy: Option<Target>,
     /// How the last click went, shown at its app.
     did: Option<(Target, Lines)>,
+    /// Just connected: ask whether it should keep the board up to date by itself.
+    ask: Option<Target>,
+    /// The app whose text for that is shown ("Show text").
+    text_of: Option<Target>,
     claude_by_hand: bool,
     other_by_hand: bool,
 }
@@ -60,6 +65,8 @@ impl AiPanel {
             looked: None,
             busy: None,
             did: None,
+            ask: None,
+            text_of: None,
             claude_by_hand: false,
             other_by_hand: false,
         }
@@ -151,8 +158,8 @@ impl AiPanel {
         let name = app.target.name();
         ui.label(
             RichText::new(
-                "Can use your tasks, devices, files and settings, and keeps your task board \
-                 up to date while it works. One board per project works best.",
+                "Can use your tasks, devices, files and settings. One board per project works \
+                 best.",
             )
             .color(p.muted),
         );
@@ -187,11 +194,13 @@ impl AiPanel {
                     ))
                     .clicked()
                 {
+                    self.ask = None;
                     *clicked = Some((app.target, ai_apps::disconnect_lines));
                 }
             });
         });
         self.outcome(ui, p, app.target);
+        self.instructions(ui, p, app, clicked);
         if app.target == Target::Claude {
             ui.add_space(4.0);
             ui.checkbox(&mut self.claude_by_hand, "Show how to do it by hand");
@@ -199,6 +208,115 @@ impl AiPanel {
                 claude_by_hand(ui, p, launch);
             }
         }
+    }
+
+    /// Whether the app keeps the board up to date by itself: a question right after
+    /// connecting, a checkbox from then on (T-206).
+    fn instructions(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        app: &Status,
+        clicked: &mut Option<Work>,
+    ) {
+        let (added, by_hand) = match &app.instructions {
+            Instructions::Added(text) => (Some(text), false),
+            Instructions::NotAdded => (None, false),
+            Instructions::ByHand => (None, true),
+        };
+        if self.ask == Some(app.target) && added.is_none() {
+            self.question(ui, p, app.target, by_hand, clicked);
+            return;
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if by_hand {
+                ui.label("Can keep the board up to date by itself");
+            } else {
+                let mut on = added.is_some();
+                let check = egui::Checkbox::new(&mut on, "Keeps the board up to date by itself");
+                if ui.add_enabled(self.busy.is_none(), check).changed() {
+                    let work = if on {
+                        ai_apps::add_instructions
+                    } else {
+                        ai_apps::remove_instructions
+                    };
+                    *clicked = Some((app.target, work));
+                }
+            }
+            let shown = self.text_of == Some(app.target);
+            let show = if shown { "Hide text" } else { "Show text" };
+            if theme::text_button(ui, show, p.size.body, Tone::Link).clicked() {
+                self.text_of = (!shown).then_some(app.target);
+            }
+        });
+        if self.text_of == Some(app.target) {
+            let about = if by_hand {
+                "Paste this into the app's own instructions:"
+            } else {
+                "In the app's own instructions, read in every project:"
+            };
+            copy_box(ui, p, about, added.map_or(TEXT, String::as_str));
+        }
+    }
+
+    fn question(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        target: Target,
+        by_hand: bool,
+        clicked: &mut Option<Work>,
+    ) {
+        let (title, about) = match target {
+            _ if by_hand => (
+                "Let it keep your board up to date by itself?",
+                "Copy this text and paste it into the app's own instructions.",
+            ),
+            // Claude Desktop's chats don't read that file.
+            Target::Claude => (
+                "Let Claude keep your board up to date by itself?",
+                "Adds this text to Claude Code's own instructions, which it reads in every \
+                 project.",
+            ),
+            Target::App(_) => (
+                "Let it keep your board up to date by itself?",
+                "Adds this text to its own instructions, which it reads in every project.",
+            ),
+        };
+        ui.add_space(8.0);
+        theme::card(p, true).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).bold(p));
+            ui.label(RichText::new(about).color(p.muted));
+            ui.add_space(4.0);
+            theme::card(p, false).fill(p.field).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(TEXT);
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let idle = self.busy.is_none();
+                let yes = RichText::new(if by_hand { "Copy" } else { "Add it" });
+                let yes = egui::Button::new(yes.color(p.on_accent(idle))).fill(if idle {
+                    p.accent
+                } else {
+                    p.accent.gamma_multiply(0.4)
+                });
+                if ui.add_enabled(idle, yes).clicked() {
+                    // Answered: taking the text out later shouldn't ask again.
+                    self.ask = None;
+                    if by_hand {
+                        ui.ctx().copy_text(TEXT.to_owned());
+                    } else {
+                        *clicked = Some((target, ai_apps::add_instructions));
+                    }
+                }
+                if ui.button("Not now").clicked() {
+                    self.ask = None;
+                }
+            });
+        });
     }
 
     /// The apps that don't have hubba.
@@ -222,6 +340,7 @@ impl AiPanel {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let button = egui::Button::new("Connect");
                     if ui.add_enabled(self.busy.is_none(), button).clicked() {
+                        self.ask = Some(app.target);
                         *clicked = Some((app.target, ai_apps::connect_lines));
                     }
                     if self.busy == Some(app.target) {

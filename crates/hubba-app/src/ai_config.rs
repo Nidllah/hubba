@@ -159,7 +159,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 // Files
 
 /// `None`: there is no such file.
-fn read(path: &Path) -> Result<Option<String>, String> {
+pub fn read(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -177,6 +177,12 @@ fn save(path: &Path, format: Format, old: Option<&str>, new: &str) -> Result<(),
             path.display()
         ));
     }
+    replace(path, old, new)
+}
+
+/// Write `new` in one step, with a copy of the `old` text next to it. Nothing is written if
+/// the file no longer says `old` (`None`: there was no file).
+pub fn replace(path: &Path, old: Option<&str>, new: &str) -> Result<(), String> {
     // A settings file can be a link into a dotfiles folder: change what it points to.
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(dir) = target.parent() {

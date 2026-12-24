@@ -91,6 +91,12 @@ models manage.
   claude mcp add --scope user hubba -- /full/path/to/hubba mcp
   ```
 
+Right after connecting, hubba asks whether the AI should keep your board up to date by
+itself. **Add it** puts a short text in the AI's own instructions, which it reads in every
+project. You see the text first, nothing else in the file changes, and you can take it out
+again with the checkbox at the app. Some apps keep their instructions where hubba can't
+reach them; there you get the text to copy.
+
 Then talk to your AI as usual. To check that it works, ask it: *"What's on my hubba
 board?"*
 

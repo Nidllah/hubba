@@ -68,6 +68,7 @@ crates/hubba-app/      The binary `hubba`
   src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
+  src/ai_text.rs         Adds "keep the board up to date" to the instructions an AI app reads
   src/ai_yaml.rs         The same for YAML files (Hermes)
   src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
@@ -159,8 +160,9 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    Deliberate exceptions, decided by the maintainer: accepting a device pairing, trusting
    a network (hiding on one is a tool),
    letting other devices browse this computer's files, making a task board private
-   or visible to agents, connecting or disconnecting AI apps, and uninstalling hubba stay
-   human-only (no agent tool). Turning browsing off is a tool.
+   or visible to agents, connecting or disconnecting AI apps, changing an AI app's own
+   instructions, and uninstalling hubba stay human-only (no agent tool). Turning browsing
+   off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in every theme.
    Never write a colour, a corner radius or a text size of your own: with `p` the palette,
