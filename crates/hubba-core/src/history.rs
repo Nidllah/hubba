@@ -91,14 +91,27 @@ pub(crate) fn is_due(newest: Option<i64>, now: i64) -> bool {
 /// Put `file` aside as it is on disk now. The copy gets its name only when complete.
 /// It never takes the place of another copy: two in one second are numbered as if the
 /// second one was made a second later.
-pub(crate) fn add(dir: &Path, file: &Path, mut now: i64) -> io::Result<()> {
+pub(crate) fn add(dir: &Path, file: &Path, now: i64) -> io::Result<()> {
+    add_with(dir, now, |tmp| fs::copy(file, tmp).map(|_| ()))
+}
+
+/// Like [`add`], for a version that never got into the file.
+pub(crate) fn add_bytes(dir: &Path, version: &[u8], now: i64) -> io::Result<()> {
+    add_with(dir, now, |tmp| fs::write(tmp, version))
+}
+
+fn add_with(
+    dir: &Path,
+    mut now: i64,
+    write: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let taken = |t: i64| ["json", "json.gz"].map(|x| dir.join(format!("{t}.{x}")).exists());
     while taken(now).contains(&true) {
         now += 1;
     }
     let tmp = tmp_path(dir, now);
-    fs::copy(file, &tmp)?;
+    write(&tmp)?;
     fs::rename(&tmp, dir.join(format!("{now}.json")))
 }
 

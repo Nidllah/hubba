@@ -1,6 +1,8 @@
 //! How the board is shown on this computer: the tag filter and each column's order.
 //! Saved as `view.json` (not synced: each computer keeps its own view).
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{tag_key, Sort, Status};
@@ -111,6 +113,14 @@ pub fn share_room(widths: &[f32], room: f32, min: f32) -> Vec<f32> {
 }
 
 impl View {
+    /// Tasks got new numbers, old to new: their unfinished notes stay with them.
+    pub fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
+        self.note_drafts = std::mem::take(&mut self.note_drafts)
+            .into_iter()
+            .map(|(id, text)| (moved.get(&id).copied().unwrap_or(id), text))
+            .collect();
+    }
+
     pub fn width(&self, s: Status) -> f32 {
         self.widths[place(s)].map_or(NORMAL_WIDTH, |w| tidy(w, WIDTH_RANGE))
     }
