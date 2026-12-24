@@ -98,7 +98,10 @@ impl Plugin for Weather {
 register!(Weather);
 ```
 
-More you can add (all optional, see the docs on `Plugin`): `ui` (the plugin's page, see
+**Every function with its arguments:** run `cargo doc -p hubba-plugin --no-deps --open` in your
+plugin's folder. (An AI can read the pages in `target/doc/hubba_plugin/`.)
+
+More you can add (all optional, see `Plugin` there): `ui` (the plugin's page, see
 below), `settings_ui` (a section on the Settings page, with `has_settings: true` in
 `info`), `search_items` and `search_revision` (the search bar), `open_item`, `go_home`,
 `location` (back/forward buttons), `nav_status` (the sidebar dot).
@@ -152,11 +155,13 @@ Rules:
 - Does the plugin talk to a server of the user's own, such as Home Assistant, or need a key?
   Declare it in `logins` in `info` and ask for `login:<key>/<path>`. hubba asks for the
   address and key, keeps them, and adds the key to your requests; you never see it. Never ask
-  for a key on your own page. `hubba_plugin::Login` has a complete example.
+  for a key on your own page. See "Talking to the user's own server" below.
 - To hear at once when something happens (a lamp was switched), keep a connection open with
-  `hubba_plugin::ws` instead of asking every second. Same hosts, same question to the user;
-  the module's documentation has an example. Take in what came at the start of both
-  `refresh` and `ui`.
+  `hubba_plugin::ws` instead of asking every second. Same hosts, same question to the user.
+  Take in what came at the start of both `refresh` and `ui`.
+- `refresh` is called about once a second, **also while another page is open** or hubba is
+  hidden. To ask a server only while your page is shown, start requests in `ui` and only
+  `poll()` in `refresh`.
 - No `std::time::SystemTime::now()`, files or threads: the plugin runs in a sandbox. Use
   `hubba_plugin::now_ms()` for the time and `hubba_plugin::random_u64()` for ids.
 - `tools` is a fixed list: hubba asks for it once, without your saved data. For something
@@ -167,8 +172,55 @@ Rules:
 
 ### Talking to the user's own server
 
-Home Assistant, a NAS, a printer: only the user knows its address, and it wants a key. This is
-all it takes to log in and hear at once what happens there:
+Home Assistant, a NAS, a printer: only the user knows its address, and it wants a key. Declare
+a login, and hubba asks for both.
+
+**Most servers: ask now and then** (plain HTTP). Here a 3D printer that wants its key in a header:
+
+```rust
+use hubba_plugin::{http, json, now_ms, Login, Value};
+
+// In `Info`:
+logins: &[Login {
+    key: "printer",
+    name: "Printer",
+    address: "http://printer.local",
+    secret: "API key",
+    help: "In the printer's menu: Settings, API.",
+    header: "X-Api-Key: {secret}",
+    ..Login::EMPTY // not `default()`: that doesn't compile here
+}],
+
+// In the struct: `job: Value, asking: Option<http::Request>, ask_again: i64, error: Option<String>`.
+// Call this first in both `refresh` and `ui`.
+fn keep_up(&mut self) {
+    if let Some(done) = self.asking.as_ref().and_then(|r| r.poll()) {
+        self.asking = None;
+        self.ask_again = now_ms() + 5_000;
+        self.error = None;
+        match done {
+            Ok(res) if res.ok() => self.job = res.json().unwrap_or_default(),
+            Ok(res) if res.status == 401 || res.status == 403 => {
+                self.error = Some("The key is wrong. Change it under Settings > Plugins > Login.".into());
+            }
+            Ok(res) => self.error = Some(format!("The printer answered with an error ({}).", res.status)),
+            // Not logged in yet: hubba already shows a "Log in" card above your page.
+            Err(e) if e.permission.is_some() => {}
+            Err(e) => self.error = Some(e.message),
+        }
+    }
+    if self.asking.is_none() && now_ms() > self.ask_again {
+        self.asking = Some(http::get("login:printer/api/job"));
+    }
+}
+```
+
+To change something: `http::post_json("login:printer/api/job", &[], &json!({"command": "pause"}))`.
+Keep that request too, and look at its answer. In a tool call:
+`let res = http::get("login:printer/api/job").wait()?;`, then check `res.status`.
+
+**Servers with a WebSocket: hear at once what happens.** Here Home Assistant, which wants the
+key in the first message:
 
 ```rust
 use hubba_plugin::{json, now_ms, serde_json, ws, Login};
@@ -257,6 +309,14 @@ do the same after every change. (Copying the file there by hand works too. `hubb
 prints the data folder: usually `%APPDATA%\hubba\data` on Windows,
 `~/.local/share/hubba` on Linux, `~/Library/Application Support/hubba` on macOS.)
 
+**To try a login:** install the plugin, open its page in hubba and press **Log in**. Only a
+person can do that: an AI has to ask them. `cargo test` has no network, so read answers in a
+function of their own and test it with one you made up:
+`http::Response { status: 200, body: "{}".into(), ..Default::default() }`.
+
+**To remove your own copy:** delete `my-plugins/<id>.wasm` in the data folder. What the plugin
+saved stays in `plugins/<id>` there.
+
 If the plugin doesn't appear, `hubba install-plugin` or the AI tool `hubba_list_plugins`
 (`not_started`) says why.
 
@@ -287,6 +347,24 @@ The weather for the coming days, where you are. Rain is shown an hour before it 
 
 ## Build it yourself
 ```
+
+**Look before you publish**, because it is public at once:
+
+- the README's first lines say what the plugin is for;
+- its pictures are PNG or JPEG files, and committed;
+- no key, address or name of your own in the code, the pictures or an earlier commit;
+- if it uses `logins`, the README says that it needs hubba 0.2.29 or later (`ws`: 0.2.28).
+
+The first time, with [GitHub's `gh`](https://cli.github.com) (commit `Cargo.lock` too):
+
+```
+git init -b main
+git add -A
+git commit -m "First version"
+gh repo create hubba-weather --public --source . --push
+```
+
+Then, for every version:
 
 ```
 git tag v1.0.0

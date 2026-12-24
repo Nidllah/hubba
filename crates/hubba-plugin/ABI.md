@@ -36,7 +36,7 @@ Generous for a real plugin; they are there for one that isn't.
 | Work per call in the window / per tool call | about 0.5 s / 10 s. What hubba does for the plugin (saving, laying out text) counts too |
 | `refresh` over time | a few percent of one processor core; over that it is called less often |
 | Saved files | 256 files, 16 MB each, 64 MB together |
-| Answer to a request | 8 MB |
+| The plugin's answer to `hubba_call` / a server's answer to `http_request` | 8 MB / 16 MB |
 | Text in one widget / text field | 100 kB (the rest is cut) / 1 MB |
 | `name`, `description`, `guide` | 40, 300 and 8000 characters; `name` and `description` are one line. Characters nobody can see are taken out |
 | `net` | 32 hosts: a plain name or IP address, no port or `https://`; other letters as `xn--…` |
@@ -164,7 +164,7 @@ the plugin can do on that server whatever the key allows. Advise users to make a
 allows no more than the plugin needs. A key that belongs in the address (`?api_key=`) isn't
 supported.
 
-hubba has this since after 0.2.28; an older one answers such a `url` with an `error`.
+This came with hubba 0.2.29; an older one answers such a `url` with an `error`.
 
 ### Connections that stay open (`ws_*` imports)
 
@@ -172,7 +172,7 @@ For hearing at once when something happens (WebSocket), instead of asking again 
 The same hosts, questions and rules as above: `ws://` counts as `http://`, `wss://` as
 `https://`. Redirects aren't followed. A connection closes when the plugin closes it, stops,
 is switched off, or the user takes back their yes. hubba answers pings itself.
-These imports came after 0.2.27: an older hubba can't start a plugin that uses them.
+These imports came with hubba 0.2.28: an older one can't start a plugin that uses them.
 
 At most 4 are open at once, a message is at most 8 MB, and 8 MB (or 4096 messages) wait for
 the plugin; after that the other side has to wait. While the plugin's page is shown, hubba

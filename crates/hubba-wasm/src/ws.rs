@@ -453,16 +453,16 @@ fn connect(
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
     let found: Vec<_> = (bare, port)
         .to_socket_addrs()
-        .map_err(|e| format!("{bare} can't be found: {e}"))?
+        .map_err(|_| crate::http::not_found(bare))?
         .take(8)
         .collect();
     crate::http::stays_outside(&uri, found.iter().map(std::net::SocketAddr::ip))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::http::explain(bare, &e))?;
 
-    let mut tcp = Err(format!("{bare} can't be found"));
+    let mut tcp = Err(crate::http::not_found(bare));
     for address in found {
         tcp = TcpStream::connect_timeout(&address, PATIENCE)
-            .map_err(|e| format!("no connection to {bare}: {e}"));
+            .map_err(|e| crate::http::broken(bare, &e));
         if tcp.is_ok() {
             break;
         }
