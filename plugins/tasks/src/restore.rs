@@ -12,7 +12,7 @@
 use hubba_core::history::Copy;
 use hubba_core::serde_json;
 
-use crate::model::{tag_key, Board, Status, Task};
+use crate::model::{tag_key, Board, Task};
 use crate::sync::note_hash;
 
 /// A task that is on the board both then and now, but not the same.
@@ -142,7 +142,7 @@ fn tasks_then(now: &Board, then: &Board, board: &str) -> Vec<Task> {
 
 fn differs(then: &Task, now: &Task) -> Vec<&'static str> {
     // Archived or not is left out: Done tasks are put away by themselves as time goes,
-    // which is no change anyone made. It follows when the status changes.
+    // which is no change anyone made, and nothing is lost in the archive. It follows when the status changes.
     let mut v = Vec::new();
     if then.title != now.title {
         v.push("title");
@@ -201,7 +201,7 @@ fn put_back(t: &mut Task, then: &Task) {
     t.description.clone_from(&then.description);
     if t.status != then.status {
         t.set_status(then.status);
-        if then.status == Status::Done && then.is_archived() {
+        if then.is_archived() {
             t.archived = Some(true);
         }
     }
@@ -293,7 +293,7 @@ pub fn undo(now: &mut Board, before: &Before) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Image, Note, Priority};
+    use crate::model::{Image, Note, Priority, Status};
     use crate::sync::{merge, stamp, Me};
 
     fn me(id: &str) -> Me {
