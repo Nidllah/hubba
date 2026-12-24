@@ -2171,7 +2171,7 @@ fn brand(ui: &mut egui::Ui, p: &Palette, pictures: &Pictures, with_name: bool) -
     let (r, resp) = ui.allocate_exact_size(egui::vec2(width, mark), Sense::click());
     let mark_rect = egui::Rect::from_min_size(r.min, egui::vec2(mark, mark));
     if !pictures.paint_logo(ui.painter(), mark_rect) {
-        crate::logo::paint_mark(ui.painter(), mark_rect, p.line);
+        crate::logo::paint_mark(ui.painter(), mark_rect, p.dark, p.line);
     }
     if let (Some(galley), Some(size)) = (name, name_size) {
         let top = mark_rect.center().y - size.y / 2.0;
