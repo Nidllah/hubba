@@ -1858,6 +1858,7 @@ version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "hubba-core",
+ "image",
  "rcgen",
  "rustls",
  "rustls-platform-verifier",

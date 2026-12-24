@@ -227,12 +227,8 @@ fn newest(web: &dyn Fetch, repo: Repo) -> Result<Release, String> {
             PLUGIN_FILE >> 20
         ));
     }
-    let sha256 = file["digest"]
-        .as_str()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("GitHub has no checksum for the plugin file: upload it to the release again")?
-        .to_ascii_lowercase();
+    let sha256 = checksum(file)
+        .ok_or("GitHub has no checksum for the plugin file: upload it to the release again")?;
     Ok(Release {
         // Built here from numbers, never an address out of the answer.
         file: format!("{API}/repositories/{}/releases/assets/{asset}", repo.id),
@@ -243,6 +239,16 @@ fn newest(web: &dyn Fetch, repo: Repo) -> Result<Release, String> {
         size,
         sha256,
     })
+}
+
+/// The checksum GitHub worked out for a release file (an entry of a release's `assets`), as
+/// 64 lowercase hex characters. `None` if it has none, or one of another kind.
+pub fn checksum(file: &Value) -> Option<String> {
+    file["digest"]
+        .as_str()?
+        .strip_prefix("sha256:")
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
 }
 
 /// `2026-12-23T17:00:00Z`, so comparing the texts compares the times.
@@ -266,10 +272,69 @@ pub fn download(web: &dyn Fetch, release: &Release) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+const RAW: &str = "application/vnd.github.raw+json";
+
+/// The README of the repository, as it was at `release`.
+pub fn readme(web: &dyn Fetch, release: &Release, most: u64) -> Result<Vec<u8>, String> {
+    let (repo, tag) = (release.repo.id, escaped(&release.version, b""));
+    web.get(
+        &format!("{API}/repositories/{repo}/readme?ref={tag}"),
+        RAW,
+        most,
+    )
+}
+
+/// A file in the repository, as it was at `release`.
+pub fn file(web: &dyn Fetch, release: &Release, path: &str, most: u64) -> Result<Vec<u8>, String> {
+    // `%` as it is: in a README, a path is written the way it stands in an address.
+    let (path, tag) = (escaped(path, b"/%"), escaped(&release.version, b""));
+    let repo = release.repo.id;
+    web.get(
+        &format!("{API}/repositories/{repo}/contents/{path}?ref={tag}"),
+        RAW,
+        most,
+    )
+}
+
+/// `s` as a part of an address; `keep`: signs that stay as they are.
+fn escaped(s: &str, keep: &[u8]) -> String {
+    use std::fmt::Write as _;
+    s.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep.contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
+}
+
 /// As 64 hex characters.
 pub fn sha256(bytes: &[u8]) -> String {
+    hex(&aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        bytes,
+    ))
+}
+
+/// The same for a file on disk, without holding all of it in memory.
+pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut sum = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(hex(&sum.finish())),
+            Ok(n) => sum.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn hex(digest: &aws_lc_rs::digest::Digest) -> String {
     use std::fmt::Write as _;
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
     digest.as_ref().iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
