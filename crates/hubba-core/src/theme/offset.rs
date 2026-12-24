@@ -3,7 +3,7 @@
 use egui::{Color32, CornerRadius, Shadow};
 
 use super::look::{
-    BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
+    AppIcon, BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
     TextSizes, Theme, Wordmark,
 };
 use super::style::{
@@ -49,6 +49,10 @@ pub static OFFSET: Theme = Theme {
             above_bottom: 154.0,
             // The ball.
             focus: 0.81,
+        }),
+        icon: Some(AppIcon {
+            large: include_bytes!("../../assets/themes/offset/icon.png"),
+            small: include_bytes!("../../assets/themes/offset/icon-small.png"),
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/offset/name.ttf")),

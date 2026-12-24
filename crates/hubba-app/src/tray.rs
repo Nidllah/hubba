@@ -6,7 +6,8 @@
 //!
 //! While a plugin has something to notice ([`hubba_core::Plugin::tray_note`], e.g. another
 //! device controlling this computer), the icon wears a small dot and the note is its
-//! tooltip. Both pictures are made once at start; switching costs nothing per frame.
+//! tooltip. Both pictures are made once per theme (the icon is the theme's, see
+//! [`crate::app_icon`]); switching costs nothing per frame.
 //!
 //! Events arrive on other threads (or inside the OS message loop), so they are put in a
 //! channel and the window is woken with `request_repaint`; [`Tray::poll`] reads them in
@@ -15,6 +16,7 @@
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use eframe::egui;
+use hubba_core::theme::Theme;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -73,6 +75,8 @@ pub struct Tray {
     icon: TrayIcon,
     plain: Icon,
     dotted: Icon,
+    /// The theme they are from ([`Theme::id`]).
+    theme: &'static str,
     /// The note shown now (`None` = plain icon, tooltip "hubba").
     note: Option<String>,
 }
@@ -80,7 +84,7 @@ pub struct Tray {
 impl Tray {
     /// Put hubba's icon in the tray. `None` if this desktop has no tray to put it in; then
     /// closing the window quits hubba as before.
-    pub fn start(requests: RequestSender) -> Option<Tray> {
+    pub fn start(requests: RequestSender, theme: &'static Theme) -> Option<Tray> {
         if !desktop_has_tray() {
             return None;
         }
@@ -111,7 +115,7 @@ impl Tray {
             }
         }));
 
-        let (plain, dotted) = tray_icons()?;
+        let (plain, dotted) = tray_icons(theme)?;
         let icon = TrayIconBuilder::new()
             .with_id("hubba")
             .with_tooltip("hubba")
@@ -126,6 +130,7 @@ impl Tray {
                 icon,
                 plain,
                 dotted,
+                theme: theme.id,
                 note: None,
             }),
             Err(e) => {
@@ -143,7 +148,28 @@ impl Tray {
         if note == self.note {
             return;
         }
-        let icon = if note.is_some() {
+        let tooltip = note
+            .as_ref()
+            .map_or_else(|| "hubba".to_owned(), |n| format!("hubba: {n}"));
+        let _ = self.icon.set_tooltip(Some(tooltip));
+        self.note = note;
+        self.show_icon();
+    }
+
+    /// Wear this theme's icon, with the dot if it is there now.
+    pub fn set_theme(&mut self, theme: &'static Theme) {
+        if theme.id == self.theme {
+            return;
+        }
+        if let Some((plain, dotted)) = tray_icons(theme) {
+            (self.plain, self.dotted) = (plain, dotted);
+            self.theme = theme.id;
+            self.show_icon();
+        }
+    }
+
+    fn show_icon(&self) {
+        let icon = if self.note.is_some() {
             &self.dotted
         } else {
             &self.plain
@@ -151,23 +177,12 @@ impl Tray {
         if let Err(e) = self.icon.set_icon(Some(icon.clone())) {
             eprintln!("hubba: tray icon: {e}");
         }
-        let tooltip = note
-            .as_ref()
-            .map_or_else(|| "hubba".to_owned(), |n| format!("hubba: {n}"));
-        let _ = self.icon.set_tooltip(Some(tooltip));
-        self.note = note;
     }
 }
 
-/// The icon pictures for the tray: plain and with the dot. Windows draws tray icons at 16
-/// to 32 px, so a 32 px picture stays sharp there; other desktops scale the 64 px one.
-fn tray_icons() -> Option<(Icon, Icon)> {
-    let png: &[u8] = if cfg!(windows) {
-        include_bytes!("../assets/icon-32.png")
-    } else {
-        include_bytes!("../assets/icon-64.png")
-    };
-    let data = eframe::icon_data::from_png_bytes(png).ok()?;
+/// The icon pictures for the tray: plain and with the dot.
+fn tray_icons(theme: &Theme) -> Option<(Icon, Icon)> {
+    let data = crate::app_icon::tray_picture(theme)?;
     let mut rgba = data.rgba.clone();
     add_dot(&mut rgba, data.width, data.height);
     let plain = Icon::from_rgba(data.rgba, data.width, data.height).ok()?;

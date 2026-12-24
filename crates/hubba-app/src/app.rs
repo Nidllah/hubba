@@ -96,6 +96,9 @@ pub struct HubApp {
     /// Whose fonts and pictures are loaded ([`theme::Theme::id`]).
     applied_theme: &'static str,
     pictures: Pictures,
+    window_icon: crate::app_icon::WindowIcon,
+    /// Whose icon the tray and the shortcuts have ([`theme::Theme::id`]).
+    icon_theme: &'static str,
     /// Plugins that panicked, with the message. They are not drawn until "Try again".
     crashed: std::collections::HashMap<&'static str, String>,
     /// The sidebar's edge is being dragged: what it is until the person lets go.
@@ -142,12 +145,11 @@ pub fn run(
     listener: Option<std::net::TcpListener>,
     in_tray: bool,
 ) -> eframe::Result {
-    let mut viewport = egui::ViewportBuilder::default()
+    let theme = crate::settings::open(&ctx).get().theme();
+    let viewport = egui::ViewportBuilder::default()
         .with_title("hubba")
-        .with_app_id("hubba");
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
-        viewport = viewport.with_icon(icon);
-    }
+        .with_app_id("hubba")
+        .with_icon(crate::app_icon::for_new_window(theme));
     let backend = Backend::detect();
     let options = eframe::NativeOptions {
         viewport: viewport
@@ -184,7 +186,7 @@ impl HubApp {
         let settings = crate::settings::open(&ctx);
         let requests = Requests::new(egui_ctx.clone());
         // Created here, on the main thread, after the event loop started (macOS needs both).
-        let tray = Tray::start(requests.sender());
+        let tray = Tray::start(requests.sender(), settings.get().theme());
         let selected = plugins
             .iter()
             .position(|p| p.id() == settings.get().last_plugin)
@@ -209,6 +211,8 @@ impl HubApp {
             applied_palette: None,
             applied_theme: "",
             pictures: Pictures::default(),
+            window_icon: crate::app_icon::WindowIcon::default(),
+            icon_theme: "",
             crashed: std::collections::HashMap::new(),
             sidebar_moving: None,
             updater: crate::updater::Updater::new(egui_ctx),
@@ -256,8 +260,19 @@ impl HubApp {
         p
     }
 
-    /// A plugin file in `my-plugins` was added, replaced or removed: load the own plugins
-    /// again, keeping the page the user is on (by id) when that plugin is still there.
+    /// Let the icons outside the window follow the theme (T-193), also while it is hidden.
+    fn update_icons(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let theme = self.settings.get().theme();
+        self.window_icon.follow(theme, ctx, frame);
+        if self.icon_theme != theme.id {
+            self.icon_theme = theme.id;
+            if let Some(tray) = &mut self.tray {
+                tray.set_theme(theme);
+            }
+            crate::app_icon::update_shortcuts(theme, &self.data_dir);
+        }
+    }
+
     /// Give the tray icon its dot while a plugin has something to notice (T-157).
     fn update_tray_note(&mut self) {
         let Some(tray) = &mut self.tray else {
@@ -272,6 +287,8 @@ impl HubApp {
         tray.set_note(note);
     }
 
+    /// A plugin file in `my-plugins` was added, replaced or removed: load the own plugins
+    /// again, keeping the page the user is on (by id) when that plugin is still there.
     fn reload_own_plugins(&mut self) {
         let current = self.plugins.get(self.selected).map(|p| p.id());
         if !crate::plugins::reload_if_changed(&self.ctx, &mut self.plugins, &mut self.own) {
@@ -1398,7 +1415,7 @@ impl eframe::App for HubApp {
     /// a data file changing on disk (`watch.rs`), a plugin's `request_repaint`, or the
     /// one-minute safety net below. An idle window costs no CPU. (Hidden matters as much:
     /// winit can't always tell that a window is, and then every wake draws it too.)
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(id) = hubba_core::plugin::take_settings_request(ctx) {
             self.show_settings = true;
             self.settings_section = SettingsSection::Appearance;
@@ -1434,6 +1451,7 @@ impl eframe::App for HubApp {
             self.last_refresh = Instant::now();
             self.sync_arrivals = arrivals;
         }
+        self.update_icons(ctx, frame);
         self.update_tray_note();
         // The user's own plugins are promised a `refresh` a second (ABI.md), also in a window
         // nobody touches: they may fetch something then, or connect again.

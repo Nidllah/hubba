@@ -37,6 +37,12 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 # Same winit as eframe; only to run the window through Xwayland under Wayland (T-76).
 winit = { version = "0.30", default-features = false, features = ["x11"] }
 
+[target.'cfg(windows)'.dependencies]
+# Same winit as eframe; only for the taskbar's icon, which eframe sets once and never changes.
+winit = { version = "0.30", default-features = false }
+# Only to change the icon of hubba's own shortcuts (Start menu, pinned to the taskbar).
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+
 [build-dependencies]
 winresource = "0.1.34"
 

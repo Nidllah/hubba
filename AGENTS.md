@@ -69,12 +69,13 @@ crates/hubba-app/      The binary `hubba`
   src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
+  src/app_icon.rs        The theme's icon in the taskbar, tray, Start menu / app menu
   src/tray.rs            Tray icon: closing the window hides it, the tray opens/quits
   src/instance.rs        One window per data folder: a second start shows the first
   src/uninstall.rs       `hubba uninstall`: what is removed, Windows "Installed apps" entry
   src/uninstall_ui.rs    The small "Uninstall hubba" window (asks first)
   tests/several_agents.rs  Several `hubba mcp` processes at once lose nothing
-  assets/                App icon (PNG) for the window and the tray
+  assets/                hubba's own app icon (a theme brings its own, `Pictures::icon`)
 plugins/tasks/         The first plugin: a task board
   AGENT_GUIDE.md         How an AI should use the boards and keep the person in the loop
   src/model.rs           Data and rules, no UI (easy to test)

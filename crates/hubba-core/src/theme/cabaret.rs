@@ -3,7 +3,7 @@
 use egui::{Color32, CornerRadius, Shadow};
 
 use super::look::{
-    BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
+    AppIcon, BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
     TextSizes, Theme, Wordmark,
 };
 use super::style::{
@@ -52,6 +52,10 @@ pub static CABARET: Theme = Theme {
             above_bottom: 161.0,
             // The moon.
             focus: 0.42,
+        }),
+        icon: Some(AppIcon {
+            large: include_bytes!("../../assets/themes/cabaret/icon.png"),
+            small: include_bytes!("../../assets/themes/cabaret/icon-small.png"),
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/cabaret/name.ttf")),

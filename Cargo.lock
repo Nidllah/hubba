@@ -1786,6 +1786,7 @@ dependencies = [
  "toml_edit",
  "tray-icon",
  "ureq",
+ "windows 0.62.2",
  "winit",
  "winresource",
  "zbus",
