@@ -20,6 +20,48 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.30 (2026-12-24)
+
+### Features
+
+- **See when your AI waits for you.** The card gets a coloured edge and shows the question.
+  - The top of the column says how many tasks wait. Click there to open them.
+  - Write a note to answer, and the mark goes away.
+- **Steps in a task.** Write a short checklist in the task and tick things off with one click.
+  - The card shows how far it has come, like "3 of 5", with a thin bar.
+  - Your AI can add steps when it starts and tick them off as it works.
+  - Restart Claude and other AI apps after the update so they can use steps.
+  - Two computers can change the same list at the same time without losing a step.
+- **Ctrl+K does things.** Type "move done", "new", "archive" or "high" and press Enter.
+  - It works on the open task: move it to another column or board, change its priority or archive it.
+  - You can also change theme from there, or switch between light and dark.
+  - What you do to tasks can be undone with Ctrl+Z. Your own plugins can add their own actions.
+- **Links you can click.** Web addresses and task numbers work in descriptions and notes.
+  - Hold the mouse over a link to see where it goes before you click.
+  - While you are editing a description, use Ctrl+click.
+- **Tags and priority in the title.** Type "Photos load slowly #bug !high" when you add a task.
+  - You see the finished card before you press Enter.
+  - hubba suggests the board's own tags after #.
+- **The icon follows your theme.** hubba's icon in the taskbar and by the clock matches the theme you use.
+  - On Windows, the icon you pinned to the taskbar and the one in the Start menu change too.
+  - An icon you chose yourself for a shortcut is left alone.
+
+### Improvements
+
+- **Cards glide to their new place.** A moved card glows for a moment, also when your AI moved it.
+  - If your computer is set to show fewer animations, cards move at once instead.
+- **Right-click to move a card.** The menu now changes both column and priority.
+- **See what is stuck.** After 3 days in In progress, the card shows how long it has been there.
+- **Your AI keeps cards up to date.** hubba reminds it if it forgets to move a card or write a note.
+- **Updates are double-checked.** hubba only installs an update that matches the file on GitHub.
+  - If it doesn't match, the download is thrown away and you keep the version you have.
+- **A clearer guide for building plugins.** It now covers logins, testing and publishing step by step.
+
+### Bug fixes
+
+- **Progress bars show their full length.** The empty part was invisible in several themes.
+- **Clear message when a server is off.** Plugins showed a technical error, and now they say what to check.
+
 ## 0.2.29 (2026-12-24)
 
 ### Features
