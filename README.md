@@ -148,7 +148,7 @@ again.
   doesn't matter, accents are optional and small typos are forgiven: `katt låda` and
   `lada katt` both find "Kattlåda".
 - **Do things from the same place**: `Ctrl+K` and "move done", "new", "archive" or "theme
-  folio". Plugins can add their own.
+  relay". Plugins can add their own.
 - **Eight themes**, dark and light: hubba's own two (with a choice of accent colour), Fjord,
   Relay, Cabaret, Folio, Sorbet and Offset.
 - **Your data stays on your computer**, as plain JSON files (`hubba where` shows the

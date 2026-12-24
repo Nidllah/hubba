@@ -468,13 +468,7 @@ impl HubApp {
                 }
             }
             Does::Act(None, action) => {
-                if let Some(t) = theme::find(&action.id) {
-                    // It is asked for by name, so it shows now, dark or light.
-                    self.settings.update(|s| {
-                        s.pick_theme(t);
-                        s.dark = t.dark;
-                    });
-                }
+                self.settings.update(|s| commands::run(s, &action.id));
             }
         }
         false

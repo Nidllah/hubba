@@ -4,7 +4,7 @@
 //! [`hubba_core::Plugin::actions`].
 
 use hubba_core::search::Matcher;
-use hubba_core::theme::THEMES;
+use hubba_core::theme::{self, THEMES};
 use hubba_core::SearchAction;
 
 use crate::settings::Settings;
@@ -17,23 +17,55 @@ const EACH: usize = ROWS / 2;
 /// Who does it: a plugin (its place in the list), or the app itself.
 pub type Doer = Option<usize>;
 
-/// Another theme, dark or light, in the same order as in Settings.
+const DARK_MODE: &str = "dark-mode";
+const LIGHT_MODE: &str = "light-mode";
+
+/// The app's own: another theme for dark or light mode, in the same order as in Settings,
+/// and switching between the modes. Like in Settings, a theme never switches the mode
+/// (T-192), so one for the other mode says so.
 pub fn themes(settings: &Settings) -> Vec<SearchAction> {
-    let now = settings.theme().id;
-    THEMES
-        .iter()
-        .filter(|t| t.id != now)
-        .map(|t| SearchAction {
-            id: t.id.to_owned(),
-            title: format!("Theme: {}", t.name),
-            place: "Settings".into(),
-            keywords: format!(
-                "change appearance colours {}",
-                if t.dark { "dark" } else { "light" }
-            ),
-            choices: Vec::new(),
+    let action = |id: &str, title: String, keywords: &str| SearchAction {
+        id: id.to_owned(),
+        title,
+        place: "Settings".into(),
+        keywords: keywords.to_owned(),
+        choices: Vec::new(),
+    };
+    let mode = |dark: bool| if dark { "dark" } else { "light" };
+    let (now, other) = (settings.dark, !settings.dark);
+    let mut all: Vec<_> = [now, other]
+        .into_iter()
+        .flat_map(|dark| THEMES.iter().filter(move |t| t.dark == dark))
+        .filter(|t| t.id != settings.theme_of(t.dark).id)
+        .map(|t| {
+            let title = if t.dark == now {
+                format!("Theme: {}", t.name)
+            } else {
+                format!("Theme: {} for {} mode", t.name, mode(t.dark))
+            };
+            let keywords = format!("change appearance colours {}", mode(t.dark));
+            action(t.id, title, &keywords)
         })
-        .collect()
+        .collect();
+    all.push(action(
+        if other { DARK_MODE } else { LIGHT_MODE },
+        format!("Switch to {} mode", mode(other)),
+        "change theme appearance colours",
+    ));
+    all
+}
+
+/// Do one of [`themes`].
+pub fn run(settings: &mut Settings, id: &str) {
+    match id {
+        DARK_MODE => settings.dark = true,
+        LIGHT_MODE => settings.dark = false,
+        _ => {
+            if let Some(t) = theme::find(id) {
+                settings.pick_theme(t);
+            }
+        }
+    }
 }
 
 /// The actions that match, with their score. One with choices ("Move T-12 to another
@@ -109,8 +141,34 @@ mod tests {
         assert_eq!(typed("archive", &all), ["Archive everything in Done"]);
         assert_eq!(typed("high", &all), ["Set GA-6 to High"]);
         let themes = typed("theme", &all);
-        assert_eq!(themes.len(), THEMES.len() - 1, "all but the one in use");
-        assert_eq!(typed("theme light", &all).len(), 4);
+        // All but the two in use, and the switch between dark and light.
+        assert_eq!(themes.len(), THEMES.len() - 1);
+        assert_eq!(themes.last().unwrap(), "Switch to light mode");
+        assert_eq!(typed("theme folio", &all)[0], "Theme: Folio for light mode");
+    }
+
+    #[test]
+    fn a_theme_never_switches_between_dark_and_light() {
+        let mut s = Settings::default();
+        run(&mut s, "folio");
+        assert_eq!(
+            (s.theme().id, s.theme_of(false).id),
+            ("hubba-dark", "folio")
+        );
+        run(&mut s, "fjord");
+        assert_eq!(s.theme().id, "fjord");
+        let titles =
+            |s: &Settings| -> Vec<String> { themes(s).into_iter().map(|a| a.title).collect() };
+        assert!(!titles(&s)
+            .iter()
+            .any(|t| t.contains("Folio") || t.contains("Fjord")));
+
+        let switch = themes(&s).pop().unwrap();
+        run(&mut s, &switch.id);
+        assert_eq!(s.theme().id, "folio");
+        assert_eq!(titles(&s).last().unwrap(), "Switch to dark mode");
+        assert!(titles(&s).contains(&"Theme: Sorbet".to_owned()));
+        assert!(titles(&s).contains(&"Theme: Relay for dark mode".to_owned()));
     }
 
     #[test]
