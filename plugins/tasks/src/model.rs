@@ -1967,7 +1967,8 @@ pub fn parse_tags(s: &str) -> Vec<String> {
 pub const TASK_HELP: [(&str, &str); 6] = [
     (
         "Description",
-        "What needs to be done. Included when you copy the task for Claude.",
+        "What needs to be done. Included when you copy the task for Claude. Web links and task \
+         numbers can be clicked, here and in notes.",
     ),
     (
         "Notes",
@@ -1975,7 +1976,7 @@ pub const TASK_HELP: [(&str, &str); 6] = [
     ),
     (
         "Tags",
-        "Click a tag on the board to show only those tasks, Ctrl+click to add more, \
+        "Write #tag or !high in a new task's title to set it right away. Click a tag on the board to show only those tasks, Ctrl+click to add more, \
          right-click to change its colour. Tasks tagged issue or bug have a red edge.",
     ),
     (

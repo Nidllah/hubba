@@ -31,6 +31,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/theme/fjord.rs …   A theme each (its fonts and pictures are in assets/themes/)
   src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
+  src/web.rs             Web addresses in text: where one ends, which site it goes to
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the
                            fonts a theme brings
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
@@ -81,6 +82,9 @@ plugins/tasks/         The first plugin: a task board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)
+  src/links.rs           Web links and task keys in notes and descriptions can be clicked
+  src/quick.rs           "#bug !high" in a new task's title: what it means, suggestions
+  src/quick_ui.rs        The "New task" field, and what is shown under it before Enter
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
   src/lib.rs             Plugin impl + agent tools

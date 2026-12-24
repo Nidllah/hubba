@@ -16,6 +16,7 @@ use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
 use crate::glide::{Glide, Way};
+use crate::links;
 use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
     DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
@@ -35,7 +36,9 @@ pub struct UiState {
     pub selected: Option<u64>,
     /// Set when another process changed the data, so text drafts get refreshed.
     pub external_change: bool,
-    new_title: String,
+    pub(crate) new_title: String,
+    /// What is under the "New task" field (T-200).
+    pub(crate) quick: crate::quick_ui::Quick,
     draft: Draft,
     pub safety: crate::safety_ui::Safety,
     /// The task whose "changed on two devices" dialog is open.
@@ -417,37 +420,7 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = theme::main_button(ui, p, "+ New task");
-            let edit = ui.add(
-                TextEdit::singleline(&mut plugin.ui.new_title)
-                    .hint_text(match &plugin.view.get().board {
-                        Some(b) => format!("New task in {b}…"),
-                        None => "New task title…".to_owned(),
-                    })
-                    .background_color(p.board.new_task)
-                    .desired_width(260.0)
-                    .margin(Margin::symmetric(10, 6)),
-            );
-            let left = edit::left(&edit);
-            if left == Some(Left::Esc) {
-                plugin.ui.new_title.clear();
-            }
-            let enter = left == Some(Left::Enter);
-            if (add.clicked() || enter) && !plugin.ui.new_title.trim().is_empty() {
-                let title = std::mem::take(&mut plugin.ui.new_title);
-                let board = plugin.view.get().board.clone();
-                let id = plugin.store.update(|b| {
-                    let t = b.create(&title);
-                    // A task made in a board belongs to it (gets its tag) and is
-                    // numbered on it (T-158).
-                    t.tags.extend(board);
-                    let id = t.id;
-                    b.give_key(id);
-                    id
-                });
-                plugin.ui.selected = Some(id);
-            } else if add.clicked() || start_new {
-                edit.request_focus();
-            }
+            crate::quick_ui::field(plugin, ui, p, add.clicked(), start_new);
         });
     });
 }
@@ -1394,14 +1367,15 @@ fn move_card(plugin: &mut TasksPlugin, id: u64, to: Status) {
 }
 
 #[derive(Clone, Copy)]
-struct CardInfo<'a> {
-    selected: bool,
-    conflict: bool,
-    /// In an older version of the board (T-178): the card is only there to look at.
-    old: bool,
-    mark: Option<&'a Mark>,
+pub(crate) struct CardInfo<'a> {
+    pub selected: bool,
+    pub conflict: bool,
+    /// Only there to look at: in an older version of the board (T-178), or a task being
+    /// typed (T-200).
+    pub old: bool,
+    pub mark: Option<&'a Mark>,
     /// Just moved: how strongly it glows, from 0 to 1 (T-197).
-    glow: f32,
+    pub glow: f32,
 }
 
 /// What restoring an older version does to a task, shown on its card (T-178).
@@ -1938,7 +1912,7 @@ fn card_key(task: u64) -> egui::Id {
 }
 
 /// Where the clickable parts of a card ended up.
-struct CardParts {
+pub(crate) struct CardParts {
     /// The task number ("T-12"): click copies the task for Claude.
     key: egui::Rect,
     /// Each tag chip.
@@ -2497,7 +2471,7 @@ fn paint_stripe(ui: &egui::Ui, p: &Palette, board: &Board, t: &Task, rect: egui:
 /// Draws one card where the next widget goes, only to look at. Returns its clickable parts
 /// and where it is.
 #[allow(clippy::too_many_arguments)]
-fn card_face(
+pub(crate) fn card_face(
     ui: &mut egui::Ui,
     p: &Palette,
     lk: &BoardColors,
@@ -2986,6 +2960,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 
     let mut to_board: Option<String> = None;
+    // A task key that was clicked in the description or a note (T-203).
+    let mut follow: Option<u64> = None;
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -3112,13 +3088,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
             ui.add_space(12.0);
             theme::section_heading(ui, p, "Description");
-            let desc = ui.add(
-                TextEdit::multiline(&mut draft.description)
-                    .id_salt(("task-description", id))
-                    .hint_text("What needs to be done? Links, acceptance criteria…")
-                    .desired_rows(5)
-                    .desired_width(f32::INFINITY),
-            );
+            let desc = description_field(ui, p, store.get(), &task, &mut draft.description);
+            follow = follow.or(desc.1);
+            let desc = desc.0;
             if desc.changed() {
                 let v = draft.description.clone();
                 store.update(|b| {
@@ -3137,8 +3109,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
             ui.add_space(12.0);
             theme::section_heading(ui, p, &format!("Notes ({})", task.notes.len()));
-            for n in task.notes.iter().rev() {
-                note_view(ui, p, n);
+            for (i, n) in task.notes.iter().enumerate().rev() {
+                let link = note_view(ui, p, store.get(), &task, i, n);
+                follow = follow.or(link);
             }
             // Asked before the field is drawn, so the keys never edit the note itself.
             let note_id = ui.scope_id().with(("new_note", id));
@@ -3211,6 +3184,11 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if let Some(to) = to_board {
         crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to);
     }
+    if follow.is_some() {
+        plugin.ui.selected = follow;
+        // The other task is read from its top.
+        egui::scroll_area::State::default().store(ui.ctx(), out.id);
+    }
     let now = out.state.clamped_offset().y > 0.5;
     if now != scrolled {
         ui.data_mut(|d| d.insert_temp(body, now));
@@ -3246,7 +3224,61 @@ fn status_row(ui: &mut egui::Ui, p: &Palette, now: Status) -> Option<Status> {
     clicked
 }
 
-fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
+/// The description: a field like any other, with links that can be clicked (T-203).
+/// Returns the task whose key was clicked, too.
+fn description_field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    board: &Board,
+    task: &Task,
+    text: &mut String,
+) -> (egui::Response, Option<u64>) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let v = ui.visuals();
+    let color = v
+        .override_text_color
+        .unwrap_or_else(|| v.widgets.inactive.text_color());
+    let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+    let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+        let text = text.as_str();
+        let links = links::in_task(board, task.id, text);
+        let mut job = links::job(text, &links, &font, color, p);
+        job.wrap.max_width = width;
+        job.keep_trailing_whitespace = true;
+        for s in &mut job.sections {
+            s.format.line_height = Some(line_height);
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let has_links = !links::in_task(board, task.id, text).is_empty();
+    let mut field = TextEdit::multiline(text)
+        .id_salt(("task-description", task.id))
+        .hint_text("What needs to be done? Links, acceptance criteria…")
+        .desired_rows(5)
+        .desired_width(f32::INFINITY);
+    if has_links {
+        field = field.layouter(&mut layout);
+    }
+    let out = field.show(ui);
+    let resp = out.response.response;
+    let links = links::in_task(board, task.id, text);
+    let drawn = (&*out.galley, out.galley_pos);
+    let edited = resp.has_focus();
+    let id = resp.id.with("links");
+    let open = links::follow(ui, p, board, id, text, &links, drawn, edited);
+    (resp, open)
+}
+
+/// One note, with links that can be clicked. Returns the task whose key was clicked.
+fn note_view(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    board: &Board,
+    task: &Task,
+    index: usize,
+    n: &Note,
+) -> Option<u64> {
+    let mut open = None;
     let mine = n.author == "me";
     let who = if mine { "You" } else { &n.author };
     let i = usize::from(mine);
@@ -3268,10 +3300,30 @@ fn note_view(ui: &mut egui::Ui, p: &Palette, n: &Note) {
             let when = small(format!(" · {when}")).color(p.muted);
             ui.label(theme::texts(ui, [name, when]));
         }
-        ui.add(egui::Label::new(&n.text).wrap());
+        let links = links::in_task(board, task.id, &n.text);
+        if links.is_empty() {
+            ui.add(egui::Label::new(&n.text).wrap());
+            return;
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let job = links::job(&n.text, &links, &font, ui.visuals().text_color(), p);
+        let (at, galley, label) = egui::Label::new(job).wrap().layout_in_ui(ui);
+        // As a label does it, so the text can still be selected.
+        egui::text_selection::LabelSelectionState::label_text_selection(
+            ui,
+            &label,
+            at,
+            galley.clone(),
+            ui.visuals().text_color(),
+            Stroke::NONE,
+        );
+        let id = egui::Id::unique(("task-note-links", task.id, index));
+        let drawn = (&*galley, at);
+        open = links::follow(ui, p, board, id, &n.text, &links, drawn, false);
     });
     theme::note_edge(ui.painter(), p, note.response.rect);
     ui.add_space(4.0);
+    open
 }
 
 #[cfg(test)]

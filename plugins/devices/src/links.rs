@@ -2,8 +2,9 @@
 //! browser. Only `http` and `https` links are sent or opened (no `file:`, no programs).
 //! No networking here; `service.rs` decides who may send.
 
+use hubba_core::web::host_of;
 /// Longest link we send or open.
-pub const MAX_URL: usize = 8 * 1024;
+pub use hubba_core::web::MAX_URL;
 
 /// Clean up what a person or agent typed into a link we can open, or say why not.
 /// "example.com/page" becomes "https://example.com/page".
@@ -56,17 +57,6 @@ fn looks_like_scheme(t: &str) -> bool {
         }
         None => false,
     }
-}
-
-/// "example.com" from "https://user@example.com:8080/x?y".
-pub fn host_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit('@').next().unwrap_or("");
-    if host.starts_with('[') {
-        return host.split(']').next().map_or("", |h| &host[..=h.len()]);
-    }
-    host.split(':').next().unwrap_or("")
 }
 
 /// Short text for messages: "example.com".
@@ -157,9 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn hosts() {
-        assert_eq!(host_of("https://u:p@www.ex.se:81/x"), "www.ex.se");
-        assert_eq!(host_of("http://[::1]:80/"), "[::1]");
+    fn short_names() {
         assert_eq!(short("https://www.youtube.com/watch?v=1"), "youtube.com");
     }
 }
