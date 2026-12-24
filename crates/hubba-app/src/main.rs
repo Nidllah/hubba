@@ -21,6 +21,7 @@ mod ai_config;
 mod ai_ui;
 mod ai_yaml;
 mod app;
+mod app_icon;
 mod autostart;
 mod claude;
 mod commands;

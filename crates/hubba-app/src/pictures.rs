@@ -126,6 +126,7 @@ mod tests {
                     above_bottom: 100.0,
                     focus: 0.6,
                 }),
+                icon: None,
             },
         );
         assert!(p.logo.is_none(), "a broken file falls back to hubba's own");

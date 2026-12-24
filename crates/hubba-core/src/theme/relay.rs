@@ -3,7 +3,7 @@
 use egui::{Color32, CornerRadius};
 
 use super::look::{
-    BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
+    AppIcon, BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
     TextSizes, Theme, Wordmark,
 };
 use super::style::{
@@ -55,6 +55,10 @@ pub static RELAY: Theme = Theme {
             above_bottom: 141.0,
             // The dish.
             focus: 0.53,
+        }),
+        icon: Some(AppIcon {
+            large: include_bytes!("../../assets/themes/relay/icon.png"),
+            small: include_bytes!("../../assets/themes/relay/icon-small.png"),
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/relay/name.ttf")),

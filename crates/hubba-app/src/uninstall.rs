@@ -104,6 +104,13 @@ pub fn uninstall(data_dir: &Path, delete_data: bool) -> Report {
         }
     }
 
+    // The menu entry's icons, one per theme it has had (T-193).
+    if cfg!(target_os = "linux") {
+        if let Some(b) = directories::BaseDirs::new() {
+            let _ = std::fs::remove_dir_all(crate::app_icon::linux_icon_dir(b.home_dir()));
+        }
+    }
+
     let mut menu_removed = false;
     for f in shortcut_files() {
         if f.exists() {

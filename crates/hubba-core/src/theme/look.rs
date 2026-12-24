@@ -74,7 +74,13 @@ pub static HUBBA_LIGHT: Theme = Theme {
     palette: Palette::light,
     details: [Details::FULL; 3],
     fonts: Fonts::HUBBA,
-    pictures: Pictures::HUBBA,
+    pictures: Pictures {
+        icon: Some(AppIcon {
+            large: include_bytes!("../../assets/themes/hubba-light/icon.png"),
+            small: include_bytes!("../../assets/themes/hubba-light/icon-small.png"),
+        }),
+        ..Pictures::HUBBA
+    },
     name_font: None,
 };
 
@@ -437,6 +443,18 @@ pub struct Pictures {
     pub wordmark: Option<Wordmark>,
     /// A still picture near the bottom of the sidebar, behind everything there.
     pub sidebar: Option<SidebarArt>,
+    /// Instead of the program's own icon in the taskbar and the tray.
+    pub icon: Option<AppIcon>,
+}
+
+/// The icon outside the window: the taskbar, the tray, the app menu. Square PNGs that
+/// must stand out on a dark and on a light taskbar, so on a tile of their own.
+#[derive(Clone, Copy, Debug)]
+pub struct AppIcon {
+    /// 256 pixels.
+    pub large: &'static [u8],
+    /// The same with fewer details, for 24 pixels and below. 64 pixels, to be scaled down.
+    pub small: &'static [u8],
 }
 
 /// The name beside the logo, as a picture.
@@ -464,6 +482,7 @@ impl Pictures {
         logo: None,
         wordmark: None,
         sidebar: None,
+        icon: None,
     };
 }
 

@@ -3,7 +3,7 @@
 use egui::{Color32, CornerRadius, Shadow};
 
 use super::look::{
-    BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
+    AppIcon, BoardColors, Corners, Details, Font, Fonts, NoteColors, Palette, Pictures, SidebarArt,
     TextSizes, Theme, Wordmark,
 };
 use super::style::{
@@ -48,6 +48,10 @@ pub static SORBET: Theme = Theme {
             above_bottom: 134.0,
             // The sun.
             focus: 0.69,
+        }),
+        icon: Some(AppIcon {
+            large: include_bytes!("../../assets/themes/sorbet/icon.png"),
+            small: include_bytes!("../../assets/themes/sorbet/icon-small.png"),
         }),
     },
     name_font: Some(include_bytes!("../../assets/themes/sorbet/name.ttf")),
