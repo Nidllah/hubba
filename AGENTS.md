@@ -21,7 +21,8 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/search.rs          Fuzzy, word-order-independent search (with tests)
   src/shortcuts.rs       Keyboard shortcuts the user can change; a plugin lists its own
                            in `Plugin::shortcuts` and asks `shortcuts::pressed`
-  src/storage.rs         JsonStore: atomic JSON files that reload when changed outside
+  src/storage.rs         JsonStore: atomic JSON files that reload when changed outside; the
+                           window and every `hubba mcp` take turns saving (a lock per file)
   src/history.rs         Old versions of those files: which ones are kept, compressed
   src/sync.rs            SyncHub (hand data to other devices), version vectors, clocks
   src/theme/look.rs      What a theme is: colours, corners, text sizes, fonts, pictures
@@ -65,6 +66,7 @@ crates/hubba-app/      The binary `hubba`
   src/instance.rs        One window per data folder: a second start shows the first
   src/uninstall.rs       `hubba uninstall`: what is removed, Windows "Installed apps" entry
   src/uninstall_ui.rs    The small "Uninstall hubba" window (asks first)
+  tests/several_agents.rs  Several `hubba mcp` processes at once lose nothing
   assets/                App icon (PNG) for the window and the tray
 plugins/tasks/         The first plugin: Jira-style task board
   AGENT_GUIDE.md         How an AI should use the boards and keep the person in the loop
@@ -119,7 +121,11 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
 3. **Store data only through `ctx.store(...)` (`JsonStore`).** Never write files
    elsewhere. (Binary files such as pictures go under `ctx.plugin_dir(<id>)`, with only
    a small reference in the JSON; see the tasks plugin's `images.rs`.) This keeps data in one folder and lets the window and the MCP server share
-   it. To sync a plugin's data between computers, publish it with
+   it. They are separate processes that save the same files, so change data only inside
+   `store.update(|data| …)`: decide what to write from the `data` it hands you, never from
+   something read earlier. When a tool looks something up first and changes it in a second
+   step, keep `let held = store.hold()?` until it's done, or another process may save in
+   between. A tool must not answer "done" when `store.unsaved()` says it isn't. To sync a plugin's data between computers, publish it with
    `ctx.sync_hub().publish(doc, json)` and merge what `take_inbox(doc)` returns (only in
    the window, i.e. when `ctx.background_services()`); see the tasks plugin's `sync.rs`.
 4. **Separate data from UI.** Put data types and operations in `model.rs` with unit tests;
