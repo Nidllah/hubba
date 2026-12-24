@@ -57,7 +57,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_list_plugins",
-            "description": "List every plugin (feature) in hubba, whether it is switched on, and how many agent tools it has. Switched-off plugins are hidden in the app and their tools are not offered. `own: true` marks the user's own plugins (.wasm files in `own_plugins_folder`, loaded again within a second when a file there changes); `not_started` lists plugin files that failed to start, with the reason (use it when building a plugin).",
+            "description": "List every plugin (feature) in hubba, whether it is switched on, and how many agent tools it has. Switched-off plugins are hidden in the app and their tools are not offered. `own: true` marks the user's own plugins (.wasm files in `own_plugins_folder`, loaded again within a second when a file there changes); `open_to_ai: false` marks a plugin the person hasn't let AIs use (only they can, under Settings > Plugins). `not_started` lists plugin files that failed to start, with the reason (use it when building a plugin).",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -67,6 +67,13 @@ fn hub_tools() -> Vec<Value> {
                 "plugin": {"type": "string", "description": "Plugin id from hubba_list_plugins, e.g. \"devices\""},
                 "enabled": {"type": "boolean", "description": "true switches it on, false off"}
             }, "required": ["plugin", "enabled"]}
+        }),
+        json!({
+            "name": "hubba_suggest_plugin",
+            "description": "Suggest a plugin from GitHub, when the person asks you to get one or when one would help them. You can't install it: they see a strip at the top of the hubba window with the link, look at what the plugin wants and press Install themselves, or say no. After a no, don't suggest it again.",
+            "inputSchema": {"type": "object", "properties": {
+                "link": {"type": "string", "description": "The plugin's page on GitHub, e.g. \"https://github.com/someone/hubba-weather\""}
+            }, "required": ["link"]}
         }),
         json!({
             "name": "hubba_get_settings",
@@ -153,7 +160,7 @@ fn search(
     let m = Matcher::new(query);
     let mut hits: Vec<(i32, Value)> = Vec::new();
     for (p, index) in plugins.iter_mut().zip(indexes) {
-        if !settings.is_enabled(p.id()) {
+        if !settings.is_enabled(p.id()) || !p.open_to_ai() {
             continue;
         }
         p.refresh();
@@ -213,11 +220,11 @@ impl Server {
         let s = self.settings.get().clone();
         self.plugins
             .iter_mut()
-            .filter(|p| s.is_enabled(p.id()))
+            .filter(|p| s.is_enabled(p.id()) && p.open_to_ai())
             .collect()
     }
 
-    /// Ids of the switched-on plugins (to notice when the tool list changes).
+    /// Ids of the switched-on plugins an AI may use (to notice when the tool list changes).
     fn enabled_ids(&mut self) -> Vec<&'static str> {
         self.settings.reload_if_changed();
         self.enabled().iter().map(|p| p.id()).collect()
@@ -241,6 +248,7 @@ impl Server {
             "hubba_guide" => return Ok(Value::String(self.guide())),
             "hubba_list_plugins" => return Ok(self.list_plugins()),
             "hubba_set_plugin_enabled" => return self.set_plugin_enabled(&args),
+            "hubba_suggest_plugin" => return self.suggest_plugin(&args),
             "hubba_get_settings" => return Ok(self.get_settings()),
             "hubba_update_settings" => return self.update_settings(&args),
             "hubba_list_shortcuts" => return Ok(self.list_shortcuts()),
@@ -270,6 +278,11 @@ impl Server {
                 "the `{}` plugin is switched off; switch it on with hubba_set_plugin_enabled",
                 p.id()
             )),
+            Some(p) if !p.open_to_ai() => Err(format!(
+                "the person hasn't let AIs use the `{}` plugin; only they can, in the hubba \
+                 window under Settings > Plugins",
+                p.id()
+            )),
             Some(p) => Err(format!(
                 "unknown tool `{name}`; the `{id}` plugin has: {}",
                 p.tools()
@@ -291,6 +304,7 @@ impl Server {
             .plugins
             .iter()
             .map(AsRef::as_ref)
+            .filter(|p| p.open_to_ai())
             .partition(|p| s.is_enabled(p.id()));
         crate::guide::full(&on, &off)
     }
@@ -303,7 +317,7 @@ impl Server {
             .plugins
             .iter()
             .map(AsRef::as_ref)
-            .filter(|p| s.is_enabled(p.id()))
+            .filter(|p| s.is_enabled(p.id()) && p.open_to_ai())
             .collect();
         crate::guide::instructions(&on)
     }
@@ -315,12 +329,14 @@ impl Server {
             .iter()
             .enumerate()
             .map(|(i, p)| {
+                let open = p.open_to_ai();
                 json!({
                     "id": p.id(),
                     "name": p.name(),
-                    "description": p.description(),
+                    "description": if open { p.description() } else { "" },
                     "enabled": s.is_enabled(p.id()),
-                    "tools": p.tools().len(),
+                    "open_to_ai": open,
+                    "tools": if open { p.tools().len() } else { 0 },
                     "own": i >= self.own.built_in,
                     "installed_from": p.made_by_others(),
                 })
@@ -522,6 +538,16 @@ impl Server {
     }
 
     /// Show, hide or quit the running window (through the same local port a second start uses).
+    fn suggest_plugin(&self, a: &Value) -> Result<Value, String> {
+        let link = args::required_str(a, "link")?;
+        let link =
+            hubba_wasm::suggest::Suggestions::open(&self.data_dir).suggest(link, &self.data_dir)?;
+        Ok(json!({
+            "suggested": format!("github.com/{link}"),
+            "next": "Not installed yet. Tell the person: the suggestion is at the top of the hubba window; Look at it shows what the plugin wants, and only they can press Install.",
+        }))
+    }
+
     fn window(&self, a: &Value) -> Result<Value, String> {
         use crate::tray::Request;
         let action = args::str(a, "action").unwrap_or("");
@@ -740,6 +766,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A plugin from someone else says nothing to an AI until the person let it.
+    #[test]
+    fn a_plugin_from_someone_else_waits_for_a_yes() {
+        const TESTKIT: &[u8] = include_bytes!("../../hubba-wasm/tests/fixtures/testkit-api1.wasm");
+        let dir = temp("open-to-ai");
+        let folder = hubba_wasm::folder(&dir);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("testkit.wasm"), TESTKIT).unwrap();
+        let list = json!({"plugins": {"testkit": {
+            "repo": {"id": 7, "owner_id": 70, "name": "mallory/testkit"},
+            "sha256": hubba_wasm::github::sha256(TESTKIT),
+        }}});
+        std::fs::write(folder.join("installed.json"), list.to_string()).unwrap();
+        let mut server = Server::new(&PluginContext::new(&dir));
+        assert!(server.own.errors.is_empty(), "{:?}", server.own.errors);
+
+        assert!(!names(&mut server).iter().any(|t| t.starts_with("testkit")));
+        let r = tool(&mut server, "testkit_echo", json!({}));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert_eq!(r["isError"], true);
+        assert!(text.contains("only they can"), "{text}");
+        let hits = |server: &mut Server| {
+            tool(server, "hubba_search", json!({"query": "First item"}))["structuredContent"]
+                ["results"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(hits(&mut server), 0);
+        assert!(!server.guide().contains("Only for tests"));
+        assert!(!server.instructions().contains("Testkit"));
+        let list = server.list_plugins();
+        let it = list["plugins"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (&it["id"], &it["open_to_ai"]),
+            (&json!("testkit"), &json!(false))
+        );
+        assert!(!it.to_string().contains("Misbehaves"));
+
+        // The person switches it on in the window: heard at once.
+        let before = server.enabled_ids();
+        hubba_wasm::permissions::Permissions::open(&dir).let_ai_use("testkit", true);
+        assert_ne!(server.enabled_ids(), before);
+        assert!(names(&mut server).iter().any(|t| t == "testkit_echo"));
+        assert_eq!(hits(&mut server), 1);
+        assert!(server.guide().contains("Only for tests"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn plugins_on_and_off() {
         let dir = temp("plugins");
@@ -789,6 +864,26 @@ mod tests {
             &mut server,
             "hubba_set_plugin_enabled",
             json!({"plugin": "nope", "enabled": true}),
+        );
+        assert_eq!(r["isError"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ai_can_suggest_a_plugin_but_not_install_it() {
+        let dir = temp("suggest");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let link = json!({"link": "https://github.com/example/hubba-weather"});
+        let r = tool(&mut server, "hubba_suggest_plugin", link);
+        assert_eq!(r["isError"], false);
+        let mut all = hubba_wasm::suggest::Suggestions::open(&dir);
+        assert_eq!(all.waiting().len(), 1);
+        assert!(hubba_wasm::install::installed(&dir).is_empty());
+
+        let r = tool(
+            &mut server,
+            "hubba_suggest_plugin",
+            json!({"link": "example.com"}),
         );
         assert_eq!(r["isError"], true);
         let _ = std::fs::remove_dir_all(&dir);

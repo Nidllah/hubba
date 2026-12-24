@@ -22,7 +22,7 @@ a notes page, a Home Assistant panel, …)? Make a plugin for it.
 
 There are two kinds of plugins:
 
-- **Your own plugins** are one `.wasm` file each, in the `my-plugins` folder of your
+- **Your own plugins** (and those others share) are one `.wasm` file each, in the `my-plugins` folder of your
   data folder. hubba updates never touch them, so they keep working after every update.
   Write one in Rust with the small `hubba-plugin` crate: it can save data, offer tools
   to your AI and items to the search bar, and draw its own page with hubba's widgets. It runs in a sandbox, so a broken plugin can't
@@ -31,6 +31,13 @@ There are two kinds of plugins:
 
   > Read examples/plugins/README.md in the hubba repo and make me a plugin that keeps my
   > reading list.
+
+  To install a plugin somebody shares on GitHub: **Settings → Plugins → + Add from GitHub**
+  and paste the link. hubba shows what it wants to reach before anything is installed, and
+  your AI can't use it until you say so. Each plugin has its own **Update** button; nothing
+  updates by itself, and hubba asks again when an update wants more. Your AI can suggest a
+  plugin too: it shows as a strip at the top of the window, and you say yes or no. To share yours, see
+  [Share it on GitHub](examples/plugins/README.md#5-share-it-on-github).
 
 - **Built-in plugins** (Tasks, Devices) are compiled into hubba itself. Use this way to
   add something to hubba for everyone, as a pull request. [AGENTS.md](AGENTS.md) walks

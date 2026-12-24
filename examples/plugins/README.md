@@ -149,6 +149,10 @@ Rules:
   user and asks separately, since anyone on the network can read it. Redirects only work to
   hosts the user allowed. Requests run in the background: start one, keep it, and `poll()` it in
   `refresh` or `ui`. In a tool call you can `wait()` for it.
+- Does the plugin talk to a server of the user's own, such as Home Assistant, or need a key?
+  Declare it in `logins` in `info` and ask for `login:<key>/<path>`. hubba asks for the
+  address and key, keeps them, and adds the key to your requests; you never see it. Never ask
+  for a key on your own page. `hubba_plugin::Login` has a complete example.
 - To hear at once when something happens (a lamp was switched), keep a connection open with
   `hubba_plugin::ws` instead of asking every second. Same hosts, same question to the user;
   the module's documentation has an example. Take in what came at the start of both
@@ -160,6 +164,85 @@ Rules:
 - A tool returns `Ok(json)` or `Err("what went wrong, for the AI")`.
 - Test your logic with plain `cargo test`: outside hubba, `JsonStore` keeps files in
   memory (see the test at the end of `jot/src/lib.rs`).
+
+### Talking to the user's own server
+
+Home Assistant, a NAS, a printer: only the user knows its address, and it wants a key. This is
+all it takes to log in and hear at once what happens there:
+
+```rust
+use hubba_plugin::{json, now_ms, serde_json, ws, Login};
+
+// In `Info`: hubba asks for the address and key, and says `first_message` for you.
+logins: &[Login {
+    key: "home",
+    name: "Home Assistant",
+    address: "http://homeassistant.local:8123",
+    secret: "Long-lived access token",
+    help: "In Home Assistant: your profile, Security, Long-lived access tokens.",
+    header: "Authorization: Bearer {secret}",
+    first_message: r#"{"type": "auth", "access_token": "{secret}"}"#,
+}],
+
+// In the struct: `live: Option<ws::Connection>, try_again: i64, error: Option<String>`.
+// Call this first in both `refresh` and `ui`.
+fn keep_up(&mut self) {
+    if self.live.is_none() && now_ms() > self.try_again {
+        self.live = Some(ws::connect("login:home/api/websocket"));
+    }
+    while let Some(event) = self.live.as_ref().and_then(|l| l.next()) {
+        match event {
+            ws::Event::Message(text) => self.heard(&text),
+            ws::Event::Closed(why) => {
+                self.live = None;
+                self.try_again = now_ms() + 10_000;
+                // Not logged in yet: hubba already shows a "Log in" card above your page.
+                if why.permission.is_none() && self.error.is_none() {
+                    self.error = Some(why.message);
+                }
+            }
+        }
+    }
+}
+
+fn heard(&mut self, text: &str) {
+    let v: Value = serde_json::from_str(text).unwrap_or_default();
+    match v["type"].as_str() {
+        Some("auth_ok") => {
+            self.error = None;
+            // Now ask for what you want to show, with `live.send_json(&json!({..}))`.
+        }
+        // Say it in your own words: what follows is only "the server closed the connection".
+        Some("auth_invalid") => {
+            self.error = Some("The key is wrong. Change it under Settings > Plugins > Login.".into());
+        }
+        _ => {}
+    }
+}
+```
+
+- In a tool call there may be no connection yet: call `keep_up`, then `live.wait(10_000)` for the
+  next event until you have what you need.
+- When the user changes the login, hubba starts the plugin again, so nothing of the old server
+  stays in memory.
+- Ask the server only for what you show. Every message that arrives redraws your page.
+- A slider returns `true` many times a second while it is dragged. Remember the last value, and
+  send it when 200 ms have passed since you last sent one:
+
+```rust
+if ui.slider_step("Brightness", &mut lamp.brightness, 1.0, 100.0, 1.0) {
+    self.unsent = Some(lamp.brightness);
+}
+if self.unsent.is_some() {
+    if now_ms() - self.sent_at > 200 {
+        self.sent_at = now_ms();
+        let brightness = self.unsent.take();
+        // … send it
+    } else {
+        hubba_plugin::request_repaint(); // come back for the rest
+    }
+}
+```
 
 ## 4. Build and install
 
@@ -177,6 +260,56 @@ prints the data folder: usually `%APPDATA%\hubba\data` on Windows,
 If the plugin doesn't appear, `hubba install-plugin` or the AI tool `hubba_list_plugins`
 (`not_started`) says why.
 
+## 5. Share it on GitHub
+
+Others install your plugin by pasting the link to its repository in
+**Settings → Plugins → + Add from GitHub**. For that it needs:
+
+- a **public repository** of its own, one plugin in each;
+- a **release** (not a draft or pre-release) with **exactly one `.wasm` file** in it;
+- a **README.md that says what it is for**, with pictures. hubba shows its beginning to people
+  before they install, next to what the plugin wants to reach.
+
+What hubba takes from the README, as it was at the release's tag:
+
+- **the text before the first `##` heading**, up to 700 characters. Two or three sentences on
+  what you can do with it, and perhaps a short list. How to build it goes further down;
+- **the first three pictures**, from anywhere in it: PNG or JPEG files in the same repository,
+  at most 5 MB each, about 1000 pixels wide and wider than they are high. Real pictures of the
+  plugin's page. SVG, GIF and pictures on other sites (badges too) are left out.
+
+```markdown
+# Weather for hubba
+
+The weather for the coming days, where you are. Rain is shown an hour before it comes.
+
+![This week](docs/week.png)
+
+## Build it yourself
+```
+
+```
+git tag v1.0.0
+git push origin v1.0.0
+gh release create v1.0.0 target/wasm32-unknown-unknown/release/weather.wasm --notes "First version"
+```
+
+An update is a new release with a new tag, and the notes are what people read under "What's
+new". People press **Update** themselves; nothing updates on its own.
+
+- Never change the plugin's `id` between releases: its saved data and permissions belong to it.
+- Declare only the hosts it needs. People see all of them before they install, and an update
+  that wants more asks them again.
+- Need a key or the address of the user's own server? Declare it in `Info.logins`. hubba asks
+  for it and keeps it; never ask for one on your own page, and never put one in the code.
+- An AI can't use an installed plugin until its user switches that on, so the page must be
+  useful without one.
+- hubba compares the file with GitHub's checksum. Don't replace a file in a release: make a
+  new release.
+
+To try it as others get it, first remove the copy you put in `my-plugins` yourself (hubba
+never overwrites a file of your own), then add it from GitHub.
+
 ## What hubba protects you from
 
 A plugin can't take hubba down. If it crashes, runs forever (an endless loop) or uses
@@ -185,7 +318,8 @@ the next time it's used. Its saved data is kept, and hubba keeps old versions of
 file in a `.history` folder.
 
 It can't reach anything else either: not your files, programs or other plugins' data, and on
-the network only the hosts you allowed. The exact limits are in
+the network only the hosts you allowed and the servers you logged in to. It never sees the keys
+you log in with, but it can do there what the key allows. The exact limits are in
 [`ABI.md`](../../crates/hubba-plugin/ABI.md#limits); the attacks they are tested against
 are in `crates/hubba-wasm/tests/attacks.rs`.
 
