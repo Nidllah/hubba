@@ -18,6 +18,7 @@
 
 mod ai_apps;
 mod ai_config;
+mod ai_text;
 mod ai_ui;
 mod ai_yaml;
 mod app;

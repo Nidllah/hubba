@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::ai_config::{self, Change, Format, State};
+use crate::ai_text::{self, Instructions};
 use crate::claude::{self, Launch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,9 +210,65 @@ impl AiApp {
         ai_config::connect(&self.file(folders), self.format, launch, extra)
     }
 
-    /// `Ok(false)`: hubba wasn't there.
+    /// Take out hubba's entry and its text in the app's instructions. `Ok(false)`: hubba
+    /// wasn't there.
     pub fn disconnect(&self, folders: &Folders) -> Result<bool, String> {
-        ai_config::disconnect(&self.file(folders), self.format)
+        let entry = ai_config::disconnect(&self.file(folders), self.format);
+        let text = self.remove_instructions(folders);
+        Ok(entry? | text?)
+    }
+
+    /// The files with instructions the app reads in every project, the one it goes by last.
+    /// None: it has no such file, or not one to add things to.
+    fn instruction_files(&self, folders: &Folders) -> Vec<PathBuf> {
+        let settings = self.file(folders);
+        let beside = |name: &str| settings.with_file_name(name);
+        match self.which {
+            // https://learn.chatgpt.com/docs/agent-configuration/agents-md: the override,
+            // if it says anything, is read instead of the other one.
+            Id::Codex => {
+                let mut files = vec![beside("AGENTS.md")];
+                let instead = beside("AGENTS.override.md");
+                if std::fs::read(&instead).is_ok_and(|t| !t.trim_ascii().is_empty()) {
+                    files.push(instead);
+                }
+                files
+            }
+            // https://code.visualstudio.com/docs/copilot/customization/custom-instructions
+            Id::VsCode => vec![beside("copilot-instructions.md")],
+            // https://antigravity.google/docs/rules
+            Id::Antigravity => vec![folders.home.join(".gemini").join("GEMINI.md")],
+            // https://zed.dev/docs/ai/instructions
+            Id::Zed => vec![beside("AGENTS.md")],
+            // Cursor keeps these in its own settings window. Hermes only has `SOUL.md`: who
+            // it is, and it makes a standard one only while there is none.
+            Id::Cursor | Id::Hermes => Vec::new(),
+        }
+    }
+
+    pub fn instructions(&self, folders: &Folders) -> Instructions {
+        self.instruction_files(folders)
+            .last()
+            .map_or(Instructions::ByHand, |f| ai_text::state(f))
+    }
+
+    /// Ask the app to keep the board up to date. Returns the file that now says so.
+    pub fn add_instructions(&self, folders: &Folders) -> Result<PathBuf, String> {
+        let file = self
+            .instruction_files(folders)
+            .pop()
+            .ok_or_else(|| format!("hubba can't add this to {}", self.name))?;
+        ai_text::add(&file)?;
+        Ok(file)
+    }
+
+    /// `Ok(false)`: hubba's text wasn't there.
+    pub fn remove_instructions(&self, folders: &Folders) -> Result<bool, String> {
+        let mut removed = false;
+        for file in self.instruction_files(folders) {
+            removed |= ai_text::remove(&file)?;
+        }
+        Ok(removed)
     }
 }
 
@@ -254,6 +311,8 @@ pub struct Status {
     pub state: State,
     /// Behind the ✔ of a connected app.
     pub detail: String,
+    /// Is it asked to keep the board up to date by itself?
+    pub instructions: Instructions,
 }
 
 /// Every app hubba knows and whether it has hubba. Reads a handful of small files.
@@ -264,6 +323,7 @@ pub fn overview(launch: &Launch) -> Vec<Status> {
         installed: claude::installed(),
         state,
         detail,
+        instructions: claude::instructions(launch),
     }];
     if let Some(folders) = Folders::of_this_computer() {
         out.extend(APPS.iter().map(|a| Status {
@@ -271,6 +331,7 @@ pub fn overview(launch: &Launch) -> Vec<Status> {
             installed: a.installed(&folders),
             state: a.state(&folders, launch),
             detail: "Connected".into(),
+            instructions: a.instructions(&folders),
         }));
     }
     out
@@ -292,6 +353,41 @@ pub fn disconnect_lines(target: Target, launch: &Launch) -> Vec<(bool, String)> 
     }
 }
 
+/// Ask the app to keep the board up to date by itself, and say how it went.
+pub fn add_instructions(target: Target, _: &Launch) -> Vec<(bool, String)> {
+    let added = match target {
+        Target::Claude => claude::instructions_file()
+            .ok_or_else(no_home)
+            .and_then(|f| ai_text::add(&f).map(|_| f)),
+        Target::App(a) => Folders::of_this_computer()
+            .ok_or_else(no_home)
+            .and_then(|f| a.add_instructions(&f)),
+    };
+    vec![one_line(added.map(|file| {
+        format!(
+            "Added to {}. It counts from the next new chat.",
+            file.display()
+        )
+    }))]
+}
+
+/// Take that back. Says nothing when it went well: the switch shows it.
+pub fn remove_instructions(target: Target, _: &Launch) -> Vec<(bool, String)> {
+    let removed = match target {
+        Target::Claude => claude::instructions_file()
+            .ok_or_else(no_home)
+            .and_then(|f| ai_text::remove(&f)),
+        Target::App(a) => Folders::of_this_computer()
+            .ok_or_else(no_home)
+            .and_then(|f| a.remove_instructions(&f)),
+    };
+    removed.err().map(|e| (false, e)).into_iter().collect()
+}
+
+fn no_home() -> String {
+    "can't find your home folder".into()
+}
+
 fn one_line(r: Result<String, String>) -> (bool, String) {
     match r {
         Ok(line) => (true, line),
@@ -301,7 +397,7 @@ fn one_line(r: Result<String, String>) -> (bool, String) {
 
 /// `hubba connect-ai [APP]` and `hubba disconnect-ai APP`: what to print.
 pub fn command(connect: bool, app: Option<String>, launch: &Launch) -> Result<String, String> {
-    let folders = Folders::of_this_computer().ok_or("can't find your home folder")?;
+    let folders = Folders::of_this_computer().ok_or_else(no_home)?;
     let Some(name) = app else {
         let lines = APPS.iter().map(|a| {
             let state = if a.installed(&folders) {
@@ -384,6 +480,54 @@ mod tests {
             assert_eq!(app.disconnect(&f), Ok(false));
             assert_eq!(app.state(&f, &launch), State::NotConnected);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn instructions_go_where_each_app_reads_them() {
+        let d = std::env::temp_dir().join(format!("hubba-aiinstr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let f = folders(&d);
+        let home = d.join("home");
+        let app = |id: &str| AiApp::find(id).unwrap();
+        for (id, file) in [
+            ("codex", home.join(".codex/AGENTS.md")),
+            ("vscode", home.join(".copilot/copilot-instructions.md")),
+            ("antigravity", home.join(".gemini/GEMINI.md")),
+            ("zed", app("zed").file(&f).with_file_name("AGENTS.md")),
+        ] {
+            assert_eq!(app(id).instructions(&f), Instructions::NotAdded);
+            assert_eq!(app(id).add_instructions(&f), Ok(file.clone()));
+            assert!(file.is_file());
+            assert!(matches!(app(id).instructions(&f), Instructions::Added(_)));
+            // Disconnecting takes it out too, also when only the text was left.
+            assert_eq!(app(id).disconnect(&f), Ok(true));
+            assert!(!file.exists());
+        }
+        for id in ["cursor", "hermes"] {
+            assert_eq!(app(id).instructions(&f), Instructions::ByHand);
+            assert!(app(id).add_instructions(&f).is_err());
+            assert_eq!(app(id).disconnect(&f), Ok(false));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn codex_goes_by_its_override() {
+        let d = std::env::temp_dir().join(format!("hubba-override-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let f = folders(&d);
+        let codex = AiApp::find("codex").unwrap();
+        let normal = codex.add_instructions(&f).unwrap();
+        let instead = normal.with_file_name("AGENTS.override.md");
+        std::fs::write(&instead, "\n").unwrap();
+        assert!(matches!(codex.instructions(&f), Instructions::Added(_)));
+        std::fs::write(&instead, "Only this.\n").unwrap();
+        assert_eq!(codex.instructions(&f), Instructions::NotAdded);
+        assert_eq!(codex.add_instructions(&f), Ok(instead.clone()));
+        assert_eq!(codex.remove_instructions(&f), Ok(true));
+        assert!(!normal.exists());
+        assert_eq!(std::fs::read_to_string(&instead).unwrap(), "Only this.\n");
         let _ = std::fs::remove_dir_all(&d);
     }
 

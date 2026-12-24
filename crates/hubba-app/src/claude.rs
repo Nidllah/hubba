@@ -15,6 +15,7 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use crate::ai_config::{self, backup_path, Change, Format, State};
+use crate::ai_text::{self, Instructions};
 
 /// The name agents see the server under.
 pub const SERVER_NAME: &str = "hubba";
@@ -155,12 +156,38 @@ pub fn disconnect_desktop_file(path: &Path) -> Result<bool, String> {
 // ---------------------------------------------------------------------------------------
 // Claude Code
 
-/// Claude Code's own settings file. Only read here: changes go through its command.
-fn code_state(launch: &Launch) -> State {
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+/// `CLAUDE_CONFIG_DIR`, which moves everything of Claude Code's into one folder.
+fn moved_config() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| Some(directories::BaseDirs::new()?.home_dir().to_owned()));
+}
+
+/// The instructions Claude Code reads in every project
+/// (<https://code.claude.com/docs/en/memory>). Claude Desktop's chats have their own, in the
+/// person's account, so those can't be reached from here.
+pub fn instructions_file() -> Option<PathBuf> {
+    let dir = match moved_config() {
+        Some(dir) => dir,
+        None => directories::BaseDirs::new()?.home_dir().join(".claude"),
+    };
+    Some(dir.join("CLAUDE.md"))
+}
+
+/// Does Claude keep the board up to date by itself? Only Claude Code can be asked to.
+pub fn instructions(launch: &Launch) -> Instructions {
+    let Some(file) = instructions_file() else {
+        return Instructions::ByHand;
+    };
+    match ai_text::state(&file) {
+        Instructions::NotAdded if code_state(launch) != State::Connected => Instructions::ByHand,
+        state => state,
+    }
+}
+
+/// Claude Code's own settings file. Only read here: changes go through its command.
+fn code_state(launch: &Launch) -> State {
+    let dir = moved_config().or_else(|| Some(directories::BaseDirs::new()?.home_dir().to_owned()));
     dir.map_or(State::NotConnected, |d| {
         ai_config::state(&d.join(".claude.json"), DESKTOP, launch)
     })
@@ -321,6 +348,16 @@ pub fn disconnect_all() -> Vec<(bool, String)> {
         Ok(true) => lines.push((true, "Removed hubba from Claude Code.".into())),
         Ok(false) => {}
         Err(e) => lines.push((false, format!("Claude Code: {e}"))),
+    }
+    if let Some(file) = instructions_file() {
+        match ai_text::remove(&file) {
+            Ok(true) => lines.push((
+                true,
+                format!("Removed hubba's text from {}.", file.display()),
+            )),
+            Ok(false) => {}
+            Err(e) => lines.push((false, e)),
+        }
     }
     lines
 }
