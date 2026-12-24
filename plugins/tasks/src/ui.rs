@@ -2264,7 +2264,6 @@ fn card_body(
         if let Some(n) = steps_ui::on_card(t) {
             ui.add_space(2.0);
             steps_ui::bar(ui, p, n, c.selected);
-            ui.add_space(2.0);
         }
     });
     // Not the open board's own tag: every card here has it (T-172).

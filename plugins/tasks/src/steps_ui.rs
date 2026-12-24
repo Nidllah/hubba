@@ -275,7 +275,7 @@ pub(crate) fn count(ui: &mut egui::Ui, p: &Palette, (done, all): (usize, usize))
 }
 
 /// Narrower parts than this are drawn as one bar.
-const MIN_PART: f32 = 5.0;
+const MIN_PART: f32 = 10.0;
 
 /// The thin bar under a card's title: a part per step, green from the left.
 pub(crate) fn bar(ui: &mut egui::Ui, p: &Palette, (done, all): (usize, usize), open: bool) {

@@ -118,7 +118,11 @@ impl Safety {
         }
         match self.toast.as_mut().and_then(|t| t.undo.as_mut()) {
             Some(
-                Undo::Task(id) | Undo::Picture(id, _) | Undo::Moved(id, ..) | Undo::Note(id, _),
+                Undo::Task(id)
+                | Undo::Picture(id, _)
+                | Undo::Moved(id, ..)
+                | Undo::Note(id, _)
+                | Undo::Step(id, _),
             ) => to_new(id),
             Some(Undo::Tag { tasks: ids, .. } | Undo::Archive(ids)) => {
                 ids.iter_mut().for_each(to_new);
