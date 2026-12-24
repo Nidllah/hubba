@@ -1,6 +1,6 @@
 use hubba_plugin::{
-    args, json, register, ws, Action, Info, JsonStore, Login, NavStatus, Plugin, SearchItem, Text, Tool,
-    ToolResult, Ui, Value,
+    args, json, register, ws, Action, Info, JsonStore, Login, NavStatus, Plugin, SearchItem, Text,
+    Tool, ToolResult, Ui, Value,
 };
 
 pub struct Testkit {

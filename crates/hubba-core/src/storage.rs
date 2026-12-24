@@ -200,6 +200,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             data,
             stamp: None,
             history: false,
+            private: false,
             last_history: None,
             tidying: Tidying::default(),
             generation: 0,

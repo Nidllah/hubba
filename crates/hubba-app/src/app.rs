@@ -469,7 +469,11 @@ impl HubApp {
             }
             Does::Act(None, action) => {
                 if let Some(t) = theme::find(&action.id) {
-                    self.settings.update(|s| s.set_theme(t));
+                    // It is asked for by name, so it shows now, dark or light.
+                    self.settings.update(|s| {
+                        s.pick_theme(t);
+                        s.dark = t.dark;
+                    });
                 }
             }
         }
@@ -1519,7 +1523,7 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
         job.wrap = egui::text::TextWrapping::truncate_at_width(width);
         ui.painter().layout_job(job)
     };
-    let mut paint = |x: f32, text: std::sync::Arc<egui::Galley>| {
+    let paint = |x: f32, text: std::sync::Arc<egui::Galley>| {
         let at = egui::pos2(x, rect.center().y - text.size().y / 2.0);
         ui.painter().galley(at, text, p.text);
     };
