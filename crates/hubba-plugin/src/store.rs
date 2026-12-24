@@ -11,6 +11,16 @@ use crate::sys;
 /// `.history` folder). hubba's MCP server and window both run the plugin, so call
 /// [`Self::reload_if_changed`] in [`crate::Plugin::refresh`] to see the other's changes.
 ///
+/// The two can save at the same moment. They never undo each other's work as long as every
+/// change is decided inside [`Self::update`], from the data it hands you:
+///
+/// ```ignore
+/// self.data.update(|d| d.count += 1);            // right
+///
+/// let count = self.data.get().count + 1;         // wrong: someone else may save
+/// self.data.update(|d| d.count = count);         // between these two lines
+/// ```
+///
 /// Tip: put `#[serde(default)]` on `T` so files saved by an older version of the plugin
 /// still load after you add a field.
 pub struct JsonStore<T> {
@@ -50,16 +60,28 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         &self.data
     }
 
-    /// Change the value and save it. Picks up outside changes first.
+    /// Change the value and save it. `f` gets the newest data, and nobody else can save
+    /// until it is written: decide what to change from what `f` is given, not from
+    /// something you read before.
+    ///
+    /// Keep `f` quick, because hubba's window may be waiting for it. It can't wait for the
+    /// network: hubba stops a plugin that does. Get the answer first, then save it.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> R {
+        sys::store_hold(&self.name);
         self.reload_if_changed();
         let r = f(&mut self.data);
-        self.save();
+        self.write();
+        sys::store_release(&self.name);
         r
     }
 
-    /// Save the current value.
+    /// Save the current value, for a file that should exist before anything changed.
+    /// ([`Self::update`] saves by itself.)
     pub fn save(&mut self) {
+        self.update(|_| ());
+    }
+
+    fn write(&mut self) {
         match serde_json::to_vec(&self.data) {
             Ok(bytes) if sys::store_write(&self.name, &bytes) => {
                 self.generation = sys::store_generation(&self.name);

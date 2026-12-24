@@ -17,6 +17,8 @@ mod imports {
         pub fn store_read(name: *const u8, name_len: i32) -> i32;
         pub fn store_write(name: *const u8, name_len: i32, ptr: *const u8, len: i32) -> i32;
         pub fn store_generation(name: *const u8, name_len: i32) -> i64;
+        pub fn store_hold(name: *const u8, name_len: i32) -> i32;
+        pub fn store_release(name: *const u8, name_len: i32);
         pub fn now_ms() -> i64;
         pub fn random() -> i64;
         pub fn request_repaint();
@@ -106,6 +108,16 @@ mod imp {
 
     pub fn store_generation(name: &str) -> i64 {
         unsafe { h::store_generation(name.as_ptr(), len(name.as_bytes())) }
+    }
+
+    /// Nobody else can save the file until [`store_release`].
+    pub fn store_hold(name: &str) {
+        // If someone else keeps it for too long, hubba saves what is written later.
+        let _ = unsafe { h::store_hold(name.as_ptr(), len(name.as_bytes())) };
+    }
+
+    pub fn store_release(name: &str) {
+        unsafe { h::store_release(name.as_ptr(), len(name.as_bytes())) };
     }
 
     pub fn now_ms() -> i64 {
@@ -299,6 +311,10 @@ mod imp {
     pub fn store_generation(name: &str) -> i64 {
         FILES.with(|f| f.borrow().get(name).map_or(-1, |(_, g)| *g))
     }
+
+    // The files are this thread's own: nobody else saves them.
+    pub fn store_hold(_name: &str) {}
+    pub fn store_release(_name: &str) {}
 
     pub fn now_ms() -> i64 {
         std::time::SystemTime::now()
