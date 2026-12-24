@@ -80,6 +80,17 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// Sync gave tasks new numbers (two devices had made one with the same number), old
+    /// to new: keep pointing at the same tasks. Otherwise what is typed in the open task
+    /// would go on in another one.
+    pub(crate) fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
+        let ids = [&mut self.selected, &mut self.draft.id, &mut self.conflict];
+        for id in ids.into_iter().flatten() {
+            *id = moved.get(id).copied().unwrap_or(*id);
+        }
+        self.safety.renumbered(moved);
+    }
+
     /// The column a narrow window shows (T-57).
     pub(crate) fn shown_column(&mut self) -> &mut Status {
         &mut self.column
@@ -103,12 +114,27 @@ struct Draft {
     /// The title before it was edited: Esc and an empty title go back to it.
     title_before: String,
     description: String,
+    /// The person is in this field right now.
+    title_focused: bool,
+    description_focused: bool,
     /// The "new tag" field in the tag picker's "+ Add" list.
     new_tag: String,
     new_note: String,
 }
 
 impl Draft {
+    /// Show what is saved in the fields the person isn't in. While they write a note, an
+    /// agent may change the description; an old one left in its field would be saved over
+    /// it with the next letter typed there (T-204).
+    fn follow(&mut self, t: &Task) {
+        if !self.title_focused && self.title != t.title {
+            self.title.clone_from(&t.title);
+        }
+        if !self.description_focused && self.description != t.description {
+            self.description.clone_from(&t.description);
+        }
+    }
+
     /// Show task `t`. `saved_note` is its unfinished note from [`View::note_drafts`],
     /// used when another task was shown before; the same task keeps what is typed.
     fn load(&mut self, t: &Task, saved_note: Option<&String>) {
@@ -122,6 +148,8 @@ impl Draft {
             title: t.title.clone(),
             title_before: t.title.clone(),
             description: t.description.clone(),
+            title_focused: false,
+            description_focused: false,
             new_tag: String::new(),
             new_note: keep_note,
         };
@@ -2888,6 +2916,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.draft.load(&task, saved_note);
         plugin.ui.external_change = false;
     }
+    plugin.ui.draft.follow(&task);
     let conflict = plugin.board().has_conflict(&task);
     let on_boards: Vec<String> = plugin.board().boards_of(&task).cloned().collect();
     let all_tags = offered_tags(plugin.board(), &task, &on_boards);
@@ -2935,6 +2964,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if title.gained_focus() {
         draft.title_before.clone_from(&draft.title);
     }
+    draft.title_focused = title.has_focus();
     let left = edit::left(&title);
     let back = left == Some(Left::Esc) || (left.is_some() && draft.title.trim().is_empty());
     if back {
@@ -3091,6 +3121,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let desc = description_field(ui, p, store.get(), &task, &mut draft.description);
             follow = follow.or(desc.1);
             let desc = desc.0;
+            draft.description_focused = desc.has_focus();
             if desc.changed() {
                 let v = draft.description.clone();
                 store.update(|b| {
@@ -3328,7 +3359,22 @@ fn note_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{offered_tags, tags_that_fit, Board};
+    use super::{offered_tags, tags_that_fit, Board, Draft};
+
+    #[test]
+    fn fields_nobody_is_in_show_what_is_saved() {
+        let mut b = Board::default();
+        b.create("Old");
+        let mut d = Draft::default();
+        d.load(b.get(1).unwrap(), None);
+        d.title_focused = true;
+        d.title = "Being typ".into();
+        let t = b.get_mut(1).unwrap();
+        (t.title, t.description) = ("New".into(), "From an agent".into());
+        d.follow(b.get(1).unwrap());
+        assert_eq!(d.title, "Being typ");
+        assert_eq!(d.description, "From an agent");
+    }
 
     #[test]
     fn no_board_is_offered_as_a_tag() {
