@@ -404,6 +404,16 @@ fn network_only_to_declared_hosts_the_user_allowed() {
     let r = fetch(&mut p, &format!("{url}here"));
     assert_eq!(r["body"], "hello", "{r}");
 
+    // A server that is off: the plugin shows this text to the user.
+    let off = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = off.local_addr().unwrap();
+    drop(off);
+    let r = fetch(&mut p, &format!("http://{nobody}/"));
+    assert_eq!(
+        r["error"],
+        "127.0.0.1 doesn't answer. Is it switched on, and are the address and port right?"
+    );
+
     // Not declared: never reachable, whatever the user said.
     let r = fetch(&mut p, &format!("http://localhost:{port}/"));
     assert!(

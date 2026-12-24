@@ -1,8 +1,8 @@
 //! # hubba-plugin: your own hubba plugin, in Rust
 //!
 //! A plugin made with this crate is one `.wasm` file. Put it in the `my-plugins` folder of
-//! hubba's data folder (`hubba where` prints it) and restart hubba. Updates of hubba never
-//! touch that folder, and every plugin API version keeps working, so your plugin survives
+//! hubba's data folder (`hubba where` prints it); an open hubba loads it within a second.
+//! Updates of hubba never touch that folder, and every plugin API version keeps working, so your plugin survives
 //! updates.
 //!
 //! The plugin runs in a sandbox: it can save JSON files in its own data folder, offer
@@ -107,6 +107,9 @@ pub struct Info {
 /// }
 /// ```
 ///
+/// Leave out what your server doesn't need with `..Login::EMPTY`. (`..Login::default()` doesn't
+/// compile inside `logins: &[..]`.)
+///
 /// Then ask for `login:home/api/states` with [`http`], or connect to
 /// `login:home/api/websocket` with [`ws`]. Until the user has logged in, that ends with an
 /// error whose [`http::HttpError::permission`] is `Some("ask")`.
@@ -128,6 +131,19 @@ pub struct Login {
     /// What to say first on every [`ws`] connection, with `{secret}` where the key goes.
     /// For servers that want it there and not in a header.
     pub first_message: &'static str,
+}
+
+impl Login {
+    /// Nothing filled in, for `..Login::EMPTY`.
+    pub const EMPTY: Self = Self {
+        key: "",
+        name: "",
+        address: "",
+        secret: "",
+        help: "",
+        header: "",
+        first_message: "",
+    };
 }
 
 /// A tool an AI agent can call (exposed over MCP as `<plugin id>_<name>`).
@@ -354,4 +370,25 @@ macro_rules! register {
             PLUGIN.with(|p| $crate::__private::call::<$plugin>(p, input_len))
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Info, Login};
+
+    /// Mostly that it compiles: `..Login::default()` doesn't, here.
+    #[test]
+    fn a_login_names_only_what_the_server_needs() {
+        fn info() -> Info {
+            Info {
+                logins: &[Login {
+                    key: "printer",
+                    header: "X-Api-Key: {secret}",
+                    ..Login::EMPTY
+                }],
+                ..Info::default()
+            }
+        }
+        assert_eq!(info().logins[0].first_message, "");
+    }
 }

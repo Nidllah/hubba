@@ -122,8 +122,10 @@ for your computer (for example Linux on ARM or an Intel Mac)? See [Building](#bu
 Install once. hubba checks for new versions when it starts and every few hours, and
 shows **Update to …** at the bottom of the sidebar. Click it, then **Restart to finish
 update**. You can also check by hand, or turn automatic checks off, under
-**Settings → About**. Your data is never touched by an update. On a Mac a new version can
-arrive a day later than on Windows and Linux.
+**Settings → General**. Your data is never touched by an update. Before hubba installs a
+new version it checks that the download is exactly the file GitHub has; if not, you keep
+the version you have and hubba tells you. On a Mac a new version can arrive a day later
+than on Windows and Linux.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md), the
 [Releases page](https://github.com/Nidllah/hubba/releases), or **Settings → What's new**

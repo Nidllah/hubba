@@ -48,6 +48,16 @@ pub fn find(id: &str) -> Option<&'static Theme> {
 }
 
 impl Palette {
+    /// The empty part of a progress bar: clear on a card and on the page, and easy to read
+    /// text on. (A light theme may have nearly black lines, a dark one chips like its cards.)
+    fn unfilled(&self) -> Color32 {
+        if self.dark {
+            self.line
+        } else {
+            self.chip
+        }
+    }
+
     /// Turn this palette into egui's global style.
     pub fn apply(&self, ctx: &egui::Context) {
         let mut v = if self.dark {
@@ -159,6 +169,15 @@ pub fn card(p: &Palette, selected: bool) -> Frame {
         .stroke(Stroke::new(1.0, if selected { p.accent } else { p.line }))
         .corner_radius(p.corner.card)
         .inner_margin(Margin::same(12))
+}
+
+/// Add a progress bar. Its empty part is as visible on a card as on the page: egui paints it
+/// like a text field, which in some themes has the colour of a card.
+pub fn progress(ui: &mut Ui, p: &Palette, bar: egui::ProgressBar) -> egui::Response {
+    let field = std::mem::replace(&mut ui.visuals_mut().extreme_bg_color, p.unfilled());
+    let response = ui.add(bar);
+    ui.visuals_mut().extreme_bg_color = field;
+    response
 }
 
 /// A small rounded label, for tags.
