@@ -20,6 +20,48 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.34 (2026-12-25)
+
+### Features
+
+- **Install a plugin by dropping its file on hubba.** You see what it wants to reach, then press Install.
+  - You can also pick the file under Settings → Plugins → Advanced → Choose file….
+  - A newer file updates the plugin and keeps its data and your sign-in. You see if it wants to reach
+    more than before.
+  - hubba tells you if the file is broken, isn't a plugin or needs a newer hubba.
+  - On the Devices and Files pages and in an open task, a dropped file means the same as before.
+  - All your own plugins now have Remove…, also those you put in the folder by hand.
+
+### Improvements
+
+- **Boards of any size sync.** Before, syncing stopped without a word when a board grew past 3 MB.
+  - Update hubba on all your computers. If one has an older version that can't take the board, hubba
+    shows a "!" at Devices and says where to update. Nothing is lost, and it catches up afterwards.
+  - The board is also packed before it is sent, so there is less to send.
+- **Files wait for a computer that is off.** They arrive when it is on again, even if you closed hubba.
+  - Half-received files are cleaned up after a week.
+- **Red means delete.** Orange now only means that something is waiting for you.
+- **An empty board says how to start.** You see it in the To do column.
+- **What plugins may reach has moved.** You find it under Settings → Plugins instead of Appearance.
+- **hubba tells you when it rescued your tasks.** You see which time a damaged file went back to.
+- **A plugin's old data is kept.** hubba saves a copy before a new version of the plugin changes it.
+- **Your AI is told when hubba isn't open.** Before, it could believe that a file or text had been sent.
+- **Easier to read.** Text on orange is dark in hubba dark, and an open task has the same headings all through.
+
+### Bug fixes
+
+- **New plugin versions no longer erase old data.** Data the plugin can't read is put aside.
+  - Before, the plugin started empty and saved over it. Plugins you have already built need to be
+    built again to get this fix, and then need hubba 0.2.34 or newer.
+- **Closing a VPN no longer breaks the rest.** Before, every connection was cut, even over wifi.
+- **Old requests from your AI are thrown away.** Before, they could be carried out long after a crash.
+  - Devices tells you when it happens.
+- **Files sorts numbers the right way.** Now photo 2 comes before photo 10.
+- **Devices in the sidebar takes you back.** Before, nothing happened if you were on Networks.
+- **Fewer needless questions after a sync.** hubba no longer asks about tags when the answer is given.
+- **Web addresses are left alone.** Changing a board's prefix could change task numbers inside links.
+- **Plugins can send content with a delete.** Before, it was lost on the way to the web service.
+
 ## 0.2.33 (2026-12-25)
 
 ### Improvements
