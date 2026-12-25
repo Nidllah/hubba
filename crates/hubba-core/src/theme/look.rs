@@ -724,6 +724,16 @@ impl Palette {
         }
     }
 
+    /// The text on something filled with the warning colour. White can hardly be read on
+    /// the orange of hubba dark.
+    pub fn on_warning(&self) -> Color32 {
+        if self.dark && !self.style.coloured {
+            self.bg
+        } else {
+            self.on_fill
+        }
+    }
+
     /// The text on a button in the accent colour. One that can't be pressed is faded,
     /// and then a new theme's [`Self::on_fill`] could not be read.
     pub fn on_accent(&self, enabled: bool) -> Color32 {
