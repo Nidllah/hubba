@@ -13,6 +13,8 @@ directories.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 aws-lc-rs = "1"
+# Synced data is compressed on its way (docs.rs). hubba-core has it already.
+flate2 = "1"
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 # Waiting for several sockets at once (wait.rs). Already part of the window on Linux.

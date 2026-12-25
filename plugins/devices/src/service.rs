@@ -99,6 +99,9 @@ pub struct Shared {
     name: RwLock<String>,
     counter: AtomicU64,
     port: AtomicU16,
+    /// We take synced data of any size (see `docs`). Tests switch it off to be an older
+    /// hubba.
+    pub docs: AtomicBool,
 }
 
 /// Files that arrived lately, for when the other side never heard that (the connection
@@ -238,6 +241,7 @@ impl Shared {
             proto: wire::PROTOCOL,
             app: wire::app_version(),
             port: (port != 0).then_some(port),
+            docs: self.docs.load(Ordering::Relaxed),
         }
     }
 
@@ -338,6 +342,25 @@ pub struct TransferUpdate {
     pub state: TransferState,
 }
 
+/// A plugin's data (`doc`, as in [`SyncHub`]) that a paired device doesn't get.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct NotSynced {
+    /// The device's id.
+    peer: String,
+    doc: String,
+    why: Why,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Why {
+    /// Its hubba is older, and only takes small documents.
+    OldHubba,
+    /// Over [`wire::MAX_DOC`].
+    TooBig,
+    /// It said it can't take it.
+    Refused,
+}
+
 /// The two ends of a connection.
 #[derive(Clone, Copy, Debug)]
 pub struct Ends {
@@ -370,6 +393,13 @@ pub enum Event {
     Msg {
         peer: String,
         msg: Msg,
+    },
+    /// A plugin's synced data arrived from a paired device (see `docs`).
+    Doc {
+        peer: String,
+        doc: String,
+        hash: u64,
+        data: String,
     },
     Transfer(TransferUpdate),
     Seen(Announce, IpAddr),
@@ -702,6 +732,8 @@ pub struct Status {
     pub transfers: Vec<TransferView>,
     /// Problems worth showing (port taken, clipboard not available…), newest last.
     pub problems: Vec<String>,
+    /// The first of them say what isn't synced with a paired device: this many.
+    pub not_synced: usize,
     /// Short messages for the user ("Desktop declined pairing"), newest last.
     pub notices: Vec<(i64, String)>,
     /// Last clipboard text that came from another device: (device name, unix time).
@@ -916,6 +948,7 @@ impl Service {
             name: RwLock::new(settings.get().display_name()),
             counter: AtomicU64::new(initial_counter()),
             port: AtomicU16::new(0),
+            docs: AtomicBool::new(true),
         });
         let (listener, discover) = (shared.listener.clone(), shared.discovery.clone());
         shared.gate.on_change(move || {
@@ -961,12 +994,12 @@ impl Service {
             clip_tx,
             last_clip: String::new(),
             problems: Vec::new(),
+            not_synced: Vec::new(),
             notices: Vec::new(),
             last_clipboard_from: None,
             hub,
             sync_sent: HashMap::new(),
             sync_recv: HashMap::new(),
-            sync_too_big: false,
             remote_commands: HashMap::new(),
             remote_links: HashMap::new(),
             remote_sends_input: HashMap::new(),
@@ -1027,14 +1060,15 @@ impl Service {
         }
     }
 
-    /// Whether a device asks to be paired, and how many paired ones are connected
+    /// Whether something needs the person (a device asks to be paired, or no longer gets
+    /// the tasks), and how many paired ones are connected
     /// (cheap: no full copy of the status).
     pub fn at_a_glance(&self) -> (bool, usize) {
         self.status.lock().map_or_default(|s| {
             let asks = |d: &DeviceView| matches!(d.pairing, Pairing::Incoming { .. });
             let here = |d: &&DeviceView| d.paired && d.connected;
             (
-                s.devices.iter().any(asks),
+                s.not_synced > 0 || s.devices.iter().any(asks),
                 s.devices.iter().filter(here).count(),
             )
         })
@@ -1049,6 +1083,18 @@ impl Service {
             .controlled_by
             .as_ref()
             .map(|(_, name)| name.clone())
+    }
+
+    #[cfg(test)]
+    pub fn pretend_older(&self, on: bool) {
+        self.shared.docs.store(!on, Ordering::Relaxed);
+    }
+
+    /// "Tasks aren't syncing to Laptop", if so (cheap: no full copy of the status).
+    pub fn not_synced(&self) -> Option<String> {
+        let s = self.status.lock().ok()?;
+        let first = s.problems.first().filter(|_| s.not_synced > 0)?;
+        Some(first.split(". ").next()?.to_owned())
     }
 
     /// The window is alive, and something may have changed (it calls this when a file
@@ -1476,6 +1522,8 @@ struct LinkInfo {
     proto: u32,
     app: String,
     since: Instant,
+    /// It takes synced data of any size (see `docs`).
+    docs: bool,
     /// From TLS, the same on both ends of this connection (see `PeerHello`).
     channel: [u8; 32],
 }
@@ -1557,6 +1605,8 @@ struct Core {
     /// The text we last saw on (or put on) the local clipboard.
     last_clip: String,
     problems: Vec<String>,
+    /// Kept after its device disconnects: until it takes the data, nothing has changed.
+    not_synced: Vec<NotSynced>,
     notices: Vec<(i64, String)>,
     last_clipboard_from: Option<(String, i64)>,
     /// Plugins' data to keep the same on all paired devices.
@@ -1564,7 +1614,6 @@ struct Core {
     /// Per device: hash of each document we last sent / received on the current link.
     sync_sent: HashMap<String, HashMap<String, u64>>,
     sync_recv: HashMap<String, HashMap<String, u64>>,
-    sync_too_big: bool,
     /// What each connected device lets us run there: (allowed, its scripts).
     remote_commands: HashMap<String, (bool, Vec<ScriptInfo>)>,
     /// Connected devices that said whether they open links we send.
@@ -1943,9 +1992,9 @@ impl Core {
     /// this exact version yet.
     fn push_sync(&mut self) {
         let docs = self.hub.shared_docs();
-        if docs.is_empty() {
-            return;
-        }
+        // What still isn't synced, and what it was before.
+        let mut not_synced = self.not_synced.clone();
+        not_synced.retain(|n| self.syncs_with(&n.peer) && docs.iter().any(|d| d.doc == n.doc));
         for (peer, link) in &self.links {
             if !self.syncs_with(peer) {
                 continue;
@@ -1954,26 +2003,112 @@ impl Core {
             let sent = self.sync_sent.entry(peer.clone()).or_default();
             for d in &docs {
                 let theirs = recv.and_then(|r| r.get(&d.doc)) == Some(&d.hash);
-                if theirs || sent.get(&d.doc) == Some(&d.hash) {
+                if !theirs && sent.get(&d.doc) == Some(&d.hash) {
                     continue;
                 }
-                if d.data.len() > wire::MAX_SYNC_DOC {
-                    if !self.sync_too_big {
-                        self.sync_too_big = true;
-                        self.problems
-                            .push(format!("Your {} are too big to sync (over 3 MB).", d.doc));
-                    }
-                    continue;
-                }
-                let msg = Msg::SyncDoc {
-                    doc: d.doc.clone(),
-                    data: d.data.to_string(),
+                let is_it = |n: &NotSynced| n.peer == *peer && n.doc == d.doc;
+                let why = if theirs {
+                    None
+                } else if link.docs {
+                    (d.data.len() > wire::MAX_DOC).then_some(Why::TooBig)
+                } else {
+                    (!wire::fits_sync_doc(&d.doc, &d.data)).then_some(Why::OldHubba)
                 };
-                if link.tx.send(LinkCmd::Send(msg)).is_ok() {
+                if let Some(why) = why {
+                    not_synced.retain(|n| !is_it(n));
+                    not_synced.push(NotSynced {
+                        peer: peer.clone(),
+                        doc: d.doc.clone(),
+                        why,
+                    });
+                    continue;
+                }
+                // One that takes pieces says itself when it has it.
+                if theirs || !link.docs {
+                    not_synced.retain(|n| !is_it(n));
+                }
+                if theirs {
+                    continue;
+                }
+                let cmd = if link.docs {
+                    LinkCmd::SendDoc {
+                        doc: d.doc.clone(),
+                        data: d.data.clone(),
+                        hash: d.hash,
+                    }
+                } else {
+                    LinkCmd::Send(Msg::SyncDoc {
+                        doc: d.doc.clone(),
+                        data: d.data.to_string(),
+                    })
+                };
+                if link.tx.send(cmd).is_ok() {
                     sent.insert(d.doc.clone(), d.hash);
                 }
             }
         }
+        self.set_not_synced(not_synced);
+    }
+
+    /// Show what isn't synced, if that changed.
+    fn set_not_synced(&mut self, mut now: Vec<NotSynced>) {
+        now.sort();
+        if now != self.not_synced {
+            self.not_synced = now;
+            self.publish();
+        }
+    }
+
+    /// A paired device sent its copy of a plugin's data.
+    fn on_doc(&mut self, peer: &str, doc: String, hash: u64, data: String) {
+        if !self.syncs_with(peer) {
+            return;
+        }
+        self.sync_recv
+            .entry(peer.to_owned())
+            .or_default()
+            .insert(doc.clone(), hash);
+        self.hub.deliver(&doc, &self.name_of(peer), data);
+    }
+
+    /// The other side has our copy of a plugin's data, or can't take it.
+    fn on_doc_answer(&mut self, peer: String, doc: String, hash: u64, ok: bool) {
+        // Only what we sent, not anything a device makes up.
+        let sent = self.sync_sent.get(&peer).and_then(|s| s.get(&doc));
+        if sent != Some(&hash) {
+            return;
+        }
+        let mut now = self.not_synced.clone();
+        now.retain(|n| (&n.peer, &n.doc) != (&peer, &doc));
+        if !ok {
+            let why = Why::Refused;
+            now.push(NotSynced { peer, doc, why });
+        }
+        self.set_not_synced(now);
+    }
+
+    /// The same, for people and agents.
+    fn not_synced_texts(&self) -> Vec<String> {
+        self.not_synced
+            .iter()
+            .map(|n| {
+                let name = self.name_of(&n.peer);
+                // "tasks" or "tasks.image.1f…": the plugin's name comes first.
+                let what = n.doc.split('.').next().unwrap_or_default();
+                let mut what = what.to_owned();
+                if let Some(first) = what.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                let why = match n.why {
+                    Why::OldHubba => format!(
+                        "They have grown too big for the older hubba on {name}. Update hubba there and it catches up"
+                    ),
+                    Why::TooBig => "They are too big to send".to_owned(),
+                    Why::Refused => format!("{name} couldn't take them in"),
+                };
+                format!("{what} aren't syncing to {name}. {why}. Nothing is lost.")
+            })
+            .collect()
     }
 
     /// Keep trying to reach paired devices that aren't connected: where one says it is
@@ -2334,6 +2469,12 @@ impl Core {
                 }
             }
             Event::Msg { peer, msg } => self.on_msg(peer, msg),
+            Event::Doc {
+                peer,
+                doc,
+                hash,
+                data,
+            } => self.on_doc(&peer, doc, hash, data),
             Event::Transfer(u) => self.on_transfer(u),
             Event::Seen(a, ip) => {
                 self.on_seen(a, ip);
@@ -2440,6 +2581,7 @@ impl Core {
             proto,
             app,
             port,
+            docs,
             channel,
         } = hello;
         self.connecting.remove(&addr);
@@ -2532,6 +2674,7 @@ impl Core {
                 proto,
                 app,
                 since: Instant::now(),
+                docs,
                 channel,
             },
         );
@@ -2737,12 +2880,10 @@ impl Core {
             Msg::SyncDoc { doc, data }
                 if self.syncs_with(&peer) && data.len() <= wire::MAX_SYNC_DOC =>
             {
-                self.sync_recv
-                    .entry(peer.clone())
-                    .or_default()
-                    .insert(doc.clone(), hash64(data.as_bytes()));
-                self.hub.deliver(&doc, &self.name_of(&peer), data);
+                let hash = hash64(data.as_bytes());
+                self.on_doc(&peer, doc, hash, data);
             }
+            Msg::DocAnswer { doc, hash, ok } => self.on_doc_answer(peer, doc, hash, ok),
             _ => {}
         }
     }
@@ -2948,8 +3089,8 @@ impl Core {
                     self.sync_sent.remove(&id);
                     self.sync_recv.remove(&id);
                     self.send_to(&id, Msg::SyncRequest);
-                    self.push_sync();
                 }
+                self.push_sync();
             }
             Command::SetClipboardSync(on) => {
                 self.settings.update(|s| s.clipboard_sync = on);
@@ -4131,6 +4272,8 @@ impl Core {
         self.update_bar();
         let devices = self.devices();
         let networks = self.network_views();
+        let mut problems = self.not_synced_texts();
+        problems.extend_from_slice(&self.problems);
         let snapshot = Snapshot {
             running: true,
             updated: 0,
@@ -4139,7 +4282,7 @@ impl Core {
             port: self.shared.port.load(Ordering::Relaxed),
             devices: devices.iter().map(snapshot_device).collect(),
             transfers: self.transfers.iter().map(snapshot_transfer).collect(),
-            problems: self.problems.clone(),
+            problems: problems.clone(),
             command_results: self.command_results.clone(),
             controlled_by: self.controlled_by.as_ref().map(|id| self.name_of(id)),
             hidden: self.shared.gate.is_closed(),
@@ -4163,7 +4306,8 @@ impl Core {
             download_dir: self.shared.download_dir(),
             devices,
             transfers: self.transfers.clone(),
-            problems: self.problems.clone(),
+            problems,
+            not_synced: self.not_synced.len(),
             notices: self.notices.clone(),
             last_clipboard_from: self.last_clipboard_from.clone(),
             controlled_by: self
