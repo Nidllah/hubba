@@ -1490,7 +1490,9 @@ mod end_to_end {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(20),
-                "timed out waiting for {what}"
+                "timed out waiting for {what}\nA: {:?}\nB: {:?}",
+                a.status().notices,
+                b.status().notices
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -2280,6 +2282,76 @@ mod end_to_end {
         }
     }
 
+    /// A file sent to a computer that is off: hubba is closed and opened before it's back.
+    #[test]
+    fn files_wait_for_a_device_also_when_hubba_is_closed() {
+        let (da, db) = (temp("wait-a"), temp("wait-b"));
+        let (ctx_a, ctx_b) = (
+            PluginContext::new(da.join("data")),
+            PluginContext::new(db.join("data")),
+        );
+        let a = Service::start(&ctx_a).unwrap();
+        let b = Service::start(&ctx_b).unwrap();
+        b.send(Command::SetDownloadDir(
+            db.join("in").to_string_lossy().into_owned(),
+        ));
+        wait_for(&a, &b, "start", |sa, sb| sa.port != 0 && sb.port != 0);
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        b.send(Command::ConnectTo(format!("127.0.0.1:{}", a.status().port)));
+        wait_for(&a, &b, "connection", |_, _| {
+            sb_view(&a, &b_id, |d| d.connected) && sb_view(&b, &a_id, |d| d.connected)
+        });
+        pair(&a, &b, &a_id, &b_id);
+        drop(b);
+        wait_for(&a, &a, "B is gone", |_, _| {
+            !sb_view(&a, &b_id, |d| d.connected)
+        });
+
+        let files = ["one.txt", "two.txt", "three.txt"].map(|n| da.join(n));
+        for f in &files {
+            std::fs::write(f, f.to_str().unwrap()).unwrap();
+        }
+        a.send(Command::SendFiles(b_id.clone(), files.to_vec()));
+        let waiting = |s: &Status| {
+            let all = s.transfers.iter();
+            all.filter(|t| t.state == TransferState::Waiting && t.size > 0)
+                .map(|t| t.name.clone())
+                .collect::<Vec<_>>()
+        };
+        wait_for(&a, &a, "three wait", |s, _| waiting(s).len() == 3);
+        // One is not to be sent after all.
+        let two = a.status().transfers[1].key.clone();
+        a.send(Command::Cancel(two));
+        let saved = || {
+            let s = ctx_a.store::<crate::model::Unfinished>(crate::ID, "transfers.json");
+            s.get().to_send.len()
+        };
+        wait_for(&a, &a, "two on the disk", |_, _| saved() == 2);
+        drop(a);
+
+        let a = Service::start(&ctx_a).unwrap();
+        wait_for(&a, &a, "two wait after the start", |s, _| {
+            s.port != 0 && waiting(s) == ["one.txt", "three.txt"]
+        });
+        let b = Service::start(&ctx_b).unwrap();
+        b.send(Command::ConnectTo(format!("127.0.0.1:{}", a.status().port)));
+        wait_for(&a, &b, "both arrived", |_, _| saved() == 0);
+        for f in [&files[0], &files[2]] {
+            let got = std::fs::read(db.join("in").join(f.file_name().unwrap())).unwrap();
+            assert_eq!(got, std::fs::read(f).unwrap());
+        }
+        assert!(!db.join("in/two.txt").exists());
+        let there = ctx_b.store::<crate::model::Unfinished>(crate::ID, "transfers.json");
+        assert_eq!(
+            there.get().received_in,
+            [db.join("in").to_string_lossy().into_owned()]
+        );
+        drop((a, b));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     /// Both people click Pair at the same moment: one pairing, one code.
     #[test]
     fn both_click_pair_at_once() {
@@ -2445,7 +2517,8 @@ mod end_to_end {
             ));
         };
         lie();
-        a.inject(Event::NetworkChanged { lost: true });
+        let lost = vec![std::net::Ipv4Addr::LOCALHOST];
+        a.inject(Event::NetworkChanged { lost });
         wait_for(&a, &b, "A and B find each other again", |_, _| {
             lie();
             sb_view(&a, &b_id, |d| d.connected) && sb_view(&b, &a_id, |d| d.connected)
