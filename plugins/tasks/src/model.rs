@@ -1093,6 +1093,15 @@ impl Board {
         v
     }
 
+    /// Whether there is any task on `board` (None = on any board), archived ones included.
+    pub fn has_tasks(&self, board: Option<&str>) -> bool {
+        let Some(board) = board else {
+            return !self.tasks.is_empty();
+        };
+        let key = tag_key(board);
+        self.tasks.iter().any(|t| self.on_board(t, &key))
+    }
+
     /// How many tasks `board` has on its columns, and in its archive.
     pub fn board_counts(&self, board: &str) -> (usize, usize) {
         let key = tag_key(board);
