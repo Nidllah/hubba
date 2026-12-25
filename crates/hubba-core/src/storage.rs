@@ -151,6 +151,7 @@ pub struct JsonStore<T> {
     last_history: Option<i64>,
     tidying: Tidying,
     generation: u64,
+    reads: u64,
     /// Kept through several updates while there is a [`Held`].
     turn: Weak<Turn>,
     /// Why the newest change isn't in the file, and when saving was last tried.
@@ -191,6 +192,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             last_history: None,
             tidying: Tidying::default(),
             generation: 0,
+            reads: 0,
             turn: Weak::new(),
             unsaved: None,
             before_save: None,
@@ -210,6 +212,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             last_history: None,
             tidying: Tidying::default(),
             generation: 0,
+            reads: 0,
             turn: Weak::new(),
             unsaved: None,
             before_save: None,
@@ -324,6 +327,12 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// nothing changed.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Goes up when newer data was read from the file, which any change may do first: not
+    /// only [`JsonStore::reload_if_changed`].
+    pub fn reads(&self) -> u64 {
+        self.reads
     }
 
     /// The file this store writes to.
@@ -451,6 +460,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         self.data = data;
         self.stamp = stamp;
         self.generation += 1;
+        self.reads += 1;
     }
 
     /// Reload from disk if the file changed since we last read or wrote it.

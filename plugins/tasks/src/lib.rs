@@ -103,9 +103,10 @@ struct SyncState {
     /// Boards from other devices that were merged but couldn't be saved. Merged again
     /// until they are: they aren't sent again until something changes there.
     unsaved: Vec<Board>,
-    /// The tasks were read from the file, where an AI may have changed them without a
-    /// stamp. What the window saves is stamped already ([`JsonStore::before_save`]).
-    unstamped: bool,
+    /// [`JsonStore::reads`] when everything was last stamped. An AI may have changed what
+    /// is read from the file without a stamp; what the window saves is stamped already
+    /// ([`JsonStore::before_save`]).
+    stamped: Option<u64>,
     /// When [`TasksPlugin::sync_tick`] last ran.
     last: Instant,
     /// Pictures each other device asked for (by device name).
@@ -150,7 +151,7 @@ impl TasksPlugin {
             hub: hub.clone(),
             done: None,
             unsaved: Vec::new(),
-            unstamped: true,
+            stamped: None,
             last: Instant::now(),
             wanted_by: HashMap::new(),
             offered: HashMap::new(),
@@ -416,10 +417,10 @@ impl TasksPlugin {
             changed |= sync::stamp(b, &me);
             (changed, moved)
         };
-        if s.unstamped || !remotes.is_empty() {
-            s.unstamped = false;
+        if s.stamped != Some(self.store.reads()) || !remotes.is_empty() {
             let before = self.store.generation();
             let moved = self.store.update_if(work);
+            s.stamped = Some(self.store.reads());
             if self.store.generation() != before {
                 self.ui.external_change = true;
             }
@@ -1254,9 +1255,6 @@ impl Plugin for TasksPlugin {
         self.view.reload_if_changed();
         if self.store.reload_if_changed() {
             self.ui.external_change = true;
-            if let Some(s) = &mut self.sync {
-                s.unstamped = true;
-            }
         }
         // Also when the task's page isn't shown any more.
         ui::save_typed(self);
@@ -3505,6 +3503,14 @@ mod tests {
             .unwrap();
         window.refresh();
         assert!(vv(&window) > first);
+        // Also when it is first read while something else looks for a change to make.
+        let before = vv(&window);
+        agent
+            .call_tool("update_task", json!({"id": 1, "status": "done"}))
+            .unwrap();
+        window.store.update_if(|_| (false, ()));
+        window.refresh();
+        assert!(vv(&window) > before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
