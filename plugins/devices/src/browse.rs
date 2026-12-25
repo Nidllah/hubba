@@ -425,9 +425,37 @@ fn plain(p: &Path) -> String {
     }
 }
 
-/// Folders first, then names A to Z ignoring case.
+/// Folders first, then names A to Z ignoring case, with numbers in them by size: photo 2
+/// before photo 10, as in Windows' own Explorer.
 pub fn sort(entries: &mut [Entry]) {
-    entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
+    entries.sort_by_cached_key(|e| (!e.dir, name_parts(&e.name), e.name.clone()));
+}
+
+/// A part of a file name, see [`sort`].
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Part {
+    /// How many digits and which, without zeros in front: the longer number is the bigger.
+    Number(usize, String),
+    Text(String),
+}
+
+fn name_parts(name: &str) -> Vec<Part> {
+    let name = name.to_lowercase();
+    let digit = |c: char| c.is_ascii_digit();
+    let mut parts = Vec::new();
+    let mut rest = name.as_str();
+    while let Some(first) = rest.chars().next() {
+        let end = rest.find(|c| digit(c) != digit(first));
+        let (part, after) = rest.split_at(end.unwrap_or(rest.len()));
+        parts.push(if digit(first) {
+            let number = part.trim_start_matches('0');
+            Part::Number(number.len(), number.to_owned())
+        } else {
+            Part::Text(part.to_owned())
+        });
+        rest = after;
+    }
+    parts
 }
 
 /// `"Documents/Work"` + `"plan.pdf"` = `"Documents/Work/plan.pdf"`.
@@ -466,6 +494,35 @@ pub fn clean_listing(path: &str, entries: Vec<Entry>) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_in_names_are_sorted_by_size() {
+        let entry = |name: &str| Entry {
+            name: name.into(),
+            dir: name.starts_with("Folder"),
+            size: 0,
+            modified: 0,
+        };
+        let order = [
+            "Folder 2",
+            "Folder 10",
+            "2026-01-09.txt",
+            "2026-01-10.txt",
+            "Photo 1.jpg",
+            "photo 02.jpg",
+            "photo 2.jpg",
+            "photo 10.jpg",
+            "photo 10b.jpg",
+            "photo 99999999999999999999999.jpg",
+            "photo 100000000000000000000000.jpg",
+            "photo.jpg",
+            "Årsbok.pdf",
+        ];
+        let mut entries: Vec<Entry> = order.iter().rev().map(|n| entry(n)).collect();
+        sort(&mut entries);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, order);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("hubba-browse-{name}-{}", std::process::id()));

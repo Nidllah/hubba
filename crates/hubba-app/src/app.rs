@@ -1966,7 +1966,8 @@ fn banner_strip(ui: &mut egui::Ui, p: &Palette, b: &Banner, color: Color32) -> b
             },
             |ui| {
                 let button = if b.tone == BannerTone::Ask {
-                    egui::Button::new(RichText::new(&b.button).bold(p).color(p.on_warning())).filled(p, color)
+                    egui::Button::new(RichText::new(&b.button).bold(p).color(p.on_warning()))
+                        .filled(p, color)
                 } else {
                     egui::Button::new(&b.button)
                 };
