@@ -20,6 +20,8 @@ aws-lc-rs = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
+# Picking a plugin file (the devices plugin has it already).
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 [dev-dependencies]
 # The hostile plugins in tests/attacks.rs are written as WebAssembly text.

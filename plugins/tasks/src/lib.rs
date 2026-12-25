@@ -1384,6 +1384,11 @@ impl Plugin for TasksPlugin {
         self.ui.selected = None;
     }
 
+    /// Pictures for the open task.
+    fn takes_files(&self) -> bool {
+        self.ui.selected.is_some()
+    }
+
     fn location(&self) -> String {
         self.ui
             .selected

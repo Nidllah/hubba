@@ -46,6 +46,7 @@ crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   src/readme.rs          What a plugin's README says it is for: first lines, pictures
   src/suggest.rs         Plugins an AI suggests: only a link, and a no is remembered
   src/manage.rs          The dialogs around that: add from GitHub, update, log in, remove
+  src/from_file.rs       A plugin file the user picks or drops on the window: same dialog
   src/http.rs, ws.rs     Requests and connections that stay open, to allowed hosts only
   src/login.rs           The user's own servers: address and key, never shown to the plugin
   src/web.rs             Web pages it may show: declared, asked about per address, forgotten
@@ -173,7 +174,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    a network (hiding on one is a tool),
    letting other devices browse this computer's files, making a task board private
    or visible to agents, connecting or disconnecting AI apps, changing an AI app's own
-   instructions, and uninstalling hubba stay human-only (no agent tool). Turning browsing
+   instructions, installing, updating or removing somebody's plugin (an AI can suggest one),
+   and uninstalling hubba stay human-only (no agent tool). Turning browsing
    off is a tool.
 6. **Use the theme.** Get colours with `theme::palette(ui.ctx())` and use `theme::card`,
    `theme::chip`, `theme::section_label` so the plugin matches the app in every theme.
@@ -369,6 +371,7 @@ cargo run -- tools        # see its agent tools
 | `banner`, `banner_clicked` | every frame | a strip along the top of every page while something is off (hubba is hiding on this network). Rare: one that is always there is soon not seen |
 | `mark`, `mark_clicked` | every frame | the small sign at the bottom of the sidebar, always there (which network this is) |
 | `dialogs` | every frame, on any page | questions that must work on top of other pages, e.g. after `banner_clicked`; draw nothing otherwise |
+| `takes_files` | every frame while selected | `true` while a file dropped on your page means something (a picture for the open task). Otherwise hubba takes a dropped plugin file (`.wasm`) and offers to add it |
 | `refresh` | when something happened (at most 1×/s), once a minute when nothing does, and before each tool call | call `store.reload_if_changed()`. Something changed on your own thread? `request_repaint` brings the next one |
 | `search_items` | when the user searches and your data changed since last time | return everything findable; hubba prepares the text once and keeps it, so it is not called per keystroke |
 | `search_revision` | before each search | a number that changes when `search_items` would change, e.g. `store.generation()`; without it (`None`) items are asked for again after every `refresh` |

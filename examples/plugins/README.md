@@ -1,8 +1,8 @@
 # Your own hubba plugin
 
-Your own plugin is **one `.wasm` file**. You drop it into hubba's `my-plugins` folder and
+Your own plugin is **one `.wasm` file**. You drop it on hubba's window, press Install, and
 it shows up in the sidebar, in the search bar and as tools for your AI (MCP). hubba
-updates never touch that folder, so your plugin survives updates.
+updates never touch your plugins, so they survive updates.
 
 You write it in Rust with the small `hubba-plugin` crate. `jot/` here is a complete
 example: quick notes your AI can add, list and delete.
@@ -430,22 +430,43 @@ hubba install-plugin target/wasm32-unknown-unknown/release/weather.wasm
 
 `install-plugin` checks that the file works and copies it into the `my-plugins` folder
 inside hubba's data folder. An open hubba loads it within a second, no restart needed;
-do the same after every change. (Copying the file there by hand works too. `hubba where`
-prints the data folder: usually `%APPDATA%\hubba\data` on Windows,
-`~/.local/share/hubba` on Linux, `~/Library/Application Support/hubba` on macOS.)
+do the same after every change. (`hubba where` prints the data folder.)
+
+`install-plugin` is for the computer you build on. To give the file to someone, see the next
+part: they never need to find a folder.
 
 **To try a login:** install the plugin, open its page in hubba and press **Log in**. Only a
 person can do that: an AI has to ask them. `cargo test` has no network, so read answers in a
 function of their own and test it with one you made up:
 `http::Response { status: 200, body: "{}".into(), ..Default::default() }`.
 
-**To remove your own copy:** delete `my-plugins/<id>.wasm` in the data folder. What the plugin
-saved stays in `plugins/<id>` there.
+**To remove your own copy:** Settings → Plugins → **···** → Remove… (hubba 0.2.34). What the
+plugin saved is put aside in the data folder, in `plugins/.removed`.
 
 If the plugin doesn't appear, `hubba install-plugin` or the AI tool `hubba_list_plugins`
 (`not_started`) says why.
 
-## 5. Share it on GitHub
+## 5. Give someone the file
+
+For trying a plugin before it is on GitHub, or for one that never will be. They need **hubba
+0.2.34** or later (Settings → About shows the version). Tell them this, and nothing about folders:
+
+> 1. Download `weather.wasm`.
+> 2. Drop the file on hubba's window. (Or: Settings → Plugins → Advanced → Choose file…)
+> 3. Look at what it wants to reach, and press **Install**.
+
+- On the Devices and Files pages, and while a task is open, a dropped file means something
+  else. Any other page works.
+- **A newer version** goes the same way: drop the new file, press **Update**. The saved data and
+  the login are kept, as long as the `id` is the same. hubba shows if it wants more than before.
+- It doesn't update by itself, and hubba can't check who made it: it says so. For something
+  others will use for long, share it on GitHub instead.
+- Is the file not a plugin, broken, or made for a newer hubba? The window says which, with the
+  exact reason. Ask them to send you that text.
+- Their AI can use the plugin only after they switch on **Let my AI use it**.
+- With an older hubba, ask them to update it first (Settings → General).
+
+## 6. Share it on GitHub
 
 Others install your plugin by pasting the link to its repository in
 **Settings → Plugins → + Add from GitHub**. For that it needs:
@@ -510,8 +531,8 @@ new". People press **Update** themselves; nothing updates on its own.
 - hubba compares the file with GitHub's checksum. Don't replace a file in a release: make a
   new release.
 
-To try it as others get it, first remove the copy you put in `my-plugins` yourself (hubba
-never overwrites a file of your own), then add it from GitHub.
+To try it as others get it, first remove your own copy (Settings → Plugins → **···** →
+Remove…), then add it from GitHub.
 
 ## What hubba protects you from
 

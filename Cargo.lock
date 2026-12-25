@@ -1865,6 +1865,7 @@ dependencies = [
  "hubba-core",
  "image",
  "rcgen",
+ "rfd",
  "rustls",
  "rustls-platform-verifier",
  "serde",
