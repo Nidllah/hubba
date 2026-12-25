@@ -20,9 +20,10 @@ use crate::glide::{Glide, Way};
 use crate::links;
 use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
-    DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
+    Version, DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
 };
 use crate::steps_ui;
+use crate::sync;
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
 
@@ -122,6 +123,9 @@ struct Draft {
     /// The person is in this field right now.
     title_focused: bool,
     description_focused: bool,
+    /// The title and the description as this person last saw or wrote them. Something else
+    /// on the board: someone changed it while they were in the field.
+    known: [String; 2],
     /// The title or the description has letters that aren't in the file yet.
     typed: Option<Typed>,
     /// The "new tag" field in the tag picker's "+ Add" list.
@@ -133,8 +137,11 @@ struct Draft {
 /// Letters typed since the last save. Each save writes the whole board and sends it to the
 /// other devices, so one per letter would be a lot of work for nothing.
 struct Typed {
-    title: bool,
-    description: bool,
+    /// The title and the description before that, when letters were typed there.
+    before: [Option<String>; 2],
+    /// What someone else wrote in the same field meanwhile: the field, the text and who
+    /// ([`sync::writer`]). Both are kept, and the person picks one.
+    others: Vec<(usize, Version)>,
     first: Instant,
     last: Instant,
 }
@@ -152,17 +159,31 @@ impl Typed {
     }
 }
 
+/// The two fields that are typed in. Their place here is that in [`Draft::known`] and
+/// [`Typed::before`].
+const WRITTEN: [&str; 2] = ["title", "description"];
+const TITLE: usize = 0;
+const DESCRIPTION: usize = 1;
+
 impl Draft {
-    fn typed(&mut self) -> &mut Typed {
-        let now = Instant::now();
-        let typed = self.typed.get_or_insert(Typed {
-            title: false,
-            description: false,
-            first: now,
-            last: now,
+    /// The person made `new` of a field of task `t` (as it was before that). `me`: this
+    /// device's replica id.
+    fn typed(&mut self, field: usize, t: &Task, new: &str, me: &str) {
+        let now = [&t.title, &t.description][field];
+        let at = Instant::now();
+        let typed = self.typed.get_or_insert_with(|| Typed {
+            before: [None, None],
+            others: Vec::new(),
+            first: at,
+            last: at,
         });
-        typed.last = now;
-        typed
+        typed.last = at;
+        typed.before[field].get_or_insert_with(|| now.clone());
+        if self.known[field] != *now {
+            let theirs = sync::written(t, WRITTEN[field], me);
+            typed.others.push((field, theirs));
+        }
+        new.clone_into(&mut self.known[field]);
     }
 
     /// The title as it is saved: one line. `None`: a task can't be without one.
@@ -175,11 +196,16 @@ impl Draft {
     /// agent may change the description; an old one left in its field would be saved over
     /// it with the next letter typed there (T-204).
     fn follow(&mut self, t: &Task) {
-        if !self.title_focused && self.title != t.title {
+        let [title, description] = &mut self.known;
+        if !self.title_focused && (self.title != t.title || *title != t.title) {
             self.title.clone_from(&t.title);
+            title.clone_from(&t.title);
         }
-        if !self.description_focused && self.description != t.description {
+        if !self.description_focused
+            && (self.description != t.description || *description != t.description)
+        {
             self.description.clone_from(&t.description);
+            description.clone_from(&t.description);
         }
     }
 
@@ -204,6 +230,7 @@ impl Draft {
             description: t.description.clone(),
             title_focused: false,
             description_focused: false,
+            known: [t.title.clone(), t.description.clone()],
             typed: None,
             new_tag: String::new(),
             steps,
@@ -223,19 +250,36 @@ pub(crate) fn save_typed(plugin: &mut TasksPlugin) {
     let (Some(typed), Some(id)) = (draft.typed.take(), draft.id) else {
         return;
     };
-    let title = draft.clean_title().filter(|_| typed.title);
-    let description = typed.description.then_some(&draft.description);
+    let (me, name) = plugin.sync.as_ref().map_or_default(crate::SyncState::me);
     plugin.store.update(|b| {
-        let Some(t) = b.get_mut(id) else { return };
-        // There already, unless someone else saved the board in the meantime.
-        if title.as_ref().is_some_and(|v| *v != t.title)
-            || description.is_some_and(|v| *v != t.description)
-        {
-            t.touch();
+        // An AI may have deleted it in the meantime: then it is in the trash as written.
+        let here = b.tasks.iter_mut().chain(&mut b.deleted);
+        let Some(t) = here.into_iter().find(|t| t.id == id) else {
+            return;
+        };
+        let mut found = Vec::new();
+        for (i, field) in WRITTEN.into_iter().enumerate() {
+            let Some(before) = &typed.before[i] else {
+                continue;
+            };
+            let mut others: Vec<_> = typed.others.iter().filter(|o| o.0 == i).collect();
+            let saved = (i, sync::written(t, field, &me));
+            // There already, unless someone else saved the board in the meantime.
+            if saved.1.value != draft.known[i] {
+                [&mut t.title, &mut t.description][i].clone_from(&draft.known[i]);
+                t.touch();
+                if saved.1.value != *before {
+                    others.push(&saved);
+                }
+            }
+            for (_, theirs) in others {
+                found.extend(sync::overlap(t, field, &name, theirs.clone()));
+            }
         }
-        t.title = title.unwrap_or_else(|| std::mem::take(&mut t.title));
-        if let Some(v) = description {
-            t.description.clone_from(v);
+        for c in found {
+            if b.conflicts.iter().all(|x| x.id != c.id) {
+                b.conflicts.push(c);
+            }
         }
     });
 }
@@ -3119,6 +3163,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let conflict = plugin.board().has_conflict(&task);
     let on_boards: Vec<String> = plugin.board().boards_of(&task).cloned().collect();
     let all_tags = offered_tags(plugin.board(), &task, &on_boards);
+    let me = plugin.sync.as_ref().map_or_default(|s| s.me().0);
     let draft = &mut plugin.ui.draft;
     let pictures = &mut plugin.ui.pictures;
     let safety = &mut plugin.ui.safety;
@@ -3169,15 +3214,15 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if back {
         draft.title.clone_from(&draft.title_before);
     }
-    if title.changed() || back && draft.title != task.title {
+    if title.changed() || back && draft.title.trim() != draft.known[TITLE] {
         if let Some(v) = draft.clean_title() {
+            draft.typed(TITLE, &task, &v, &me);
             store.change_unsaved(|b| {
                 b.get_mut(id).map(|t| {
                     t.title = v;
                     t.touch();
                 })
             });
-            draft.typed().title = true;
         }
     }
     let mut left_field = left.is_some();
@@ -3332,7 +3377,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         t.touch();
                     })
                 });
-                draft.typed().description = true;
+                let text = std::mem::take(&mut draft.description);
+                draft.typed(DESCRIPTION, &task, &text, &me);
+                draft.description = text;
             }
             left_field |= desc.lost_focus();
 
@@ -3669,9 +3716,72 @@ mod tests {
         p.store
             .change_unsaved(|b| b.get_mut(1).unwrap().description = "abcd".into());
         p.ui.draft.description = "abcd".into();
-        p.ui.draft.typed().description = true;
+        let t = p.board().get(1).unwrap().clone();
+        p.ui.draft.typed(super::DESCRIPTION, &t, "abcd", "");
         drop(p);
         assert_eq!(in_file(&dir).description, "abcd", "hubba was closed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A person writes in the description while an AI writes there too, before what the
+    /// person typed was saved (`first`) or between two letters after that. Neither is lost.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn an_ai_writing_in_the_same_field_is_not_written_over() {
+        for first in [true, false] {
+            let (dir, mut p, ctx) = writing("typed-clash");
+            save_typed(&mut p);
+            // As every window does.
+            let me = crate::sync::Me {
+                id: "me".into(),
+                name: "PC".into(),
+            };
+            p.store.update(|b| crate::sync::stamp(b, &me));
+            p.refresh();
+            if first {
+                write(&mut p, &ctx, "b");
+            }
+            let mut agent = TasksPlugin::new(&hubba_core::PluginContext::new(&dir));
+            let theirs = json!({"id": 1, "description": "From the AI"});
+            agent.call_tool("update_task", theirs).unwrap();
+            p.refresh();
+            if !first {
+                write(&mut p, &ctx, "b");
+            }
+            write(&mut p, &ctx, "c");
+            save_typed(&mut p);
+            let list = agent.call_tool("list_conflicts", json!({})).unwrap();
+            let c = &list["conflicts"][0];
+            assert_eq!(in_file(&dir).description, "abc", "{first}");
+            assert_eq!(list["conflicts"].as_array().unwrap().len(), 1, "{list}");
+            assert!(c.to_string().contains("From the AI"), "{c}");
+            assert!(c.to_string().contains(crate::sync::AN_AI), "{c}");
+            // Choosing the AI's text brings it back, also in the field.
+            let other = json!({"id": 1, "keep": "other"});
+            agent.call_tool("resolve_conflict", other).unwrap();
+            p.ui.selected = Some(2);
+            p.refresh();
+            frame(&mut p, &ctx, vec![]);
+            assert_eq!(in_file(&dir).description, "From the AI");
+            assert!(p.ui.draft.typed.is_none());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Deleted by an AI before what was typed is saved: it is in the trash as written.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn what_was_typed_in_a_task_that_is_deleted_goes_to_the_trash_with_it() {
+        let (dir, mut p, ctx) = writing("typed-deleted");
+        save_typed(&mut p);
+        write(&mut p, &ctx, "b");
+        TasksPlugin::new(&hubba_core::PluginContext::new(&dir))
+            .store
+            .update(|b| b.remove(1));
+        p.refresh();
+        assert!(p.board().get(1).is_none());
+        assert_eq!(p.board().deleted[0].description, "ab");
+        assert!(p.board().conflicts.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

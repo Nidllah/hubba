@@ -660,6 +660,43 @@ fn note_conflict(
     });
 }
 
+/// Who wrote a value that no device has stamped: something else than the window changed the
+/// file on this computer.
+pub const AN_AI: &str = "An AI";
+
+/// A field as it is now, and who wrote it: another device than `me`, or [`AN_AI`].
+pub fn written(t: &Task, field: &str, me: &str) -> Version {
+    let other = from_others(t, me).into_iter().find(|(f, _)| *f == field);
+    Version {
+        value: get(t, field),
+        at: now_unix(),
+        name: other.map_or(AN_AI, |(_, name)| name).to_owned(),
+    }
+}
+
+/// `theirs` was written in a field while the person on this device (`name`) was writing in
+/// it, who has not seen it: keep both until someone picks one. Theirs is not in use.
+pub fn overlap(t: &Task, field: &str, name: &str, theirs: Version) -> Option<Conflict> {
+    let ours = Version {
+        value: get(t, field),
+        at: now_unix(),
+        name: name.to_owned(),
+    };
+    (ours.value != theirs.value && !t.uid.is_empty()).then(|| Conflict {
+        id: conflict_id(
+            &t.uid,
+            field,
+            value_hash(&ours.value),
+            value_hash(&theirs.value),
+        ),
+        task: t.uid.clone(),
+        field: field.to_owned(),
+        versions: [ours, theirs],
+        resolved: false,
+        outcome: None,
+    })
+}
+
 /// Which numbers ([`Task::id`]) [`merge`] changed, old to new: `before` is [`numbers`] from
 /// just before it.
 pub fn renumbered(before: &HashMap<String, u64>, b: &Board) -> HashMap<u64, u64> {

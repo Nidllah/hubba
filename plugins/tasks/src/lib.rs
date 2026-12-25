@@ -440,6 +440,13 @@ impl TasksPlugin {
     }
 }
 
+impl SyncState {
+    /// This device: its replica id and its name.
+    fn me(&self) -> (String, String) {
+        (self.replica.clone(), self.hub.device_name())
+    }
+}
+
 /// hubba is closing: nothing typed is left behind.
 impl Drop for TasksPlugin {
     fn drop(&mut self) {
@@ -1473,7 +1480,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_conflicts",
-                "Tasks that were changed on two devices before they could sync. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict. Also lists recently_settled ones (when, on which device, what was kept), so an empty list can be told apart from \"already settled\". For one board: pass `board` when there is more than one.",
+                "Tasks that were changed on two devices before they could sync, or by an AI while the person was writing there. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict. Also lists recently_settled ones (when, on which device, what was kept), so an empty list can be told apart from \"already settled\". For one board: pass `board` when there is more than one.",
                 json!({"type": "object", "properties": {"board": scope}}),
             ),
             ToolSpec::new(

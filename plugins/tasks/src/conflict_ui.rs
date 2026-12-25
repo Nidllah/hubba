@@ -9,7 +9,7 @@ use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::local_datetime;
 
 use crate::model::{Board, Conflict, Priority, Status, Task};
-use crate::sync::{Keep, DELETED};
+use crate::sync::{Keep, AN_AI, DELETED};
 
 /// What the person chose in the dialog.
 pub enum Choice {
@@ -122,6 +122,11 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                      The task is kept until you choose.",
                     c.versions[1].name, c.versions[0].name
                 ),
+                None if open.iter().all(|c| c.versions[1].name == AN_AI) => {
+                    "An AI changed this while you were writing in it. What you wrote is in use \
+                     now. Pick the one to keep, or keep both."
+                        .to_owned()
+                }
                 None => {
                     let fields: Vec<&str> = open.iter().map(|c| field_label(&c.field)).collect();
                     format!(
