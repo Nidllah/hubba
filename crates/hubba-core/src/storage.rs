@@ -351,6 +351,17 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         Ok(())
     }
 
+    /// Move the file out of the way, for when what is in it can't be used: the next save
+    /// starts a new file instead of writing over it. The value in memory stays.
+    pub fn set_aside(&mut self) -> io::Result<()> {
+        let _held = self.hold()?;
+        if self.path.exists() {
+            put_aside(&self.path)?;
+            self.stamp = None;
+        }
+        Ok(())
+    }
+
     /// Copy the file as it is on disk now into the history folder, if it's time.
     fn keep_history(&mut self) -> io::Result<()> {
         if !self.history || !self.path.exists() {
@@ -653,9 +664,23 @@ fn new_version(path: &Path) -> PathBuf {
     path.with_extension("json.new")
 }
 
-/// Rename a file that can't be understood, so it is never written over.
+/// Is this the name of a file that was put aside because it couldn't be understood?
+pub fn is_set_aside(name: &str) -> bool {
+    name.rsplit_once(".broken-")
+        .is_some_and(|(_, time)| time.parse::<i64>().is_ok())
+}
+
+/// Rename a file that can't be understood, so it is never written over. Nor is one that
+/// was put aside earlier, in the same second.
 fn put_aside(path: &Path) -> io::Result<()> {
-    let backup = path.with_extension(format!("broken-{}", crate::time::now_unix()));
+    let mut time = crate::time::now_unix();
+    let backup = loop {
+        let name = path.with_extension(format!("broken-{time}"));
+        if !name.exists() {
+            break name;
+        }
+        time += 1;
+    };
     fs::rename(path, &backup)
         .inspect(|()| eprintln!("hubba: moved it to {}", backup.display()))
         .inspect_err(|err| eprintln!("hubba: could not move it aside: {err}"))
@@ -788,6 +813,30 @@ mod tests {
         a.update(|d| d.n = 3);
         a.keep_version().unwrap();
         assert_eq!(a.versions().len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_set_aside_is_never_written_over() {
+        let dir = temp_dir("set-aside");
+        let mut a: JsonStore<Data> = JsonStore::open(dir.join("data.json"));
+        a.set_aside().unwrap(); // no file yet: nothing to do
+        for n in 1..=3 {
+            a.update(|d| d.n = n);
+            a.set_aside().unwrap();
+            assert!(!a.path().exists());
+        }
+        a.update(|d| d.n = 4);
+        let mut kept: Vec<u32> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|f| is_set_aside(f.file_name().to_str().unwrap()))
+            .map(|f| JsonStore::<Data>::open(f.path()).get().n)
+            .collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [1, 2, 3]);
+        assert_eq!(JsonStore::<Data>::open(a.path()).get().n, 4);
+        assert!(!is_set_aside("data.json") && !is_set_aside("data.broken-by-me"));
         let _ = fs::remove_dir_all(&dir);
     }
 

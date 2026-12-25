@@ -39,6 +39,9 @@ pub const LOG_LINES: u32 = 100;
 /// Files one plugin may keep, and their size together.
 pub const FILES: usize = 256;
 pub const FILES_TOTAL: u64 = 64 << 20;
+/// Files of its own it couldn't read, kept beside the new ones: so many, and together no
+/// more than [`FILES_TOTAL`]. Past that they are only among the old versions in `.history/`.
+pub const SET_ASIDE: usize = 20;
 
 /// Work allowed per call, in fuel (about one per instruction). Calls in the window must
 /// stay short so a stuck plugin can't freeze it; tool calls (in `hubba mcp`) may take

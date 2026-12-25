@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use hubba_core::serde_json::json;
+use hubba_core::serde_json::{self, json, Value};
 use hubba_core::{NavStatus, Plugin, PluginContext};
 use hubba_wasm::{load_all, WasmPlugin};
 
@@ -132,6 +132,65 @@ fn two_that_save_at_once_lose_nothing() {
     });
     let all = p.call_tool("load", json!({})).unwrap();
     assert_eq!(all.as_array().unwrap().len(), 3 * EACH);
+}
+
+/// A new version of a plugin whose data has another shape.
+#[test]
+fn data_a_new_version_cant_read_is_put_aside() {
+    let (dir, mut p) = testkit_from("new-shape", TESTKIT_LATEST);
+    let old = json!({"lights": ["kitchen"]});
+    p.call_tool("save", json!({"value": old})).unwrap();
+    let add = json!({"value": 1});
+    assert_eq!(p.call_tool("save_as_list", add.clone()), Ok(json!([1])));
+    assert_eq!(p.call_tool("save_as_list", add), Ok(json!([1, 1])));
+    let aside: Vec<Value> = std::fs::read_dir(dir.join("plugins/testkit"))
+        .unwrap()
+        .flatten()
+        .filter(|f| hubba_core::storage::is_set_aside(f.file_name().to_str().unwrap()))
+        .map(|f| serde_json::from_str(&std::fs::read_to_string(f.path()).unwrap()).unwrap())
+        .collect();
+    assert_eq!(aside, std::slice::from_ref(&old));
+
+    // Someone else is saving: the file they are writing isn't moved, and the AI is told.
+    p.call_tool("save", json!({"value": old})).unwrap();
+    let mut other: hubba_core::JsonStore<Value> =
+        hubba_core::JsonStore::open(dir.join("plugins/testkit/data.json"));
+    let held = other.hold().unwrap();
+    let e = p
+        .call_tool("save_as_list", json!({"value": 2}))
+        .unwrap_err();
+    assert!(e.contains("could not be saved"), "{e}");
+    drop(held);
+    assert_eq!(p.call_tool("load", json!({})), Ok(old));
+}
+
+/// Also a plugin that doesn't notice, or was built before hubba could put a file aside.
+#[test]
+fn the_file_before_a_new_build_first_saves_is_kept() {
+    let (dir, mut p) = testkit("new-build");
+    let save = |p: &mut WasmPlugin, n: i32| p.call_tool("save", json!({"value": n})).unwrap();
+    let kept = || {
+        hubba_core::JsonStore::<Value>::open(dir.join("plugins/testkit/data.json"))
+            .versions()
+            .iter()
+            .map(|c| serde_json::from_slice(&c.read().unwrap()).unwrap())
+            .collect::<Vec<Value>>()
+    };
+    save(&mut p, 1);
+    save(&mut p, 2);
+    save(&mut p, 3); // too soon after the last copy: 2 isn't kept
+    drop(p);
+    let (mut again, _) = load_all(&PluginContext::new(&dir), &[]);
+    save(&mut again[0], 4); // the same build: nothing special
+    drop(again);
+    assert_eq!(kept(), [json!(1)]);
+
+    install(&dir, "testkit.wasm", TESTKIT_LATEST);
+    let (mut new, _) = load_all(&PluginContext::new(&dir), &[]);
+    save(&mut new[0], 5);
+    save(&mut new[0], 6);
+    drop(new);
+    assert_eq!(kept(), [json!(1), json!(4)]);
 }
 
 /// Someone else keeps the file to themselves.

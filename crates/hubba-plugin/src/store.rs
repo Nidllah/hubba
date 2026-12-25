@@ -22,11 +22,15 @@ use crate::sys;
 /// ```
 ///
 /// Tip: put `#[serde(default)]` on `T` so files saved by an older version of the plugin
-/// still load after you add a field.
+/// still load after you add a field. A file that can't be read as a `T` (a field changed its
+/// type) is never written over: the store starts from `T::default()`, and the first save
+/// moves the old file to `<name>.broken-<time>` beside the new one.
 pub struct JsonStore<T> {
     name: String,
     data: T,
     generation: i64,
+    /// What is in the file isn't a `T`: it must be put aside before anything is saved.
+    unreadable: bool,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
@@ -37,6 +41,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             name: name.to_owned(),
             data: T::default(),
             generation: -1,
+            unreadable: false,
         };
         store.load();
         store
@@ -44,13 +49,17 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
 
     fn load(&mut self) {
         self.generation = sys::store_generation(&self.name);
+        self.unreadable = false;
         if let Some(bytes) = sys::store_read(&self.name) {
             match serde_json::from_slice(&bytes) {
                 Ok(data) => self.data = data,
-                Err(e) => sys::log(
-                    0,
-                    &format!("{} doesn't match the plugin's data type: {e}", self.name),
-                ),
+                Err(e) => {
+                    self.unreadable = true;
+                    sys::log(
+                        0,
+                        &format!("{} doesn't match the plugin's data type: {e}", self.name),
+                    );
+                }
             }
         }
     }
@@ -82,8 +91,14 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     }
 
     fn write(&mut self) {
+        let save = if self.unreadable {
+            sys::store_replace
+        } else {
+            sys::store_write
+        };
         match serde_json::to_vec(&self.data) {
-            Ok(bytes) if sys::store_write(&self.name, &bytes) => {
+            Ok(bytes) if save(&self.name, &bytes) => {
+                self.unreadable = false;
                 self.generation = sys::store_generation(&self.name);
             }
             Ok(_) => sys::log(0, &format!("could not save {}", self.name)),
@@ -128,5 +143,24 @@ mod tests {
         a.update(|d| d.count = 4);
         assert!(b.reload_if_changed());
         assert_eq!(b.get().count, 4);
+    }
+
+    #[test]
+    fn what_cant_be_read_is_put_aside_and_not_written_over() {
+        let mut old: JsonStore<Vec<String>> = JsonStore::open("b.json");
+        old.update(|d| d.push("seven".into()));
+        let mut new: JsonStore<Data> = JsonStore::open("b.json");
+        assert_eq!(new.get().count, 0);
+        assert_eq!(JsonStore::<Vec<String>>::open("b.json").get(), &["seven"]);
+        new.update(|d| d.count = 1);
+        new.update(|d| d.count += 1);
+        assert_eq!(JsonStore::<Data>::open("b.json").get().count, 2);
+        assert_eq!(
+            JsonStore::<Vec<String>>::open("b.json.broken").get(),
+            &["seven"]
+        );
+        // The old version, still running somewhere, does the same.
+        old.update(|d| d.push("eight".into()));
+        assert_eq!(JsonStore::<Data>::open("b.json.broken").get().count, 2);
     }
 }

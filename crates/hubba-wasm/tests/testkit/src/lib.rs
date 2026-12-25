@@ -142,6 +142,12 @@ impl Plugin for Testkit {
                     all.len()
                 })))
             }
+            // As a version of the plugin would that keeps something else in the file.
+            "save_as_list" => {
+                let mut list: JsonStore<Vec<i64>> = JsonStore::open("data.json");
+                list.update(|l| l.push(args["value"].as_i64().unwrap_or(0)));
+                Ok(json!(list.get()))
+            }
             "wait_while_saving" => {
                 let r = self
                     .data

@@ -1,14 +1,14 @@
 //! One running plugin file: the wasmi store, the functions hubba gives it (`hubba.*`
 //! imports, see `crates/hubba-plugin/ABI.md`) and how hubba calls it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hubba_core::serde_json::value::RawValue;
 use hubba_core::serde_json::{self, json, Value};
-use hubba_core::storage::Held;
+use hubba_core::storage::{is_set_aside, Held};
 use hubba_core::{JsonStore, NavStatus, PluginContext};
 use serde::{Deserialize, Serialize};
 use wasmi::errors::{ErrorKind, LinkerError};
@@ -66,6 +66,8 @@ pub enum Place {
 pub struct Host {
     /// The plugin's id once known (`info`); stores can't be opened before.
     pub id: String,
+    /// Which build of the plugin this is (the file's checksum).
+    pub build: String,
     /// It is only being asked who it is and what tools it has (`info`, `tools`). It sees no
     /// files, clock or network then, so the answer depends on the file alone: what a person
     /// was shown before installing is what every AI is told later.
@@ -75,6 +77,10 @@ pub struct Host {
     output: Vec<u8>,
     result: Vec<u8>,
     stores: HashMap<String, JsonStore<Text>>,
+    /// Files it has saved since it was started (see [`Host::before_first_save`]).
+    saved: HashSet<String>,
+    /// Why a file it couldn't read was left as it is, with what it wanted to save dropped.
+    not_replaced: Option<String>,
     /// Files nobody else can save now, and how many times the plugin asked for each. Let
     /// go of when the call ends, at the latest.
     held: HashMap<String, (Held, u32)>,
@@ -113,12 +119,15 @@ impl Host {
     pub fn new(ctx: PluginContext) -> Self {
         Self {
             id: String::new(),
+            build: String::new(),
             sealed: false,
             ctx,
             input: Vec::new(),
             output: Vec::new(),
             result: Vec::new(),
             stores: HashMap::new(),
+            saved: HashSet::new(),
+            not_replaced: None,
             held: HashMap::new(),
             put_aside: 0,
             turn_wait: Duration::ZERO,
@@ -347,7 +356,7 @@ impl Host {
 
     /// Why something it saved isn't in the file, if so. That change is dropped.
     pub fn take_unsaved(&mut self) -> Option<String> {
-        let mut why = None;
+        let mut why = self.not_replaced.take();
         for store in self.stores.values_mut() {
             if let Some(reason) = store.unsaved().map(str::to_owned) {
                 store.forget_unsaved();
@@ -363,7 +372,11 @@ impl Host {
         let folder = std::fs::read_dir(self.ctx.plugin_dir(&self.id));
         for f in folder.into_iter().flatten().flatten() {
             let Ok(meta) = f.metadata() else { continue };
-            if meta.is_file() && !f.file_name().eq_ignore_ascii_case(name) {
+            let other = f.file_name();
+            if meta.is_file()
+                && !other.eq_ignore_ascii_case(name)
+                && !other.to_str().is_some_and(is_set_aside)
+            {
                 files += 1;
                 total += meta.len();
             }
@@ -378,6 +391,65 @@ impl Host {
             )));
         }
         Ok(())
+    }
+}
+
+impl Host {
+    /// Save `value` as `name`, during our turn if there is one.
+    fn save(&mut self, name: &str, value: Text) -> Res<()> {
+        self.before_first_save(name)?;
+        self.store(name)?
+            .update_within(Duration::ZERO, |v| *v = value);
+        Ok(())
+    }
+
+    /// A new version of a plugin may understand its old files wrongly, or drop what it
+    /// doesn't know, without noticing. So the file as the last version left it goes to the
+    /// old versions first, however new the newest one there is.
+    fn before_first_save(&mut self, name: &str) -> Res<()> {
+        if !self.saved.insert(name.to_owned()) {
+            return Ok(());
+        }
+        let build = self.build.clone();
+        let store = self.store(name)?;
+        let last = store.history_dir().join("saved-by");
+        if std::fs::read_to_string(&last).is_ok_and(|b| b == build) {
+            return Ok(());
+        }
+        let kept = store
+            .keep_version()
+            .and_then(|()| std::fs::create_dir_all(store.history_dir()))
+            .and_then(|()| std::fs::write(&last, &build));
+        if let Err(e) = kept {
+            // Never let history get in the way of saving.
+            eprintln!(
+                "hubba plugin {}: could not keep the old {name}: {e}",
+                self.id
+            );
+        }
+        Ok(())
+    }
+
+    /// Put `name` aside, for a plugin that can't read it.
+    fn set_aside(&mut self, name: &str) -> Res<std::io::Result<()>> {
+        let (mut files, mut total) = (1, 0);
+        let folder = std::fs::read_dir(self.ctx.plugin_dir(&self.id));
+        for f in folder.into_iter().flatten().flatten() {
+            let old = f.file_name();
+            let aside = old.to_str().is_some_and(is_set_aside);
+            if aside || old.eq_ignore_ascii_case(name) {
+                files += usize::from(aside);
+                total += f.metadata().map_or(0, |m| m.len());
+            }
+        }
+        let store = self.store(name)?;
+        Ok(
+            if files > limits::SET_ASIDE || total > limits::FILES_TOTAL {
+                store.keep_version()
+            } else {
+                store.set_aside()
+            },
+        )
     }
 }
 
@@ -723,9 +795,46 @@ fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             host.room_for(&name, bytes.len())?;
             // If others take too long, hubba keeps the change and saves it later.
             let _turn = host.turn(&name)?;
-            host.store(&name)?
-                .update_within(Duration::ZERO, |v| *v = value);
+            host.save(&name, value)?;
             Ok(0)
+        },
+    )?;
+    l.func_wrap(
+        M,
+        "store_replace",
+        |mut c: Caller<'_, Host>, p: i32, n: i32, ptr: i32, len: i32| -> Res<i32> {
+            charge(&mut c, 2 * cost::FILE_WRITE)?;
+            let name = read_str(&mut c, p, n, 100)?;
+            let bytes = read_bytes(&mut c, ptr, len, limits::DATA)?;
+            charge(&mut c, units(bytes.len()))?;
+            let Ok(value) = serde_json::from_slice::<Text>(&bytes) else {
+                return Ok(-1);
+            };
+            if !valid_store_name(&name) {
+                return Ok(-1);
+            }
+            let host = c.data_mut();
+            if host.sealed {
+                return Ok(0);
+            }
+            host.room_for(&name, bytes.len())?;
+            // Without a turn the file may be someone's newest: then it stays, and this is
+            // not saved.
+            let aside = match host.turn(&name)? {
+                Some(turn) => host.set_aside(&name)?.map(|()| turn),
+                None => Err(std::io::Error::other("another hubba is busy saving it")),
+            };
+            match aside {
+                Ok(_turn) => {
+                    host.save(&name, value)?;
+                    Ok(0)
+                }
+                Err(e) => {
+                    eprintln!("hubba plugin {}: {name} was left as it is: {e}", host.id);
+                    host.not_replaced = Some(e.to_string());
+                    Ok(-1)
+                }
+            }
         },
     )?;
     l.func_wrap(

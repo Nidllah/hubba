@@ -35,6 +35,7 @@ fn evil(info: &Value, method: &str, fields: &str, attack: &str) -> Vec<u8> {
   (import "hubba" "log" (func $log (param i32 i32 i32)))
   (import "hubba" "now_ms" (func $now_ms (result i64)))
   (import "hubba" "store_write" (func $store_write (param i32 i32 i32 i32) (result i32)))
+  (import "hubba" "store_replace" (func $store_replace (param i32 i32 i32 i32) (result i32)))
   (import "hubba" "store_hold" (func $store_hold (param i32 i32) (result i32)))
   (import "hubba" "store_release" (func $store_release (param i32 i32)))
   (import "hubba" "store_read" (func $store_read (param i32 i32) (result i32)))
@@ -572,6 +573,22 @@ fn filling_the_disk() {
     let r = p.call_tool("go", json!({}));
     stopped(&r, "more than 64 MB");
     assert!(size_of(&dir.join("plugins/evil")).1 <= 64 << 20);
+}
+
+#[test]
+fn filling_the_disk_with_files_put_aside() {
+    // 3 MB each time: 20 of them are less than 64 MB.
+    let big = "(memory.fill (i32.const 3000) (i32.const 49) (i32.const 3000000))";
+    let replace = "(drop (call $store_replace (i32.const 2000) (i32.const 6)
+        (i32.const 3000) (i32.const 3000000)))";
+    let call = format!("{big}{}", times(15, replace));
+    let (dir, mut p) = start("aside", &evil(&info(), "call_tool", &text("a.json"), &call));
+    for _ in 0..2 {
+        assert_eq!(p.call_tool("go", json!({})), Ok(Value::Null));
+    }
+    let (files, size) = size_of(&dir.join("plugins/evil"));
+    assert_eq!(files, 21);
+    assert!(size <= 64 << 20);
 }
 
 #[test]

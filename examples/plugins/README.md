@@ -233,7 +233,14 @@ if !added {
 You don't have to handle a file that can't be saved: the window tries again, and an AI is told
 that it wasn't saved, whatever your tool answered.
 
-This needs hubba 0.2.31. A plugin built with an older `hubba-plugin` keeps working, but two that
+**When your data changes shape.** `#[serde(default)]` lets old files load after you *add* a
+field. A field you rename or remove is dropped without a word, so keep the old name with
+`#[serde(alias = "old_name")]`. A field that changes its type can't be read: give it a new name
+instead. If a file can't be read after all, your plugin starts empty, and nothing is lost: the
+first save moves the old file to `<name>.broken-<time>` beside the new one. hubba also keeps each
+file as it was before a new build of your plugin first saved it, in `.history/`.
+
+`JsonStore` needs hubba 0.2.34. A plugin built with an older `hubba-plugin` keeps working, but two that
 save at the same moment can undo each other: build it again to fix that.
 
 ### Talking to the user's own server
@@ -499,7 +506,7 @@ The weather for the coming days, where you are. Rain is shown an hour before it 
 - the README's first lines say what the plugin is for;
 - its pictures are PNG or JPEG files, and committed;
 - no key, address or name of your own in the code, the pictures or an earlier commit;
-- the README says that it needs hubba 0.2.31 or later (0.2.32 if it shows a web page).
+- the README says that it needs hubba 0.2.34 or later.
 
 The first time, with [GitHub's `gh`](https://cli.github.com) (commit `Cargo.lock` too):
 
