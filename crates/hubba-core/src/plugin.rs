@@ -344,8 +344,8 @@ pub trait Plugin {
     /// makes sense.
     fn run_action(&mut self, _action_id: &str) {}
 
-    /// The user clicked the hubba logo and this page is home: show its start view
-    /// (for Tasks: the board with no task open).
+    /// The user clicked this page in the sidebar while it was open, or the hubba logo when
+    /// this page is home: show its start view (for Tasks: the board with no task open).
     fn go_home(&mut self) {}
 
     /// Where on this page the user is, for the mouse back/forward buttons (T-71): e.g.

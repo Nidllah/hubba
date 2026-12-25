@@ -1338,6 +1338,7 @@ impl Plugin for TasksPlugin {
 
     fn go_home(&mut self) {
         self.ui.archive_open = false;
+        self.ui.safety.trash_open = false;
         self.ui.versions = None;
         self.ui.selected = None;
     }
