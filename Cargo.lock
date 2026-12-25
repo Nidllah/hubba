@@ -1819,6 +1819,7 @@ dependencies = [
  "aws-lc-rs",
  "core-foundation-sys",
  "directories",
+ "flate2",
  "hubba-core",
  "if-addrs",
  "libc",

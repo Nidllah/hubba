@@ -117,6 +117,7 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/wire.rs            The network protocol (frames, messages, discovery packet)
   src/crypto.rs          Keys, TLS settings, device ids, pairing code
   src/link.rs            One encrypted connection (its own threads), file streaming
+  src/docs.rs            Plugins' synced data of any size, compressed and in pieces
   src/service.rs         Background threads + all decisions (pairing, clipboard…)
   src/wait.rs            Sleep until a network socket has something, or someone wakes you
   src/clip.rs            The clipboard thread: looks only while sharing is on, reads it

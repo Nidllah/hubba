@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use rustls::pki_types::ServerName;
 
 use crate::crypto::{fingerprint, hex};
+use crate::docs;
 use crate::guard::Slot;
 use crate::input::InputIn;
 use crate::model::{part_path, safe_file_name};
@@ -30,6 +31,12 @@ use crate::wire::{self, Frame, InputEv, Msg};
 /// What the service can ask a link to do.
 pub enum LinkCmd {
     Send(Msg),
+    /// Send a plugin's synced data (to a device that takes it in pieces, see `docs`).
+    SendDoc {
+        doc: String,
+        data: Arc<str>,
+        hash: u64,
+    },
     /// `dest`: a folder on the other device to put it in (see `Msg::FileOffer`).
     SendFile {
         tid: u64,
@@ -497,6 +504,8 @@ fn run(
         mouse: MouseState::default(),
         slot,
         intake: Intake::default(),
+        docs_out: docs::Outgoing::default(),
+        doc_in: None,
     };
     let why = link.run(&mut tls, &rx, &mut inbuf);
     if let Err(e) = &why {
@@ -542,12 +551,14 @@ fn handshake(shared: &Shared, tls: &mut Tls) -> Option<(String, wire::PeerHello,
                     proto,
                     app,
                     port,
+                    docs,
                 }) => {
                     let hello = wire::PeerHello {
                         name: wire::clean_name(&name),
                         proto,
                         app: wire::clean_name(&app),
                         port: port.filter(|p| *p != 0),
+                        docs,
                         channel,
                     };
                     Some((peer_id, hello, inbuf))
@@ -599,6 +610,9 @@ struct Link {
     /// Its place among the strangers' connections, until it proves to be paired.
     slot: Option<Slot>,
     intake: Intake,
+    /// Synced data on its way there, and here.
+    docs_out: docs::Outgoing,
+    doc_in: Option<docs::Incoming>,
 }
 
 /// Takes messages out of what came in. A device that isn't paired can only send small
@@ -730,15 +744,18 @@ impl Link {
     ) -> io::Result<()> {
         loop {
             if self.shared.is_stopping() {
-                return Ok(());
+                return self.last_docs(tls);
             }
             // 1. Requests from the service.
             loop {
                 match rx.try_recv() {
                     Ok(LinkCmd::Send(m)) => self.send(tls, &m)?,
+                    Ok(LinkCmd::SendDoc { doc, data, hash }) => self.docs_out.add(doc, data, hash),
                     Ok(LinkCmd::SendFile { tid, path, dest }) => self.queue_file(tid, path, dest),
                     Ok(LinkCmd::Cancel { tid, incoming }) => self.cancel(tls, tid, incoming)?,
-                    Ok(LinkCmd::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
+                    Ok(LinkCmd::Close) | Err(TryRecvError::Disconnected) => {
+                        return self.last_docs(tls);
+                    }
                     Err(TryRecvError::Empty) => break,
                 }
             }
@@ -756,8 +773,8 @@ impl Link {
                     self.send(tls, &Msg::Input { ev: ev.to_vec() })?;
                 }
             }
-            // 2. Files going out.
-            let busy = self.pump_out(tls)?;
+            // 2. Synced data and files going out, a piece of each.
+            let busy = self.pump_docs(tls)? | self.pump_out(tls)?;
             // 3. What came in. The last messages can arrive in the same read as the
             // other side's goodbye (e.g. an Unpair right before it closes): handle
             // them before ending the link, or they're lost.
@@ -781,6 +798,57 @@ impl Link {
                 self.send(tls, &Msg::Ping)?;
             }
         }
+    }
+
+    /// Send the next piece of a plugin's data. Returns true if there is more to send now.
+    fn pump_docs(&mut self, tls: &mut Tls) -> io::Result<bool> {
+        if self.docs_out.is_empty() || tls.has_plenty() {
+            return Ok(false);
+        }
+        if !self.shared.is_trusted(&self.peer) {
+            // Unpaired a moment ago: not another word.
+            self.docs_out = docs::Outgoing::default();
+            return Ok(false);
+        }
+        let bytes = self.docs_out.next(|| self.shared.next_id())?;
+        if !bytes.is_empty() {
+            self.last_sent = Instant::now();
+            tls.send(&bytes)?;
+        }
+        Ok(!self.docs_out.is_empty())
+    }
+
+    /// The link is about to close: a change made just before hubba was quit still goes out
+    /// (`Tls::close` gives it some time to get there).
+    fn last_docs(&mut self, tls: &mut Tls) -> io::Result<()> {
+        while !self.docs_out.is_empty() && self.shared.is_trusted(&self.peer) {
+            let bytes = self.docs_out.next(|| self.shared.next_id())?;
+            tls.send(&bytes)?;
+        }
+        Ok(())
+    }
+
+    /// The document coming in is complete: hand it over and say so, or say that it can't
+    /// be taken.
+    fn doc_ended(&mut self, tls: &mut Tls, failed: Option<io::Error>) -> io::Result<()> {
+        let Some(d) = self.doc_in.take() else {
+            return Ok(());
+        };
+        let (doc, hash) = (d.name.clone(), d.hash);
+        let result = failed.map_or_else(|| d.finish(), Err);
+        let ok = result.is_ok();
+        match result {
+            Ok(data) => {
+                let _ = self.shared.events.send(Event::Doc {
+                    peer: self.peer.clone(),
+                    doc: doc.clone(),
+                    hash,
+                    data,
+                });
+            }
+            Err(e) => eprintln!("hubba devices: could not take in `{doc}`: {e}"),
+        }
+        self.send(tls, &Msg::DocAnswer { doc, hash, ok })
     }
 
     /// How long the link can sleep before it has to say or notice something. Anything
@@ -1050,7 +1118,15 @@ impl Link {
 
     fn handle(&mut self, tls: &mut Tls, frame: Frame) -> io::Result<()> {
         let msg = match frame {
-            Frame::Chunk { id, data } => return self.on_chunk(tls, id, &data),
+            Frame::Chunk { id, data } => {
+                let Some(d) = self.doc_in.as_mut().filter(|d| d.id == id) else {
+                    return self.on_chunk(tls, id, &data);
+                };
+                return match d.piece(&data) {
+                    Ok(()) => Ok(()),
+                    Err(e) => self.doc_ended(tls, Some(e)),
+                };
+            }
             Frame::Msg(m) => m,
         };
         match msg {
@@ -1122,6 +1198,23 @@ impl Link {
             | Msg::PairNonce { .. }
             | Msg::PairAccept
             | Msg::PairReject { .. }) => self.to_service(m),
+            Msg::DocStart {
+                id,
+                doc,
+                size,
+                hash,
+            } if self.shared.is_trusted(&self.peer) => {
+                self.doc_in = docs::Incoming::start(id, doc.clone(), size, hash);
+                if self.doc_in.is_none() {
+                    let ok = false;
+                    self.send(tls, &Msg::DocAnswer { doc, hash, ok })?;
+                }
+            }
+            Msg::DocDone { id } if self.shared.is_trusted(&self.peer) => {
+                if self.doc_in.as_ref().is_some_and(|d| d.id == id) {
+                    self.doc_ended(tls, None)?;
+                }
+            }
             other if self.shared.is_trusted(&self.peer) => self.to_service(other),
             // Nothing else from a stranger reaches the service. But this one is only sent
             // to a paired device, first thing: it missed that it was unpaired.

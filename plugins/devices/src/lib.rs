@@ -19,6 +19,7 @@ mod commands;
 mod crypto;
 mod cursor;
 mod desk;
+mod docs;
 mod files_ui;
 mod guard;
 mod input;
@@ -349,9 +350,9 @@ impl Plugin for DevicesPlugin {
         if let Some(name) = s.controlled_by() {
             return Some(format!("{name} is controlling this computer"));
         }
-        match s.whereabouts()? {
-            (Whereabouts::New, n) => Some(format!("New network: {}. Is it yours?", n.label)),
-            _ => None,
+        match s.whereabouts() {
+            Some((Whereabouts::New, n)) => Some(format!("New network: {}. Is it yours?", n.label)),
+            _ => s.not_synced(),
         }
     }
 
@@ -1454,6 +1455,7 @@ mod agent_tools {
 mod end_to_end {
     //! Two devices on this computer: pair them, share the clipboard, send a file.
 
+    use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -1585,6 +1587,138 @@ mod end_to_end {
             assert!(std::fs::read(dir.join("in").join("big.bin")).unwrap() == data);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Two devices that are paired and connected. `old`: the second runs an older hubba,
+    /// which takes a board only as one message.
+    fn two(name: &str, old: bool) -> [Side; 2] {
+        let start = |side: &str| {
+            let dir = temp(&format!("{name}-{side}"));
+            let ctx = PluginContext::new(dir.join("data"));
+            let s = Service::start(&ctx).unwrap();
+            s.send(Command::SetName(side.into()));
+            (ctx, s)
+        };
+        let ((ctx_a, a), (ctx_b, b)) = (start("Desk"), start("Laptop"));
+        b.pretend_older(old);
+        wait_for(&a, &b, "start", |sa, sb| {
+            sa.port != 0 && sb.port != 0 && sa.my_name == "Desk" && sb.my_name == "Laptop"
+        });
+        b.send(Command::ConnectTo(format!("127.0.0.1:{}", a.status().port)));
+        let connected = |s: &Status| s.devices.iter().any(|d| d.connected);
+        wait_for(&a, &b, "connection", |sa, sb| {
+            connected(sa) && connected(sb)
+        });
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        pair(&a, &b, &a_id, &b_id);
+        [(ctx_a, a, a_id), (ctx_b, b, b_id)]
+    }
+
+    fn tidy(name: &str) {
+        for side in ["Desk", "Laptop"] {
+            let _ = std::fs::remove_dir_all(temp(&format!("{name}-{side}")));
+        }
+    }
+
+    type Side = (PluginContext, Service, String);
+
+    /// Publish `board` at `from`, and wait until it is at `to`.
+    fn sync_board(from: &Side, to: &Side, board: &str) {
+        from.0.sync_hub().publish("tasks", board.into());
+        let hub = to.0.sync_hub();
+        wait_for(&from.1, &to.1, "the board", |_, _| {
+            hub.take_inbox("tasks").iter().any(|i| i.data == board)
+        });
+    }
+
+    /// A board of about `size` bytes, as different from one task to the next as real ones.
+    fn board(size: usize, edit: usize) -> String {
+        let mut b = format!("{{\"edit\":{edit},\"tasks\":[");
+        let mut n = 0u64;
+        while b.len() < size {
+            n += 1;
+            let h = hubba_core::sync::hash64(&n.to_le_bytes());
+            let _ = write!(b, "{{\"uid\":\"{h:x}\",\"title\":\"Task {n}\\n\"}},");
+        }
+        b + "0]}"
+    }
+
+    #[test]
+    fn a_board_of_any_size_syncs_both_ways() {
+        let [a, b] = two("bigboard", false);
+        // Over the 3 MB where it used to stop.
+        sync_board(&a, &b, &board(9_000_000, 1));
+        sync_board(&b, &a, &board(10_000_000, 2));
+        // An edit, and hubba is closed at once: it still gets there.
+        let last = board(9_000_000, 3);
+        a.0.sync_hub().publish("tasks", last.clone());
+        std::thread::sleep(Duration::from_millis(50));
+        drop(a.1);
+        let start = Instant::now();
+        let hub = b.0.sync_hub();
+        while !hub.take_inbox("tasks").iter().any(|i| i.data == last) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the last edit never came"
+            );
+            b.1.heartbeat();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(b.1.status().not_synced, 0);
+        tidy("bigboard");
+    }
+
+    /// The other computer stays on an older hubba: small boards sync as before, and when
+    /// one gets too big for it hubba says so until it is updated.
+    #[test]
+    fn an_older_hubba_syncs_until_the_board_is_too_big_for_it() {
+        let [a, b] = two("olderhubba", true);
+        sync_board(&a, &b, &board(100_000, 1));
+        sync_board(&b, &a, &board(2_000_000, 2));
+        assert_eq!((a.1.not_synced(), a.1.at_a_glance()), (None, (false, 1)));
+
+        let big = board(4_000_000, 3);
+        a.0.sync_hub().publish("tasks", big.clone());
+        wait_for(&a.1, &b.1, "a warning", |sa, _| sa.not_synced == 1);
+        let said = a.1.status().problems;
+        assert!(said[0].contains("Update hubba"), "{said:?}");
+        let short = Some("Tasks aren't syncing to Laptop".to_owned());
+        assert_eq!((a.1.not_synced(), a.1.at_a_glance()), (short, (true, 1)));
+        // Nothing broke: what is changed there still comes here.
+        sync_board(&b, &a, &board(2_000_000, 4));
+        assert!(b.0.sync_hub().take_inbox("tasks").is_empty());
+        // Sync switched off for it: nothing to say. On again: it still doesn't work.
+        a.1.send(Command::SetSyncTasks(b.2.clone(), false));
+        wait_for(&a.1, &b.1, "no warning", |sa, _| sa.not_synced == 0);
+        a.1.send(Command::SetSyncTasks(b.2.clone(), true));
+        wait_for(&a.1, &b.1, "the warning again", |sa, _| sa.not_synced == 1);
+
+        // Updated, and connected again: the board is there and the warning gone.
+        b.1.pretend_older(false);
+        b.1.send(Command::ConnectTo(format!(
+            "127.0.0.1:{}",
+            a.1.status().port
+        )));
+        let hub = b.0.sync_hub();
+        wait_for(&a.1, &b.1, "the board after the update", |_, _| {
+            hub.take_inbox("tasks").iter().any(|i| i.data == big)
+        });
+        wait_for(&a.1, &b.1, "no more warning", |sa, _| sa.not_synced == 0);
+        tidy("olderhubba");
+    }
+
+    /// Only bigger than this can't sync at all, and then hubba says it too.
+    #[test]
+    fn a_board_nobody_can_take_is_not_kept_quiet() {
+        let [a, b] = two("hugeboard", false);
+        let huge = "x".repeat(crate::wire::MAX_DOC + 1);
+        a.0.sync_hub().publish("tasks", huge);
+        wait_for(&a.1, &b.1, "a warning", |sa, _| {
+            sa.problems.iter().any(|p| p.contains("too big to send"))
+        });
+        sync_board(&a, &b, &board(100_000, 1));
+        wait_for(&a.1, &b.1, "no more warning", |sa, _| sa.not_synced == 0);
+        tidy("hugeboard");
     }
 
     #[test]
