@@ -35,6 +35,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/focus.rs           Going through hubba with Tab: the ring, and lists that scroll to it
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
   src/exe.rs             Path of the running hubba (use it, not `current_exe`: see there)
+  src/window.rs          Is a hubba window open? (for `hubba mcp`; also right after a crash)
   src/web.rs             Web addresses in text: where one ends, which site it goes to
   src/web_page.rs        A web page on a plugin's page: its place, how it is doing, its cookies
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the

@@ -33,6 +33,7 @@ pub mod theme;
 pub mod time;
 pub mod web;
 pub mod web_page;
+pub mod window;
 
 /// Version of the plugin API (the [`Plugin`] trait and the types it uses).
 ///

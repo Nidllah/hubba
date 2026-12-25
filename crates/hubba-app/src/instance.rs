@@ -14,9 +14,10 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
+use hubba_core::window;
+
 use crate::tray::{Request, RequestSender};
 
-const PORT_FILE: &str = "window.port";
 const HELLO: &str = "hubba show";
 
 pub enum Claim {
@@ -28,11 +29,8 @@ pub enum Claim {
 }
 
 pub fn claim(data_dir: &Path) -> Claim {
-    let file = data_dir.join(PORT_FILE);
-    if let Some(port) = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|s| s.trim().parse::<u16>().ok())
-    {
+    let file = window::port_file(data_dir);
+    if let Some(port) = window::port(data_dir) {
         if ask(port, Request::Show) {
             return Claim::Shown;
         }
@@ -42,7 +40,7 @@ pub fn claim(data_dir: &Path) -> Claim {
     };
     if let Ok(addr) = listener.local_addr() {
         let _ = std::fs::create_dir_all(data_dir);
-        let tmp = data_dir.join(format!("{PORT_FILE}.tmp"));
+        let tmp = file.with_extension("port.tmp");
         if std::fs::write(&tmp, addr.port().to_string()).is_ok() {
             let _ = std::fs::rename(&tmp, &file);
         }
@@ -52,21 +50,7 @@ pub fn claim(data_dir: &Path) -> Claim {
 
 /// Send a request to the running window. `false` if no hubba window is running.
 pub fn send(data_dir: &Path, r: Request) -> bool {
-    std::fs::read_to_string(data_dir.join(PORT_FILE))
-        .ok()
-        .and_then(|s| s.trim().parse::<u16>().ok())
-        .is_some_and(|port| ask(port, r))
-}
-
-/// Is a hubba window listening for this data folder? (Only connects, asks nothing.)
-pub fn is_running(data_dir: &Path) -> bool {
-    std::fs::read_to_string(data_dir.join(PORT_FILE))
-        .ok()
-        .and_then(|s| s.trim().parse::<u16>().ok())
-        .is_some_and(|port| {
-            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
-        })
+    window::port(data_dir).is_some_and(|port| ask(port, r))
 }
 
 fn line_for(r: Request) -> &'static str {
@@ -169,7 +153,7 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        std::fs::write(dir.join(PORT_FILE), port.to_string()).unwrap();
+        std::fs::write(window::port_file(&dir), port.to_string()).unwrap();
         assert!(matches!(claim(&dir), Claim::Mine(_)));
         let _ = std::fs::remove_dir_all(&dir);
     }
