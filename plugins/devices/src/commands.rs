@@ -70,7 +70,7 @@ impl Run {
     /// For buttons and menus: "🔒  Lock", "↻  Restart…" (… = asks first).
     pub fn button_text(&self) -> String {
         let dots = if self.asks_first() { "…" } else { "" };
-        format!("{}  {}{dots}", self.icon(), self.label())
+        format!("{}{dots}", self.label())
     }
 
     pub fn icon(&self) -> &'static str {

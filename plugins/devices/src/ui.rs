@@ -468,7 +468,7 @@ fn list(
             if (ui.button("Connect").clicked() || entered) && !st_ui.address.trim().is_empty() {
                 send(Command::ConnectTo(std::mem::take(&mut st_ui.address)));
             }
-            if ui.small_button("Cancel").clicked() || left == Some(Left::Esc) {
+            if ui.button("Cancel").clicked() || left == Some(Left::Esc) {
                 st_ui.show_address = false;
             }
         } else if theme::text_button(
@@ -893,7 +893,7 @@ fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
         ui.separator();
         let browse = ui.add_enabled(
             d.files_browsable == Some(true),
-            Button::new("📂  Browse files"),
+            theme::icon_row("📂", "Browse files"),
         );
         if browse.clicked() {
             picked = Some(More::Browse);
@@ -901,7 +901,7 @@ fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
         if let Some(why) = browse_off_reason(d) {
             browse.on_disabled_hover_text(why);
         }
-        if ui.button("🔗  Open link there…").clicked() {
+        if ui.add(theme::icon_row("🔗", "Open link there…")).clicked() {
             picked = Some(More::OpenPanel);
         }
         ui.separator();
@@ -909,7 +909,7 @@ fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
         let allowed = d.commands_allowed == Some(true);
         let why = commands_off_reason(d);
         for a in built_in {
-            let r = ui.add_enabled(allowed, Button::new(a.button_text()));
+            let r = ui.add_enabled(allowed, theme::icon_row(a.icon(), a.button_text()));
             if r.clicked() {
                 picked = Some(More::Run(a));
             }
@@ -920,7 +920,7 @@ fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
         if allowed && !scripts.is_empty() {
             ui.separator();
             for (a, name) in scripts {
-                if ui.button(format!("{}  {name}", a.icon())).clicked() {
+                if ui.add(theme::icon_row(a.icon(), name)).clicked() {
                     picked = Some(More::Run(a));
                 }
             }
@@ -1117,7 +1117,7 @@ fn device_page(
             let mut all: Vec<(Run, String)> = built_in
                 .into_iter()
                 .map(|a| {
-                    let label = a.button_text();
+                    let label = format!("{}  {}", a.icon(), a.button_text());
                     (a, label)
                 })
                 .collect();
@@ -1273,7 +1273,7 @@ fn remove_dialog(
     }
 }
 
-/// "Browse files…" on that device, and what it may do with this computer's files.
+/// "Browse files" on that device, and what it may do with this computer's files.
 fn files_rows(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1288,7 +1288,7 @@ fn files_rows(
         "Files there",
         "Look through its folders and copy files to this computer.",
         |ui| {
-            let b = ui.add_enabled(why.is_none(), Button::new("📂  Browse files…"));
+            let b = ui.add_enabled(why.is_none(), Button::new("📂  Browse files"));
             if b.clicked() {
                 st_ui.open_folder(&d.id, String::new());
             }

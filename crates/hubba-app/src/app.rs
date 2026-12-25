@@ -1489,7 +1489,8 @@ impl HubApp {
                     .corner_radius(p.corner.dialog)
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
-                        ui.set_width(field.width());
+                        // As wide as the field, with the space around the rows.
+                        ui.set_width(field.width() - 14.0);
                         if self.hits.is_empty() {
                             ui.add_space(4.0);
                             ui.label(RichText::new("  Nothing found").color(p.muted));

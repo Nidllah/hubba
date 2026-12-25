@@ -416,6 +416,13 @@ pub fn help_dot(ui: &mut Ui, open: bool) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A row of a menu with an icon. Every icon takes the same room, so the texts line up.
+pub fn icon_row<'a>(icon: impl Into<RichText>, text: impl Into<RichText>) -> egui::Button<'a> {
+    use egui::AtomExt as _;
+    let icon = icon.into().atom_size(egui::vec2(16.0, 14.0));
+    egui::Button::new((icon, text.into()))
+}
+
 /// The box to tick something with, filled with `color` when `on`.
 pub fn tick(
     painter: &egui::Painter,

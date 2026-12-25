@@ -825,7 +825,7 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.set_min_width(190.0);
         ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
         if ui
-            .button("✎  Rename board")
+            .add(theme::icon_row("✎", "Rename board"))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
@@ -834,7 +834,7 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.close();
         }
         if ui
-            .button("⚙  Board settings…")
+            .add(theme::icon_row("⚙", "Board settings…"))
             .on_hover_text("Its name, its tags, and whether your AI can see it")
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
@@ -843,7 +843,7 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             ui.close();
         }
         if ui
-            .button("⟲  Older versions…")
+            .add(theme::icon_row("⟲", "Older versions…"))
             .on_hover_text(
                 "See the board as it was before, and take it back if something went wrong",
             )
@@ -857,14 +857,18 @@ fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         let id = ui.next_auto_id();
         let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
         let red = p.danger;
+        let color = if hovered {
+            red
+        } else {
+            red.gamma_multiply(0.8)
+        };
         let del = ui
             .add_enabled(
                 !last,
-                egui::Button::new(RichText::new("🗑  Delete board…").color(if hovered {
-                    red
-                } else {
-                    red.gamma_multiply(0.8)
-                })),
+                theme::icon_row(
+                    RichText::new("🗑").color(color),
+                    RichText::new("Delete board…").color(color),
+                ),
             )
             .on_hover_text("The board and all its tasks go to the trash")
             .on_disabled_hover_text("The last board can't be deleted (make another one first)")
@@ -1322,10 +1326,13 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                 if !cards.is_empty() {
                                     let key = egui::Id::unique(("tasks-copy-col", status));
                                     let text = if just_copied(ui, key) { "✓" } else { "⧉" };
+                                    let all = match cards.len() {
+                                        1 => "the card".to_owned(),
+                                        n => format!("all {n} cards"),
+                                    };
                                     let b = small_button(ui, p, text).on_hover_text(format!(
-                                "Copy all {} cards in this column for Claude, ready to paste",
-                                cards.len()
-                            ));
+                                        "Copy {all} in this column for Claude, ready to paste"
+                                    ));
                                     if b.clicked() {
                                         copy(ui, key, claude_prompt(&cards));
                                     }
@@ -1335,10 +1342,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         let b = painted_button(ui, p, |painter, c, color| {
                                             crate::archive_ui::box_icon(painter, c, 13.0, color);
                                         })
-                                        .on_hover_text(format!(
-                                            "Archive all {} cards in this column",
-                                            cards.len()
-                                        ));
+                                        .on_hover_text(format!("Archive {all} in this column"));
                                         if b.clicked() {
                                             let ids = cards.iter().map(|t| t.id).collect();
                                             actions.push(Action::Archive(ids));
@@ -1354,7 +1358,14 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         ui.add_space(2.0);
                         // "142 archived" in Done's bottom right corner (T-159).
                         let archived = if status == Status::Done { archived } else { 0 };
+                        // Else an empty column looks like one with no tasks.
+                        let nothing_fits = |ui: &mut egui::Ui| {
+                            if cards.is_empty() && !view.filter.is_empty() {
+                                ui.label(RichText::new("No cards with these tags").color(p.muted));
+                            }
+                        };
                         if folded {
+                            nothing_fits(ui);
                             if cards.is_empty() && archived > 0 {
                                 let row = egui::vec2(ui.available_width(), ARCHIVED_H);
                                 let (row, _) = ui.allocate_exact_size(row, Sense::hover());
@@ -1421,12 +1432,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         Kept::Now(status, &mut glide),
                                         &mut actions,
                                     );
-                                    if cards.is_empty() && !view.filter.is_empty() {
-                                        ui.label(
-                                            RichText::new("No cards with these tags")
-                                                .color(p.muted),
-                                        );
-                                    }
+                                    nothing_fits(ui);
                                 });
                             if archived > 0 {
                                 let row = egui::vec2(ui.available_width(), ARCHIVED_H);
@@ -2883,7 +2889,7 @@ fn card(
         }
         ui.separator();
         if ui
-            .button("⧉ Copy for Claude")
+            .button("Copy for Claude")
             .on_hover_text(COPY_HINT)
             .clicked()
         {

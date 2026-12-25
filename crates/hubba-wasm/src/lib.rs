@@ -756,20 +756,9 @@ impl WasmPlugin {
                 if host.starts_with("http://") {
                     ui.label(RichText::new(HTTP_WARNING).color(p.warning));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(
-                        RichText::new(
-                            "It can only reach the addresses you allow. \
-                             You can change this later in ",
-                        )
-                        .color(p.muted),
-                    );
-                    if theme::text_button(ui, "Settings", p.size.body, theme::Tone::Link).clicked()
-                    {
-                        hubba_core::plugin::open_settings(ui.ctx(), self.id);
-                    }
-                });
+                let text = "It can only reach the addresses you allow.";
+                ui.label(RichText::new(text).color(p.muted));
+                web::change_later(ui, &p, self.id);
                 ui.add_space(6.0);
                 if let Some(answer) = web::allow_or_not(ui, &p) {
                     self.allow_host(&host, answer);
