@@ -1360,14 +1360,13 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         ui.add_space(2.0);
                         // "142 archived" in Done's bottom right corner (T-159).
                         let archived = if status == Status::Done { archived } else { 0 };
-                        // Else an empty column looks like one with no tasks.
-                        let nothing_fits = |ui: &mut egui::Ui| {
-                            if cards.is_empty() && !view.filter.is_empty() {
-                                ui.label(RichText::new("No cards with these tags").color(p.muted));
+                        let no_cards = |ui: &mut egui::Ui| {
+                            if let Some(text) = why_no_cards(board, view, status, &cards) {
+                                ui.label(RichText::new(text).color(p.muted));
                             }
                         };
                         if folded {
-                            nothing_fits(ui);
+                            no_cards(ui);
                             if cards.is_empty() && archived > 0 {
                                 let row = egui::vec2(ui.available_width(), ARCHIVED_H);
                                 let (row, _) = ui.allocate_exact_size(row, Sense::hover());
@@ -1434,7 +1433,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         Kept::Now(status, &mut glide),
                                         &mut actions,
                                     );
-                                    nothing_fits(ui);
+                                    no_cards(ui);
                                 });
                             if archived > 0 {
                                 let row = egui::vec2(ui.available_width(), ARCHIVED_H);
@@ -2327,6 +2326,37 @@ fn waiting_badge(
             "AIs need your answer. Click to open the tasks one by one"
         });
     click.clicked().then(|| next_waiting(cards, open)).flatten()
+}
+
+/// What an empty column says: that a filter hides its cards, or how a new board gets its
+/// first task.
+fn why_no_cards(
+    board: &Board,
+    view: &View,
+    status: Status,
+    cards: &[&Task],
+) -> Option<&'static str> {
+    if !cards.is_empty() {
+        return None;
+    }
+    if !view.filter.is_empty() {
+        return Some("No cards with these tags");
+    }
+    let name = view.board.as_deref();
+    let never_used = match name {
+        Some(name) => board.board_counts(name) == (0, 0),
+        None => board.tasks.is_empty(),
+    };
+    if status != Status::Todo || !never_used {
+        return None;
+    }
+    // An AI can't see a private board.
+    let private = name.is_some_and(|n| board.find_board(n).is_some_and(|b| b.private));
+    Some(if private {
+        "Nothing here yet. Write your first task at the top."
+    } else {
+        "Nothing here yet. Write your first task at the top, or ask your AI to add some."
+    })
 }
 
 /// Under a card's tags: what an AI asks the person (T-196), and how long the task has been
@@ -3637,7 +3667,10 @@ fn note_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{egui, offered_tags, save_typed, tags_that_fit, Board, Draft, Task, TasksPlugin};
+    use super::{
+        egui, offered_tags, save_typed, tags_that_fit, why_no_cards, Board, Draft, Status, Task,
+        TasksPlugin, View,
+    };
     use hubba_core::Plugin as _;
     use serde_json::json;
 
@@ -3812,6 +3845,28 @@ mod tests {
         d.follow(b.get(1).unwrap());
         assert_eq!(d.title, "Being typ");
         assert_eq!(d.description, "From an agent");
+    }
+
+    #[test]
+    fn only_a_board_nobody_has_used_says_how_to_start() {
+        let mut b = Board::default();
+        b.create_board("Web").unwrap();
+        b.create_board_with("Diary", &[], true, None).unwrap();
+        let mut view = View {
+            board: Some("Web".into()),
+            ..View::default()
+        };
+        let todo = |b: &Board, v: &View| why_no_cards(b, v, Status::Todo, &[]);
+        assert!(todo(&b, &view).unwrap().contains("your AI"));
+        assert_eq!(why_no_cards(&b, &view, Status::Done, &[]), None);
+        view.board = Some("Diary".into());
+        assert!(!todo(&b, &view).unwrap().contains("your AI"));
+
+        view.board = Some("Web".into());
+        b.create("A").tags = vec!["Web".into()];
+        assert_eq!(todo(&b, &view), None);
+        view.filter = vec!["api".into()];
+        assert_eq!(todo(&b, &view), Some("No cards with these tags"));
     }
 
     #[test]
