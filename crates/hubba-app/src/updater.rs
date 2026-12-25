@@ -600,7 +600,7 @@ pub fn wait_for_old_copy(data_dir: &std::path::Path) {
     // SAFETY: called at startup, before any other thread exists.
     unsafe { std::env::remove_var(RESTART_ENV) };
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    while crate::instance::is_running(data_dir) && std::time::Instant::now() < until {
+    while hubba_core::window::is_open(data_dir) && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
     }
 }

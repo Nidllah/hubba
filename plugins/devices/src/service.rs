@@ -1762,6 +1762,8 @@ const MAX_SERVING: usize = 4;
 /// Most folders remembered as received into, and how often they are looked through.
 const MAX_FOLDERS: usize = 50;
 const PART_CHECK: Duration = Duration::from_hours(24);
+/// A request from an agent that waited longer than this isn't carried out.
+const OLD_REQUEST: Duration = Duration::from_mins(2);
 /// The smallest share of the Files page either side can have.
 pub const MIN_SPLIT: f32 = 0.2;
 /// How long a file asked for into a folder ([`Shared::expect_file`]) may take to start,
@@ -1912,6 +1914,7 @@ impl Core {
         self.remove_old_parts();
         // Agent requests.
         self.outbox.reload_if_changed();
+        changed |= self.drop_old_requests();
         if !self.outbox.get().requests.is_empty() {
             let reqs = self.outbox.update(|o| std::mem::take(&mut o.requests));
             changed = true;
@@ -3304,6 +3307,30 @@ impl Core {
             }
         }
         self.save_queue();
+    }
+
+    /// Requests are taken within a second. Older ones were left when hubba crashed or the
+    /// computer slept: nobody expects a "lock" or a pasted text from yesterday now.
+    fn drop_old_requests(&mut self) -> bool {
+        let is_empty = |o: &Outbox| o.requests.is_empty() && o.actions.is_empty();
+        if is_empty(self.outbox.get()) {
+            return false;
+        }
+        // So nobody adds one between looking at the time and throwing them away.
+        let _held = self.outbox.hold();
+        let age = std::fs::metadata(self.outbox.path())
+            .and_then(|m| m.modified())
+            .map(|t| t.elapsed().unwrap_or_default());
+        if !age.is_ok_and(|a| a > OLD_REQUEST) {
+            return false;
+        }
+        let old = self.outbox.update(std::mem::take);
+        self.notice(match old.requests.len() + old.actions.len() {
+            0 => return false,
+            1 => "Skipped 1 old request from an AI, from before hubba stopped.".into(),
+            n => format!("Skipped {n} old requests from an AI, from before hubba stopped."),
+        });
+        true
     }
 
     /// Show a file as waiting, and send it when the device is there.

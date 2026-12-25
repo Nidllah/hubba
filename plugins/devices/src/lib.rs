@@ -168,7 +168,8 @@ impl DevicesPlugin {
     }
 
     fn window_running(&self) -> bool {
-        self.snapshot.get().running
+        // If it crashed, `running` is still what it said last.
+        self.snapshot.get().running && !hubba_core::window::is_gone(self.ctx.data_dir())
     }
 
     /// A setting: done by the window if it's open (so it applies right away), or saved
@@ -283,10 +284,15 @@ impl DevicesPlugin {
     }
 
     fn status_json(&self) -> Value {
+        let running = self.window_running();
         let snap = self.snapshot.get();
+        let mut devices = snap.devices.clone();
+        for d in &mut devices {
+            d.connected &= running;
+        }
         let st = self.settings.get();
         json!({
-            "window_running": snap.running,
+            "window_running": running,
             "this_computer": {
                 "name": if snap.my_name.is_empty() { st.display_name() } else { snap.my_name.clone() },
                 "id": snap.my_id,
@@ -297,7 +303,7 @@ impl DevicesPlugin {
                 "port": snap.port,
                 "battery": battery::read(),
             },
-            "devices": snap.devices,
+            "devices": devices,
             "task_sync": st.paired.iter().map(|d| json!({"device_id": d.id, "device": d.name, "on": d.sync_tasks})).collect::<Vec<_>>(),
             "hidden": snap.hidden,
             "networks": snap.networks,
@@ -633,6 +639,7 @@ impl Plugin for DevicesPlugin {
     fn call_tool(&mut self, name: &str, a: Value) -> ToolResult {
         match name {
             "list_devices" => {
+                let running = self.window_running();
                 let snap = self.snapshot.get();
                 let devices: Vec<Value> = self
                     .settings
@@ -652,15 +659,15 @@ impl Plugin for DevicesPlugin {
                         json!({
                             "id": d.id,
                             "name": d.name,
-                            "connected": snap.running && live.is_some_and(|s| s.connected),
+                            "connected": running && live.is_some_and(|s| s.connected),
                             "address": live.map_or_else(|| d.last_addr.clone(), |s| s.address.clone()),
                             "commands": commands,
-                            "opens_links": snap.running && live.is_some_and(|s| s.connected && s.links_allowed == Some(true)),
-                            "can_be_controlled": snap.running && live.is_some_and(|s| s.connected && s.screen.is_some()),
+                            "opens_links": running && live.is_some_and(|s| s.connected && s.links_allowed == Some(true)),
+                            "can_be_controlled": running && live.is_some_and(|s| s.connected && s.screen.is_some()),
                             "screen": live.and_then(|s| s.screen).map(|s| format!("{}x{}", s.w, s.h)),
-                            "battery": live.filter(|s| snap.running && s.connected).and_then(|s| s.battery),
-                            "files_browsable": snap.running && live.is_some_and(|s| s.connected && s.files_browsable == Some(true)),
-                            "files_addable": snap.running && live.is_some_and(|s| s.connected && s.files_addable),
+                            "battery": live.filter(|s| running && s.connected).and_then(|s| s.battery),
+                            "files_browsable": running && live.is_some_and(|s| s.connected && s.files_browsable == Some(true)),
+                            "files_addable": running && live.is_some_and(|s| s.connected && s.files_addable),
                             "may_browse_my_files": d.browse_files,
                             "may_add_files_here": d.may_add_files(),
                             "may_control_this_computer": d.control,
@@ -673,8 +680,8 @@ impl Plugin for DevicesPlugin {
                     .collect();
                 let s = self.settings.get();
                 Ok(json!({
-                    "window_running": snap.running,
-                    "hidden": snap.running && snap.hidden,
+                    "window_running": running,
+                    "hidden": running && snap.hidden,
                     "devices": devices,
                     "recent_commands": snap.command_results,
                     "this_computer": {
@@ -688,7 +695,7 @@ impl Plugin for DevicesPlugin {
                         "shared_with_allowed_devices": browse::shared_roots().iter().map(|r| json!({"name": r.name, "folder": r.root})).collect::<Vec<_>>(),
                         "download_folder": s.download_dir(),
                     },
-                    "note": if snap.running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
+                    "note": if running { "" } else { "The hubba window is not open, so nothing can be sent right now." },
                 }))
             }
             "send_file" => {
@@ -721,6 +728,7 @@ impl Plugin for DevicesPlugin {
                         )
                     }
                     None => {
+                        self.needs_window()?;
                         self.queue(OutboxItem {
                             device_id: id.clone(),
                             file: Some(file),
@@ -736,6 +744,7 @@ impl Plugin for DevicesPlugin {
                 if text.len() > wire::MAX_CLIPBOARD {
                     return Err("text is too long (max 1 MB)".into());
                 }
+                self.needs_window()?;
                 self.queue(OutboxItem {
                     device_id: id.clone(),
                     file: None,
@@ -1193,6 +1202,32 @@ mod agent_tools {
             !p.tools().iter().any(|t| t.name.contains("trust")),
             "trusting is for the person"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_crashed_window_is_not_asked() {
+        let (mut p, d) = plugin("crashed");
+        p.snapshot.update(|s| s.running = true);
+        assert!(p.call_tool("refresh", json!({})).is_ok());
+        // Nobody listens on a port that was free a moment ago.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        std::fs::write(
+            hubba_core::window::port_file(p.ctx.data_dir()),
+            port.to_string(),
+        )
+        .unwrap();
+        let e = p.call_tool("refresh", json!({})).unwrap_err();
+        assert!(e.contains("isn't open"), "{e}");
+        assert_eq!(p.outbox.get().actions, [Action::Rescan]);
+        // A setting is saved right away instead.
+        p.call_tool("set_computer_name", json!({"name": "Laptop"}))
+            .unwrap();
+        assert_eq!(p.settings.get().name, "Laptop");
+        assert_eq!(p.status_json()["window_running"], false);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2182,9 +2217,30 @@ mod end_to_end {
         assert!(!browse("Shared stuff", 5).error.is_empty());
         drop(browse);
 
-        // Agents talk to the service through outbox.json and read status.json.
+        // What an agent asked for long ago, before hubba crashed, isn't done now.
         let mut outbox: hubba_core::JsonStore<crate::model::Outbox> =
             ctx_a.store(crate::ID, "outbox.json").without_history();
+        let an_hour_ago = std::time::SystemTime::now() - Duration::from_hours(1);
+        let mut old = crate::model::Outbox::default();
+        old.actions.push(crate::model::Action::SetName {
+            name: "Much too late".into(),
+        });
+        let file = da.join("data/plugins/devices/outbox.json.old");
+        std::fs::write(&file, hubba_core::serde_json::to_vec(&old).unwrap()).unwrap();
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(an_hour_ago).unwrap();
+        drop(f);
+        std::fs::rename(&file, file.with_extension("")).unwrap();
+        wait_for(&a, &b, "old requests thrown away", |sa, _| {
+            sa.notices
+                .iter()
+                .any(|(_, n)| n.contains("1 old request from an AI"))
+        });
+        outbox.reload_if_changed();
+        assert!(outbox.get().actions.is_empty());
+        assert_ne!(a.status().my_name, "Much too late");
+
+        // Agents talk to the service through outbox.json and read status.json.
         outbox.update(|o| {
             o.actions.push(crate::model::Action::SetName {
                 name: "Gamma".into(),
