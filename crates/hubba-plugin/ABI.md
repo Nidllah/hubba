@@ -159,7 +159,7 @@ over `http://`: use the device's address or its local name (`nas.local`), or `ht
 
 | Import | Signature | Meaning |
 |---|---|---|
-| `http_request` | `(ptr, len) -> i64` | Start a request: JSON `{"method": "GET", "url", "headers": {..}, "body": "text", "timeout_ms": 30000}` (`method`, `headers`, `body`, `timeout_ms` optional; methods GET, HEAD, DELETE, POST, PUT, PATCH; `http`/`https` only). Returns a handle. |
+| `http_request` | `(ptr, len) -> i64` | Start a request: JSON `{"method": "GET", "url", "headers": {..}, "body": "text", "timeout_ms": 30000}` (`method`, `headers`, `body`, `timeout_ms` optional; methods GET, HEAD, DELETE, POST, PUT, PATCH, and GET and HEAD send no body; `http`/`https` only). Returns a handle. |
 | `http_poll` | `(handle: i64) -> i32` | `-1` = not done yet, else the length of the answer (then `result_read`): `{"status", "headers", "body"}` (any status, body as text, at most 16 MB) or `{"error": "...", "permission": "ask" \| "refused"}`. Each answer is given once. |
 | `http_wait` | `(handle: i64, timeout_ms: i64) -> i32` | Like `http_poll`, but waits up to `timeout_ms`. Only a tool call can wait, 120 s in all; in the window it never waits. |
 

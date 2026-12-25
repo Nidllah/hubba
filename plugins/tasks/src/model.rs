@@ -1514,11 +1514,13 @@ impl Board {
     /// T-59: every task is on a board (there is no "all tasks" view). Gives each task
     /// without a board tag its board back, so nothing ever goes missing: old tasks, tasks
     /// of a removed board, tasks from an older version on another device. That is the
-    /// board it was on under an earlier name ([`Board::renamed_home`]), else `preferred`
-    /// (or the first board). With tasks but no boards, board [`DEFAULT_BOARD`] is made.
+    /// board it was on under an earlier name ([`Board::renamed_home`]), else the first
+    /// board: the same one on every device, whatever is open there, or two devices doing
+    /// this at once would ask the person which one is right. With tasks but no boards,
+    /// board [`DEFAULT_BOARD`] is made.
     /// Only ever takes away the board's old name; safe to run any number of times.
     /// Returns how many tasks got a board.
-    pub fn home_tasks(&mut self, preferred: Option<&str>) -> usize {
+    pub fn home_tasks(&mut self) -> usize {
         let lost: Vec<usize> = (0..self.tasks.len())
             .filter(|&i| self.boards_of(&self.tasks[i]).next().is_none())
             .collect();
@@ -1531,14 +1533,11 @@ impl Board {
                 }
                 continue;
             }
-            let home = match preferred.and_then(|n| self.find_board(n)) {
+            let home = match self.board_list().first() {
                 Some(b) => b.name.clone(),
-                None => match self.board_list().first() {
-                    Some(b) => b.name.clone(),
-                    None => match self.create_board(DEFAULT_BOARD) {
-                        Ok(n) => n,
-                        Err(_) => return 0,
-                    },
+                None => match self.create_board(DEFAULT_BOARD) {
+                    Ok(n) => n,
+                    Err(_) => return 0,
                 },
             };
             self.tasks[i].tags.push(home);
@@ -2625,23 +2624,23 @@ mod claude_prompt_tests {
     #[test]
     fn every_task_gets_a_board_and_nothing_is_lost() {
         let mut b = Board::default();
-        assert_eq!(b.home_tasks(None), 0, "no tasks: no board is made");
+        assert_eq!(b.home_tasks(), 0, "no tasks: no board is made");
         assert!(b.board_list().is_empty());
         b.create("Old").tags = vec!["issue".into()];
         b.create("Older");
         // No boards yet: "hubba" is made and both tasks join it, keeping their tags.
-        assert_eq!(b.home_tasks(Some("nope")), 2);
+        assert_eq!(b.home_tasks(), 2);
         assert_eq!(b.get(1).unwrap().tags, ["issue", "hubba"]);
         assert_eq!(b.get(2).unwrap().tags, ["hubba"]);
         // Running again changes nothing.
         let before = serde_json::to_string(&b).unwrap();
-        assert_eq!(b.home_tasks(None), 0);
+        assert_eq!(b.home_tasks(), 0);
         assert_eq!(serde_json::to_string(&b).unwrap(), before);
-        // Tasks of a removed board go to the preferred board; the old tag stays.
+        // Tasks of a removed board go to the first one there is; the old tag stays.
         b.create_board("app").unwrap();
         b.create("In app").tags = vec!["app".into()];
         b.remove_board("app");
-        assert_eq!(b.home_tasks(Some("HUBBA")), 1);
+        assert_eq!(b.home_tasks(), 1);
         assert_eq!(b.get(3).unwrap().tags, ["app", "hubba"]);
         assert_eq!(b.tasks.len(), 3);
     }

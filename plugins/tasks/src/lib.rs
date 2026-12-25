@@ -568,7 +568,7 @@ impl TasksPlugin {
 
     /// T-59: there is no "all tasks" view. One board is always open (the last one used
     /// on this computer, else the first), and every task is on a board: a task without
-    /// one (old data, a removed board, an older version on another device) gets the open
+    /// one (old data, a removed board, an older version on another device) gets the first
     /// board's tag. Cheap when nothing needs doing; runs on every refresh.
     pub(crate) fn settle_boards(&mut self) {
         let open = self.view.get().board.clone();
@@ -578,7 +578,7 @@ impl TasksPlugin {
             .and_then(|n| b.find_board(n))
             .map(|d| d.name.clone());
         if b.tasks.iter().any(|t| b.boards_of(t).next().is_none()) {
-            self.store.update(|b| b.home_tasks(valid.as_deref()));
+            self.store.update(Board::home_tasks);
         }
         self.settle_keys();
         let first = || self.board().board_list().first().map(|d| d.name.clone());

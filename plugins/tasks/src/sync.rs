@@ -1118,7 +1118,7 @@ mod tests {
         let (mut a, ma, mut b, mb) = setup();
         a.create_board("hubba").unwrap();
         a.create_board("Web").unwrap();
-        a.home_tasks(Some("hubba"));
+        a.home_tasks();
         a.settle_keys();
         sync(&mut a, &ma, &mut b, &mb);
         let mut same = |a: &mut Board, board: &str, key: &str| {
@@ -1140,15 +1140,44 @@ mod tests {
         same(&mut a, "Web", "WEB-2");
     }
 
+    /// A board deleted on one device while the other makes a task on it: both find that the
+    /// task has no board, at the same time. Nobody is asked which one it should have.
+    #[test]
+    fn a_task_that_lost_its_board_gets_the_same_one_on_both() {
+        let (mut a, ma, mut b, mb) = setup();
+        for name in ["Apples", "Pears", "Work"] {
+            a.create_board(name).unwrap();
+        }
+        a.home_tasks();
+        sync(&mut a, &ma, &mut b, &mb);
+        a.delete_board("Work").unwrap();
+        let id = b.create("New").id;
+        b.get_mut(id).unwrap().tags = vec!["Work".into()];
+        stamp(&mut a, &ma);
+        stamp(&mut b, &mb);
+        let (from_a, from_b) = (a.clone(), b.clone());
+        for (x, me, other) in [(&mut a, &ma, from_b), (&mut b, &mb, from_a)] {
+            merge(x, other);
+            x.home_tasks();
+            stamp(x, me);
+        }
+        sync(&mut a, &ma, &mut b, &mb);
+        for x in [&a, &b] {
+            let t = x.tasks.iter().find(|t| t.title == "New").unwrap();
+            assert_eq!(x.boards_of(t).collect::<Vec<_>>(), ["Apples"]);
+            assert!(x.conflicts.is_empty(), "{:?}", x.conflicts);
+        }
+    }
+
     /// A board renamed on one device while the other, which has another board open, makes a
     /// task on it and tags one: both stay on the renamed board (T-184).
     #[test]
     fn tasks_follow_a_board_renamed_on_another_device() {
         for old_hubba in [false, true] {
             let (mut a, ma, mut b, mb) = setup();
-            a.create_board("Apples").unwrap();
             a.create_board("Work").unwrap();
-            a.home_tasks(Some("Work"));
+            a.home_tasks();
+            a.create_board("Apples").unwrap();
             a.settle_keys();
             sync(&mut a, &ma, &mut b, &mb);
             a.rename_board("Work", "Job").unwrap();
@@ -1163,7 +1192,7 @@ mod tests {
             for _ in 0..3 {
                 sync(&mut a, &ma, &mut b, &mb);
                 for x in [&mut a, &mut b] {
-                    x.home_tasks(Some("Apples"));
+                    x.home_tasks();
                     x.settle_keys();
                 }
             }

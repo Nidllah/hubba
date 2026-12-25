@@ -135,8 +135,14 @@ pub fn derive_prefix(name: &str) -> String {
     p
 }
 
-/// Replace whole mentions of `old` ("T-115", not "T-1150" or "XT-115") with `new`.
+/// Replace whole mentions of `old` ("T-115", not "T-1150" or "XT-115") with `new`. One in a
+/// web address stays: that page is still called the same.
 fn replace_key(text: &str, old: &str, new: &str) -> Option<String> {
+    if !text.contains(old) {
+        return None;
+    }
+    let addresses = crate::links::find(text, |_| None);
+    let in_address = |at: usize| addresses.iter().any(|l| l.at.contains(&at));
     let mut out = String::new();
     let mut rest = text;
     let mut found = false;
@@ -144,7 +150,8 @@ fn replace_key(text: &str, old: &str, new: &str) -> Option<String> {
         let before = rest[..i].chars().next_back();
         let after = rest[i + old.len()..].chars().next();
         let whole = !before.is_some_and(|c| c.is_alphanumeric() || c == '-')
-            && !after.is_some_and(|c| c.is_ascii_digit());
+            && !after.is_some_and(|c| c.is_ascii_digit())
+            && !in_address(text.len() - rest.len() + i);
         out.push_str(&rest[..i]);
         out.push_str(if whole { new } else { old });
         found |= whole;
@@ -733,6 +740,17 @@ mod tests {
             d.as_object_mut().unwrap().remove("prefix");
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_new_key_is_not_written_into_web_addresses() {
+        let text = "T-5: see (https://jira.se/T-5?a=T-5), T-5.";
+        assert_eq!(
+            replace_key(text, "T-5", "WEB-1").as_deref(),
+            Some("WEB-1: see (https://jira.se/T-5?a=T-5), WEB-1.")
+        );
+        assert_eq!(replace_key("https://jira.se/T-5", "T-5", "WEB-1"), None);
+        assert_eq!(replace_key("T-51 and XT-5", "T-5", "WEB-1"), None);
     }
 
     #[test]
