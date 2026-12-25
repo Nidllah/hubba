@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a pull request stops the checks of the one before it.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 # mlugg/setup-zig has no Node 24 release yet; run it on Node 24 anyway.
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -89,9 +94,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: ci/clippy_macos.sh
 
-  # Linux and Windows. macOS is tested in the morning instead (macos.yml): GitHub often has
-  # no Mac free, and a pull request should not wait for one.
-  build:
+  # Tests on Linux and Windows. macOS is tested in the morning instead (macos.yml): GitHub
+  # often has no Mac free, and a pull request should not wait for one.
+  test:
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -105,10 +110,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Linux packages
         if: runner.os == 'Linux'
-        # The last four are for the resource budget below (window under Xvfb).
         run: >
           sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
-          libgl1-mesa-dev xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0
+          libgl1-mesa-dev xvfb
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
       - run: cargo clippy --all-targets -- -D warnings
@@ -118,6 +122,26 @@ jobs:
       - name: X11 input tests
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p hubba-devices --lib input
+
+  # The program as it is shipped, next to the tests: whole-program optimization takes longer
+  # than all of them.
+  release-build:
+    name: Release build, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        # The last four are for the resource budget below (window under Xvfb).
+        run: >
+          sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+          libgl1-mesa-dev xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0
       - run: cargo build --release
         if: runner.os != 'Linux'
       # Linux test builds use the same old glibc (2.31) as releases, so a PR's build
@@ -136,7 +160,7 @@ jobs:
           cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
           mkdir -p target/release
           cp target/x86_64-unknown-linux-gnu/release/hubba target/release/hubba
-      # The tests above run plugins in a debug build, where wasmi (their engine) works another
+      # The tests run plugins in a debug build, where wasmi (their engine) works another
       # way. Its fast way needs the compiler to turn calls into jumps, which nothing promises:
       # on Windows without LTO the first plugin overflows the stack and hubba is gone.
       - name: A plugin in the release build
@@ -152,6 +176,9 @@ jobs:
       - name: Resource budget
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/perf/measure.py target/release/hubba
+      - name: The window opens
+        if: runner.os == 'Windows'
+        run: python ci/perf/measure.py target/release/hubba.exe --opens
       - name: Size budget
         if: runner.os == 'Windows'
         run: python ci/perf/measure.py target/release/hubba.exe --size-only=binary_windows_mb
