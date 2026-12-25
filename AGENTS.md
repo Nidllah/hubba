@@ -440,9 +440,10 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml`:
   build. Rust is pinned in `rust-toolchain.toml`, so a new Rust release can't change
   lints or numbers by surprise.
 - **macOS** is not part of it, because GitHub often has no Mac free. `macos.yml` runs the
-  same checks on `main` every morning; a red run there is fixed first thing. Code only for
-  macOS (`#[cfg(target_os = "macos")]`) is therefore not even compiled in the pull request:
-  start `gh workflow run macos.yml --ref main` after merging such a change.
+  same checks on `main` every morning; a red run there is fixed first thing. The pull request
+  only runs clippy on the macOS code, from Linux (`ci/clippy_macos.sh`, works on your own
+  machine too). After merging something that behaves differently on a Mac, start
+  `gh workflow run macos.yml --ref main`.
 - **Dependencies:** `cargo deny` (known security holes, licences, sources; rules in
   `deny.toml`) and `cargo machete` (dependencies nothing uses).
 - **Resource budget** (Linux job): `ci/perf/measure.py` seeds 200 tasks through

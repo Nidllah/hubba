@@ -78,6 +78,17 @@ jobs:
         env:
           HUBBA_JOT_WASM: ${{ github.workspace }}/examples/plugins/jot/target/wasm32-unknown-unknown/release/jot.wasm
 
+  # clippy on the macOS code, from Linux: what doesn't compile on a Mac shows here, without
+  # waiting for one. ~2 min.
+  macos-code:
+    name: macOS code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install && rustup target add aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: ci/clippy_macos.sh
+
   # Linux and Windows. macOS is tested in the morning instead (macos.yml): GitHub often has
   # no Mac free, and a pull request should not wait for one.
   build:

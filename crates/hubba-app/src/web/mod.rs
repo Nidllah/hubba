@@ -33,6 +33,10 @@ use hubba_core::web_page::{self, InUse, Page, Problem, State, Status};
 const KEEP: Duration = Duration::from_secs(300);
 
 /// What the system's web view tells hubba.
+#[cfg_attr(
+    not(any(windows, target_os = "linux")),
+    expect(dead_code, reason = "no web view there yet (none.rs)")
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Event {
     /// There is something to see.
@@ -48,6 +52,10 @@ enum Event {
     Failed(Failure),
 }
 
+#[cfg_attr(
+    not(any(windows, target_os = "linux")),
+    expect(dead_code, reason = "no web view there yet (none.rs)")
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Failure {
     NoAnswer,
@@ -95,6 +103,10 @@ struct Look {
     keys: Vec<Keys>,
 }
 
+#[cfg_attr(
+    not(any(windows, target_os = "linux")),
+    expect(dead_code, reason = "no web view there yet (none.rs)")
+)]
 struct Open<'a> {
     page: &'a Page,
     look: &'a Look,
