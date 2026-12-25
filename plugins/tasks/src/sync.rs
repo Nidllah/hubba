@@ -27,7 +27,9 @@
 use std::collections::{HashMap, HashSet};
 
 use hubba_core::serde_json::{self, json, Value};
-use hubba_core::sync::{compare, covers, hash64, join, new_uid, Causality, Clock, VersionVector};
+use hubba_core::sync::{
+    compare, covers, hash64, join, json_hash64, new_uid, Causality, Clock, VersionVector,
+};
 use hubba_core::time::now_unix;
 
 use crate::model::{Board, Conflict, Note, Task, Version};
@@ -127,7 +129,22 @@ pub fn set(t: &mut Task, field: &str, v: &Value) {
 }
 
 pub(crate) fn value_hash(v: &Value) -> u64 {
-    hash64(v.to_string().as_bytes())
+    json_hash64(v)
+}
+
+/// The [`value_hash`] of a field ([`get`]). Every save asks for all of them, so it makes no
+/// copy of the text.
+fn field_hash(t: &Task, field: &str) -> u64 {
+    match field {
+        "title" => json_hash64(&t.title),
+        "description" => json_hash64(&t.description),
+        "status" => json_hash64(&t.status),
+        "priority" => json_hash64(&t.priority),
+        "tags" => json_hash64(&t.tags),
+        "id" => json_hash64(&t.id),
+        KEY => json_hash64(&t.key),
+        _ => value_hash(&get(t, field)),
+    }
 }
 
 fn deleted_clock(t: &Task) -> Clock {
@@ -210,6 +227,7 @@ pub fn stamp(b: &mut Board, me: &Me) -> bool {
         .filter_map(|c| c.vv.get(&me.id).copied())
         .max()
         .unwrap_or(0);
+    let (alive, deleted_hash) = (value_hash(&json!(false)), value_hash(&json!(true)));
     let mut changed = false;
     let live = b.tasks.iter_mut().map(|t| (t, false));
     let gone = b.deleted.iter_mut().map(|t| (t, true));
@@ -219,7 +237,7 @@ pub fn stamp(b: &mut Board, me: &Me) -> bool {
             changed = true;
         }
         for f in FIELDS {
-            let h = value_hash(&get(t, f));
+            let h = field_hash(t, f);
             let old = t.clocks.get(f);
             if old.is_some_and(|c| c.h == h) {
                 continue;
@@ -244,8 +262,9 @@ pub fn stamp(b: &mut Board, me: &Me) -> bool {
             changed = true;
         }
         changed |= stamp_archived(t, me, now, &mut counter);
-        let h = value_hash(&json!(deleted));
-        if deleted_clock(t).h != h {
+        let h = if deleted { deleted_hash } else { alive };
+        let known = t.clocks.get(DELETED).map_or(alive, |c| c.h);
+        if known != h {
             // A deletion has seen every change made to the task so far; a change it
             // hasn't seen (made elsewhere at the same time) turns it into a conflict.
             counter += 1;
@@ -317,7 +336,7 @@ pub fn from_others<'t>(t: &'t Task, me: &str) -> Vec<(&'static str, &'t str)> {
         .filter(|f| !is_quiet(f))
         .filter_map(|f| {
             let c = t.clocks.get(f)?;
-            (c.by != me && c.h == value_hash(&get(t, f))).then_some((f, c.name.as_str()))
+            (c.by != me && c.h == field_hash(t, f)).then_some((f, c.name.as_str()))
         })
         .collect()
 }
@@ -641,6 +660,43 @@ fn note_conflict(
     });
 }
 
+/// Who wrote a value that no device has stamped: something else than the window changed the
+/// file on this computer.
+pub const AN_AI: &str = "An AI";
+
+/// A field as it is now, and who wrote it: another device than `me`, or [`AN_AI`].
+pub fn written(t: &Task, field: &str, me: &str) -> Version {
+    let other = from_others(t, me).into_iter().find(|(f, _)| *f == field);
+    Version {
+        value: get(t, field),
+        at: now_unix(),
+        name: other.map_or(AN_AI, |(_, name)| name).to_owned(),
+    }
+}
+
+/// `theirs` was written in a field while the person on this device (`name`) was writing in
+/// it, who has not seen it: keep both until someone picks one. Theirs is not in use.
+pub fn overlap(t: &Task, field: &str, name: &str, theirs: Version) -> Option<Conflict> {
+    let ours = Version {
+        value: get(t, field),
+        at: now_unix(),
+        name: name.to_owned(),
+    };
+    (ours.value != theirs.value && !t.uid.is_empty()).then(|| Conflict {
+        id: conflict_id(
+            &t.uid,
+            field,
+            value_hash(&ours.value),
+            value_hash(&theirs.value),
+        ),
+        task: t.uid.clone(),
+        field: field.to_owned(),
+        versions: [ours, theirs],
+        resolved: false,
+        outcome: None,
+    })
+}
+
 /// Which numbers ([`Task::id`]) [`merge`] changed, old to new: `before` is [`numbers`] from
 /// just before it.
 pub fn renumbered(before: &HashMap<String, u64>, b: &Board) -> HashMap<u64, u64> {
@@ -821,6 +877,23 @@ mod tests {
             v
         };
         assert_eq!(strip(a), strip(b), "both devices end up the same");
+    }
+
+    /// Every task on every device has these hashes in its clocks: another one would look
+    /// like a change of every field.
+    #[test]
+    fn a_hash_is_that_of_the_json_text() {
+        let mut b = Board::default();
+        let t = b.create("Quote \" slash \\ tab \t null \0 åäö 🙂");
+        t.description = "line\nline\r\n".repeat(50);
+        t.tags = vec!["a".into(), "ö \"b\"".into()];
+        t.key = "WEB-3".into();
+        t.archived = Some(true);
+        for f in FIELDS.into_iter().chain([ARCHIVED]) {
+            let text = get(t, f).to_string();
+            assert_eq!(field_hash(t, f), hash64(text.as_bytes()), "{f}");
+            assert_eq!(value_hash(&get(t, f)), hash64(text.as_bytes()), "{f}");
+        }
     }
 
     /// A change that was shared and then undone on disk (T-204): the next change got the

@@ -98,11 +98,15 @@ pub struct TasksPlugin {
 struct SyncState {
     hub: Arc<SyncHub>,
     replica: String,
-    /// Store generation we last stamped and published.
+    /// Store generation we last published.
     done: Option<u64>,
     /// Boards from other devices that were merged but couldn't be saved. Merged again
     /// until they are: they aren't sent again until something changes there.
     unsaved: Vec<Board>,
+    /// [`JsonStore::reads`] when everything was last stamped. An AI may have changed what
+    /// is read from the file without a stamp; what the window saves is stamped already
+    /// ([`JsonStore::before_save`]).
+    stamped: Option<u64>,
     /// When [`TasksPlugin::sync_tick`] last ran.
     last: Instant,
     /// Pictures each other device asked for (by device name).
@@ -147,13 +151,30 @@ impl TasksPlugin {
             hub: hub.clone(),
             done: None,
             unsaved: Vec::new(),
+            stamped: None,
             last: Instant::now(),
             wanted_by: HashMap::new(),
             offered: HashMap::new(),
             images_seen: None,
         });
+        let mut store = ctx.store(ID, "tasks.json");
+        if let Some(s) = &sync {
+            // Otherwise every change is written twice: as it is, and with its stamp when
+            // it is shared right after (see `sync_tick`).
+            let (hub, id) = (s.hub.clone(), s.replica.clone());
+            store = store.before_save(move |b| {
+                let name = hub.device_name();
+                sync::stamp(
+                    b,
+                    &sync::Me {
+                        id: id.clone(),
+                        name,
+                    },
+                );
+            });
+        }
         Self {
-            store: ctx.store(ID, "tasks.json"),
+            store,
             view: ctx.store(ID, "view.json"),
             images: images::Images::new(ctx.plugin_dir(ID).join("images")),
             ui: ui::UiState::default(),
@@ -338,9 +359,17 @@ impl TasksPlugin {
     }
 
     /// After an edit in the window, share it now rather than on the next once-a-second
-    /// refresh (X7). While typing, at most every [`SYNC_SOON`]: each share copies and
-    /// stamps the whole board.
+    /// refresh (X7), but at most every [`SYNC_SOON`]: each share is the whole board. Text
+    /// being typed is saved and shared when the person pauses, or once a second.
     fn sync_soon(&mut self, ctx: &hubba_core::egui::Context) {
+        match ui::typed_wait(self) {
+            Some(Duration::ZERO) => ui::save_typed(self),
+            Some(wait) => {
+                ctx.request_repaint_after(wait);
+                return;
+            }
+            None => {}
+        }
         let Some(s) = &self.sync else { return };
         if s.done == Some(self.store.generation()) {
             return;
@@ -388,11 +417,13 @@ impl TasksPlugin {
             changed |= sync::stamp(b, &me);
             (changed, moved)
         };
-        // Try on a copy first so the file is only written when something changed.
-        let mut probe = self.store.get().clone();
-        if work(&mut probe).0 {
-            let (_, moved) = self.store.update(work);
-            self.ui.external_change = true;
+        if s.stamped != Some(self.store.reads()) || !remotes.is_empty() {
+            let before = self.store.generation();
+            let moved = self.store.update_if(work);
+            s.stamped = Some(self.store.reads());
+            if self.store.generation() != before {
+                self.ui.external_change = true;
+            }
             if !moved.is_empty() {
                 // What the window has open or half-done stays with its task.
                 self.ui.renumbered(&moved);
@@ -407,6 +438,20 @@ impl TasksPlugin {
             Ok(json) => s.hub.publish(sync::DOC, json),
             Err(e) => eprintln!("hubba: could not share tasks: {e}"),
         }
+    }
+}
+
+impl SyncState {
+    /// This device: its replica id and its name.
+    fn me(&self) -> (String, String) {
+        (self.replica.clone(), self.hub.device_name())
+    }
+}
+
+/// hubba is closing: nothing typed is left behind.
+impl Drop for TasksPlugin {
+    fn drop(&mut self) {
+        ui::save_typed(self);
     }
 }
 
@@ -484,11 +529,7 @@ impl TasksPlugin {
             self.backup_before_keys();
             self.store.update(Board::settle_keys);
         } else if !self.store.get().boards.is_empty() {
-            // Try on a copy first, so the file is only written when something changed.
-            let mut probe = self.store.get().clone();
-            if probe.settle_keys() {
-                self.store.update(Board::settle_keys);
-            }
+            self.store.update_if(|b| (b.settle_keys(), ()));
         }
         self.keys_checked = Some(self.store.generation());
     }
@@ -1215,6 +1256,8 @@ impl Plugin for TasksPlugin {
         if self.store.reload_if_changed() {
             self.ui.external_change = true;
         }
+        // Also when the task's page isn't shown any more.
+        ui::save_typed(self);
         // Before sync can move old data over (T-158).
         if self.has_old_keys() {
             self.backup_before_keys();
@@ -1435,7 +1478,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_conflicts",
-                "Tasks that were changed on two devices before they could sync. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict. Also lists recently_settled ones (when, on which device, what was kept), so an empty list can be told apart from \"already settled\". For one board: pass `board` when there is more than one.",
+                "Tasks that were changed on two devices before they could sync, or by an AI while the person was writing there. The newest change is in use; each conflict shows both versions (value, device name, unix time). field \"deleted\" means one device deleted the task while another changed it. Answer with resolve_conflict. Also lists recently_settled ones (when, on which device, what was kept), so an empty list can be told apart from \"already settled\". For one board: pass `board` when there is more than one.",
                 json!({"type": "object", "properties": {"board": scope}}),
             ),
             ToolSpec::new(
@@ -3428,6 +3471,46 @@ mod tests {
             "HOME-1",
             "renamed, same keys"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A change is saved together with its stamp, not once more when it is shared.
+    #[test]
+    fn a_change_in_the_window_is_written_once() {
+        let dir = std::env::temp_dir().join(format!("hubba-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut agent = TasksPlugin::new(&PluginContext::new(&dir));
+        agent
+            .call_tool("create_task", json!({"title": "First"}))
+            .unwrap();
+        let ctx = PluginContext::new(&dir).with_background_services(true);
+        let mut window = TasksPlugin::new(&ctx);
+        window.refresh();
+        let shared = || ctx.sync_hub().shared_docs()[0].data.clone();
+        let (saves, before) = (window.store.generation(), shared());
+        window.store.update(|b| {
+            b.get_mut(1).unwrap().set_status(Status::Done);
+        });
+        window.refresh();
+        assert_eq!(window.store.generation(), saves + 1);
+        assert_ne!(shared(), before);
+        let me = ctx.sync_hub().replica_id();
+        let vv = |p: &TasksPlugin| p.board().get(1).unwrap().clocks["status"].vv[&me];
+        let first = vv(&window);
+        // What an AI changes has no stamp; the window gives it one.
+        agent
+            .call_tool("update_task", json!({"id": 1, "status": "todo"}))
+            .unwrap();
+        window.refresh();
+        assert!(vv(&window) > first);
+        // Also when it is first read while something else looks for a change to make.
+        let before = vv(&window);
+        agent
+            .call_tool("update_task", json!({"id": 1, "status": "done"}))
+            .unwrap();
+        window.store.update_if(|_| (false, ()));
+        window.refresh();
+        assert!(vv(&window) > before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

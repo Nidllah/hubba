@@ -305,6 +305,17 @@ impl HubApp {
         }
     }
 
+    /// Start again with the update. This process ends at once, without closing anything, so
+    /// the plugins save what they have first.
+    fn restart(&mut self) {
+        for plugin in &mut self.plugins {
+            let _ = crate::guard::guard(|| plugin.refresh());
+        }
+        if let Err(e) = crate::updater::restart() {
+            self.updater.fail(e);
+        }
+    }
+
     /// Give the tray icon its dot while a plugin has something to notice (T-157).
     fn update_tray_note(&mut self) {
         let Some(tray) = &mut self.tray else {
@@ -893,9 +904,7 @@ impl HubApp {
                         true,
                     ) =>
                 {
-                    if let Err(e) = crate::updater::restart() {
-                        self.updater.fail(e);
-                    }
+                    self.restart();
                 }
                 State::Refused { .. }
                     if nav_icon(ui, p, "⚠", "Update not installed", NavStatus::Idle, true) =>
@@ -935,9 +944,7 @@ impl HubApp {
             match action {
                 1 => self.updater.install(),
                 2 => {
-                    if let Err(e) = crate::updater::restart() {
-                        self.updater.fail(e);
-                    }
+                    self.restart();
                 }
                 3 => self.open_updates(),
                 _ => {}
