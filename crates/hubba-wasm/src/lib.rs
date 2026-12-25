@@ -629,6 +629,7 @@ impl WasmPlugin {
             }
             let mut host = Host::new(self.ctx.clone());
             self.id.clone_into(&mut host.id);
+            self.sha256.clone_into(&mut host.build);
             host.net.clone_from(&self.net);
             host.logins.clone_from(&self.logins);
             host.web.clone_from(&self.web);

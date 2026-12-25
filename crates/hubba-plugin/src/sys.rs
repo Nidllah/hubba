@@ -16,6 +16,7 @@ mod imports {
         pub fn panic(ptr: *const u8, len: i32);
         pub fn store_read(name: *const u8, name_len: i32) -> i32;
         pub fn store_write(name: *const u8, name_len: i32, ptr: *const u8, len: i32) -> i32;
+        pub fn store_replace(name: *const u8, name_len: i32, ptr: *const u8, len: i32) -> i32;
         pub fn store_generation(name: *const u8, name_len: i32) -> i64;
         pub fn store_hold(name: *const u8, name_len: i32) -> i32;
         pub fn store_release(name: *const u8, name_len: i32);
@@ -99,6 +100,18 @@ mod imp {
     pub fn store_write(name: &str, bytes: &[u8]) -> bool {
         unsafe {
             h::store_write(
+                name.as_ptr(),
+                len(name.as_bytes()),
+                bytes.as_ptr(),
+                len(bytes),
+            ) == 0
+        }
+    }
+
+    /// [`store_write`] that keeps the old file beside the new one.
+    pub fn store_replace(name: &str, bytes: &[u8]) -> bool {
+        unsafe {
+            h::store_replace(
                 name.as_ptr(),
                 len(name.as_bytes()),
                 bytes.as_ptr(),
@@ -311,6 +324,15 @@ mod imp {
             f.insert(name.to_owned(), (bytes.to_vec(), generation));
         });
         true
+    }
+
+    pub fn store_replace(name: &str, bytes: &[u8]) -> bool {
+        FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            let old = f.get(name).cloned();
+            f.extend(old.map(|old| (format!("{name}.broken"), old)));
+        });
+        store_write(name, bytes)
     }
 
     pub fn store_generation(name: &str) -> i64 {

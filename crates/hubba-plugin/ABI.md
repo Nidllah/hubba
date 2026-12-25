@@ -90,6 +90,7 @@ output: new methods are only ever added, and an empty answer means "the default"
 | `panic` | `(ptr: i32, len: i32)` | Say why the plugin is about to crash (shown to the user). |
 | `store_read` | `(name_ptr, name_len) -> i32` | Read the JSON file `name` (e.g. `settings.json`: `A-Z a-z 0-9 _ -`, ends in `.json`) from the plugin's data folder. Returns its length (then `result_read`), or `-1` if it doesn't exist yet. |
 | `store_write` | `(name_ptr, name_len, ptr, len) -> i32` | Save JSON to `name` (atomically, with history). `0` ok, `-1` bad name or not JSON. |
+| `store_replace` | `(name_ptr, name_len, ptr, len) -> i32` | `store_write` for a file the plugin can't read (see Saving): the old file is kept beside the new one. `0` ok, `-1` also when it couldn't be kept: then nothing was saved. |
 | `store_generation` | `(name_ptr, name_len) -> i64` | A number that changes whenever the file changes (also by another process, e.g. hubba's MCP server). Cheap: use it in `refresh` to decide whether to read again. |
 | `store_hold` | `(name_ptr, name_len) -> i32` | Take the turn to change `name` (see Saving). `0` ok, `-1` someone else keeps it too long: go on, hubba saves it later. |
 | `store_release` | `(name_ptr, name_len)` | Let the others go on. |
@@ -126,6 +127,14 @@ and the AI is told that it wasn't saved, whatever the plugin answered.
 
 `store_hold` and `store_release` came with hubba 0.2.31: an older one can't start a plugin
 that uses them. A plugin without them still works, but can lose a change when two save at once.
+
+**A file the plugin can't read** (saved by an older version of it, with another shape) must
+not be written over. Go on with empty data, and save with `store_replace` the first time: the
+old file becomes `<name>.broken-<unix time>`, so nothing in it is lost. After 20 such files (or 64 MB)
+it goes to the old versions in `.history/` instead. Whatever the plugin does, hubba also puts
+each file there just before a new build of the plugin saves it for the first time.
+
+`store_replace` came with hubba 0.2.34: an older one can't start a plugin that uses it.
 
 ## Network (`http_*` and `ws_*` imports)
 
