@@ -235,7 +235,7 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 .color(p.muted),
         );
         ui.add_space(6.0);
-        if theme::text_button(ui, "Back to the board", p.size.item, theme::Tone::Link).clicked() {
+        if crate::ui::back_link(ui, p) {
             return;
         }
         plugin.ui.versions = Some(v);

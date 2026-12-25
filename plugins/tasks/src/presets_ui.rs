@@ -2,7 +2,7 @@
 //! all boards. Opens on top of Board settings, from "+ From a preset" → "Edit presets…".
 
 use hubba_core::edit::{self, Left};
-use hubba_core::egui::{self, Align, Layout, RichText};
+use hubba_core::egui::{self, RichText};
 use hubba_core::theme::{self, FilledButton, ThemedText};
 
 use crate::model::tag_key;
@@ -18,31 +18,28 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
     // Esc in a field only leaves the field. Asked before drawing.
     let typing = edit::typing(ui.ctx());
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-tag-presets"))
-        .frame(crate::board_ui::modal_frame(p))
-        .show(ui.ctx(), |ui| {
-            ui.set_width(WIDTH);
-            ui.label(
-                RichText::new("Tag presets")
-                    .size(p.size.dialog)
-                    .title(p)
-                    .color(p.text),
-            );
-            ui.label(
-                RichText::new("Shared by all boards. A board keeps its own copy.")
-                    .size(p.size.note)
-                    .color(p.muted),
-            );
-            ui.add_space(12.0);
-            // Many presets scroll, so "Done" is always in view.
-            egui::ScrollArea::vertical()
-                .max_height((ui.ctx().content_rect().height() - 220.0).max(160.0))
-                .show(ui, |ui| presets(plugin, ui, p));
-            ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = crate::board_ui::done_button(ui, p);
-            });
+    let modal = theme::Dialog::new("hubba-tasks-tag-presets", WIDTH).show(ui.ctx(), |ui| {
+        ui.label(
+            RichText::new("Tag presets")
+                .size(p.size.dialog)
+                .title(p)
+                .color(p.text),
+        );
+        ui.label(
+            RichText::new("Shared by all boards. A board keeps its own copy.")
+                .size(p.size.note)
+                .color(p.muted),
+        );
+        ui.add_space(12.0);
+        // Many presets scroll, so "Done" is always in view.
+        egui::ScrollArea::vertical()
+            .max_height((ui.ctx().content_rect().height() - 220.0).max(160.0))
+            .show(ui, |ui| presets(plugin, ui, p));
+        ui.add_space(14.0);
+        theme::answers(ui, |ui| {
+            close = crate::board_ui::done_button(ui, p);
         });
+    });
     if close || (!typing && modal.should_close()) {
         plugin.ui.presets_open = false;
         plugin.ui.preset_rename = None;

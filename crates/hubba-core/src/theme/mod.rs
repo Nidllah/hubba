@@ -9,6 +9,7 @@
 use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui};
 
 mod cabaret;
+mod dialog;
 mod draw;
 mod fjord;
 mod folio;
@@ -20,6 +21,7 @@ mod sorbet;
 mod style;
 
 pub use cabaret::CABARET;
+pub use dialog::{answers, Dialog};
 pub use draw::*;
 pub use fjord::FJORD;
 pub use folio::FOLIO;

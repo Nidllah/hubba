@@ -1,11 +1,9 @@
 //! Settings > Shortcuts > Keyboard: the commands with their keys, and the small window
 //! that waits for new keys when one is clicked (T-101).
 
-use eframe::egui::{
-    self, Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, RichText, Sense, Stroke,
-};
+use eframe::egui::{self, CursorIcon, FontId, Frame, Margin, RichText, Sense, Stroke};
 use hubba_core::shortcuts::{self, Bindings, Captured, Keys, Saved, Shortcut};
-use hubba_core::theme::{text_button, FilledButton, Palette, ThemedText, Tone};
+use hubba_core::theme::{self, text_button, FilledButton, Palette, ThemedText, Tone};
 use hubba_core::JsonStore;
 
 use crate::settings::Settings;
@@ -92,6 +90,9 @@ pub fn list(
     window(ui, p, all, settings, editing);
 }
 
+/// Where a command's name starts, after its keys.
+const NAME_AT: f32 = 170.0;
+
 /// One command. Returns `true` when it was clicked.
 fn row(ui: &mut egui::Ui, p: &Palette, keys: &str, name: &str, can_change: bool) -> bool {
     let sense = if can_change {
@@ -99,7 +100,16 @@ fn row(ui: &mut egui::Ui, p: &Palette, keys: &str, name: &str, can_change: bool)
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), sense);
+    // In a narrow window a long name takes two lines.
+    let color = if can_change { p.text } else { p.muted };
+    let name_text = ui.painter().layout(
+        name.to_owned(),
+        FontId::proportional(p.size.row),
+        color,
+        (ui.available_width() - NAME_AT).max(80.0),
+    );
+    let height = 34.0_f32.max(name_text.size().y + 10.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     let hot = can_change && (resp.hovered() || resp.has_focus());
     let painter = ui.painter();
     if hot {
@@ -124,13 +134,11 @@ fn row(ui: &mut egui::Ui, p: &Palette, keys: &str, name: &str, can_change: bool)
         }
     }
     painter.galley(pill.center() - galley.size() / 2.0, galley, p.muted);
-    painter.text(
-        egui::pos2(rect.left() + 170.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        name,
-        FontId::proportional(p.size.row),
-        if can_change { p.text } else { p.muted },
+    let at = egui::pos2(
+        rect.left() + NAME_AT,
+        rect.center().y - name_text.size().y / 2.0,
     );
+    painter.galley(at, name_text, color);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_change, name));
     if can_change {
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -170,82 +178,73 @@ fn window(
     }
 
     let current = Bindings::new(all, &saved).get(&s).to_vec();
-    let modal = egui::Modal::new(egui::Id::unique("hubba-new-keys"))
-        .frame(
+    let modal = theme::Dialog::new("hubba-new-keys", 340.0).show(ui.ctx(), |ui| {
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(s.name)
+                    .size(p.size.group)
+                    .title(p)
+                    .color(p.text),
+            );
+            ui.add_space(10.0);
+            let (big, note, warn) = match &edit.tried {
+                None => (
+                    "Press keys…".to_owned(),
+                    match label(&current) {
+                        k if k.is_empty() => "It has no keys now".to_owned(),
+                        k => format!("Now: {k}"),
+                    },
+                    false,
+                ),
+                Some(Tried::Refused(keys, why)) => (keys.clone(), (*why).to_owned(), true),
+                Some(Tried::Clash(wanted, other)) => (
+                    match wanted {
+                        Wanted::Keys(k) => k.label(),
+                        Wanted::Default => label(&s.default_keys()),
+                    },
+                    format!("Used by “{other}”"),
+                    true,
+                ),
+            };
             Frame::new()
-                .fill(p.panel)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(p.corner.dialog)
-                .inner_margin(Margin::same(18)),
-        )
-        .show(ui.ctx(), |ui| {
-            ui.set_width(340.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(s.name)
-                        .size(p.size.group)
-                        .title(p)
-                        .color(p.text),
-                );
-                ui.add_space(10.0);
-                let (big, note, warn) = match &edit.tried {
-                    None => (
-                        "Press keys…".to_owned(),
-                        match label(&current) {
-                            k if k.is_empty() => "It has no keys now".to_owned(),
-                            k => format!("Now: {k}"),
-                        },
-                        false,
-                    ),
-                    Some(Tried::Refused(keys, why)) => (keys.clone(), (*why).to_owned(), true),
-                    Some(Tried::Clash(wanted, other)) => (
-                        match wanted {
-                            Wanted::Keys(k) => k.label(),
-                            Wanted::Default => label(&s.default_keys()),
-                        },
-                        format!("Used by “{other}”"),
-                        true,
-                    ),
-                };
-                Frame::new()
-                    .fill(p.accent.gamma_multiply(0.18))
-                    .stroke(Stroke::new(1.0, p.accent))
-                    .corner_radius(p.corner.card)
-                    .inner_margin(Margin::symmetric(12, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(big).size(p.size.big).color(p.text));
-                    });
-                ui.add_space(6.0);
-                let color = if warn { p.warning } else { p.muted };
-                ui.label(RichText::new(note).size(p.size.note).color(color));
-            });
-            ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let button = |ui: &mut egui::Ui, b: egui::Button<'_>| {
-                    ui.add(b.corner_radius(p.corner.button))
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                };
-                if let Some(Tried::Clash(wanted, _)) = &edit.tried {
-                    let text = RichText::new("Use here").color(p.on_fill);
-                    if button(ui, egui::Button::new(text).filled(p, p.accent)) {
-                        done = Some(save(all, &saved, &s, *wanted));
-                    }
-                }
-                if current != s.default_keys() && button(ui, egui::Button::new("Default")) {
-                    attempt = Some(Wanted::Default);
-                }
-                if !current.is_empty() && button(ui, egui::Button::new("No keys")) {
-                    let mut without = saved.clone();
-                    shortcuts::set(all, &mut without, &s, None);
-                    done = Some(without);
-                }
-                if button(ui, egui::Button::new("Cancel")) {
-                    close = true;
-                }
-            });
+                .fill(p.accent.gamma_multiply(0.18))
+                .stroke(Stroke::new(1.0, p.accent))
+                .corner_radius(p.corner.card)
+                .inner_margin(Margin::symmetric(12, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(big).size(p.size.big).color(p.text));
+                });
+            ui.add_space(6.0);
+            let color = if warn { p.warning } else { p.muted };
+            ui.label(RichText::new(note).size(p.size.note).color(color));
         });
+        ui.add_space(12.0);
+        theme::answers(ui, |ui| {
+            let button = |ui: &mut egui::Ui, b: egui::Button<'_>| {
+                ui.add(b.corner_radius(p.corner.button))
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+            };
+            if let Some(Tried::Clash(wanted, _)) = &edit.tried {
+                let text = RichText::new("Use here").color(p.on_fill);
+                if button(ui, egui::Button::new(text).filled(p, p.accent)) {
+                    done = Some(save(all, &saved, &s, *wanted));
+                }
+            }
+            if current != s.default_keys() && button(ui, egui::Button::new("Default")) {
+                attempt = Some(Wanted::Default);
+            }
+            if !current.is_empty() && button(ui, egui::Button::new("No keys")) {
+                let mut without = saved.clone();
+                shortcuts::set(all, &mut without, &s, None);
+                done = Some(without);
+            }
+            if button(ui, egui::Button::new("Cancel")) {
+                close = true;
+            }
+        });
+    });
     close |= modal.should_close();
     if let Some(wanted) = attempt {
         match try_save(all, &saved, &s, wanted) {

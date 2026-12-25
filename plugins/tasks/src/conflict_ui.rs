@@ -5,7 +5,7 @@ use hubba_core::egui::{
     self, text::LayoutJob, Color32, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextFormat,
 };
 use hubba_core::serde_json::Value;
-use hubba_core::theme::{FilledButton, Palette, ThemedText};
+use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::local_datetime;
 
 use crate::model::{Board, Conflict, Priority, Status, Task};
@@ -26,6 +26,23 @@ fn field_label(field: &str) -> &str {
         "tags" => "Tags",
         other => other,
     }
+}
+
+/// "Description", "Description and priority", "Title, description and priority".
+fn in_a_sentence(fields: &[&str]) -> String {
+    let mut out = String::new();
+    for (i, f) in fields.iter().enumerate() {
+        match i {
+            0 => {
+                out.push_str(f);
+                continue;
+            }
+            _ if i + 1 == fields.len() => out.push_str(" and "),
+            _ => out.push_str(", "),
+        }
+        out.push_str(&f.to_lowercase());
+    }
+    out
 }
 
 /// A field value as people read it.
@@ -84,11 +101,9 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
     }
     let deleted = open.iter().find(|c| c.field == DELETED);
     let mut choice = None;
-    let modal = egui::Modal::new(egui::Id::unique(("hubba-task-conflict", &task.uid))).show(
+    let modal = theme::Dialog::new(("hubba-task-conflict", &task.uid), 980.0).show(
         ui.ctx(),
         |ui| {
-            let width = (ui.ctx().content_rect().width() - 80.0).clamp(360.0, 980.0);
-            ui.set_width(width);
             ui.horizontal_wrapped(|ui| {
                 Frame::new()
                     .fill(p.warning)
@@ -112,15 +127,19 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                     format!(
                         "{} changed on two computers before they could sync. The newest version \
                          is in use now. Pick the one to keep, or keep both.",
-                        fields.join(", ")
+                        in_a_sentence(&fields)
                     )
                 }
             };
             ui.label(RichText::new(help).color(p.muted));
             ui.add_space(12.0);
 
+            // The buttons under them stay in sight, also in a small window.
+            let height = ui.ctx().content_rect().height();
+            let height = (height - 300.0).max(160.0);
             ScrollArea::vertical()
-                .max_height(ui.ctx().content_rect().height() * 0.6)
+                .max_height(height)
+                .min_scrolled_height(height)
                 .show(ui, |ui| {
                     ui.columns(2, |cols| {
                         if let Some(c) = deleted {
@@ -263,7 +282,10 @@ fn side(
                 // Some themes' buttons have the same colour as this box.
                 pick = pick.stroke(Stroke::new(1.0, p.line));
             }
-            picked = ui.add(pick).clicked();
+            // Columns are "justified", which would put the button's words to the left.
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                picked = ui.add(pick).clicked();
+            });
         });
     picked
 }
@@ -415,6 +437,16 @@ pub fn diff_words(mine: &str, theirs: &str) -> Vec<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fields_in_a_sentence() {
+        assert_eq!(in_a_sentence(&["Title"]), "Title");
+        assert_eq!(in_a_sentence(&["Title", "Tags"]), "Title and tags");
+        assert_eq!(
+            in_a_sentence(&["Title", "Status", "Tags"]),
+            "Title, status and tags"
+        );
+    }
 
     #[test]
     fn word_diff() {

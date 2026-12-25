@@ -1,7 +1,7 @@
 //! Networks: the strip that says whether hubba hides here, the page with every network this
 //! computer has been on, and the question before trusting one or stopping (T-152, T-173).
 
-use hubba_core::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke};
+use hubba_core::egui::{self, Button, RichText};
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::{local_datetime, relative};
 use hubba_core::{Banner, BannerTone, Mark, MarkBox, Sign};
@@ -293,16 +293,8 @@ pub fn dialogs(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
     let p = theme::palette(ui.ctx());
     // `Some(true)`: do it. `Some(false)`: the other button.
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-trust-network"))
-        .frame(
-            Frame::new()
-                .fill(p.panel)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(p.corner.dialog)
-                .inner_margin(Margin::same(20)),
-        )
+    let modal = theme::Dialog::new("hubba-trust-network", 440.0)
         .show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
             let title = if trust {
                 format!("Do you trust {}?", n.in_words())
             } else {
@@ -332,7 +324,7 @@ pub fn dialogs(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
             } else {
                 ("Cancel", "Stop trusting it")
             };
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::answers(ui, |ui| {
                 let order = if trust {
                     [(stay, false), (go, true)]
                 } else {

@@ -4,8 +4,8 @@
 //! the ⚙ by a task's tags. A click on a tag there renames or recolours it (T-174).
 
 use hubba_core::edit::{self, Left};
-use hubba_core::egui::{self, Align, Color32, Frame, Key, Layout, Margin, RichText, Sense, Stroke};
-use hubba_core::theme::{FilledButton, Palette, ThemedText};
+use hubba_core::egui::{self, Color32, Frame, Key, Margin, RichText, Sense, Stroke};
+use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 
 use crate::archive_ui;
 use crate::model::{tag_key, TagInfo};
@@ -159,14 +159,6 @@ fn who_works_here(ui: &mut egui::Ui, p: &Palette, private: bool, width: f32) -> 
 
 fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(text).size(p.size.fine).color(p.muted));
-}
-
-pub(crate) fn modal_frame(p: &Palette) -> Frame {
-    Frame::new()
-        .fill(p.panel)
-        .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(p.corner.dialog)
-        .inner_margin(Margin::same(20))
 }
 
 /// The blue "Done" that closes a window (everything is saved already).
@@ -407,225 +399,221 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     };
     let mut create = false;
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-new-board"))
-        .frame(modal_frame(p))
-        .show(ui.ctx(), |ui| {
-            ui.set_width(WIDTH);
-            ui.label(
-                RichText::new("New board")
-                    .size(p.size.dialog)
-                    .title(p)
-                    .color(p.text),
-            );
-            ui.label(
-                RichText::new("A separate workspace, e.g. one per project.")
-                    .size(p.size.note)
-                    .color(p.muted),
-            );
-            ui.add_space(12.0);
-            // The name, and next to it the start of its tasks' keys (T-158).
-            let mut enter = false;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                ui.vertical(|ui| {
-                    ui.set_width(WIDTH - KEY_W - 10.0);
-                    label(ui, p, "NAME");
-                    let e = ui.add(
-                        egui::TextEdit::singleline(&mut st.name)
-                            .hint_text("e.g. the project's name")
+    let modal = theme::Dialog::new("hubba-tasks-new-board", WIDTH).show(ui.ctx(), |ui| {
+        let width = ui.available_width();
+        ui.label(
+            RichText::new("New board")
+                .size(p.size.dialog)
+                .title(p)
+                .color(p.text),
+        );
+        ui.label(
+            RichText::new("A separate workspace, e.g. one per project.")
+                .size(p.size.note)
+                .color(p.muted),
+        );
+        ui.add_space(12.0);
+        // The name, and next to it the start of its tasks' keys (T-158).
+        let mut enter = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.vertical(|ui| {
+                ui.set_width(width - KEY_W - 10.0);
+                label(ui, p, "NAME");
+                let e = ui.add(
+                    egui::TextEdit::singleline(&mut st.name)
+                        .hint_text("e.g. the project's name")
+                        .background_color(p.column)
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::vec2(8.0, 6.0)),
+                );
+                if std::mem::take(&mut st.focus) {
+                    e.request_focus();
+                }
+                if e.changed() {
+                    st.error = None;
+                    if !st.prefix_edited {
+                        st.prefix = if st.name.trim().is_empty() {
+                            String::new()
+                        } else {
+                            data.suggest_prefix(&st.name)
+                        };
+                    }
+                }
+                enter |= e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+            ui.vertical(|ui| {
+                ui.set_width(KEY_W);
+                label(ui, p, "TASK KEY");
+                let e = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut st.prefix)
+                            .hint_text("WEB")
+                            .char_limit(crate::keys::MAX_PREFIX)
+                            .font(egui::TextStyle::Monospace)
                             .background_color(p.column)
                             .desired_width(f32::INFINITY)
                             .margin(egui::vec2(8.0, 6.0)),
-                    );
-                    if std::mem::take(&mut st.focus) {
-                        e.request_focus();
-                    }
-                    if e.changed() {
-                        st.error = None;
-                        if !st.prefix_edited {
-                            st.prefix = if st.name.trim().is_empty() {
-                                String::new()
-                            } else {
-                                data.suggest_prefix(&st.name)
-                            };
-                        }
-                    }
-                    enter |= e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(KEY_W);
-                    label(ui, p, "TASK KEY");
-                    let e = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut st.prefix)
-                                .hint_text("WEB")
-                                .char_limit(crate::keys::MAX_PREFIX)
-                                .font(egui::TextStyle::Monospace)
-                                .background_color(p.column)
-                                .desired_width(f32::INFINITY)
-                                .margin(egui::vec2(8.0, 6.0)),
-                        )
-                        .on_hover_text(
-                            "Tasks on this board are numbered with it, e.g. WEB-1, WEB-2",
-                        );
-                    if e.changed() {
-                        st.prefix = st.prefix.to_ascii_uppercase();
-                        st.prefix_edited = true;
-                        st.error = None;
-                    }
-                    enter |= e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                });
+                    )
+                    .on_hover_text("Tasks on this board are numbered with it, e.g. WEB-1, WEB-2");
+                if e.changed() {
+                    st.prefix = st.prefix.to_ascii_uppercase();
+                    st.prefix_edited = true;
+                    st.error = None;
+                }
+                enter |= e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
-            if enter {
-                create = true;
-            }
-            let key_problem = (!st.prefix.trim().is_empty())
-                .then(|| match crate::keys::clean_prefix(&st.prefix) {
-                    Err(e) => Some(e),
-                    Ok(x) if data.prefix_taken(&x, &st.name) => {
-                        Some(format!("another board already uses {x}: pick another one"))
-                    }
-                    Ok(_) => None,
-                })
-                .flatten();
-            if let Some(err) = st.error.as_ref().or(key_problem.as_ref()) {
-                ui.label(RichText::new(err).size(p.size.small).color(p.warning));
-            } else if !st.prefix.trim().is_empty() {
-                let x = st.prefix.trim();
-                ui.label(
-                    RichText::new(format!("Tasks here are numbered {x}-1, {x}-2, {x}-3 …"))
-                        .size(p.size.small)
-                        .color(p.muted),
-                );
-            }
-            ui.add_space(12.0);
-            label(ui, p, "START WITH TAGS · PICK ONE OR MORE");
-            // Presets, "Copy a board" and "No tags", four to a row.
-            let mut cells: Vec<(String, String, bool)> = presets
-                .iter()
-                .map(|preset| {
-                    let on = st
-                        .presets
-                        .iter()
-                        .any(|x| tag_key(x) == tag_key(&preset.name));
-                    let sub = if preset.tags.is_empty() {
-                        "no tags yet".to_owned()
-                    } else {
-                        preset.tags.join(", ")
-                    };
-                    (preset.name.clone(), sub, on)
-                })
-                .collect();
-            cells.push((
-                "Copy a board".to_owned(),
-                match &st.copy_from {
-                    Some(b) => format!("same tags as {b}"),
-                    None => "same tags as another board".to_owned(),
-                },
-                st.copy_from.is_some(),
-            ));
-            cells.push((
-                "No tags".to_owned(),
-                "start empty".to_owned(),
-                st.presets.is_empty() && st.copy_from.is_none(),
-            ));
-            let per_row = 4.min(cells.len());
-            let w = (WIDTH - 8.0 * (per_row as f32 - 1.0)) / per_row as f32 - 20.0;
-            let mut clicked = None;
-            for (r, row) in cells.chunks(per_row).enumerate() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    for (i, (title, sub, on)) in row.iter().enumerate() {
-                        if tile(ui, p, *on, title, sub, w) {
-                            clicked = Some(r * per_row + i);
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-            }
-            match clicked {
-                Some(i) if i < presets.len() => {
-                    let name = &presets[i].name;
-                    if cells[i].2 {
-                        st.presets.retain(|x| tag_key(x) != tag_key(name));
-                    } else {
-                        st.presets.push(name.clone());
-                    }
+        });
+        if enter {
+            create = true;
+        }
+        let key_problem = (!st.prefix.trim().is_empty())
+            .then(|| match crate::keys::clean_prefix(&st.prefix) {
+                Err(e) => Some(e),
+                Ok(x) if data.prefix_taken(&x, &st.name) => {
+                    Some(format!("another board already uses {x}: pick another one"))
                 }
-                Some(i) if i == presets.len() => {
-                    st.copy_from = if cells[i].2 {
-                        None
-                    } else {
-                        boards.first().cloned()
-                    };
-                }
-                Some(_) => {
-                    st.presets.clear();
-                    st.copy_from = None;
-                }
-                None => {}
-            }
-            if let Some(from) = st.copy_from.clone() {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Copy the tags of")
-                            .size(p.size.note)
-                            .color(p.muted),
-                    );
-                    let mut pick = from.clone();
-                    egui::ComboBox::from_id_salt("hubba-tasks-copy-board")
-                        .selected_text(&pick)
-                        .show_ui(ui, |ui| {
-                            for b in &boards {
-                                ui.selectable_value(&mut pick, b.clone(), b);
-                            }
-                        });
-                    if pick != from {
-                        st.copy_from = Some(pick);
-                    }
-                });
-            }
-            ui.add_space(12.0);
-            label(ui, p, "WHO WORKS HERE");
-            if let Some(private) = who_works_here(ui, p, st.private, WIDTH) {
-                st.private = private;
-            }
+                Ok(_) => None,
+            })
+            .flatten();
+        if let Some(err) = st.error.as_ref().or(key_problem.as_ref()) {
+            ui.label(RichText::new(err).size(p.size.small).color(p.warning));
+        } else if !st.prefix.trim().is_empty() {
+            let x = st.prefix.trim();
             ui.label(
-                RichText::new("You can change this and add single tags later in Board settings.")
+                RichText::new(format!("Tasks here are numbered {x}-1, {x}-2, {x}-3 …"))
                     .size(p.size.small)
                     .color(p.muted),
             );
-            ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = !st.name.trim().is_empty() && key_problem.is_none();
-                let b = egui::Button::new(RichText::new("Create board").color(p.on_accent(ok)))
-                    .fill(if ok {
-                        p.accent
-                    } else {
-                        p.accent.gamma_multiply(0.4)
-                    })
-                    .corner_radius(p.corner.button);
-                if ui
-                    .add_enabled(ok, b)
-                    .on_disabled_hover_text(if st.name.trim().is_empty() {
-                        "Give it a name first"
-                    } else {
-                        "Pick another task key first"
-                    })
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    create = true;
-                }
-                if ui
-                    .add(egui::Button::new("Cancel").corner_radius(p.corner.button))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    close = true;
+        }
+        ui.add_space(12.0);
+        label(ui, p, "START WITH TAGS · PICK ONE OR MORE");
+        // Presets, "Copy a board" and "No tags", four to a row.
+        let mut cells: Vec<(String, String, bool)> = presets
+            .iter()
+            .map(|preset| {
+                let on = st
+                    .presets
+                    .iter()
+                    .any(|x| tag_key(x) == tag_key(&preset.name));
+                let sub = if preset.tags.is_empty() {
+                    "no tags yet".to_owned()
+                } else {
+                    preset.tags.join(", ")
+                };
+                (preset.name.clone(), sub, on)
+            })
+            .collect();
+        cells.push((
+            "Copy a board".to_owned(),
+            match &st.copy_from {
+                Some(b) => format!("same tags as {b}"),
+                None => "same tags as another board".to_owned(),
+            },
+            st.copy_from.is_some(),
+        ));
+        cells.push((
+            "No tags".to_owned(),
+            "start empty".to_owned(),
+            st.presets.is_empty() && st.copy_from.is_none(),
+        ));
+        let per_row = 4.min(cells.len());
+        let w = (width - 8.0 * (per_row as f32 - 1.0)) / per_row as f32 - 20.0;
+        let mut clicked = None;
+        for (r, row) in cells.chunks(per_row).enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (i, (title, sub, on)) in row.iter().enumerate() {
+                    if tile(ui, p, *on, title, sub, w) {
+                        clicked = Some(r * per_row + i);
+                    }
                 }
             });
+            ui.add_space(4.0);
+        }
+        match clicked {
+            Some(i) if i < presets.len() => {
+                let name = &presets[i].name;
+                if cells[i].2 {
+                    st.presets.retain(|x| tag_key(x) != tag_key(name));
+                } else {
+                    st.presets.push(name.clone());
+                }
+            }
+            Some(i) if i == presets.len() => {
+                st.copy_from = if cells[i].2 {
+                    None
+                } else {
+                    boards.first().cloned()
+                };
+            }
+            Some(_) => {
+                st.presets.clear();
+                st.copy_from = None;
+            }
+            None => {}
+        }
+        if let Some(from) = st.copy_from.clone() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Copy the tags of")
+                        .size(p.size.note)
+                        .color(p.muted),
+                );
+                let mut pick = from.clone();
+                egui::ComboBox::from_id_salt("hubba-tasks-copy-board")
+                    .selected_text(&pick)
+                    .show_ui(ui, |ui| {
+                        for b in &boards {
+                            ui.selectable_value(&mut pick, b.clone(), b);
+                        }
+                    });
+                if pick != from {
+                    st.copy_from = Some(pick);
+                }
+            });
+        }
+        ui.add_space(12.0);
+        label(ui, p, "WHO WORKS HERE");
+        if let Some(private) = who_works_here(ui, p, st.private, width) {
+            st.private = private;
+        }
+        ui.label(
+            RichText::new("You can change this and add single tags later in Board settings.")
+                .size(p.size.small)
+                .color(p.muted),
+        );
+        ui.add_space(14.0);
+        theme::answers(ui, |ui| {
+            let ok = !st.name.trim().is_empty() && key_problem.is_none();
+            let b = egui::Button::new(RichText::new("Create board").color(p.on_accent(ok)))
+                .fill(if ok {
+                    p.accent
+                } else {
+                    p.accent.gamma_multiply(0.4)
+                })
+                .corner_radius(p.corner.button);
+            if ui
+                .add_enabled(ok, b)
+                .on_disabled_hover_text(if st.name.trim().is_empty() {
+                    "Give it a name first"
+                } else {
+                    "Pick another task key first"
+                })
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                create = true;
+            }
+            if ui
+                .add(egui::Button::new("Cancel").corner_radius(p.corner.button))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                close = true;
+            }
         });
+    });
     if modal.should_close() {
         close = true;
     }
@@ -699,10 +687,8 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut private = None;
     let mut new_days = days;
     let mut delete = false;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-board-settings"))
-        .frame(modal_frame(p))
+    let modal = theme::Dialog::new("hubba-tasks-board-settings", WIDTH)
         .show(ui.ctx(), |ui| {
-            ui.set_width(WIDTH);
             ui.label(RichText::new("Board settings").size(p.size.dialog).title(p).color(p.text));
             ui.label(
                 RichText::new(match count {
@@ -820,7 +806,7 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             });
             ui.add_space(12.0);
             label(ui, p, "WHO WORKS HERE");
-            private = who_works_here(ui, p, def.private, WIDTH);
+            private = who_works_here(ui, p, def.private, ui.available_width());
             ui.add_space(14.0);
             // Deleting: one step further away, in red, with its own warning.
             Frame::new()
@@ -860,7 +846,7 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     }
                 });
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::answers(ui, |ui| {
                 close = done_button(ui, p);
             });
         });

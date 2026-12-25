@@ -477,40 +477,31 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         }
     };
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-are-you-sure"))
-        .frame(
-            Frame::new()
-                .fill(p.panel)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(p.corner.dialog)
-                .inner_margin(Margin::same(18)),
-        )
-        .show(ui.ctx(), |ui| {
-            ui.set_width(340.0);
-            ui.label(
-                RichText::new(title)
-                    .size(p.size.group)
-                    .title(p)
-                    .color(p.text),
-            );
-            ui.add_space(4.0);
-            ui.label(RichText::new(body).size(p.size.note).color(p.muted));
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let yes = egui::Button::new(RichText::new(button).color(p.on_fill))
-                    .filled(p, p.warning)
-                    .corner_radius(p.corner.button);
-                if ui.add(yes).clicked() {
-                    answer = Some(true);
-                }
-                if ui
-                    .add(egui::Button::new("Cancel").corner_radius(p.corner.button))
-                    .clicked()
-                {
-                    answer = Some(false);
-                }
-            });
+    let modal = theme::Dialog::new("hubba-tasks-are-you-sure", 340.0).show(ui.ctx(), |ui| {
+        ui.label(
+            RichText::new(title)
+                .size(p.size.group)
+                .title(p)
+                .color(p.text),
+        );
+        ui.add_space(4.0);
+        ui.label(RichText::new(body).size(p.size.note).color(p.muted));
+        ui.add_space(10.0);
+        theme::answers(ui, |ui| {
+            let yes = egui::Button::new(RichText::new(button).color(p.on_fill))
+                .filled(p, p.warning)
+                .corner_radius(p.corner.button);
+            if ui.add(yes).clicked() {
+                answer = Some(true);
+            }
+            if ui
+                .add(egui::Button::new("Cancel").corner_radius(p.corner.button))
+                .clicked()
+            {
+                answer = Some(false);
+            }
         });
+    });
     if modal.should_close() {
         answer.get_or_insert(false);
     }
@@ -573,16 +564,9 @@ fn board_dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, name: 
     let (n, parts) = board_contents(plugin, &name);
     let red = p.danger;
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-tasks-delete-board"))
-        .frame(
-            Frame::new()
-                .fill(p.panel)
-                .stroke(Stroke::new(1.5, red.gamma_multiply(0.6)))
-                .corner_radius(p.corner.dialog)
-                .inner_margin(Margin::same(20)),
-        )
+    let modal = theme::Dialog::new("hubba-tasks-delete-board", 420.0)
+        .danger()
         .show(ui.ctx(), |ui| {
-            ui.set_width(420.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("⚠").size(p.size.page).color(red));
                 ui.label(
@@ -641,7 +625,7 @@ fn board_dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, name: 
                 answer = Some(true);
             }
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::answers(ui, |ui| {
                 let label = if n == 0 {
                     "Delete board".to_owned()
                 } else {
