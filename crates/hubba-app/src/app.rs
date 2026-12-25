@@ -673,6 +673,21 @@ impl HubApp {
         self.manager.dialogs(ui, &all, &self.own.about);
     }
 
+    /// A plugin file dragged onto the window can be dropped on every page that has no use for
+    /// files itself.
+    fn plugin_files(&mut self, ctx: &egui::Context, p: &Palette) {
+        let page = self
+            .plugins
+            .get(self.selected)
+            .filter(|_| !self.show_settings);
+        if page.is_some_and(|p| self.settings.get().is_enabled(p.id()) && p.takes_files()) {
+            return;
+        }
+        let settings = self.show_settings && self.settings_section == SettingsSection::Plugins;
+        self.manager.take_dropped(ctx, settings);
+        hubba_wasm::manage::drop_hint(ctx, p);
+    }
+
     /// Clicking the logo or the name: back to the Tasks board, with no task open (T-58).
     /// Falls back to the first switched-on page when Tasks is off.
     fn go_home(&mut self) {
@@ -1117,6 +1132,7 @@ impl HubApp {
             SettingsSection::Plugins => {
                 self.plugin_toggles(ui, p);
                 self.plugin_settings(ui, p);
+                self.manager.advanced(ui, p);
             }
             SettingsSection::About => {
                 group(ui, p, "◆", "About", "", |ui| {
@@ -1737,6 +1753,8 @@ impl eframe::App for HubApp {
         self.install_shortcuts(ui.ctx());
         self.back_and_forward(&ui.ctx().clone());
         self.page_shortcuts(ui.ctx());
+
+        self.plugin_files(ui.ctx(), &p);
 
         let saved = {
             let s = self.settings.get();

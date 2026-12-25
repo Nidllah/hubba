@@ -291,6 +291,12 @@ pub trait Plugin {
         MarkBox::Close
     }
 
+    /// Does its page, as it is now, do something with files dropped on it? If not, hubba
+    /// takes a plugin file (`.wasm`) that is dropped there and offers to add it.
+    fn takes_files(&self) -> bool {
+        false
+    }
+
     /// Dialogs that must work on top of any page. Called every frame, whatever page is
     /// shown; draw nothing when there is nothing to ask.
     fn dialogs(&mut self, _ui: &mut egui::Ui) {}

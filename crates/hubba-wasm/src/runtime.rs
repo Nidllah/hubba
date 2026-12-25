@@ -23,6 +23,9 @@ use crate::ws::Poll;
 /// The ABI versions this hubba can run. Never drop one: old plugin files must keep working.
 pub const SUPPORTED_API: std::ops::RangeInclusive<i32> = 1..=1;
 
+/// How the reason ends when a plugin was made for a newer hubba than this one.
+pub const TOO_OLD: &str = "update hubba";
+
 /// Longest a tool call may wait for the network, all its requests together.
 const WAIT: Duration = Duration::from_secs(120);
 
@@ -426,7 +429,7 @@ impl Instance {
                 .instantiate_and_start(&mut store, module)
                 .map_err(|e| match missing(&e) {
                     Some(new) => {
-                        format!("it needs `{new}`, which this hubba doesn't have: update hubba")
+                        format!("it needs `{new}`, which this hubba doesn't have: {TOO_OLD}")
                     }
                     None => describe(&e, store.data_mut()),
                 })?;
@@ -437,7 +440,7 @@ impl Instance {
             .map_err(|e| describe(&e, store.data_mut()))?;
         if !SUPPORTED_API.contains(&version) {
             return Err(format!(
-                "made for plugin API {version}, this hubba runs {}-{}: update hubba",
+                "made for plugin API {version}, this hubba runs {}-{}: {TOO_OLD}",
                 SUPPORTED_API.start(),
                 SUPPORTED_API.end()
             ));

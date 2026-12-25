@@ -2,7 +2,8 @@
 //! everything about a plugin before it is installed, the buttons beside an installed one,
 //! and the login. The app draws [`Manager::dialogs`] over any page, and the rest in
 //! Settings. What an AI suggests waits in [`Manager::suggestion`], a strip on every page; a
-//! link the person pasted opens the dialog at once.
+//! link the person pasted opens the dialog at once, and so does a file they picked or dropped
+//! on the window (`from_file.rs`).
 //!
 //! Nothing is installed or updated without a click here, and an update that wants more than
 //! the installed version shows what before it is put in place.
@@ -19,8 +20,10 @@ use hubba_core::egui::{
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText, Tone};
 use hubba_core::{Plugin as _, PluginContext};
 
+pub use crate::from_file::drop_hint;
+use crate::from_file::{self, Problem};
 use crate::github::{self, Fetch, Link, Online, Release};
-use crate::install::{self, Changes, Installed, Now, Offer};
+use crate::install::{self, Changes, Installed, Now, Offer, Source};
 use crate::login::{self, Login, Logins};
 use crate::permissions::Permissions;
 use crate::readme::{self, Story};
@@ -42,7 +45,7 @@ pub struct About {
     pub name: &'static str,
     file: PathBuf,
     logins: Vec<Login>,
-    /// Where it was installed from; `None` for a file of the user's own.
+    /// Where it was installed from; `None` for a file the user put in the folder.
     installed: Option<Installed>,
 }
 
@@ -57,9 +60,13 @@ impl About {
         }
     }
 
-    /// "Version 1.2 · from GitHub", for a plugin that is.
+    /// "Version 1.2 · from GitHub" or "From a file · added 5 Dec 14:02".
     pub fn version(&self) -> Option<String> {
         let i = self.installed.as_ref()?;
+        if i.is_from_file() {
+            let when = hubba_core::time::local_datetime(i.added.unwrap_or_default());
+            return Some(format!("From a file · added {when}"));
+        }
         Some(format!("Version {} · from GitHub", number(&i.version)))
     }
 }
@@ -89,11 +96,23 @@ pub(crate) fn ask_to_log_in(ctx: &egui::Context, id: &str) {
 /// Somebody who can fetch from GitHub, on any thread.
 type Web = Arc<dyn Fetch + Send + Sync>;
 
+/// Who asked for a plugin, to tell them if it doesn't work out.
+enum Asked {
+    /// A link to a plugin that isn't there yet.
+    Link(String),
+    /// The Update button of the plugin with this id.
+    Update(&'static str),
+    /// A file, by its name.
+    File(String),
+}
+
 /// A plugin that was fetched, compared with what is there now.
 struct Found {
     offer: Offer,
     /// For an update: what it has that the installed version doesn't.
     changes: Option<Changes>,
+    /// It is the very file that is there.
+    same: bool,
     story: Story,
 }
 
@@ -209,10 +228,8 @@ enum Open {
     Link { text: String, error: Option<String> },
     /// Something is being fetched.
     Fetching {
-        link: String,
+        asked: Asked,
         what: String,
-        /// The id of the plugin that is updated.
-        update: Option<&'static str>,
         found: Receiver<Result<Found, String>>,
     },
     /// Everything about it: install (or update), or not.
@@ -229,14 +246,20 @@ enum Open {
     },
     /// An update that didn't work out.
     Failed { title: String, error: String },
+    /// A file that can't be added.
+    NotAdded(Problem),
 }
 
 struct Shown {
     offer: Offer,
-    /// `Some`: an update of this version.
+    /// `Some`: an update of this version (from GitHub, or a file on top of whatever is there).
     update: Option<(Installed, Changes)>,
     /// It takes the place of a file of the user's own.
     own_file: bool,
+    /// Something with its id is there, with data and perhaps a login it takes over.
+    installed: bool,
+    /// A file that takes the place of the plugin from this repository on GitHub.
+    instead_of: Option<String>,
     story: Shelf,
     forms: Vec<Form>,
     ai: bool,
@@ -270,6 +293,10 @@ pub struct Manager {
     suggested: Option<Link>,
     /// What the person looks at, by the name they or the AI gave.
     looks_at: Option<Link>,
+    /// They are picking a file.
+    picking: Option<Receiver<Option<PathBuf>>>,
+    /// "Advanced" at the end of the list is unfolded.
+    advanced: bool,
 }
 
 impl Manager {
@@ -284,6 +311,8 @@ impl Manager {
             suggested: suggestions.waiting().into_iter().next(),
             suggestions,
             looks_at: None,
+            picking: None,
+            advanced: false,
             ctx: ctx.clone(),
             web,
             open: None,
@@ -370,6 +399,7 @@ impl Manager {
             let all: Vec<_> = plugins
                 .iter()
                 .filter_map(|a| Some((a.id.to_owned(), a.installed.clone()?)))
+                .filter(|(_, have)| !have.is_from_file())
                 .collect();
             if !all.is_empty() {
                 let (tell, told) = mpsc::channel();
@@ -412,11 +442,91 @@ impl Manager {
         });
     }
 
+    /// "Advanced", for below the list: adding a plugin that isn't on GitHub.
+    pub fn advanced(&mut self, ui: &mut Ui, p: &Palette) {
+        ui.add_space(4.0);
+        let arrow = if self.advanced { "▾" } else { "▸" };
+        let fold = format!("{arrow}  Advanced");
+        if theme::text_button_first(ui, &fold, p.size.body, Tone::Quiet)
+            .on_hover_text("Add a plugin from a file")
+            .clicked()
+        {
+            self.advanced = !self.advanced;
+        }
+        if !self.advanced {
+            return;
+        }
+        ui.add_space(6.0);
+        theme::card(p, false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new("Add a plugin from a file").bold(p));
+                        note(
+                            ui,
+                            p,
+                            "A .wasm file that you or your AI built, or that you got from \
+                             someone. You can also drop it on the window.",
+                        );
+                    });
+                },
+                |ui| {
+                    if plain(ui, p, "Choose file…") && self.picking.is_none() {
+                        self.picking = Some(from_file::pick(&self.ctx));
+                    }
+                },
+            );
+        });
+    }
+
+    /// Files dropped on a page that has no use for them itself. Before the page is drawn.
+    /// `settings`: it is the one with the list of plugins.
+    pub fn take_dropped(&mut self, ctx: &egui::Context, settings: bool) {
+        let files = from_file::take_dropped(ctx, settings);
+        // Never over something half typed.
+        if files.is_empty() || matches!(self.open, Some(Open::Login { .. } | Open::Remove { .. })) {
+            return;
+        }
+        match files.as_slice() {
+            [file] => self.look_at_file(file),
+            _ => self.open = Some(Open::NotAdded(Problem::several())),
+        }
+    }
+
+    /// Show what a plugin file on this computer is and what it wants.
+    pub fn look_at_file(&mut self, file: &std::path::Path) {
+        let name = from_file::name(file);
+        self.looks_at = None;
+        if !crate::is_plugin_file(file) {
+            self.open = Some(Open::NotAdded(Problem::not_a_plugin(&name)));
+            return;
+        }
+        let file = file.to_owned();
+        let found = self.fetch(move |_, ctx| {
+            let offer = Offer::from_file(&file, ctx)?;
+            let running = offer.current(ctx.data_dir());
+            Ok(Found {
+                changes: running
+                    .as_ref()
+                    .map(|r| offer.changes(&Installed::default(), r)),
+                same: running.is_some_and(|r| offer.is(&r)),
+                story: Story::default(),
+                offer,
+            })
+        });
+        self.open = Some(Open::Fetching {
+            what: format!("Looking at {name}…"),
+            asked: Asked::File(name),
+            found,
+        });
+    }
+
     /// The buttons of one of the user's own plugins, from the right.
     pub fn buttons(&mut self, ui: &mut Ui, p: &Palette, about: &About) {
-        if let Some(have) = &about.installed {
-            self.more_menu(ui, p, about, have);
-        }
+        self.more_menu(ui, p, about);
         if !about.logins.is_empty() {
             let b = egui::Button::new("Login").corner_radius(p.corner.button);
             if pointed(ui.add(b)).clicked() {
@@ -436,7 +546,7 @@ impl Manager {
         }
     }
 
-    fn more_menu(&mut self, ui: &mut Ui, p: &Palette, about: &About, have: &Installed) {
+    fn more_menu(&mut self, ui: &mut Ui, p: &Palette, about: &About) {
         let b = pointed(ui.add(egui::Button::new(RichText::new("···").bold(p))));
         b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
         theme::more_dots(ui.painter(), p, b.rect, p.text);
@@ -444,18 +554,21 @@ impl Manager {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(190.0);
-                let mut ai = self.permissions.ai_may_use(about.id);
-                ui.horizontal(|ui| {
-                    ui.add_space(ui.spacing().button_padding.x);
-                    if theme::toggle(ui, &mut ai).changed() {
-                        self.permissions.let_ai_use(about.id, ai);
+                // A file they put in the folder themselves is open to their AI.
+                if let Some(have) = &about.installed {
+                    let mut ai = self.permissions.ai_may_use(about.id);
+                    ui.horizontal(|ui| {
+                        ui.add_space(ui.spacing().button_padding.x);
+                        if theme::toggle(ui, &mut ai).changed() {
+                            self.permissions.let_ai_use(about.id, ai);
+                        }
+                        ui.label("Let my AI use it");
+                    });
+                    ui.separator();
+                    if !have.is_from_file() && ui.button("See it on GitHub").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(page(&have.repo)));
+                        ui.close();
                     }
-                    ui.label("Let my AI use it");
-                });
-                ui.separator();
-                if ui.button("See it on GitHub").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(page(&have.repo)));
-                    ui.close();
                 }
                 if ui
                     .button(RichText::new("Remove…").color(p.danger))
@@ -495,13 +608,13 @@ impl Manager {
             Ok(Found {
                 offer,
                 changes,
+                same: false,
                 story: Story::default(),
             })
         });
         self.open = Some(Open::Fetching {
-            link: String::new(),
+            asked: Asked::Update(about.id),
             what: format!("Updating {}…", about.name),
-            update: Some(about.id),
             found,
         });
     }
@@ -521,28 +634,31 @@ impl Manager {
             let bytes = github::download(web, &release)?;
             let offer = Offer::new(release, bytes, ctx)?;
             Ok(Found {
-                story: readme::fetch(web, &offer.release),
+                story: offer
+                    .release()
+                    .map_or_else(Story::default, |r| readme::fetch(web, r)),
                 offer,
                 changes: None,
+                same: false,
             })
         });
         self.open = Some(Open::Fetching {
-            link: text.to_owned(),
+            asked: Asked::Link(text.to_owned()),
             what,
-            update: None,
             found,
         });
     }
 
     /// Something was fetched: show it, or put an update that wants nothing new in place.
-    fn arrived(
-        &mut self,
-        came: Result<Found, String>,
-        link: String,
-        update: Option<&'static str>,
-        running: &[(&str, &str)],
-    ) {
-        let ready = came.and_then(|found| self.compare(found, update, running));
+    fn arrived(&mut self, came: Result<Found, String>, asked: Asked, running: &[(&str, &str)]) {
+        if let Asked::File(name) = asked {
+            self.open = Some(match came {
+                Ok(found) => self.compare_file(found, &name, running),
+                Err(why) => Open::NotAdded(Problem::new(&name, why)),
+            });
+            return;
+        }
+        let ready = came.and_then(|found| self.compare(found, &asked, running));
         match ready {
             // The click on Update was the yes.
             Ok(mut shown) if shown.nothing_to_ask() => {
@@ -554,12 +670,12 @@ impl Manager {
             }
             Ok(shown) => self.open = Some(Open::Offer(shown)),
             Err(error) => {
-                self.open = Some(match update {
-                    None => Open::Link {
-                        text: link,
+                self.open = Some(match asked {
+                    Asked::Link(text) | Asked::File(text) => Open::Link {
+                        text,
                         error: Some(error),
                     },
-                    Some(id) => Open::Failed {
+                    Asked::Update(id) => Open::Failed {
                         title: format!("{} was not updated", name_of(id, running)),
                         error,
                     },
@@ -568,16 +684,78 @@ impl Manager {
         }
     }
 
+    /// The same for a file. It is always shown before it is put in place: nobody can say
+    /// whether it is from the same maker as the one that is there.
+    fn compare_file(&mut self, found: Found, name: &str, running: &[(&str, &str)]) -> Open {
+        let Found {
+            offer,
+            changes,
+            same,
+            ..
+        } = found;
+        let (id, called) = (offer.plugin().id(), offer.plugin().name());
+        if same {
+            return Open::NotAdded(Problem {
+                title: format!("You have this version of {called} already"),
+                text: format!("{name} is the same file as the one in hubba."),
+                reason: None,
+            });
+        }
+        let now = match offer.now(self.ctx.data_dir(), running.iter().copied()) {
+            Ok(now) => now,
+            Err(why) => {
+                return Open::NotAdded(Problem {
+                    title: format!("{called} can't be added"),
+                    text: "Nothing was installed.".into(),
+                    reason: Some(why),
+                })
+            }
+        };
+        let ai = match now {
+            Now::Nothing => false,
+            Now::Same(_) => self.permissions.ai_may_use(id),
+            Now::OwnFile => true,
+        };
+        let own_file = now == Now::OwnFile;
+        let installed = now != Now::Nothing;
+        let instead_of = match &now {
+            Now::Same(have) if !have.is_from_file() => Some(have.repo.name.clone()),
+            _ => None,
+        };
+        // Without changes the one that is there doesn't work: show everything, like a new one.
+        let update = match now {
+            Now::Nothing => None,
+            Now::Same(have) => changes.map(|c| (*have, c)),
+            Now::OwnFile => changes.map(|c| (Installed::default(), c)),
+        };
+        let new = |l: &Login| {
+            let changed = update.as_ref().map(|(_, c)| c);
+            changed.is_none_or(|c| c.logins.contains(&l.name))
+        };
+        Open::Offer(Box::new(Shown {
+            forms: self.forms(&offer, new),
+            ai,
+            own_file,
+            installed,
+            instead_of,
+            story: Shelf::default(),
+            offer,
+            update,
+            error: None,
+        }))
+    }
+
     fn compare(
         &mut self,
         found: Found,
-        update: Option<&'static str>,
+        asked: &Asked,
         running: &[(&str, &str)],
     ) -> Result<Box<Shown>, String> {
         let Found {
             offer,
             changes,
             story,
+            ..
         } = found;
         let story = Shelf {
             text: story.text,
@@ -596,13 +774,18 @@ impl Manager {
             }
             // It went away while the update was on its way here.
             (_, Some(_)) => {
-                let id = update.unwrap_or(id);
+                let id = match asked {
+                    Asked::Update(id) => id,
+                    _ => id,
+                };
                 return Err(format!("`{id}` is not installed any more"));
             }
             // New, or its file is damaged or gone: put back like a new one, with its data.
             (now, None) => {
                 return Ok(Box::new(Shown {
                     own_file: now == Now::OwnFile,
+                    installed: now != Now::Nothing,
+                    instead_of: None,
                     story,
                     forms: self.forms(&offer, |_| true),
                     offer,
@@ -620,6 +803,8 @@ impl Manager {
             forms: self.forms(&offer, new),
             ai: self.permissions.ai_may_use(id),
             own_file: false,
+            installed: true,
+            instead_of: None,
             story,
             offer,
             update,
@@ -674,7 +859,8 @@ impl Manager {
         }
         self.newer.remove(id);
         // Under the name it was asked for by, and the one it has (it may have been renamed).
-        let named = Link::parse(&shown.offer.release.repo.name);
+        let release = shown.offer.release();
+        let named = release.and_then(|r| Link::parse(&r.repo.name));
         for link in self.looks_at.take().into_iter().chain(named) {
             self.suggestions.done(&link);
         }
@@ -692,24 +878,31 @@ impl Manager {
                 self.log_in(about);
             }
         }
+        if let Some(told) = &self.picking {
+            match told.try_recv() {
+                Ok(file) => {
+                    self.picking = None;
+                    if let Some(file) = file {
+                        self.look_at_file(&file);
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.picking = None,
+            }
+        }
         let Some(open) = self.open.take() else {
             return;
         };
         let p = theme::palette(ctx);
         match open {
             Open::Link { text, error } => self.link_dialog(ctx, &p, text, error),
-            Open::Fetching {
-                link,
-                what,
-                update,
-                found,
-            } => match found.try_recv() {
+            Open::Fetching { asked, what, found } => match found.try_recv() {
                 Ok(came) => {
-                    self.arrived(came, link, update, running);
+                    self.arrived(came, asked, running);
                     ctx.request_repaint();
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.arrived(Err("it stopped halfway".into()), link, update, running);
+                    self.arrived(Err("it stopped halfway".into()), asked, running);
                 }
                 Err(TryRecvError::Empty) => {
                     let mut stop = false;
@@ -721,12 +914,7 @@ impl Manager {
                         answers(ui, |ui| stop = plain(ui, &p, "Cancel"));
                     });
                     if !stop && !modal.should_close() {
-                        self.open = Some(Open::Fetching {
-                            link,
-                            what,
-                            update,
-                            found,
-                        });
+                        self.open = Some(Open::Fetching { asked, what, found });
                     }
                 }
             },
@@ -743,6 +931,20 @@ impl Manager {
                 });
                 if !ok && !modal.should_close() {
                     self.open = Some(Open::Failed { title, error });
+                }
+            }
+            Open::NotAdded(problem) => {
+                let mut ok = false;
+                let modal = dialog("not-added", WIDTH).show(ctx, |ui| {
+                    title_line(ui, &p, &problem.title);
+                    ui.label(RichText::new(&problem.text).color(p.text));
+                    if let Some(why) = &problem.reason {
+                        note(ui, &p, why);
+                    }
+                    answers(ui, |ui| ok = filled(ui, &p, "OK", p.accent));
+                });
+                if !ok && !modal.should_close() {
+                    self.open = Some(Open::NotAdded(problem));
                 }
             }
         }
@@ -969,8 +1171,16 @@ impl Shown {
         }
     }
 
-    /// An update that wants nothing the installed version doesn't have.
+    fn is_file(&self) -> bool {
+        self.offer.release().is_none()
+    }
+
+    /// An update from GitHub that wants nothing the installed version doesn't have.
     fn nothing_to_ask(&self) -> bool {
+        !self.is_file() && self.wants_nothing_new()
+    }
+
+    fn wants_nothing_new(&self) -> bool {
         self.update.as_ref().is_some_and(|(_, changes)| {
             changes.hosts.is_empty()
                 && changes.web.is_empty()
@@ -984,6 +1194,10 @@ impl Shown {
     fn buttons(&self) -> (String, String) {
         match &self.update {
             None => ("Install".into(), "Cancel".into()),
+            Some(_) if self.is_file() && self.wants_nothing_new() => {
+                ("Update".into(), "Cancel".into())
+            }
+            Some(_) if self.is_file() => ("Allow and update".into(), "Cancel".into()),
             Some((have, _)) => (
                 "Allow and update".into(),
                 format!("Keep {}", number(&have.version)),
@@ -992,8 +1206,7 @@ impl Shown {
     }
 
     fn header(&self, ui: &mut Ui, p: &Palette) {
-        let (plugin, release) = (self.offer.plugin(), &self.offer.release);
-        let owner = release.repo.name.split('/').next().unwrap_or_default();
+        let plugin = self.offer.plugin();
         let link = |ui: &mut Ui, text: &str, to: String| {
             ui.hyperlink_to(RichText::new(text).size(p.size.note).color(p.accent), &to)
                 .on_hover_text(to);
@@ -1021,6 +1234,14 @@ impl Shown {
                 title_line(ui, p, &title);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    let release = match &self.offer.source {
+                        Source::GitHub(release) => release,
+                        Source::File(name) => {
+                            note(ui, p, &format!("From the file {name}"));
+                            return;
+                        }
+                    };
+                    let owner = release.repo.name.split('/').next().unwrap_or_default();
                     let version = number(&release.version);
                     if let Some((have, _)) = &self.update {
                         let have = number(&have.version);
@@ -1046,14 +1267,42 @@ impl Shown {
         section(ui);
         heading(ui, p, "In its maker's words");
         self.story.ui(ui, p);
-        let to = format!("{}#readme", page(&self.offer.release.repo));
-        let more = RichText::new("Read more on GitHub").size(p.size.note);
-        ui.hyperlink_to(more.color(p.accent), to);
+        if let Some(release) = self.offer.release() {
+            let to = format!("{}#readme", page(&release.repo));
+            let more = RichText::new("Read more on GitHub").size(p.size.note);
+            ui.hyperlink_to(more.color(p.accent), to);
+        }
     }
 
     fn body(&mut self, ui: &mut Ui, p: &Palette) {
         let plugin = self.offer.plugin();
-        if self.own_file {
+        if self.is_file() {
+            section(ui);
+            if let Some(repo) = &self.instead_of {
+                ui.label(
+                    RichText::new(format!(
+                        "⚠ This takes the place of the one from github.com/{repo}, which then no \
+                         longer updates from there."
+                    ))
+                    .color(p.warning),
+                );
+            }
+            ui.label(
+                RichText::new(if self.installed {
+                    "The saved data and the login are kept. hubba can't check who made this \
+                     file, so only go on if you trust where you got it."
+                } else {
+                    "hubba can't check who made this file, so only install it if you trust \
+                     where you got it."
+                })
+                .color(p.text),
+            );
+            note(
+                ui,
+                p,
+                "It won't update by itself. When there is a newer file, add that one the same way.",
+            );
+        } else if self.own_file {
             section(ui);
             ui.label(
                 RichText::new(format!(
@@ -1111,7 +1360,11 @@ impl Shown {
         }
         let nothing = hosts.is_empty() && web.is_empty();
         if self.update.is_some() {
-            note(ui, p, "The rest is the same as before.");
+            if self.is_file() {
+                self.as_before(ui, p);
+            } else {
+                note(ui, p, "The rest is the same as before.");
+            }
         } else {
             if nothing {
                 section(ui);
@@ -1125,6 +1378,40 @@ impl Shown {
             note(ui, p, &format!("{only} {rest}"));
         }
         self.ai_part(ui, p);
+    }
+
+    /// For a file on top of another: what it wants that the other one wanted too. It may be
+    /// from someone else, so they see all of it.
+    fn as_before(&self, ui: &mut Ui, p: &Palette) {
+        let Some((_, new)) = &self.update else { return };
+        let plugin = self.offer.plugin();
+        let logins = plugin.logins().iter().map(|l| &l.name);
+        let logins = logins.filter(|n| !new.logins.contains(n));
+        let hosts = plugin.declared_hosts().iter();
+        let hosts = hosts.filter(|h| !new.hosts.contains(h)).cloned();
+        let web = plugin.declared_web().iter();
+        let web = web.filter(|w| !new.web.contains(w));
+        let all: Vec<String> = logins
+            .map(|n| format!("Your {n}"))
+            .chain(hosts)
+            .chain(web.map(|w| format!("Web pages: {}", w.name(plugin.logins()))))
+            .collect();
+        let nothing_new = new.hosts.is_empty() && new.web.is_empty() && new.logins.is_empty();
+        section(ui);
+        if all.is_empty() {
+            let text = if nothing_new {
+                "It can't use the network, as before."
+            } else {
+                "Nothing else."
+            };
+            note(ui, p, text);
+        } else {
+            heading(ui, p, "It can reach, as before");
+            for one in all {
+                ui.label(RichText::new(one).color(p.text));
+            }
+        }
+        note(ui, p, "It can't see your files, programs or other plugins.");
     }
 
     fn ai_part(&mut self, ui: &mut Ui, p: &Palette) {

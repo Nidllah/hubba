@@ -14,6 +14,7 @@
 //! and the MCP server treat it exactly like a built-in plugin.
 
 mod clean;
+mod from_file;
 pub mod github;
 mod http;
 pub mod install;
@@ -59,6 +60,12 @@ pub fn folder(data_dir: &Path) -> PathBuf {
     data_dir.join(FOLDER)
 }
 
+/// Is it called `….wasm`?
+pub fn is_plugin_file(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("wasm"))
+}
+
 /// A fingerprint of the plugin files and the list of installed ones (names, sizes, change
 /// times): changes whenever a file is added, replaced or removed. A handful of `stat` calls.
 pub fn stamp(data_dir: &Path) -> u64 {
@@ -69,10 +76,7 @@ pub fn stamp(data_dir: &Path) -> u64 {
             .flatten()
             .flatten()
             .filter(|e| {
-                Path::new(&e.file_name())
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("wasm"))
-                    || e.file_name() == "installed.json"
+                is_plugin_file(Path::new(&e.file_name())) || e.file_name() == "installed.json"
             })
             .filter_map(|e| {
                 let m = e.metadata().ok()?;
@@ -110,10 +114,7 @@ pub fn load_all(ctx: &PluginContext, taken: &[&str]) -> (Vec<WasmPlugin>, Vec<Lo
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("wasm"))
-        })
+        .filter(|p| is_plugin_file(p))
         .collect();
     files.sort();
     let (mut loaded, mut errors) = (Vec::new(), Vec::new());
@@ -122,7 +123,11 @@ pub fn load_all(ctx: &PluginContext, taken: &[&str]) -> (Vec<WasmPlugin>, Vec<Lo
         let known = |mut p: WasmPlugin| {
             if let Some(i) = installed.get(p.id) {
                 i.check(p.id, &file, &p.sha256)?;
-                p.from = Some(intern(&format!("github.com/{}", i.repo.name)));
+                p.from = Some(if i.is_from_file() {
+                    "a file on this computer"
+                } else {
+                    intern(&format!("github.com/{}", i.repo.name))
+                });
             }
             Ok(p)
         };
@@ -228,6 +233,21 @@ fn intern(s: &str) -> &'static str {
     s
 }
 
+/// What is in a plugin file, unless it is too big to be one.
+fn read_file(file: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(limits::PLUGIN_FILE + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("can't read it: {e}"))?;
+    if limits::units(bytes.len()) > limits::PLUGIN_FILE {
+        return Err(format!(
+            "the file is larger than {} MB",
+            limits::PLUGIN_FILE >> 20
+        ));
+    }
+    Ok(bytes)
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=32).contains(&id.len())
         && id.starts_with(|c: char| c.is_ascii_lowercase())
@@ -290,7 +310,8 @@ pub struct WasmPlugin {
     file: PathBuf,
     /// Of the file.
     sha256: String,
-    /// Where it was installed from ("github.com/…"); `None` for a file of the user's own.
+    /// Where it was installed from ("github.com/…", "a file on this computer"); `None` for a
+    /// file the user put in the folder themselves.
     from: Option<&'static str>,
     module: Module,
     ctx: PluginContext,
@@ -329,17 +350,7 @@ impl WasmPlugin {
     /// [`load_all`].) It is asked who it is and what tools it has, sealed
     /// off from everything; it only starts for real when it's first used.
     pub fn load(file: &Path, ctx: &PluginContext) -> Result<Self, String> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(file)
-            .and_then(|f| f.take(limits::PLUGIN_FILE + 1).read_to_end(&mut bytes))
-            .map_err(|e| format!("can't read it: {e}"))?;
-        if limits::units(bytes.len()) > limits::PLUGIN_FILE {
-            return Err(format!(
-                "the file is larger than {} MB",
-                limits::PLUGIN_FILE >> 20
-            ));
-        }
-        Self::read(&bytes, file, ctx)
+        Self::read(&read_file(file)?, file, ctx)
     }
 
     /// The same for a file already in memory.
@@ -350,6 +361,10 @@ impl WasmPlugin {
     }
 
     fn describe(bytes: &[u8], file: &Path, ctx: &PluginContext) -> Result<Self, String> {
+        // The engine would answer with a list of bytes.
+        if !bytes.starts_with(b"\0asm") {
+            return Err("not a WebAssembly file: something else is in it".into());
+        }
         let module = Module::new(runtime::engine(), bytes)
             .map_err(|e| format!("not a valid WebAssembly file: {e}"))?;
         let mut host = Host::new(ctx.clone());

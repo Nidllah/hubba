@@ -221,7 +221,9 @@ fn bad_files_and_taken_ids_are_reported_not_loaded() {
     assert_eq!(plugins.len(), 1);
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().any(|e| e.error.contains("already uses")));
-    assert!(errors.iter().any(|e| e.error.contains("not a valid")));
+    assert!(errors
+        .iter()
+        .any(|e| e.error.contains("not a WebAssembly file")));
 
     let (plugins, errors) = load_all(&PluginContext::new(&dir), &["testkit"]);
     assert!(plugins.is_empty());

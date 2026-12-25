@@ -32,12 +32,16 @@ There are two kinds of plugins:
   > Read examples/plugins/README.md in the hubba repo and make me a plugin that keeps my
   > reading list.
 
+  Somebody gave you a plugin as a `.wasm` file? Drop it on hubba's window (or **Settings →
+  Plugins → Advanced → Choose file…**). hubba shows what it wants to reach before you press
+  Install. A newer file updates it the same way.
+
   To install a plugin somebody shares on GitHub: **Settings → Plugins → + Add from GitHub**
   and paste the link. hubba shows what it wants to reach before anything is installed, and
   your AI can't use it until you say so. Each plugin has its own **Update** button; nothing
   updates by itself, and hubba asks again when an update wants more. Your AI can suggest a
   plugin too: it shows as a strip at the top of the window, and you say yes or no. To share yours, see
-  [Share it on GitHub](examples/plugins/README.md#5-share-it-on-github).
+  [Share it on GitHub](examples/plugins/README.md#6-share-it-on-github).
 
 - **Built-in plugins** (Tasks, Devices) are compiled into hubba itself. Use this way to
   add something to hubba for everyone, as a pull request. [AGENTS.md](AGENTS.md) walks

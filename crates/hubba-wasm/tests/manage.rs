@@ -27,6 +27,21 @@ struct Window {
     dir: PathBuf,
     seen: Vec<Node>,
     width: f32,
+    /// Dropped on the window before the next frame.
+    dropped: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
 }
 
 impl Window {
@@ -43,6 +58,7 @@ impl Window {
             dir,
             seen: Vec::new(),
             width: 900.0,
+            dropped: Vec::new(),
         };
         window.draw(Vec::new());
         window
@@ -64,6 +80,10 @@ impl Window {
                 egui::vec2(self.width, 900.0),
             )),
             events,
+            dropped_files: std::mem::take(&mut self.dropped)
+                .into_iter()
+                .map(|f| Arc::new(Dropped(f)) as egui::DroppedFileHandle)
+                .collect(),
             ..Default::default()
         };
         let manager = &mut self.manager;
@@ -71,6 +91,7 @@ impl Window {
         let mut out = self.egui.run_ui(input, |ui| {
             let p = theme::palette(ui.ctx());
             manager.refresh();
+            manager.take_dropped(ui.ctx(), false);
             manager.suggestion(ui, &p);
             if add_button(ui, &p) {
                 manager.add();
@@ -81,6 +102,7 @@ impl Window {
                     manager.buttons(ui, &p, a);
                 });
             }
+            manager.advanced(ui, &p);
             manager.dialogs(ui, &all, &own);
         });
         out.textures_delta.clear();
@@ -167,6 +189,16 @@ impl Window {
         self.click("+ Add from GitHub");
         self.type_in(0, link);
         self.click("Look it up");
+    }
+
+    /// Put `bytes` in a file outside hubba's folder and drop it on the window.
+    fn drop_file(&mut self, name: &str, bytes: &[u8]) {
+        let folder = self.dir.join("downloads");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        self.dropped.push(file);
+        self.draw(Vec::new());
     }
 
     fn version(&self) -> Option<String> {
@@ -514,4 +546,154 @@ fn the_readme_is_shown_before_installing() {
     assert!((top(&w, "IN ITS MAKER") - top(&w, "IT CAN REACH")).abs() < 40.0);
     w.click("Install");
     assert_eq!(w.version().as_deref(), Some("v1"));
+}
+
+/// A file somebody sent: the same questions as for one from GitHub, and a newer one takes its
+/// place without losing anything.
+#[test]
+fn a_file_is_installed_and_updated() {
+    let mut w = Window::new("file");
+    let one = lamps(&["a.com"], &["on"]);
+    w.drop_file("lamps (1).wasm", &one);
+    w.wait_for("From the file lamps (1).wasm");
+    assert!(w.sees("a.com") && w.sees("can't check who made this file"));
+    assert!(w.sees("won't update by itself") && w.plugins().is_empty());
+    w.click("Cancel");
+    assert!(w.plugins().is_empty() && allowed(&w.dir).is_empty());
+
+    w.drop_file("lamps (1).wasm", &one);
+    w.click("Install");
+    assert_eq!(allowed(&w.dir), ["a.com"]);
+    let p = &w.plugins()[0];
+    assert!(p.undecided_hosts().is_empty() && !p.open_to_ai());
+    assert_eq!(p.made_by_others(), Some("a file on this computer"));
+    w.wait_for("From a file · added");
+    let data = PluginContext::new(&w.dir).plugin_dir("lamps");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("data.json"), "{}").unwrap();
+    w.click("More");
+    assert!(!w.sees("See it on GitHub"));
+    w.switch();
+    assert!(w.plugins()[0].open_to_ai());
+
+    w.drop_file("again.wasm", &one);
+    w.wait_for("You have this version of Lamps already");
+    w.click("OK");
+
+    // Nothing new, but it may be from anyone: shown all the same, with every address.
+    w.drop_file(
+        "lamps.wasm",
+        &plugin(
+            &json!({"id": "lamps", "name": "Lamps", "net": ["a.com"], "guide": "Better."}),
+            &json!([{"name": "on", "description": "on"}]),
+        ),
+    );
+    w.wait_for("Update Lamps?");
+    assert!(w.sees("a.com") && w.sees("saved data and the login are kept"));
+    w.click("Update");
+    assert_eq!(w.plugins()[0].agent_guide(), "Better.");
+    assert!(w.plugins()[0].open_to_ai() && data.join("data.json").exists());
+
+    // More is a question, and a no changes nothing.
+    let more = lamps(&["a.com", "b.com"], &["on"]);
+    w.drop_file("lamps.wasm", &more);
+    w.wait_for("IT NOW ALSO WANTS TO REACH");
+    assert!(w.sees("b.com"));
+    w.click("Cancel");
+    assert_eq!(w.plugins()[0].agent_guide(), "Better.");
+    w.drop_file("lamps.wasm", &more);
+    w.click("Allow and update");
+    assert_eq!(allowed(&w.dir), ["a.com", "b.com"]);
+    assert!(data.join("data.json").exists());
+
+    // Once it is on GitHub it can come from there, and later from a file again.
+    w.hub
+        .publish("anna/lamps", 7, 70, 1, &lamps(&["a.com"], &["on"]));
+    w.look_up("anna/lamps");
+    w.wait_for("takes the place of your own file");
+    w.click("Install");
+    assert_eq!(w.version().as_deref(), Some("v1"));
+    w.drop_file("lamps.wasm", &more);
+    w.wait_for("the one from github.com/anna/lamps");
+    w.click("Allow and update");
+    assert_eq!(w.version().as_deref(), Some(""));
+    assert_eq!(w.plugins().len(), 1);
+    assert!(data.join("data.json").exists());
+
+    w.click("More");
+    w.click("Remove…");
+    w.click("Remove");
+    assert!(w.plugins().is_empty() && !data.exists());
+}
+
+/// Put in the folder by hand first, under the name the browser gave it.
+#[test]
+fn a_file_takes_the_place_of_one_put_there_by_hand() {
+    let mut w = Window::new("by-hand");
+    let folder = hubba_wasm::folder(&w.dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    let old = lamps(&["a.com"], &["on"]);
+    std::fs::write(folder.join("lamps (1).wasm"), &old).unwrap();
+    std::fs::write(folder.join("lamps (2).wasm"), &old).unwrap();
+    w.later();
+    assert!(w.plugins()[0].open_to_ai());
+    w.drop_file("lamps.wasm", &lamps(&["a.com", "b.com"], &["on"]));
+    w.wait_for("Update Lamps?");
+    w.click("Allow and update");
+    let (plugins, errors) = load_all(&PluginContext::new(&w.dir), &["tasks", "devices"]);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(plugins[0].file(), folder.join("lamps.wasm"));
+    assert!(plugins[0].open_to_ai(), "it was before");
+    // Only what was on the screen as new is allowed: the rest is asked about as before.
+    assert_eq!(allowed(&w.dir), ["b.com"]);
+
+    // Both can be taken away here, without looking for the folder.
+    std::fs::write(folder.join("lamps (1).wasm"), &old).unwrap();
+    w.click("More");
+    w.click("Remove…");
+    w.click("Remove");
+    let left = std::fs::read_dir(&folder).unwrap().flatten();
+    assert!(left
+        .map(|e| e.path())
+        .all(|f| !hubba_wasm::is_plugin_file(&f)));
+}
+
+#[test]
+fn a_file_that_cant_be_added_says_why() {
+    let mut w = Window::new("bad-file");
+    w.drop_file("notes.wasm", b"hello");
+    w.wait_for("notes.wasm is not a working plugin");
+    assert!(w.sees("not a WebAssembly file"));
+    w.click("OK");
+
+    let newer = |import: &str, version: u32| {
+        wat::parse_str(format!(
+            r#"(module {import} (memory (export "memory") 1)
+              (func (export "hubba_api_version") (result i32) (i32.const {version}))
+              (func (export "hubba_call") (param i32) (result i32) (i32.const 0)))"#
+        ))
+        .unwrap()
+    };
+    let import = r#"(import "hubba" "smell" (func (param i32)))"#;
+    for file in [newer("", 9), newer(import, 1)] {
+        w.drop_file("next.wasm", &file);
+        w.wait_for("next.wasm needs a newer hubba");
+        assert!(w.sees("Update hubba under Settings"));
+        w.click("OK");
+    }
+
+    w.drop_file(
+        "tasks.wasm",
+        &plugin(&json!({"id": "tasks", "name": "Better"}), &json!([])),
+    );
+    w.wait_for("Better can't be added");
+    w.click("OK");
+
+    // Something else is left to the page, and two at once are refused.
+    w.drop_file("photo.png", b"");
+    assert!(!w.sees("OK"));
+    w.dropped.push(w.dir.join("a.wasm"));
+    w.drop_file("b.wasm", b"");
+    w.wait_for("One plugin at a time");
+    assert!(w.plugins().is_empty() && install::installed(&w.dir).is_empty());
 }

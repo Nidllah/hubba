@@ -383,6 +383,11 @@ impl Plugin for DevicesPlugin {
         }
     }
 
+    /// They are sent to a device, on every one of its pages.
+    fn takes_files(&self) -> bool {
+        true
+    }
+
     fn dialogs(&mut self, ui: &mut egui::Ui) {
         if let Some(s) = &self.service {
             networks_ui::dialogs(ui, s, &mut self.ui);
