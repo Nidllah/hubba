@@ -25,7 +25,6 @@ impl Random {
 struct Device {
     me: Me,
     board: Board,
-    open: Option<String>,
 }
 
 impl Device {
@@ -40,7 +39,7 @@ impl Device {
             );
         }
         stamp(&mut self.board, &self.me);
-        self.board.home_tasks(self.open.as_deref());
+        self.board.home_tasks();
         self.board.settle_keys();
         stamp(&mut self.board, &self.me);
         to_share(&self.board).unwrap() != before
@@ -100,9 +99,7 @@ fn change(d: &mut Device, r: &mut Random, n: usize, log: &mut Vec<String>) {
             }
         }
         (9, _) => {
-            if let Ok(name) = b.create_board(NAMES[r.below(NAMES.len())]) {
-                d.open = Some(name);
-            }
+            let _ = b.create_board(NAMES[r.below(NAMES.len())]);
         }
         (10, _) => {
             if let Some(old) = r.pick(&boards) {
@@ -280,7 +277,6 @@ fn devices_agree_and_nothing_is_lost() {
                     name: id.into(),
                 },
                 board: Board::default(),
-                open: None,
             })
             .into();
         let mut uids = BTreeSet::new();

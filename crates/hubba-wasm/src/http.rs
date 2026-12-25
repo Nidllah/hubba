@@ -371,7 +371,11 @@ fn send(r: &Request, timeout: Duration) -> Result<ureq::http::Response<ureq::Bod
             for (k, v) in r.headers() {
                 b = b.header(k, v);
             }
-            b.call()
+            match &r.body {
+                // Unusual, but some servers want to be told what to delete this way.
+                Some(body) if r.method == "DELETE" => b.force_send_body().send(body),
+                _ => b.call(),
+            }
         }
         "POST" | "PUT" | "PATCH" => {
             let mut b = match r.method.as_str() {
@@ -629,6 +633,39 @@ mod tests {
         let login = "/login?next=http://a.com/z";
         assert_eq!(at(login), format!("https://a.com:8443{login}"));
         assert_eq!(resolve("https://a.com", "z").unwrap(), "https://a.com/z");
+    }
+
+    #[test]
+    fn delete_can_say_what_to_delete() {
+        use std::io::{Read as _, Write as _};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/lamps", server.local_addr().unwrap());
+        let hear = std::thread::spawn(move || {
+            [(); 2].map(|()| {
+                let (mut s, _) = server.accept().unwrap();
+                let mut heard = String::new();
+                let mut buf = [0; 1000];
+                // The body may come after the headers.
+                while !heard.contains("\r\n\r\n")
+                    || (heard.contains("content-length: 8") && !heard.ends_with("[\"hall\"]"))
+                {
+                    let n = s.read(&mut buf).unwrap();
+                    assert!(n > 0, "{heard}");
+                    heard += std::str::from_utf8(&buf[..n]).unwrap();
+                }
+                let _ = s.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+                heard
+            })
+        });
+        for body in [Some("[\"hall\"]"), None] {
+            let r = serde_json::json!({"method": "DELETE", "url": url, "body": body});
+            let r: Request = serde_json::from_value(r).unwrap();
+            let answer = super::send(&r, super::Duration::from_secs(10)).unwrap();
+            assert_eq!(answer.status(), 204);
+        }
+        let [with, without] = hear.join().unwrap();
+        assert!(with.starts_with("DELETE /lamps ") && with.ends_with("[\"hall\"]"));
+        assert!(without.ends_with("\r\n\r\n"), "{without}");
     }
 
     #[test]
