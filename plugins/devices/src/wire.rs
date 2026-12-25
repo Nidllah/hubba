@@ -9,7 +9,8 @@
 //! ```text
 //! u32 length (big endian, of everything after it) | u8 kind | body
 //! kind 0: body is one JSON message (see [`Msg`])
-//! kind 1: body is u64 transfer id (big endian) + raw file bytes
+//! kind 1: body is u64 transfer id (big endian) + raw file bytes (or a piece of a
+//!         synced document, see `docs`)
 //! ```
 //!
 //! Unknown JSON messages are ignored, so newer versions can add messages (data sync,
@@ -46,6 +47,8 @@ pub struct PeerHello {
     pub app: String,
     /// Where it takes connections (None: an older version, which doesn't say).
     pub port: Option<u16>,
+    /// It takes synced documents in pieces (see [`Msg::Hello`]).
+    pub docs: bool,
     /// A value both ends of this one encrypted connection get from TLS (and that
     /// differs on each side of anyone in between): part of the pairing code.
     pub channel: [u8; 32],
@@ -64,9 +67,12 @@ pub const MAX_STRANGER_FRAME: usize = 64 * 1024;
 pub const CHUNK: usize = 256 * 1024;
 /// Largest clipboard text we send or accept.
 pub const MAX_CLIPBOARD: usize = 1024 * 1024;
-/// Largest synced document (e.g. the whole task board) we send or accept. Leaves room
-/// for JSON escaping inside one frame.
+/// Largest synced document an older hubba takes (e.g. the whole task board), as one
+/// [`Msg::SyncDoc`]. See also [`fits_sync_doc`].
 pub const MAX_SYNC_DOC: usize = 3 * 1024 * 1024;
+/// Largest synced document sent in pieces (see `docs`), unpacked. Only so that a device
+/// can't fill another one's memory: a board grows by some 12 MB in a year of heavy use.
+pub const MAX_DOC: usize = 128 * 1024 * 1024;
 
 const KIND_MSG: u8 = 0;
 const KIND_CHUNK: u8 = 1;
@@ -110,6 +116,10 @@ pub enum Msg {
         /// Where the sender takes connections ([`LINK_PORT`] or one of the next few).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         port: Option<u16>,
+        /// The sender takes synced documents of any size, in pieces ([`Msg::DocStart`]).
+        /// Missing (older versions): only small ones, as [`Msg::SyncDoc`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        docs: bool,
     },
     /// "Do you want to pair with me?" `commit` is [`crate::crypto::pair_commit`] of the
     /// sender's random number, which it only sends (as [`Msg::PairNonce`]) after it has
@@ -190,9 +200,28 @@ pub enum Msg {
     /// This device's whole copy of a synced document (`doc` = "tasks"), as JSON text.
     /// Sent when a paired device connects and after every change; the receiver merges
     /// it (see `hubba_core::sync` and the tasks plugin's `sync.rs`).
+    /// Only between devices of which one is older; otherwise it goes in pieces:
     SyncDoc {
         doc: String,
         data: String,
+    },
+    /// The same, compressed and in pieces (see `docs`). The pieces follow, as frames of
+    /// kind 1 with this `id`. `size` and `hash` are those of the whole document.
+    DocStart {
+        id: u64,
+        doc: String,
+        size: u64,
+        hash: u64,
+    },
+    /// That was the last piece.
+    DocDone {
+        id: u64,
+    },
+    /// The answer: the document with this `hash` arrived, or can't be taken (too big).
+    DocAnswer {
+        doc: String,
+        hash: u64,
+        ok: bool,
     },
     /// "Run this on your computer." `action` is "lock", "sleep", "restart", "shutdown"
     /// or "script:<id>" (one of the receiver's own scripts, see [`Msg::Commands`]).
@@ -381,6 +410,19 @@ pub fn encode_chunk(id: u64, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether an older hubba can take this document as one [`Msg::SyncDoc`]. A frame bigger
+/// than [`MAX_FRAME`] would end its connection, again and again, so what text grows by
+/// inside JSON counts too.
+pub fn fits_sync_doc(doc: &str, data: &str) -> bool {
+    let grows = |b: u8| match b {
+        b'"' | b'\\' => 1,
+        0..0x20 => 5,
+        _ => 0,
+    };
+    data.len() <= MAX_SYNC_DOC
+        && data.len() + data.bytes().map(grows).sum::<usize>() + doc.len() + 100 <= MAX_FRAME
+}
+
 /// Length of the frame at the front of `buf` (without the length itself), once it is in.
 pub fn next_len(buf: &[u8]) -> Option<usize> {
     let len = buf.first_chunk::<4>()?;
@@ -510,6 +552,7 @@ mod tests {
             proto: 1,
             app: "0.2.26".into(),
             port: Some(41822),
+            docs: true,
         };
         let name = "Laptop".to_owned();
         assert_eq!(old(&hello), Old::Hello { name });
@@ -535,7 +578,14 @@ mod tests {
             br#"{"t":"hello","name":"Laptop","proto":1,"app":"0.2.24"}"#,
         )
         .unwrap();
-        assert!(matches!(back, Msg::Hello { port: None, .. }));
+        assert!(matches!(
+            back,
+            Msg::Hello {
+                port: None,
+                docs: false,
+                ..
+            }
+        ));
         for m in [req, nonce, lost] {
             let json = hubba_core::serde_json::to_vec(&m).unwrap();
             assert_eq!(hubba_core::serde_json::from_slice::<Msg>(&json).unwrap(), m);
@@ -552,6 +602,29 @@ mod tests {
             next_frame(&mut buf, MAX_FRAME).unwrap(),
             Some(Frame::Msg(Msg::Unknown))
         );
+    }
+
+    #[test]
+    fn an_older_hubba_never_gets_a_frame_it_rejects() {
+        let frame = |data: &str| {
+            encode_msg(&Msg::SyncDoc {
+                doc: "tasks".into(),
+                data: data.into(),
+            })
+            .len()
+        };
+        // Nearly every character of these doubles or worse inside JSON.
+        for (text, fits) in [("a", true), ("\"", false), ("\\n", false), ("\u{1}", false)] {
+            let data = text.repeat(MAX_SYNC_DOC / text.len());
+            assert_eq!(fits_sync_doc("tasks", &data), fits, "{text:?}");
+            assert_eq!(frame(&data) - 4 <= MAX_FRAME, fits, "{text:?}");
+        }
+        assert!(!fits_sync_doc("tasks", &"a".repeat(MAX_SYNC_DOC + 1)));
+        // Right at the edge.
+        let quotes = |n: usize| "\"".repeat(n) + &"a".repeat(MAX_SYNC_DOC - n);
+        let n = MAX_FRAME - MAX_SYNC_DOC - 105;
+        assert!(fits_sync_doc("tasks", &quotes(n)) && !fits_sync_doc("tasks", &quotes(n + 1)));
+        assert!(frame(&quotes(n)) - 4 <= MAX_FRAME);
     }
 
     #[test]
