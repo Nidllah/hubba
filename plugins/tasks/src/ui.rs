@@ -413,7 +413,24 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.archive_open = false;
         plugin.ui.versions = None;
     }
-    ui.horizontal(|ui| {
+    let conflicts: Vec<u64> = (plugin.board().tasks.iter())
+        .filter(|t| plugin.board().has_conflict(t))
+        .map(|t| t.id)
+        .collect();
+    // What stands to the right of the title, at its narrowest.
+    let mut need = if plugin.ui.safety.trash_open {
+        250.0
+    } else if plugin.ui.archive_open {
+        330.0
+    } else if plugin.ui.versions.is_some() {
+        0.0
+    } else {
+        240.0
+    };
+    if !conflicts.is_empty() {
+        need += 60.0;
+    }
+    let beside = ui.horizontal(|ui| {
         if plugin.ui.renaming.is_some() {
             rename_field(plugin, ui, p);
         } else {
@@ -422,48 +439,80 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 board_menu(plugin, ui, p);
             }
         }
-        let first = plugin
-            .board()
-            .tasks
-            .iter()
-            .filter(|t| plugin.board().has_conflict(t))
-            .map(|t| t.id)
-            .collect::<Vec<_>>();
-        if let Some(&id) = first.first() {
-            let text = if first.len() == 1 {
-                "⚠ 1 task changed on two devices".to_owned()
-            } else {
-                format!("⚠ {} tasks changed on two devices", first.len())
-            };
-            let b = egui::Button::new(RichText::new(text).color(p.on_fill))
-                .filled(p, p.warning)
-                .corner_radius(p.corner.pill);
-            if ui
-                .add(b)
-                .on_hover_text("Compare the versions and choose")
-                .clicked()
-            {
-                plugin.ui.conflict = Some(id);
-            }
+        let beside = ui.available_width() >= need;
+        if beside {
+            header_end(plugin, ui, p, &conflicts, start_new);
         }
+        beside
+    });
+    if !beside.inner {
+        // A narrow window or a long name: under the title.
+        ui.horizontal(|ui| header_end(plugin, ui, p, &conflicts, start_new));
+    }
+}
+
+/// The page's header after its title: tasks with conflicts, and what belongs to the open
+/// page (the field for a new task on the board).
+fn header_end(
+    plugin: &mut TasksPlugin,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    conflicts: &[u64],
+    start_new: bool,
+) {
+    if let Some(&first) = conflicts.first() {
+        // What comes after it needs its room too.
+        let after = if plugin.ui.versions.is_some() {
+            0.0
+        } else {
+            310.0
+        };
+        if conflict_button(ui, p, conflicts.len(), after) {
+            plugin.ui.conflict = Some(first);
+        }
+    }
+    if plugin.ui.versions.is_some() {
+        return;
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if plugin.ui.safety.trash_open {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                crate::safety_ui::empty_button(plugin, ui, p);
-            });
-            return;
-        }
-        if plugin.ui.archive_open {
+            if back_link(ui, p) {
+                plugin.ui.safety.trash_open = false;
+            }
+            crate::safety_ui::empty_button(plugin, ui, p);
+        } else if plugin.ui.archive_open {
             crate::archive_ui::header(plugin, ui, p);
-            return;
-        }
-        if plugin.ui.versions.is_some() {
-            return;
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        } else {
             let add = theme::main_button(ui, p, "+ New task");
             crate::quick_ui::field(plugin, ui, p, add.clicked(), start_new);
-        });
+        }
     });
+}
+
+/// "⚠ 1 task changed on two devices", or only "⚠ 1" where that leaves less than `after`
+/// for what stands to the right of it. Returns `true` when it was clicked.
+fn conflict_button(ui: &mut egui::Ui, p: &Palette, n: usize, after: f32) -> bool {
+    let what = match n {
+        1 => "1 task changed on two devices".to_owned(),
+        n => format!("{n} tasks changed on two devices"),
+    };
+    let button = |text: String| {
+        egui::Button::new(RichText::new(text).color(p.on_fill))
+            .filled(p, p.warning)
+            .corner_radius(p.corner.pill)
+    };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let long = format!("⚠ {what}");
+    let text = ui.painter().layout_no_wrap(long.clone(), font, p.on_fill);
+    let width = text.size().x + 2.0 * ui.spacing().button_padding.x;
+    let r = if width + after <= ui.available_width() {
+        ui.add(button(long))
+            .on_hover_text("Compare the versions and choose")
+    } else {
+        ui.add(button(format!("⚠ {n}")))
+            .on_hover_text(format!("{what}: compare the versions and choose"))
+    };
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// The page's title and the board, for [`crate::ExampleBoard`]. `new_task`: with the field
@@ -481,22 +530,48 @@ pub(crate) fn example(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, 
     board(plugin, ui, p);
 }
 
+/// "Tasks: hubba · Archive ⏷". A name too long for the window is cut short.
+fn board_title(ui: &egui::Ui, p: &Palette, board: &str, page: &str) -> egui::WidgetText {
+    let title = |name: &str| theme::page_title(ui, p, "Tasks:", &format!("{name}{page} ⏷"));
+    // Room for the "···" and the space around the title.
+    let room = ui.available_width() - 70.0;
+    let fits = |t: egui::WidgetText| {
+        let wrap = Some(egui::TextWrapMode::Extend);
+        let galley = t.into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Button);
+        galley.size().x <= room
+    };
+    let mut name = board.to_owned();
+    while !fits(title(&name)) && name.chars().count() > 4 {
+        name.truncate(name.trim_end_matches('…').trim_end().len());
+        name.pop();
+        name.push('…');
+    }
+    title(&name)
+}
+
+/// The way back from the trash, the archive and older versions.
+pub(crate) fn back_link(ui: &mut egui::Ui, p: &Palette) -> bool {
+    theme::text_button(ui, "Back to the board", p.size.item, theme::Tone::Link).clicked()
+}
+
 /// The page title, "Tasks: hubba ▾": click to switch board (each board is its own
 /// workspace) or make a new one. Renaming and deleting are in the "···" next to it.
 fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let current = plugin.view.get().board.clone();
-    let title = match &current {
-        _ if plugin.ui.safety.trash_open => "Trash ⏷".to_owned(),
-        Some(b) if plugin.ui.archive_open => format!("{b} · Archive ⏷"),
-        Some(b) if plugin.ui.versions.is_some() => format!("{b} · Older versions ⏷"),
-        Some(b) => format!("{b} ⏷"),
+    let title: egui::WidgetText = match &current {
+        _ if plugin.ui.safety.trash_open => theme::page_title(ui, p, "Tasks:", "Trash ⏷"),
+        Some(b) => {
+            let page = if plugin.ui.archive_open {
+                " · Archive"
+            } else if plugin.ui.versions.is_some() {
+                " · Older versions"
+            } else {
+                ""
+            };
+            board_title(ui, p, b, page)
+        }
         // No board yet (no tasks either): the first task makes one.
-        None => String::new(),
-    };
-    let title = if title.is_empty() {
-        RichText::new("Tasks ⏷").size(p.size.page).title(p).into()
-    } else {
-        theme::page_title(ui, p, "Tasks:", &title)
+        None => RichText::new("Tasks ⏷").size(p.size.page).title(p).into(),
     };
     let btn = ui
         .add(

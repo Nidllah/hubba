@@ -88,22 +88,20 @@ pub fn link(ui: &egui::Ui, p: &Palette, row: Rect, n: usize) -> bool {
     resp.clicked()
 }
 
-/// The archive's page header, on the right: search field and the way back.
+/// The archive's page header, from the right: the way back and the search field.
 pub fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if theme::text_button(ui, "Back to the board", p.size.item, theme::Tone::Link).clicked() {
-            plugin.ui.archive_open = false;
-        }
-        let find = ui.add(
-            TextEdit::singleline(&mut plugin.ui.archive_search)
-                .hint_text("Search the archive…")
-                .desired_width(ui.available_width().min(240.0))
-                .margin(Margin::symmetric(10, 6)),
-        );
-        if edit::left(&find) == Some(Left::Esc) {
-            plugin.ui.archive_search.clear();
-        }
-    });
+    if crate::ui::back_link(ui, p) {
+        plugin.ui.archive_open = false;
+    }
+    let find = ui.add(
+        TextEdit::singleline(&mut plugin.ui.archive_search)
+            .hint_text("Search the archive…")
+            .desired_width(ui.available_width().min(240.0))
+            .margin(Margin::symmetric(10, 6)),
+    );
+    if edit::left(&find) == Some(Left::Esc) {
+        plugin.ui.archive_search.clear();
+    }
 }
 
 /// The open board's archived tasks, the latest first.

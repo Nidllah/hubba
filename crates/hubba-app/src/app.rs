@@ -785,7 +785,12 @@ impl HubApp {
         let pick = |ui: &mut egui::Ui, label: &str, now: MouseButton| -> Option<MouseButton> {
             let mut chosen = None;
             ui.horizontal(|ui| {
-                ui.add_sized([90.0, 20.0], egui::Label::new(label));
+                let size = egui::vec2(90.0, ui.spacing().interact_size.y);
+                let left = Layout::left_to_right(Align::Center);
+                ui.allocate_ui_with_layout(size, left, |ui| {
+                    ui.set_min_width(size.x);
+                    ui.label(label);
+                });
                 egui::ComboBox::from_id_salt(label)
                     .selected_text(now.name())
                     .width(190.0)

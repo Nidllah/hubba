@@ -405,7 +405,7 @@ fn claude_by_hand(ui: &mut egui::Ui, p: &Palette, launch: &Launch) {
 
 fn copy_box(ui: &mut egui::Ui, p: &Palette, title: &str, text: &str) {
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(title).color(p.muted));
         if ui.small_button("Copy").clicked() {
             ui.ctx().copy_text(text.to_owned());

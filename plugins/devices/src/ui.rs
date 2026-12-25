@@ -955,38 +955,29 @@ fn run_dialog(
         return;
     };
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-run-there"))
-        .frame(
-            Frame::new()
-                .fill(p.panel)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(p.corner.dialog)
-                .inner_margin(Margin::same(20)),
-        )
-        .show(ui.ctx(), |ui| {
-            ui.set_width(340.0);
-            let title = format!("{} {}?", run.label(), d.name);
-            ui.label(
-                RichText::new(title)
-                    .size(p.size.question)
-                    .title(p)
-                    .color(p.text),
-            );
-            ui.label(RichText::new("Unsaved work on it may be lost.").color(p.muted));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let yes = Button::new(RichText::new(run.label()).color(p.on_fill))
-                    .filled(p, p.accent)
-                    .corner_radius(p.corner.button);
-                if ui.add(yes).clicked() {
-                    answer = Some(true);
-                }
-                let no = Button::new("Cancel").corner_radius(p.corner.button);
-                if ui.add(no).clicked() {
-                    answer = Some(false);
-                }
-            });
+    let modal = theme::Dialog::new("hubba-run-there", 340.0).show(ui.ctx(), |ui| {
+        let title = format!("{} {}?", run.label(), d.name);
+        ui.label(
+            RichText::new(title)
+                .size(p.size.question)
+                .title(p)
+                .color(p.text),
+        );
+        ui.label(RichText::new("Unsaved work on it may be lost.").color(p.muted));
+        ui.add_space(10.0);
+        theme::answers(ui, |ui| {
+            let yes = Button::new(RichText::new(run.label()).color(p.on_fill))
+                .filled(p, p.accent)
+                .corner_radius(p.corner.button);
+            if ui.add(yes).clicked() {
+                answer = Some(true);
+            }
+            let no = Button::new("Cancel").corner_radius(p.corner.button);
+            if ui.add(no).clicked() {
+                answer = Some(false);
+            }
         });
+    });
     if modal.should_close() {
         answer.get_or_insert(false);
     }
@@ -1187,16 +1178,9 @@ fn remove_dialog(
     let red = p.danger;
     let name = &d.name;
     let mut chosen = None;
-    let modal = egui::Modal::new(egui::Id::unique(("hubba-remove-device", &d.id)))
-        .frame(
-            Frame::new()
-                .fill(p.panel)
-                .stroke(Stroke::new(1.5, red.gamma_multiply(0.6)))
-                .corner_radius(p.corner.dialog)
-                .inner_margin(Margin::same(20)),
-        )
+    let modal = theme::Dialog::new(("hubba-remove-device", &d.id), 440.0)
+        .danger()
         .show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
             ui.label(
                 RichText::new(format!("Remove {name}?"))
                     .size(p.size.question)
@@ -1236,7 +1220,7 @@ fn remove_dialog(
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.set_width(270.0);
+                                ui.set_width(ui.available_width() - 146.0);
                                 ui.label(RichText::new(title).bold(p).color(if lost {
                                     red
                                 } else {
@@ -1263,7 +1247,7 @@ fn remove_dialog(
                     });
                 ui.add_space(8.0);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::answers(ui, |ui| {
                 if ui
                     .add(Button::new("Cancel").corner_radius(p.corner.button))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1820,9 +1804,8 @@ fn drop_chooser(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
     if st_ui.dropped.is_empty() {
         return;
     }
-    egui::Modal::new(egui::Id::unique("hubba-devices-drop")).show(ui.ctx(), |ui| {
+    let modal = theme::Dialog::new("hubba-devices-drop", 340.0).show(ui.ctx(), |ui| {
         let p = &theme::palette(ui.ctx());
-        ui.set_width(340.0);
         let n = st_ui.dropped.len();
         let what = if n == 1 {
             "this file".to_string()
@@ -1846,12 +1829,15 @@ fn drop_chooser(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
             }
         });
         ui.add_space(8.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        theme::answers(ui, |ui| {
+            if ui.button("Cancel").clicked() {
                 st_ui.dropped.clear();
             }
         });
     });
+    if modal.should_close() {
+        st_ui.dropped.clear();
+    }
 }
 
 /// "Arrange screens" (the button at the top of the Devices page): all your devices'
@@ -1867,8 +1853,7 @@ fn arrange_dialog(
         return;
     }
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("hubba-arrange-screens")).show(ui.ctx(), |ui| {
-        ui.set_width(720.0);
+    let modal = theme::Dialog::new("hubba-arrange-screens", 720.0).show(ui.ctx(), |ui| {
         egui::Sides::new().show(
             ui,
             |ui| {
@@ -1897,7 +1882,7 @@ fn arrange_dialog(
         ui.add_space(10.0);
         desk_list(ui, p, st);
         ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        theme::answers(ui, |ui| {
             let done =
                 Button::new(RichText::new("Done").color(p.on_fill).bold(p)).filled(p, p.accent);
             close |= ui.add(done).clicked();
@@ -2321,8 +2306,7 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
             Pairing::Outgoing { code, confirmed } => (code, *confirmed, false),
             Pairing::None => continue,
         };
-        egui::Modal::new(egui::Id::unique(("hubba-pair", &d.id))).show(ui.ctx(), |ui| {
-            ui.set_width(380.0);
+        theme::Dialog::new(("hubba-pair", &d.id), 380.0).show(ui.ctx(), |ui| {
             let title = if incoming {
                 format!("Pair with {}?", d.name)
             } else {
@@ -2388,7 +2372,7 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                     });
                 ui.add_space(12.0);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::answers(ui, |ui| {
                 if !code.is_empty() && !confirmed {
                     let ok = Button::new(
                         RichText::new("The code matches, pair")

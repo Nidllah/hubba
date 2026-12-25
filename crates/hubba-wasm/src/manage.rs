@@ -712,8 +712,7 @@ impl Manager {
                 }
                 Err(TryRecvError::Empty) => {
                     let mut stop = false;
-                    let modal = dialog("fetching", &p).show(ctx, |ui| {
-                        ui.set_width(WIDTH);
+                    let modal = dialog("fetching", WIDTH).show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(RichText::new(&what).color(p.text));
@@ -735,8 +734,7 @@ impl Manager {
             Open::Remove { id, name, error } => self.remove_dialog(ctx, &p, id, name, error),
             Open::Failed { title, error } => {
                 let mut ok = false;
-                let modal = dialog("failed", &p).show(ctx, |ui| {
-                    ui.set_width(WIDTH);
+                let modal = dialog("failed", WIDTH).show(ctx, |ui| {
                     title_line(ui, &p, &title);
                     ui.label(RichText::new(&error).color(p.warning));
                     note(ui, &p, "The version you have stays as it was.");
@@ -757,8 +755,7 @@ impl Manager {
         mut error: Option<String>,
     ) {
         let (mut go, mut close) = (false, false);
-        let modal = dialog("link", p).show(ctx, |ui| {
-            ui.set_width(WIDTH);
+        let modal = dialog("link", WIDTH).show(ctx, |ui| {
             title_line(ui, p, "Add a plugin from GitHub");
             note(
                 ui,
@@ -809,13 +806,12 @@ impl Manager {
         running: &[(&str, &str)],
     ) {
         let (mut yes, mut no) = (false, false);
-        let modal = dialog("offer", p).show(ctx, |ui| {
-            // What it says about itself stands beside what it wants, never above: nobody
-            // should have to scroll past pictures to see what they say yes to.
-            let both = STORY_WIDTH + STORY_GAP + WIDTH;
-            let story = !shown.story.is_empty();
-            let beside = story && ctx.content_rect().width() >= both + 80.0;
-            ui.set_width(if beside { both } else { WIDTH });
+        // What it says about itself stands beside what it wants, never above: nobody
+        // should have to scroll past pictures to see what they say yes to.
+        let both = STORY_WIDTH + STORY_GAP + WIDTH;
+        let story = !shown.story.is_empty();
+        let beside = story && ctx.content_rect().width() >= both + 80.0;
+        let modal = dialog("offer", if beside { both } else { WIDTH }).show(ctx, |ui| {
             shown.header(ui, p);
             // The buttons stay in sight in a small window.
             let most = (ctx.content_rect().height() - 220.0).max(120.0);
@@ -823,6 +819,7 @@ impl Manager {
                 egui::ScrollArea::vertical()
                     .id_salt(name)
                     .max_height(most)
+                    .min_scrolled_height(most)
                     .auto_shrink([false, true])
             };
             if beside {
@@ -877,8 +874,7 @@ impl Manager {
         let any = forms
             .iter()
             .any(|f| self.logins.address(id, &f.login.key).is_some());
-        let modal = dialog("login", p).show(ctx, |ui| {
-            ui.set_width(WIDTH);
+        let modal = dialog("login", WIDTH).show(ctx, |ui| {
             title_line(ui, p, &format!("{name} login"));
             for f in &mut forms {
                 section(ui);
@@ -924,8 +920,7 @@ impl Manager {
         mut error: Option<String>,
     ) {
         let (mut yes, mut no) = (false, false);
-        let modal = dialog("remove", p).show(ctx, |ui| {
-            ui.set_width(WIDTH);
+        let modal = dialog("remove", WIDTH).show(ctx, |ui| {
             title_line(ui, p, &format!("Remove {name}?"));
             ui.label(
                 RichText::new("hubba forgets its login and what it was allowed to do.")
@@ -1209,14 +1204,8 @@ impl Shelf {
     }
 }
 
-fn dialog(name: &str, p: &Palette) -> egui::Modal {
-    egui::Modal::new(egui::Id::unique(("hubba-plugins", name))).frame(
-        Frame::new()
-            .fill(p.panel)
-            .stroke(Stroke::new(1.0, p.line))
-            .corner_radius(p.corner.dialog)
-            .inner_margin(Margin::same(20)),
-    )
+fn dialog(name: &str, width: f32) -> theme::Dialog {
+    theme::Dialog::new(("hubba-plugins", name), width)
 }
 
 fn title_line(ui: &mut Ui, p: &Palette, text: &str) {
@@ -1241,8 +1230,7 @@ fn section(ui: &mut Ui) {
 /// The row of buttons at the bottom, from the right.
 fn answers(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(14.0);
-    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
-    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add);
+    theme::answers(ui, add);
 }
 
 /// "+ Add from GitHub", for beside the list's title. Clicked: [`Manager::add`].
