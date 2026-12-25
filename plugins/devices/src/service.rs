@@ -19,9 +19,9 @@
 //! crashed), the core also shuts down when `refresh` hasn't been called for
 //! [`HEARTBEAT_TIMEOUT`]; the window calls it at least once a minute.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -88,9 +88,10 @@ pub struct Shared {
     question_seen: Mutex<String>,
     /// Paired devices that may add files to this computer's folders.
     adders: RwLock<HashSet<String>>,
-    /// Files we asked a device for, to put in a folder here: (device, file name, folder,
-    /// when asked).
-    expected: Mutex<Vec<(String, String, String, Instant)>>,
+    /// Files we asked a device for, to put in a folder here.
+    expected: Mutex<Expected>,
+    /// Files that arrived lately.
+    pub saved: Mutex<Saved>,
     /// Never shown to, or written by, other devices: hubba's own data (it holds this
     /// computer's private key) and the system's live views (see `browse`).
     blocked: Vec<PathBuf>,
@@ -98,6 +99,104 @@ pub struct Shared {
     name: RwLock<String>,
     counter: AtomicU64,
     port: AtomicU16,
+}
+
+/// Files that arrived lately, for when the other side never heard that (the connection
+/// broke) and sends one again: (device, transfer, its SHA-256, where it is).
+#[derive(Default)]
+pub struct Saved(VecDeque<(String, u64, String, PathBuf)>);
+
+impl Saved {
+    /// Give the complete file `part` its place in `dir`, called `name` or "name (2)". One
+    /// that is there already from the same transfer is not saved twice.
+    pub fn keep(
+        &mut self,
+        (device, transfer, sha): (&str, u64, &str),
+        part: &Path,
+        dir: &Path,
+        name: &str,
+    ) -> std::io::Result<PathBuf> {
+        let size = std::fs::metadata(part)?.len();
+        let again = self.0.iter().find(|(d, t, hash, at)| {
+            (d.as_str(), *t, hash.as_str()) == (device, transfer, sha)
+                && at.parent() == Some(dir)
+                && std::fs::metadata(at).is_ok_and(|m| m.len() == size)
+        });
+        if let Some((.., at)) = again {
+            std::fs::remove_file(part)?;
+            return Ok(at.clone());
+        }
+        let at = crate::model::unique_path(dir, name);
+        std::fs::rename(part, &at)?;
+        let file = (device.to_owned(), transfer, sha.to_owned(), at.clone());
+        self.0.push_back(file);
+        if self.0.len() > 100 {
+            self.0.pop_front();
+        }
+        Ok(at)
+    }
+}
+
+/// Files asked for into a folder here, until they have come. Devices send one file at a
+/// time, so the last of many may start hours later.
+#[derive(Default)]
+struct Expected(Vec<ExpectedFile>);
+
+struct ExpectedFile {
+    device: String,
+    name: String,
+    folder: String,
+    /// When its device last sent something (or when we asked).
+    since: Instant,
+    /// Known once it is offered. A broken transfer is offered again with the same number,
+    /// and must go on in the same folder.
+    transfer: Option<u64>,
+}
+
+impl Expected {
+    fn ask(&mut self, device: &str, name: &str, folder: String, now: Instant) {
+        self.forget_old(now);
+        self.0.push(ExpectedFile {
+            device: device.to_owned(),
+            name: name.to_owned(),
+            folder,
+            since: now,
+            transfer: None,
+        });
+        let extra = self.0.len().saturating_sub(1000);
+        self.0.drain(..extra);
+    }
+
+    fn forget_old(&mut self, now: Instant) {
+        self.0
+            .retain(|x| x.transfer.is_some() || now.duration_since(x.since) < EXPECT_FOR);
+    }
+
+    fn offered(&mut self, device: &str, name: &str, id: u64, now: Instant) -> Option<String> {
+        self.forget_old(now);
+        let first = |fits: &dyn Fn(&ExpectedFile) -> bool| {
+            let mut all = self.0.iter();
+            all.position(|x| x.device == device && fits(x))
+        };
+        let i = first(&|x| x.transfer == Some(id))
+            .or_else(|| first(&|x| x.transfer.is_none() && x.name == name))?;
+        let file = &mut self.0[i];
+        file.transfer = Some(id);
+        let folder = file.folder.clone();
+        self.moved_on(device, id, false, now);
+        Some(folder)
+    }
+
+    fn moved_on(&mut self, device: &str, id: u64, ended: bool, now: Instant) {
+        self.forget_old(now);
+        if ended {
+            self.0
+                .retain(|x| x.device != device || x.transfer != Some(id));
+        }
+        for x in self.0.iter_mut().filter(|x| x.device == device) {
+            x.since = now;
+        }
+    }
 }
 
 impl Shared {
@@ -159,20 +258,23 @@ impl Shared {
     /// We asked device `id` for a file called `name`, to put it in `folder` here.
     pub fn expect_file(&self, id: &str, name: &str, folder: String) {
         if let Ok(mut e) = self.expected.lock() {
-            e.retain(|x| x.3.elapsed() < EXPECT_FOR);
-            e.push((id.to_owned(), name.to_owned(), folder, Instant::now()));
-            let extra = e.len().saturating_sub(1000);
-            e.drain(..extra);
+            e.ask(id, name, folder, Instant::now());
         }
     }
 
-    /// Where a file called `name` from device `id` goes, if we asked for it into a
-    /// folder (see [`Shared::expect_file`]).
-    pub fn expected_folder(&self, id: &str, name: &str) -> Option<String> {
+    /// Where a file called `name` that device `id` offers as `transfer` goes, if we asked
+    /// for it into a folder (see [`Shared::expect_file`]).
+    pub fn expected_folder(&self, id: &str, name: &str, transfer: u64) -> Option<String> {
         let mut e = self.expected.lock().ok()?;
-        e.retain(|x| x.3.elapsed() < EXPECT_FOR);
-        let i = e.iter().position(|x| x.0 == id && x.1 == name)?;
-        Some(e.remove(i).2)
+        e.offered(id, name, transfer, Instant::now())
+    }
+
+    /// Something happened to a file coming from device `id`: `ended` if that was the last
+    /// of it. The others we asked for are waiting for their turn.
+    pub fn file_moved_on(&self, id: &str, transfer: u64, ended: bool) {
+        if let Ok(mut e) = self.expected.lock() {
+            e.moved_on(id, transfer, ended, Instant::now());
+        }
     }
 
     /// What other devices may reach on this computer.
@@ -803,7 +905,8 @@ impl Service {
             listening: AtomicU64::new(u64::MAX),
             question_seen: Mutex::default(),
             adders: RwLock::new(adders(settings.get())),
-            expected: Mutex::new(Vec::new()),
+            expected: Mutex::default(),
+            saved: Mutex::default(),
             blocked: {
                 let mut b = browse::system_blocked();
                 b.push(ctx.data_dir().to_path_buf());
@@ -1581,7 +1684,8 @@ const BROWSE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SERVING: usize = 4;
 /// The smallest share of the Files page either side can have.
 pub const MIN_SPLIT: f32 = 0.2;
-/// How long a file asked for into a folder ([`Shared::expect_file`]) may take to start.
+/// How long a file asked for into a folder ([`Shared::expect_file`]) may take to start,
+/// counted from when its device last sent us any of a file.
 const EXPECT_FOR: Duration = Duration::from_secs(600);
 
 /// See the module docs. Well above the window's one-minute safety-net redraw.
@@ -4112,6 +4216,69 @@ pub fn parse_address(text: &str) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_transfer_again_is_not_a_second_copy() {
+        let dir = std::env::temp_dir().join(format!("hubba-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(".part");
+        let mut saved = Saved::default();
+        let mut comes = |transfer, sha| {
+            std::fs::write(&part, "hello").unwrap();
+            let at = saved
+                .keep(("deck", transfer, sha), &part, &dir, "a.txt")
+                .unwrap();
+            assert!(!part.exists());
+            at.file_name().unwrap().to_string_lossy().into_owned()
+        };
+        assert_eq!(comes(1, "x"), "a.txt");
+        assert_eq!(comes(1, "x"), "a.txt");
+        assert_eq!(comes(2, "x"), "a (2).txt", "sent once more on purpose");
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        assert_eq!(comes(1, "x"), "a.txt", "it was gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files copied from another computer into a folder: the ones that started more than
+    /// ten minutes after they were asked for, and the ones that were interrupted, ended
+    /// up in the download folder.
+    #[test]
+    fn a_file_asked_for_lands_in_its_folder_however_long_it_takes() {
+        let start = Instant::now();
+        let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
+        let mut e = Expected::default();
+        for name in ["film.mkv", "last.mkv", "never.mkv"] {
+            e.ask("deck", name, "/films".into(), start);
+        }
+        e.ask("laptop", "other.txt", "/docs".into(), start);
+        let films = Some("/films".to_owned());
+        assert_eq!(e.offered("deck", "film.mkv", 7, at(1)), films);
+        // It takes half an hour, and the connection breaks on the way.
+        for m in 2..30 {
+            e.moved_on("deck", 7, false, at(m));
+        }
+        assert_eq!(e.offered("deck", "film.mkv", 7, at(200)), films);
+        e.moved_on("deck", 7, true, at(201));
+        assert_eq!(e.offered("deck", "film.mkv", 7, at(202)), None, "it came");
+        // The other device sent nothing for long: what it sends now isn't that file.
+        assert_eq!(e.offered("laptop", "other.txt", 8, at(12)), None);
+
+        let mut e = Expected::default();
+        for name in ["film.mkv", "last.mkv"] {
+            e.ask("deck", name, "/films".into(), start);
+        }
+        assert_eq!(e.offered("deck", "film.mkv", 7, at(1)), films);
+        for m in 2..30 {
+            e.moved_on("deck", 7, m == 29, at(m));
+        }
+        assert_eq!(e.offered("deck", "last.mkv", 9, at(30)), films);
+        assert_eq!(
+            e.offered("deck", "last.mkv", 10, at(31)),
+            None,
+            "another one"
+        );
+    }
 
     #[test]
     fn a_sleeping_computer_is_not_a_closed_window() {

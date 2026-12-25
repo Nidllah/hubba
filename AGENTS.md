@@ -116,7 +116,7 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   AGENT_GUIDE.md         How an AI should use the devices tools
   src/wire.rs            The network protocol (frames, messages, discovery packet)
   src/crypto.rs          Keys, TLS settings, device ids, pairing code
-  src/link.rs            One encrypted connection (one thread), file streaming
+  src/link.rs            One encrypted connection (its own threads), file streaming
   src/service.rs         Background threads + all decisions (pairing, clipboard…)
   src/wait.rs            Sleep until a network socket has something, or someone wakes you
   src/clip.rs            The clipboard thread: looks only while sharing is on, reads it

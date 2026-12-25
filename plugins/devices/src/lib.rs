@@ -1524,6 +1524,52 @@ mod end_to_end {
         });
     }
 
+    /// Both only wrote and neither read, so both stood still until the link timed out, and
+    /// then again.
+    #[test]
+    fn both_send_a_big_file_at_once() {
+        let (da, db) = (temp("both-a"), temp("both-b"));
+        let (ctx_a, ctx_b) = (
+            PluginContext::new(da.join("data")),
+            PluginContext::new(db.join("data")),
+        );
+        let a = Service::start(&ctx_a).unwrap();
+        let b = Service::start(&ctx_b).unwrap();
+        for (s, dir) in [(&a, &da), (&b, &db)] {
+            let to = dir.join("in").to_string_lossy().into_owned();
+            s.send(Command::SetDownloadDir(to));
+        }
+        wait_for(&a, &b, "start", |sa, sb| {
+            sa.port != 0 && sb.port != 0 && sa.running && sb.running
+        });
+        let port_a = a.status().port;
+        b.send(Command::ConnectTo(format!("127.0.0.1:{port_a}")));
+        wait_for(&a, &b, "connection", |sa, sb| {
+            sa.devices.iter().any(|d| d.connected) && sb.devices.iter().any(|d| d.connected)
+        });
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        pair(&a, &b, &a_id, &b_id);
+
+        let data: Vec<u8> = (0..30_000_000u32).map(|i| (i >> 3) as u8).collect();
+        for (s, dir, to) in [(&a, &da, &b_id), (&b, &db, &a_id)] {
+            let file = dir.join("big.bin");
+            std::fs::write(&file, &data).unwrap();
+            s.send(Command::SendFiles(to.clone(), vec![file]));
+        }
+        wait_for(&a, &b, "both files saved", |sa, sb| {
+            [sa, sb].into_iter().all(|s| {
+                s.transfers.len() == 2
+                    && s.transfers
+                        .iter()
+                        .all(|t| matches!(t.state, TransferState::Done(_)))
+            })
+        });
+        for dir in [&da, &db] {
+            assert!(std::fs::read(dir.join("in").join("big.bin")).unwrap() == data);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn pair_and_send_a_file() {
         let (da, db) = (temp("a"), temp("b"));

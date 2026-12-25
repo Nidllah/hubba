@@ -67,6 +67,7 @@ fn run(rx: &Receiver<Option<String>>, on_stop: &OnStop) {
                     if let Some(w) = win.as_mut() {
                         let p = painter.get_or_insert_with(Painter::new);
                         w.hover = false;
+                        w.look_again();
                         w.show(p, name);
                     }
                 }
@@ -88,6 +89,7 @@ fn run(rx: &Receiver<Option<String>>, on_stop: &OnStop) {
 
 struct Window {
     conn: RustConnection,
+    root: u32,
     id: u32,
     gc: u32,
     depth: u8,
@@ -203,26 +205,33 @@ impl Window {
             Some(c)
         })()
         .unwrap_or(0);
-        let monitor = primary_monitor(&conn, screen.root).unwrap_or((
-            0,
-            0,
-            i32::from(screen.width_in_pixels),
-        ));
-        let scale = xft_scale(&conn, screen.root).unwrap_or(1.0);
+        let monitor = (0, 0, i32::from(screen.width_in_pixels));
         conn.flush().map_err(err)?;
-        Ok(Self {
+        let mut window = Self {
             conn,
+            root: screen.root,
             id,
             gc,
             depth,
             rounded,
-            scale,
+            scale: 1.0,
             monitor,
             stop: hubba_core::egui::Rect::NOTHING,
             hover: false,
             hand,
             pic: None,
-        })
+        };
+        window.look_again();
+        Ok(window)
+    }
+
+    /// Where the main monitor is now, and the desktop's scale: a monitor may have been
+    /// unplugged since the bar last showed, and it would show where that one was.
+    fn look_again(&mut self) {
+        if let Some(m) = primary_monitor(&self.conn, self.root) {
+            self.monitor = m;
+        }
+        self.scale = xft_scale(&self.conn, self.root).unwrap_or(1.0);
     }
 
     fn show(&mut self, painter: &mut Painter, device: &str) {
@@ -338,4 +347,46 @@ fn xft_scale(conn: &RustConnection, root: u32) -> Option<f32> {
         .find_map(|l| l.strip_prefix("Xft.dpi:"))
         .and_then(|v| v.trim().parse::<f32>().ok())
         .map(|dpi| (dpi / 96.0).clamp(1.0, 4.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo};
+
+    /// Needs an X display (e.g. `xvfb-run cargo test`); skipped without one.
+    #[test]
+    fn the_bar_follows_the_main_monitor() {
+        if std::env::var_os("DISPLAY").is_none() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return;
+        }
+        let _x = crate::input::X_DISPLAY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut w = Window::open().unwrap();
+        let (x, y, width) = w.monitor;
+        // Another main monitor, as when a laptop is put in its dock.
+        let name = w.conn.intern_atom(false, b"hubba-test").unwrap();
+        let name = name.reply().unwrap().atom;
+        let main = MonitorInfo {
+            name,
+            primary: true,
+            x: 300,
+            y: 200,
+            width: 320,
+            height: 240,
+            width_in_millimeters: 300,
+            height_in_millimeters: 200,
+            ..MonitorInfo::default()
+        };
+        let set = w.conn.randr_set_monitor(w.root, main).unwrap();
+        set.check().unwrap();
+        w.look_again();
+        let docked = w.monitor;
+        let gone = w.conn.randr_delete_monitor(w.root, name).unwrap();
+        gone.check().unwrap();
+        w.look_again();
+        assert_eq!(docked, (300, 200, 320));
+        assert_eq!(w.monitor, (x, y, width));
+    }
 }
