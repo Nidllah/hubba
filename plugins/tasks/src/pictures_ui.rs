@@ -343,7 +343,7 @@ impl Pictures {
                         close = true;
                     }
                     if ui
-                        .button(RichText::new("Remove picture").color(p.warning))
+                        .button(RichText::new("Remove picture").color(p.danger))
                         .clicked()
                     {
                         change = Some(id.to_owned());

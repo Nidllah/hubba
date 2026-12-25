@@ -121,7 +121,7 @@ fn presets(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &theme::Palette) {
                                 plugin.ui.confirm_preset_delete = None;
                             }
                             let btn = egui::Button::new(RichText::new("Delete").color(p.on_fill))
-                                .filled(p, p.warning);
+                                .filled(p, p.danger);
                             if ui.add(btn).clicked() {
                                 delete = Some(preset.name.clone());
                             }

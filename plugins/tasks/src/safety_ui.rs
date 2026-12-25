@@ -489,7 +489,7 @@ fn dialog(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(10.0);
         theme::answers(ui, |ui| {
             let yes = egui::Button::new(RichText::new(button).color(p.on_fill))
-                .filled(p, p.warning)
+                .filled(p, p.danger)
                 .corner_radius(p.corner.button);
             if ui.add(yes).clicked() {
                 answer = Some(true);
