@@ -900,7 +900,7 @@ pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Re
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let c = if hovered || on { red } else { dim };
-    let mut text = RichText::new("🗑 Trash").size(p.size.note).color(c);
+    let mut text = RichText::new("Trash").size(p.size.note).color(c);
     if on {
         text = text.bold(p);
     }
@@ -908,7 +908,8 @@ pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Re
         .size(p.size.small)
         .color(if hovered { p.muted } else { dim });
     ui.add(
-        egui::Button::selectable(on, text)
+        theme::icon_row(RichText::new("🗑").size(p.size.note).color(c), text)
+            .selected(on)
             .right_text(right)
             .frame_when_inactive(false),
     )

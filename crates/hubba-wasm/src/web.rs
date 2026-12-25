@@ -304,18 +304,13 @@ impl WasmPlugin {
                 if let Some(also) = web.also_text() {
                     ui.label(RichText::new(also).color(p.text));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let text = format!(
-                        "They open here, like in a browser. {} can't see what is on them or \
-                         how you sign in. You can change this later in ",
-                        self.name
-                    );
-                    ui.label(RichText::new(text).color(p.muted));
-                    if theme::text_button(ui, "Settings", p.size.body, Tone::Link).clicked() {
-                        hubba_core::plugin::open_settings(ui.ctx(), self.id);
-                    }
-                });
+                let text = format!(
+                    "They open here, like in a browser. {} can't see what is on them or how \
+                     you sign in.",
+                    self.name
+                );
+                ui.label(RichText::new(text).color(p.muted));
+                change_later(ui, &p, self.id);
                 ui.add_space(6.0);
                 if let Some(answer) = allow_or_not(ui, &p) {
                     self.allow_web(&origin, answer);
@@ -372,6 +367,17 @@ impl WasmPlugin {
         );
         ui.label(RichText::new(text).small().color(p.muted));
     }
+}
+
+/// "You can change this later in Settings", with a link there.
+pub(crate) fn change_later(ui: &mut egui::Ui, p: &Palette, plugin: &'static str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.label(RichText::new("You can change this later in ").color(p.muted));
+        if theme::text_button(ui, "Settings", p.size.body, Tone::Link).clicked() {
+            hubba_core::plugin::open_settings(ui.ctx(), plugin);
+        }
+    });
 }
 
 /// The two answers to a question on a plugin's page.

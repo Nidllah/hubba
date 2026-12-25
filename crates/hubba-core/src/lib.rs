@@ -8,6 +8,7 @@
 //!   other processes (for example the MCP server writing while the window is open).
 //! - [`edit`]: how text fields are left (saved, or put back with Esc), the same everywhere.
 //! - [`exe`]: where the running hubba is.
+//! - [`focus`]: moving through hubba with Tab.
 //! - [`history`]: old versions of data files, few and compressed.
 //! - [`search`]: the fuzzy, word-order-independent matcher used by the global search bar.
 //! - [`shortcuts`]: keyboard shortcuts the user can change.
@@ -20,6 +21,7 @@
 
 pub mod edit;
 pub mod exe;
+pub mod focus;
 pub mod fonts;
 pub mod history;
 pub mod plugin;

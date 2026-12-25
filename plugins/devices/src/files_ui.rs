@@ -53,6 +53,8 @@ const SIZE_W: f32 = 80.0;
 const DATE_W: f32 = 130.0;
 const GAP: f32 = 12.0;
 const BAR_H: f32 = 26.0;
+/// Beside the names in the address bar, as [`theme::text_button`] has it.
+const ROOM: f32 = 6.0;
 
 /// Which side of the page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -649,38 +651,50 @@ impl PaneCtx<'_> {
         }
         let with_root = first > 1 && used + width(root) + 2.0 * sep + width("…") <= inner.width();
         let mut go = None;
-        ui.scope_builder(
-            UiBuilder::new()
-                .max_rect(inner)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.set_clip_rect(inner.intersect(ui.clip_rect()));
-                ui.spacing_mut().item_spacing.x = 5.0;
-                let muted = |ui: &mut egui::Ui, t: &str| {
-                    ui.label(RichText::new(t).size(p.size.note).color(p.muted));
-                };
+        // In a ui of its own that takes no room: the list below stays where it is, whatever
+        // the bar shows.
+        let row = UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center));
+        {
+            let ui = &mut ui.new_child(row);
+            ui.set_clip_rect(bar.shrink(1.0).intersect(ui.clip_rect()));
+            ui.spacing_mut().interact_size.y = 0.0;
+            // A link has room on both sides, a text gets it here.
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if last > 0 && (with_root || first == 0) {
+                ui.add_space(-ROOM);
+            }
+            let muted = |ui: &mut egui::Ui, t: &str| {
+                ui.label(RichText::new(t).size(p.size.note).color(p.muted));
+            };
+            if with_root {
+                if theme::text_button(ui, root, p.size.note, theme::Tone::Link).clicked() {
+                    go = Some(String::new());
+                }
+                muted(ui, "›");
+            }
+            if first > 0 {
                 if with_root {
-                    if theme::text_button(ui, root, p.size.note, theme::Tone::Link).clicked() {
-                        go = Some(String::new());
-                    }
+                    ui.add_space(ROOM);
+                }
+                muted(ui, "…");
+                ui.add_space(ROOM);
+            }
+            for (i, (name, target)) in crumbs.iter().enumerate().skip(first) {
+                if i > 0 {
                     muted(ui, "›");
                 }
-                if first > 0 {
-                    muted(ui, "…");
-                }
-                for (i, (name, target)) in crumbs.iter().enumerate().skip(first) {
+                if i == last {
                     if i > 0 {
-                        muted(ui, "›");
+                        ui.add_space(ROOM);
                     }
-                    if i == last {
-                        ui.label(RichText::new(*name).size(p.size.note).color(p.text));
-                    } else if theme::text_button(ui, name, p.size.note, theme::Tone::Link).clicked()
-                    {
-                        go = Some(target.clone());
-                    }
+                    ui.label(RichText::new(*name).size(p.size.note).color(p.text));
+                } else if theme::text_button(ui, name, p.size.note, theme::Tone::Link).clicked() {
+                    go = Some(target.clone());
                 }
-            },
-        );
+            }
+        }
         if let Some(path) = go {
             pane.go(path);
         }
@@ -790,7 +804,8 @@ impl PaneCtx<'_> {
         ScrollArea::vertical()
             .id_salt(("hubba-files-rows", side as u8))
             .auto_shrink(false)
-            .max_height(ui.available_height() - 18.0)
+            // Room for the line about what isn't shown, when there is one.
+            .max_height(ui.available_height() - if l.truncated { 18.0 } else { 0.0 })
             .show_rows(ui, ROW_H, entries.len(), |ui, range| {
                 for i in range {
                     let e = &entries[i];

@@ -358,6 +358,8 @@ pub enum Tone {
     Remove,
 }
 
+const TEXT_BUTTON_PAD: egui::Vec2 = egui::vec2(6.0, 3.0);
+
 /// A frameless text button that still feels clickable (T-69): on hover it gets a
 /// soft background, brighter text and a pointing hand. Use it instead of
 /// `Button::new(..).frame(false)`, which gives no hover feedback at all.
@@ -384,10 +386,30 @@ pub fn text_button(ui: &mut Ui, text: &str, size: f32, tone: Tone) -> egui::Resp
     // Lighter than a real button: less padding. Set and put back on this same ui
     // (not a child scope) so the id read above is the button's own.
     let pad = ui.spacing().button_padding;
-    ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
+    ui.spacing_mut().button_padding = TEXT_BUTTON_PAD;
     let r = ui.add(b);
     ui.spacing_mut().button_padding = pad;
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A [`text_button`] first on its line: its text starts where the texts above it do, and
+/// only what shows on hover goes outside.
+pub fn text_button_first(ui: &mut Ui, text: &str, size: f32, tone: Tone) -> egui::Response {
+    let pad = egui::vec2(TEXT_BUTTON_PAD.x, 0.0);
+    let mut row = ui.available_rect_before_wrap();
+    row.set_height(ui.spacing().interact_size.y);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row.translate(-pad))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let r = text_button(&mut child, text, size, tone);
+    // Without what is outside: a panel that is as wide as what is in it would grow with
+    // every frame.
+    let used = child.min_rect();
+    let inside = egui::Rect::from_min_max(used.min + pad, used.max);
+    ui.allocate_rect(inside, egui::Sense::hover());
+    r
 }
 
 /// A small round "?" next to a heading (T-70). Grey at rest; on hover (or while its
@@ -414,6 +436,13 @@ pub fn help_dot(ui: &mut Ui, open: bool) -> egui::Response {
         colour,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A row of a menu with an icon. Every icon takes the same room, so the texts line up.
+pub fn icon_row<'a>(icon: impl Into<RichText>, text: impl Into<RichText>) -> egui::Button<'a> {
+    use egui::AtomExt as _;
+    let icon = icon.into().atom_size(egui::vec2(16.0, 14.0));
+    egui::Button::new((icon, text.into()))
 }
 
 /// The box to tick something with, filled with `color` when `on`.
@@ -491,7 +520,11 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
             (false, true) => (p.muted, p.text),
             (false, false) => (p.line, p.text),
         };
-        let track = if *on { p.accent } else { off };
+        let track = match (*on, r.hovered()) {
+            (true, true) => p.accent.lerp_to_gamma(p.text, 0.2),
+            (true, false) => p.accent,
+            (false, _) => off,
+        };
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, track);
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
@@ -499,7 +532,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
         ui.painter()
             .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, knob);
     }
-    r
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A small framed box with a colour dot, an optional label and "▾" (T-73): the closed
@@ -598,7 +631,8 @@ pub fn fade_fold(
     let h = content.height();
     ui.data_mut(|d| d.insert_temp(id.with("height"), h));
     let shown = h.min(limit);
-    let area = egui::Rect::from_min_size(top, egui::vec2(content.width(), shown));
+    // As wide as the card, also when what is in it isn't: the arrow is in the middle.
+    let area = egui::Rect::from_min_size(top, egui::vec2(w.max(content.width()), shown));
     ui.allocate_rect(area, egui::Sense::hover());
     if h <= folded + 1.0 {
         return;
@@ -629,7 +663,7 @@ pub fn fade_fold(
     }
     let clicked = ui
         .allocate_ui_with_layout(
-            egui::vec2(content.width(), 20.0),
+            egui::vec2(area.width(), 20.0),
             Layout::top_down(Align::Center),
             |ui| {
                 text_button(ui, if open { "▴" } else { "▾" }, p.size.icon, Tone::Quiet)
@@ -642,4 +676,24 @@ pub fn fade_fold(
         open = !open;
     }
     ui.data_mut(|d| d.insert_temp(id, open));
+}
+
+#[cfg(test)]
+mod first_on_its_line {
+    use super::*;
+
+    /// A side panel is as wide as what is in it, so one point too many each frame and it
+    /// grows until it fills the window.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text, see edit.rs
+    fn a_text_button_takes_no_room_outside_the_line() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let left = ui.cursor().left();
+            let r = text_button_first(ui, "Delete", 13.0, Tone::Danger);
+            assert!(r.rect.left() < left);
+            assert!(ui.min_rect().left() >= left);
+        });
+        out.textures_delta.clear();
+    }
 }

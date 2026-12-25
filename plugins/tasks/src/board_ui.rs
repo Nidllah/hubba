@@ -93,7 +93,7 @@ fn tile(ui: &mut egui::Ui, p: &Palette, on: bool, title: &str, sub: &str, width:
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let fill = if on {
-        p.accent.gamma_multiply(0.14)
+        p.accent.gamma_multiply(if hovered { 0.22 } else { 0.14 })
     } else if hovered {
         p.chip
     } else {
@@ -567,7 +567,9 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         for b in &boards {
                             ui.selectable_value(&mut pick, b.clone(), b);
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if pick != from {
                     st.copy_from = Some(pick);
                 }

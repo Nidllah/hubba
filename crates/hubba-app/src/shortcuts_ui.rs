@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, CursorIcon, FontId, Frame, Margin, RichText, Sense, Stroke};
 use hubba_core::shortcuts::{self, Bindings, Captured, Keys, Saved, Shortcut};
-use hubba_core::theme::{self, text_button, FilledButton, Palette, ThemedText, Tone};
+use hubba_core::theme::{self, text_button_first, FilledButton, Palette, ThemedText, Tone};
 use hubba_core::JsonStore;
 
 use crate::settings::Settings;
@@ -83,7 +83,7 @@ pub fn list(
     row(ui, p, "Esc", "Close a panel, popup or the search", false);
     if !settings.get().shortcuts.is_empty() {
         ui.add_space(6.0);
-        if text_button(ui, "Reset all to default", p.size.note, Tone::Link).clicked() {
+        if text_button_first(ui, "Reset all to default", p.size.note, Tone::Link).clicked() {
             settings.update(|s| s.shortcuts.clear());
         }
     }
