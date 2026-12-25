@@ -146,7 +146,7 @@ pub fn update_shortcuts(theme: &'static Theme, data_dir: &Path) {
     if cfg!(target_os = "macos") || data_dir != crate::standard_data_dir() {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = hubba_core::exe::path() else {
         return;
     };
     let number = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;

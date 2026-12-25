@@ -440,17 +440,32 @@ pub fn percent(done: u64, total: u64) -> String {
 const MAX_DOWNLOAD: u64 = 300 * 1024 * 1024;
 
 fn download_and_replace(file: &ReleaseFile, progress: impl FnMut(u64, u64)) -> Result<(), Stopped> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = hubba_core::exe::path().map_err(|e| e.to_string())?;
     let tmp = exe.with_extension("update.tmp");
     download_checked(file, &tmp, progress)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
-    }
-    let r = self_replace::self_replace(&tmp).map_err(|e| format!("could not install update: {e}"));
+    let r = put_in_place(&tmp, &exe).map_err(|e| format!("could not install update: {e}"));
     let _ = std::fs::remove_file(&tmp);
     Ok(r?)
+}
+
+/// Let the downloaded `new` take the place of the running program.
+#[cfg(unix)]
+fn put_in_place(new: &std::path::Path, exe: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))?;
+    // What a link leads to, not the link.
+    std::fs::rename(new, std::fs::canonicalize(exe)?)
+}
+
+#[cfg(not(unix))]
+fn put_in_place(new: &std::path::Path, exe: &std::path::Path) -> std::io::Result<()> {
+    self_replace::self_replace(new)?;
+    // It copies the file: the copy too must be on the disk if the power is cut.
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(exe)
+        .and_then(|f| f.sync_all());
+    Ok(())
 }
 
 /// Download `file` into `path` and make sure it is the file GitHub has. Unless it is, nothing
@@ -546,7 +561,9 @@ fn download_to(
         }
         std::thread::sleep(Duration::from_secs(2));
     }
-    file.flush()
+    // On the disk before it takes hubba's place: a power cut right after the update would
+    // leave a hubba that doesn't start.
+    file.sync_all()
         .map_err(|e| format!("could not save update: {e}"))?;
     progress(done, done);
     Ok(done)
@@ -556,30 +573,10 @@ fn download_to(
 /// opens its window, instead of finding this window still running and just showing it.
 pub const RESTART_ENV: &str = "HUBBA_RESTARTED";
 
-/// The path of the running binary, as a path that names the file on disk now.
-///
-/// On Linux, `current_exe()` reads `/proc/self/exe`. Once the update has put the new file
-/// in place, that link points at the old, removed file and reads `…/hubba (deleted)`, a
-/// path that does not exist. The new binary sits at the path without that suffix.
-fn exe_path() -> std::io::Result<std::path::PathBuf> {
-    let exe = std::env::current_exe()?;
-    Ok(strip_deleted(exe))
-}
-
-fn strip_deleted(exe: std::path::PathBuf) -> std::path::PathBuf {
-    if exe.exists() {
-        return exe;
-    }
-    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
-        Some(s) => std::path::PathBuf::from(s),
-        None => exe,
-    }
-}
-
 /// Start the (new) binary again and quit this one. Returns an error (and keeps running)
 /// if the new copy could not be started.
 pub fn restart() -> Result<(), String> {
-    let exe = exe_path().map_err(|e| format!("Could not restart hubba: {e}"))?;
+    let exe = hubba_core::exe::path().map_err(|e| format!("Could not restart hubba: {e}"))?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::Command::new(&exe)
         .args(args)
@@ -610,38 +607,6 @@ pub fn wait_for_old_copy(data_dir: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    /// After the update replaced the file, Linux names the running binary
-    /// "…/hubba (deleted)": restart must start the new file at the real path.
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn restart_finds_the_new_binary_after_replace() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("hubba-restart-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("hubba");
-        // A plain shell (not a multi-call binary that cares about its own name).
-        std::fs::copy("/bin/sh", &exe).unwrap();
-        let mut child = std::process::Command::new(&exe)
-            .args(["-c", "sleep 5"])
-            .spawn()
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        // Replace it the way the update does (new file renamed over the old one).
-        let tmp = dir.join("hubba.update.tmp");
-        std::fs::copy("/bin/sh", &tmp).unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::rename(&tmp, &exe).unwrap();
-        let seen = std::fs::read_link(format!("/proc/{}/exe", child.id())).unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(seen.to_string_lossy().ends_with(" (deleted)"), "{seen:?}");
-        assert_eq!(super::strip_deleted(seen), exe);
-        // A path that exists is left alone.
-        assert_eq!(super::strip_deleted(exe.clone()), exe);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A release starts with only the Windows and Linux files: they update at once, a Mac
     /// sees no update (and no error) until its file has been added.
     #[test]

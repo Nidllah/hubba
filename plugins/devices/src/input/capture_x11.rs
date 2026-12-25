@@ -350,8 +350,10 @@ impl Watcher {
         else {
             return;
         };
-        // Not while dragging something (a window, a selection) on this computer.
-        if !p.same_screen || u16::from(p.mask) & u16::from(KeyButMask::BUTTON1) != 0 {
+        // Not while dragging something (a window, a selection) on this computer. With any
+        // button: its release would go to the device, and here it would stay down.
+        let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
+        if !p.same_screen || u16::from(p.mask) & u16::from(buttons) != 0 {
             return;
         }
         let pt = (i32::from(p.root_x), i32::from(p.root_y));

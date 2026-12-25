@@ -70,7 +70,7 @@ impl View {
         let (x, _) = x11rb::connect(None).map_err(say_why)?;
         let xembed = x.intern_atom(false, b"_XEMBED").map_err(say_why)?;
         let xembed = xembed.reply().map_err(say_why)?.atom;
-        let exe = std::env::current_exe().map_err(say_why)?;
+        let exe = hubba_core::exe::path().map_err(say_why)?;
         let hosts = web_page::host(&o.page.url).into_iter();
         let hosts: Vec<String> = hosts.chain(o.page.also.iter().cloned()).collect();
         let mut run = Command::new(exe);

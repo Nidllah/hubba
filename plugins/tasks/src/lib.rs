@@ -175,7 +175,8 @@ impl TasksPlugin {
         }
         Self {
             store,
-            view: ctx.store(ID, "view.json"),
+            // Drafts are saved as they are typed.
+            view: ctx.store(ID, "view.json").saved_often(),
             images: images::Images::new(ctx.plugin_dir(ID).join("images")),
             ui: ui::UiState::default(),
             for_agents: sync.is_none(),

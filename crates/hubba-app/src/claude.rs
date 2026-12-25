@@ -32,7 +32,7 @@ impl Launch {
     /// the default one, so the entry stays short for normal installs.
     pub fn current(data_dir: &Path, default_dir: &Path) -> Result<Self, String> {
         let exe =
-            std::env::current_exe().map_err(|e| format!("can't find hubba's own path: {e}"))?;
+            hubba_core::exe::path().map_err(|e| format!("can't find hubba's own path: {e}"))?;
         let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
         let exe = strip_verbatim(exe);
         let mut args = vec!["mcp".to_owned()];

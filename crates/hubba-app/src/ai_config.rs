@@ -12,6 +12,7 @@
 //!
 //! Which app keeps its settings where is in `ai_apps.rs` (and `claude.rs`).
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use jsonc_parser::cst::{CstInputValue, CstRootNode};
@@ -199,7 +200,10 @@ pub fn replace(path: &Path, old: Option<&str>, new: &str) -> Result<(), String> 
             std::fs::copy(&target, &tmp)
                 .map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
         }
-        std::fs::write(&tmp, new).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+        // On the disk before it takes the old file's place, also if the power is cut.
+        std::fs::File::create(&tmp)
+            .and_then(|mut f| f.write_all(new.as_bytes()).and_then(|()| f.sync_all()))
+            .map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
         if read(path)?.as_deref() != old {
             return Err(format!(
                 "{} was changed by another program just now; left it untouched. Try again.",

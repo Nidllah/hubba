@@ -253,6 +253,42 @@ fn install_update_and_remove() {
     assert!(w.version().is_none() && w.plugins().is_empty() && allowed(&w.dir).is_empty());
 }
 
+/// hubba doesn't start a file that isn't the one it installed, and says "install it again".
+#[test]
+fn a_damaged_file_can_be_installed_again() {
+    let mut w = Window::new("damaged");
+    w.hub
+        .publish("anna/lamps", 7, 70, 1, &lamps(&["a.com"], &["on"]));
+    w.look_up("anna/lamps");
+    w.click("Install");
+    Permissions::open(&w.dir).let_ai_use("lamps", true);
+    let data = PluginContext::new(&w.dir).plugin_dir("lamps");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("data.json"), "{}").unwrap();
+    w.look_up("anna/lamps");
+    w.wait_for("is installed already");
+    w.click("Cancel");
+
+    let file = hubba_wasm::folder(&w.dir).join("lamps.wasm");
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::write(&file, vec![0; whole.len()]).unwrap();
+    w.later();
+    assert!(w.plugins().is_empty());
+    w.look_up("anna/lamps");
+    w.click("Install");
+    assert_eq!(std::fs::read(&file).unwrap(), whole);
+    assert_eq!(w.plugins().len(), 1);
+    assert!(w.plugins()[0].open_to_ai(), "still allowed");
+    assert!(data.join("data.json").exists(), "what it saved stays");
+
+    // Deleted by hand.
+    std::fs::remove_file(&file).unwrap();
+    w.later();
+    w.look_up("anna/lamps");
+    w.click("Install");
+    assert_eq!(w.plugins().len(), 1);
+}
+
 fn login(address: &str) -> hubba_core::serde_json::Value {
     json!({
         "key": "home", "name": "Lamp box", "address": address, "secret": "Token",

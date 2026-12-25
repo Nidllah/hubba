@@ -41,6 +41,24 @@ pub enum LinkCmd {
     Close,
 }
 
+/// The SHA-256 of the first `len` bytes of `file` (or all of it, if it is shorter), which
+/// is left standing after them.
+fn hash_start(file: &mut File, len: u64) -> io::Result<aws_lc_rs::digest::Context> {
+    let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    file.seek(SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut left = len;
+    while left > 0 {
+        let n = file.read(&mut buf[..left.min(1 << 20) as usize])?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        left -= n as u64;
+    }
+    Ok(hasher)
+}
+
 /// What wakes a link thread: bytes from the socket, or a request waiting.
 enum Inbound {
     /// From the socket reader. An empty chunk means the other side closed the
@@ -72,9 +90,13 @@ impl LinkTx {
     pub fn send_input(&self, evs: impl IntoIterator<Item = InputEv>) {
         if let Ok(mut q) = self.input.lock() {
             q.extend(evs);
-            // A link that stopped reading would grow this without end.
-            if q.len() > 4096 {
-                q.drain(..2048);
+            // A link that stopped reading would grow this without end. Mouse moves on the
+            // way go first: without a key's or a button's release it would stay down there.
+            if q.len() > MAX_WAITING {
+                *q = coalesce(std::mem::take(&mut *q));
+                if q.len() > MAX_WAITING / 2 {
+                    q.drain(..MAX_WAITING / 2);
+                }
             }
         }
         self.wake();
@@ -113,6 +135,8 @@ fn coalesce(evs: Vec<InputEv>) -> Vec<InputEv> {
     out
 }
 
+/// Most mouse and keyboard events waiting to be sent.
+const MAX_WAITING: usize = 4096;
 /// For the whole start of a connection (encryption and hellos), however slowly the other
 /// side sends it.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -641,7 +665,10 @@ impl Link {
                 .map_or_default(|mut q| std::mem::take(&mut *q));
             if !evs.is_empty() {
                 self.mouse.sending(&evs);
-                self.send(tls, &Msg::Input { ev: coalesce(evs) })?;
+                // The other side takes no more than this from one message.
+                for ev in coalesce(evs).chunks(crate::input::MAX_EVENTS) {
+                    self.send(tls, &Msg::Input { ev: ev.to_vec() })?;
+                }
             }
             // 2. Files going out.
             let busy = self.pump_out(tls)?;
@@ -685,6 +712,37 @@ impl Link {
             self.slot = None;
         }
         self.intake.next(inbuf, trusted)
+    }
+
+    /// Do something with a file that may take minutes (a big one on a slow disk), and keep
+    /// telling the other side we are here. Without that it would end the link after
+    /// [`DEAD_AFTER`], and a big broken transfer could never go on: it started with the
+    /// same long silence every time.
+    fn stay_alive<R: Send>(
+        &mut self,
+        tls: &mut Tls,
+        job: impl FnOnce() -> io::Result<R> + Send,
+    ) -> io::Result<io::Result<R>> {
+        let done = std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("hubba-devices-file".into())
+                .spawn_scoped(s, move || {
+                    let _ = tx.send(job());
+                })?;
+            loop {
+                match rx.recv_timeout(PING_AFTER) {
+                    Ok(r) => return Ok(r),
+                    Err(RecvTimeoutError::Timeout) => self.send(tls, &Msg::Ping)?,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Ok(Err(io::Error::other("could not read the file")));
+                    }
+                }
+            }
+        });
+        // Nobody listened meanwhile, so the other side can't be called silent.
+        self.last_recv = Instant::now();
+        done
     }
 
     fn send(&mut self, tls: &mut Tls, msg: &Msg) -> io::Result<()> {
@@ -785,7 +843,9 @@ impl Link {
         let mut buf = vec![0u8; wire::CHUNK];
         for _ in 0..4 {
             let file = f.file.as_mut().expect("checked above");
-            let n = match file.read(&mut buf) {
+            // Never more than was offered: the file may be growing (a log, a download).
+            let want = (f.size - f.sent).min(wire::CHUNK as u64) as usize;
+            let n = match file.read(&mut buf[..want]) {
                 Ok(n) => n,
                 Err(e) => {
                     let (tid, name) = (f.tid, f.name.clone());
@@ -1023,9 +1083,10 @@ impl Link {
                 Err(e) => return self.send(tls, &refuse(e)),
             },
         };
-        let opened = (|| -> io::Result<(File, PathBuf, u64, aws_lc_rs::digest::Context)> {
+        let peer = self.peer.clone();
+        let opened = self.stay_alive(tls, || {
             fs::create_dir_all(&dir)?;
-            let part = part_path(&dir, &self.peer, &name, size);
+            let part = part_path(&dir, &peer, &name, size);
             let mut file = OpenOptions::new()
                 .create(true)
                 .read(true)
@@ -1037,21 +1098,10 @@ impl Link {
                 have = 0;
             }
             // Continue a broken transfer: hash what we already have.
-            let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
-            file.seek(SeekFrom::Start(0))?;
-            let mut buf = vec![0u8; 1 << 20];
-            let mut left = have;
-            while left > 0 {
-                let n = file.read(&mut buf[..(left.min(1 << 20)) as usize])?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                left -= n as u64;
-            }
+            let hasher = hash_start(&mut file, have)?;
             file.seek(SeekFrom::End(0))?;
             Ok((file, part, have, hasher))
-        })();
+        })?;
         match opened {
             Ok((file, part, have, hasher)) => {
                 self.incoming.insert(
@@ -1088,24 +1138,16 @@ impl Link {
         let Some(f) = self.out.front_mut().filter(|f| f.tid == id && f.offered) else {
             return Ok(());
         };
-        let opened = (|| -> io::Result<(File, aws_lc_rs::digest::Context)> {
-            let mut file = File::open(&f.path)?;
-            let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
-            let mut buf = vec![0u8; 1 << 20];
-            let mut left = offset.min(f.size);
-            while left > 0 {
-                let n = file.read(&mut buf[..(left.min(1 << 20)) as usize])?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                left -= n as u64;
-            }
+        let (path, start) = (f.path.clone(), offset.min(f.size));
+        let opened = self.stay_alive(tls, || {
+            let mut file = File::open(path)?;
+            let hasher = hash_start(&mut file, start)?;
             Ok((file, hasher))
-        })();
+        })?;
+        let f = self.out.front_mut().expect("still there");
         match opened {
             Ok((file, hasher)) => {
-                f.sent = offset.min(f.size);
+                f.sent = start;
                 f.file = Some(file);
                 f.hasher = Some(hasher);
                 Ok(())
@@ -1186,7 +1228,8 @@ impl Link {
             ..
         } = f;
         let ok = received == size && hex(hasher.finish().as_ref()) == sha;
-        let saved = file.sync_all().and_then(|()| {
+        let saved = self.stay_alive(tls, || {
+            file.sync_all()?;
             drop(file);
             if !ok {
                 return Err(io::Error::other("the file was damaged on the way"));
@@ -1195,7 +1238,7 @@ impl Link {
             let dest = unique_path(&dir, &name);
             fs::rename(&part, &dest)?;
             Ok(dest)
-        });
+        })?;
         match saved {
             Ok(dest) => {
                 self.update(id, true, &name, size, size, TransferState::Done(dest));
@@ -1228,6 +1271,25 @@ mod tests {
     use super::*;
 
     const MOVE: InputEv = InputEv::Move { x: 5, y: 5 };
+
+    /// The network stands still for some seconds while the mouse moves on: the release of a
+    /// button among the moves was thrown away, and the other computer went on dragging.
+    #[test]
+    fn a_release_survives_a_queue_full_of_moves() {
+        let input = Arc::new(Mutex::new(Vec::new()));
+        let tx = LinkTx {
+            tx: std::sync::mpsc::channel().0,
+            wake: std::sync::mpsc::sync_channel(1).0,
+            input: input.clone(),
+        };
+        let up = InputEv::Button { b: 1, down: false };
+        tx.send_input([up]);
+        for _ in 0..3 * MAX_WAITING {
+            tx.send_input([MOVE]);
+        }
+        let waiting = coalesce(std::mem::take(&mut *input.lock().unwrap()));
+        assert_eq!(waiting, [up, MOVE]);
+    }
 
     #[test]
     fn a_device_that_never_had_the_mouse_cant_take_the_clipboard() {

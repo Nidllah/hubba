@@ -52,7 +52,8 @@ pub fn host_of(url: &str) -> &str {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("");
     if host.starts_with('[') {
-        return host.split(']').next().map_or("", |h| &host[..=h.len()]);
+        // Without its end it is no address (and must not be cut after it).
+        return host.find(']').map_or("", |end| &host[..=end]);
     }
     host.split(':').next().unwrap_or("")
 }
@@ -89,6 +90,8 @@ mod tests {
             "https:// a.se",
             "https://-x",
             "https:/a.se",
+            "http://[server",
+            "http://[server:8080/x",
             "http",
             "å",
             "",
@@ -106,5 +109,6 @@ mod tests {
         assert_eq!(host_of("https://u:p@www.ex.se:81/x"), "www.ex.se");
         assert_eq!(host_of("https://bank.se@evil.com/"), "evil.com");
         assert_eq!(host_of("http://[::1]:80/"), "[::1]");
+        assert_eq!(host_of("http://[::1"), "");
     }
 }

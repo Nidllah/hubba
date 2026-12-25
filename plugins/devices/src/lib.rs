@@ -1753,6 +1753,32 @@ mod end_to_end {
         assert_eq!(got.len(), data.len());
         assert!(got == data, "file content differs");
 
+        // A file that grows while it is sent (a log): B gets what was there when it was
+        // offered, instead of nothing.
+        let log = da.join("growing.log");
+        std::fs::write(&log, &data).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let (log, stop) = (log.clone(), stop.clone());
+            move || {
+                let mut f = std::fs::File::options().append(true).open(log).unwrap();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::io::Write::write_all(&mut f, &[b'x'; 1000]).unwrap();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        a.send(Command::SendFiles(b_id.clone(), vec![log]));
+        wait_for(&a, &b, "growing file saved", |sa, _| {
+            sa.transfers
+                .iter()
+                .any(|t| t.name == "growing.log" && matches!(t.state, TransferState::Done(_)))
+        });
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+        let got = std::fs::read(db.join("in").join("growing.log")).unwrap();
+        assert!(got.starts_with(&data));
+
         // A broken transfer continues where it stopped: B already has the first 1 MB.
         let src2 = da.join("resume.bin");
         std::fs::write(&src2, &data).unwrap();
@@ -1762,9 +1788,7 @@ mod end_to_end {
         wait_for(&a, &b, "resumed file saved", |_, sb| {
             sb.transfers
                 .iter()
-                .filter(|t| matches!(t.state, TransferState::Done(_)))
-                .count()
-                == 2
+                .any(|t| t.name == "resume.bin" && matches!(t.state, TransferState::Done(_)))
         });
         let got = std::fs::read(db.join("in").join("resume.bin")).unwrap();
         assert!(got == data, "resumed file content differs");
@@ -1990,6 +2014,24 @@ mod end_to_end {
         drop(b);
         let _ = std::fs::remove_dir_all(&da);
         let _ = std::fs::remove_dir_all(&db);
+    }
+
+    /// The file with who this computer is can't be read for a moment (a virus scanner or a
+    /// backup holds it): it became someone else, and all pairings were lost.
+    #[test]
+    fn never_a_new_identity_because_the_old_one_cant_be_read() {
+        let dir = temp("identity");
+        let ctx = PluginContext::new(dir.join("data"));
+        let first = Service::start(&ctx).unwrap().status().my_id;
+        let file = ctx.plugin_dir(crate::ID).join("identity.json");
+        let away = dir.join("away");
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(Service::start(&ctx).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        assert_eq!(Service::start(&ctx).unwrap().status().my_id, first);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// T-175: a device that was off when it was unpaired hears it when it's back, and

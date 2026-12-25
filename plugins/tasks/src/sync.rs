@@ -218,7 +218,10 @@ fn conflict_id(uid: &str, field: &str, a: u64, b: u64) -> String {
 /// Record local changes: give new tasks a uid and bump the clock of every field whose
 /// value changed since it was last stamped. Returns `true` if anything changed.
 pub fn stamp(b: &mut Board, me: &Me) -> bool {
-    let now = now_unix();
+    stamp_at(b, me, now_unix())
+}
+
+fn stamp_at(b: &mut Board, me: &Me, now: i64) -> bool {
     let mut counter = b
         .tasks
         .iter()
@@ -226,7 +229,11 @@ pub fn stamp(b: &mut Board, me: &Me) -> bool {
         .flat_map(|t| t.clocks.values())
         .filter_map(|c| c.vv.get(&me.id).copied())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        // This device may have shared higher ones and forgotten it: its file was broken and
+        // an old version took its place, or the whole computer was put back from a backup.
+        // With numbers it used before, its next changes would look older than those.
+        .max(u64::try_from(now).unwrap_or(0));
     let (alive, deleted_hash) = (value_hash(&json!(false)), value_hash(&json!(true)));
     let mut changed = false;
     let live = b.tasks.iter_mut().map(|t| (t, false));
@@ -894,6 +901,27 @@ mod tests {
             assert_eq!(field_hash(t, f), hash64(text.as_bytes()), "{f}");
             assert_eq!(value_hash(&get(t, f)), hash64(text.as_bytes()), "{f}");
         }
+    }
+
+    /// The board went back to an old version of its file, after several changes were shared.
+    /// What was written next had a lower number than those, and was thrown away.
+    #[test]
+    fn a_change_after_going_back_to_an_old_file_is_not_older() {
+        let (ma, mb) = (me("a"), me("b"));
+        let (mut a, mut b) = (Board::default(), Board::default());
+        a.create("Start");
+        stamp_at(&mut a, &ma, now_unix() - 1000);
+        let old = a.clone();
+        for (ago, title) in [(300, "First"), (200, "Second"), (100, "Third")] {
+            a.tasks[0].title = title.into();
+            stamp_at(&mut a, &ma, now_unix() - ago);
+        }
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(b.tasks[0].title, "Third");
+        a = old;
+        a.tasks[0].title = "Written now".into();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.tasks[0].title, "Written now");
     }
 
     /// A change that was shared and then undone on disk (T-204): the next change got the

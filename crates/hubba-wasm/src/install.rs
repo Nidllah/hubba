@@ -10,12 +10,13 @@
 //! [`Offer::new`] (looks at the file, sealed off) → [`Offer::changes`] → [`install`].
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use hubba_core::{JsonStore, Plugin as _, PluginContext};
 use serde::{Deserialize, Serialize};
 
-use crate::github::{sha256, Release, Repo};
+use crate::github::{sha256, sha256_file, Release, Repo};
 use crate::login::Logins;
 use crate::permissions::Permissions;
 use crate::web::WebAddress;
@@ -41,6 +42,13 @@ impl Installed {
         release.repo.id == self.repo.id
             && release.id != self.release_id
             && release.published > self.published
+    }
+
+    /// Is the file that was installed still there, as it was? If not, the plugin isn't
+    /// started and can be installed again.
+    pub fn is_in_place(&self, id: &str, data_dir: &Path) -> bool {
+        let file = crate::folder(data_dir).join(file_name(id));
+        sha256_file(&file).is_ok_and(|sha| self.check(id, &file, &sha).is_ok())
     }
 
     /// Why this file isn't the one that was installed.
@@ -262,7 +270,11 @@ pub fn install<'a>(
     let saved = (|| {
         std::fs::create_dir_all(&folder)?;
         let new = folder.join(format!(".{id}.wasm.new"));
-        std::fs::write(&new, &offer.bytes)?;
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(&offer.bytes)?;
+        // Or a power cut may leave the new name on the disk and nothing in it.
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&new, folder.join(file_name(id)))
     })();
     if let Err(e) = saved {

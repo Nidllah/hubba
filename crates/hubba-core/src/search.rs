@@ -24,6 +24,10 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::plugin::{SearchAction, SearchItem};
 
+/// Longest word that is searched for loosely (typos, letters left out). One bit per letter,
+/// see [`approx_contains`].
+const LONGEST_TYPED: usize = 64;
+
 /// Puts an action below everything found (see [`Matcher::score_action`]).
 const AFTER_FINDS: i32 = 1_000_000;
 
@@ -409,11 +413,13 @@ impl Token {
         let max_typos = match chars.len() {
             0..=3 => 0,
             4..=7 => 1,
-            _ => 2,
+            8..=LONGEST_TYPED => 2,
+            // Not typed but pasted: looking for typos in it would take minutes.
+            _ => 0,
         };
         let mut ascii_masks = Box::new([0u64; 128]);
         let mut other_masks: Vec<(char, u64)> = Vec::new();
-        for (j, &c) in chars.iter().take(64).enumerate() {
+        for (j, &c) in chars.iter().take(LONGEST_TYPED).enumerate() {
             let bit = 1u64 << j;
             if c.is_ascii() {
                 ascii_masks[c as usize] |= bit;
@@ -459,7 +465,8 @@ fn token_score(token: &Token, field: &Field, allow_loose: bool) -> Option<i32> {
     if token.max_typos > 0 && approx_contains(&field.compact, token) {
         return Some(30);
     }
-    if allow_loose && token.chars.len() >= 3 && is_tight_subsequence(&field.compact, &token.chars) {
+    let loose = (3..=LONGEST_TYPED).contains(&token.chars.len());
+    if allow_loose && loose && is_tight_subsequence(&field.compact, &token.chars) {
         return Some(15);
     }
     None
@@ -471,14 +478,11 @@ fn token_score(token: &Token, field: &Field, allow_loose: bool) -> Option<i32> {
 /// Myers' bit-parallel algorithm with Hyyrö's transposition step: one column of the
 /// edit-distance table is a few machine-word operations per letter of `hay`, instead of
 /// a loop over the token's letters. Same answers as the textbook table
-/// (`approx_contains_table`, kept for tokens over 64 letters and as the test reference).
+/// (`approx_contains_table`, kept as the test reference). At most [`LONGEST_TYPED`] letters.
 fn approx_contains(hay: &str, token: &Token) -> bool {
     let (m, k) = (token.chars.len(), token.max_typos);
     if m <= k {
         return true;
-    }
-    if m > 64 {
-        return approx_contains_table(hay, &token.chars, k);
     }
     let high = 1u64 << (m - 1);
     let (mut vp, mut vn, mut d0, mut prev_eq) = (u64::MAX, 0u64, 0u64, 0u64);
@@ -509,6 +513,7 @@ fn approx_contains(hay: &str, token: &Token) -> bool {
 
 /// [`approx_contains`] as the plain table (Sellers' algorithm: Levenshtein where a match
 /// may start anywhere in `hay`, plus transpositions).
+#[cfg(test)]
 fn approx_contains_table(hay: &str, n: &[char], k: usize) -> bool {
     let m = n.len();
     if m <= k {
@@ -685,9 +690,27 @@ mod tests {
                 );
             }
         }
-        // Long words fall back to the table.
-        let long = Token::new("a".repeat(70));
-        assert!(approx_contains(&"a".repeat(69), &long));
+        let longest = Token::new("a".repeat(LONGEST_TYPED));
+        assert!(approx_contains(&"a".repeat(LONGEST_TYPED - 2), &longest));
+        assert!(!approx_contains(&"a".repeat(LONGEST_TYPED - 3), &longest));
+    }
+
+    /// A long text without spaces pasted into the search bar, or sent by an AI, made hubba
+    /// hang for minutes.
+    #[test]
+    #[cfg_attr(miri, ignore)] // long texts
+    fn a_very_long_word_is_searched_for_quickly() {
+        let note = "å".repeat(200_000);
+        let start = std::time::Instant::now();
+        assert!(Matcher::new(&"å".repeat(100_000))
+            .score_text(&note)
+            .is_some());
+        assert!(Matcher::new(&"å".repeat(200_001))
+            .score_text(&note)
+            .is_none());
+        let other = format!("{}b", "å".repeat(100_000));
+        assert!(Matcher::new(&other).score_text(&note).is_none());
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     fn item(id: &str, title: &str) -> SearchItem {
