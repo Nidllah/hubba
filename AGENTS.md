@@ -150,7 +150,10 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    `store.update(|data| …)`: decide what to write from the `data` it hands you, never from
    something read earlier. When a tool looks something up first and changes it in a second
    step, keep `let held = store.hold()?` until it's done, or another process may save in
-   between. A tool must not answer "done" when `store.unsaved()` says it isn't. To sync a plugin's data between computers, publish it with
+   between. A tool must not answer "done" when `store.unsaved()` says it isn't. A save
+   writes the whole file: never one per letter typed (`store.change_unsaved` shows it, save
+   it on a pause; see `Typed` in the tasks plugin's `ui.rs`), and for work that usually
+   changes nothing use `store.update_if`. To sync a plugin's data between computers, publish it with
    `ctx.sync_hub().publish(doc, json)` and merge what `take_inbox(doc)` returns (only in
    the window, i.e. when `ctx.background_services()`); see the tasks plugin's `sync.rs`.
 4. **Separate data from UI.** Put data types and operations in `model.rs` with unit tests;

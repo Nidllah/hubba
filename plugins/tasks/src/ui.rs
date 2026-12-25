@@ -1,6 +1,7 @@
 //! The board: three columns of cards and a detail panel for the selected task.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
@@ -109,7 +110,8 @@ pub(crate) enum Resize {
     Fold(Status, f32),
 }
 
-/// Text being edited in the detail panel. Saved on every change.
+/// Text being edited in the detail panel. The board shows it at once; it is saved when the
+/// person pauses or leaves the field (see [`Typed`]).
 #[derive(Default)]
 struct Draft {
     id: Option<u64>,
@@ -120,13 +122,55 @@ struct Draft {
     /// The person is in this field right now.
     title_focused: bool,
     description_focused: bool,
+    /// The title or the description has letters that aren't in the file yet.
+    typed: Option<Typed>,
     /// The "new tag" field in the tag picker's "+ Add" list.
     new_tag: String,
     steps: steps_ui::Typing,
     new_note: String,
 }
 
+/// Letters typed since the last save. Each save writes the whole board and sends it to the
+/// other devices, so one per letter would be a lot of work for nothing.
+struct Typed {
+    title: bool,
+    description: bool,
+    first: Instant,
+    last: Instant,
+}
+
+impl Typed {
+    /// Saved after a pause this long...
+    const PAUSE: Duration = Duration::from_millis(250);
+    /// ...or this long after the first letter, when there is no pause.
+    const LONGEST: Duration = Duration::from_secs(1);
+
+    /// How long until it is time to save.
+    fn wait(&self) -> Duration {
+        let pause = Self::PAUSE.saturating_sub(self.last.elapsed());
+        pause.min(Self::LONGEST.saturating_sub(self.first.elapsed()))
+    }
+}
+
 impl Draft {
+    fn typed(&mut self) -> &mut Typed {
+        let now = Instant::now();
+        let typed = self.typed.get_or_insert(Typed {
+            title: false,
+            description: false,
+            first: now,
+            last: now,
+        });
+        typed.last = now;
+        typed
+    }
+
+    /// The title as it is saved: one line. `None`: a task can't be without one.
+    fn clean_title(&self) -> Option<String> {
+        let title = self.title.replace('\n', " ").trim().to_owned();
+        (!title.is_empty()).then_some(title)
+    }
+
     /// Show what is saved in the fields the person isn't in. While they write a note, an
     /// agent may change the description; an old one left in its field would be saved over
     /// it with the next letter typed there (T-204).
@@ -160,11 +204,40 @@ impl Draft {
             description: t.description.clone(),
             title_focused: false,
             description_focused: false,
+            typed: None,
             new_tag: String::new(),
             steps,
             new_note: keep_note,
         };
     }
+}
+
+/// How long until what was typed should be saved ([`save_typed`]), if there is something.
+pub(crate) fn typed_wait(plugin: &TasksPlugin) -> Option<Duration> {
+    plugin.ui.draft.typed.as_ref().map(Typed::wait)
+}
+
+/// Save the letters typed in the open task's title and description, if any are left.
+pub(crate) fn save_typed(plugin: &mut TasksPlugin) {
+    let draft = &mut plugin.ui.draft;
+    let (Some(typed), Some(id)) = (draft.typed.take(), draft.id) else {
+        return;
+    };
+    let title = draft.clean_title().filter(|_| typed.title);
+    let description = typed.description.then_some(&draft.description);
+    plugin.store.update(|b| {
+        let Some(t) = b.get_mut(id) else { return };
+        // There already, unless someone else saved the board in the meantime.
+        if title.as_ref().is_some_and(|v| *v != t.title)
+            || description.is_some_and(|v| *v != t.description)
+        {
+            t.touch();
+        }
+        t.title = title.unwrap_or_else(|| std::mem::take(&mut t.title));
+        if let Some(v) = description {
+            t.description.clone_from(v);
+        }
+    });
 }
 
 /// Unfinished notes of tasks that are no longer open become real notes (T-92): when the
@@ -217,6 +290,7 @@ pub(crate) fn add_note_drafts(plugin: &mut TasksPlugin, open: Option<u64>) -> Ve
 /// "Undo" on "Note added": open the task with the text back in its note field, before
 /// anything typed there since.
 pub(crate) fn reopen_with_note(plugin: &mut TasksPlugin, id: u64, text: &str) {
+    save_typed(plugin);
     plugin.view.update(|v| {
         let draft = v.note_drafts.entry(id).or_default();
         *draft = if draft.trim().is_empty() {
@@ -278,6 +352,11 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     }
     if plugin.ui.selected.is_none() {
         plugin.ui.pictures.forget();
+    }
+
+    // Another task was opened, or this one closed.
+    if plugin.ui.selected != plugin.ui.draft.id {
+        save_typed(plugin);
     }
 
     // Forget a selection whose task was deleted (maybe by an agent).
@@ -3090,15 +3169,18 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if back {
         draft.title.clone_from(&draft.title_before);
     }
-    if (title.changed() || back && draft.title != task.title) && !draft.title.trim().is_empty() {
-        let v = draft.title.replace('\n', " ").trim().to_owned();
-        store.update(|b| {
-            b.get_mut(id).map(|t| {
-                t.title = v;
-                t.touch();
-            })
-        });
+    if title.changed() || back && draft.title != task.title {
+        if let Some(v) = draft.clean_title() {
+            store.change_unsaved(|b| {
+                b.get_mut(id).map(|t| {
+                    t.title = v;
+                    t.touch();
+                })
+            });
+            draft.typed().title = true;
+        }
     }
+    let mut left_field = left.is_some();
     ui.add_space(4.0);
     // A hairline under the header once the body has scrolled, so text doesn't look cut.
     let body = egui::Id::unique("task-detail-scrolled");
@@ -3244,14 +3326,15 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let desc = desc.0;
             draft.description_focused = desc.has_focus();
             if desc.changed() {
-                let v = draft.description.clone();
-                store.update(|b| {
+                store.change_unsaved(|b| {
                     b.get_mut(id).map(|t| {
-                        t.description = v;
+                        t.description.clone_from(&draft.description);
                         t.touch();
                     })
                 });
+                draft.typed().description = true;
             }
+            left_field |= desc.lost_focus();
 
             ui.add_space(12.0);
             let (did, link) = steps_ui::section(ui, p, store.get(), &task, &mut draft.steps);
@@ -3339,6 +3422,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
         });
+    if left_field {
+        save_typed(plugin);
+    }
     crate::pictures_ui::drop_hint(ui, p, ui.max_rect().expand(8.0));
     if let Some(to) = to_board {
         crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to);
@@ -3490,7 +3576,104 @@ fn note_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{offered_tags, tags_that_fit, Board, Draft};
+    use super::{egui, offered_tags, save_typed, tags_that_fit, Board, Draft, Task, TasksPlugin};
+    use hubba_core::Plugin as _;
+    use serde_json::json;
+
+    use crate::safety_ui::tests::frame;
+
+    fn click(p: &mut TasksPlugin, ctx: &egui::Context, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(p, ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(p, ctx, vec![button(true)]);
+        frame(p, ctx, vec![button(false)]);
+    }
+
+    fn write(p: &mut TasksPlugin, ctx: &egui::Context, text: &str) {
+        for c in text.chars() {
+            frame(p, ctx, vec![egui::Event::Text(c.into())]);
+        }
+    }
+
+    /// The first task is open with the cursor in its description, where "a" was written.
+    fn writing(name: &str) -> (std::path::PathBuf, TasksPlugin, egui::Context) {
+        let (dir, mut p) = crate::safety_ui::tests::plugin(name);
+        let ctx = egui::Context::default();
+        hubba_core::edit::install(&ctx);
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        // Somewhere down the middle of the panel.
+        for y in (200u16..700).step_by(20) {
+            click(&mut p, &ctx, egui::pos2(1050.0, f32::from(y)));
+            write(&mut p, &ctx, "a");
+            if p.board().get(1).unwrap().description == "a" {
+                return (dir, p, ctx);
+            }
+        }
+        panic!("no description field");
+    }
+
+    fn in_file(dir: &std::path::Path) -> Task {
+        let p = TasksPlugin::new(&hubba_core::PluginContext::new(dir));
+        p.board().get(1).unwrap().clone()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn what_is_typed_shows_at_once_and_is_saved_when_the_field_is_left() {
+        let (dir, mut p, ctx) = writing("typed");
+        save_typed(&mut p);
+        let before = in_file(&dir);
+        let file = p.store.path().metadata().unwrap().modified().unwrap();
+        write(&mut p, &ctx, "bc");
+        assert_eq!(p.board().get(1).unwrap().description, "abc");
+        // (Unless this computer was so slow that it was time to save.)
+        if p.ui.draft.typed.is_some() {
+            assert_eq!(p.store.path().metadata().unwrap().modified().unwrap(), file);
+            assert_eq!(in_file(&dir).description, before.description);
+        }
+        // A click on the board.
+        click(&mut p, &ctx, egui::pos2(500.0, 880.0));
+        assert_eq!(in_file(&dir).description, "abc");
+        assert!(p.ui.draft.typed.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn what_is_typed_survives_another_change_another_page_and_closing() {
+        let (dir, mut p, ctx) = writing("typed-shared");
+        save_typed(&mut p);
+        write(&mut p, &ctx, "b");
+        // An AI changes the same task before that is saved.
+        let mut agent = TasksPlugin::new(&hubba_core::PluginContext::new(&dir));
+        let note = json!({"id": 1, "text": "Started"});
+        agent.call_tool("add_note", note).unwrap();
+        // Another page is shown: only `refresh` is called now.
+        p.refresh();
+        let t = in_file(&dir);
+        assert_eq!((t.description.as_str(), t.notes.len()), ("ab", 1));
+
+        write(&mut p, &ctx, "c");
+        p.ui.selected = Some(2);
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!(in_file(&dir).description, "abc", "another task was opened");
+
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        p.store
+            .change_unsaved(|b| b.get_mut(1).unwrap().description = "abcd".into());
+        p.ui.draft.description = "abcd".into();
+        p.ui.draft.typed().description = true;
+        drop(p);
+        assert_eq!(in_file(&dir).description, "abcd", "hubba was closed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn fields_nobody_is_in_show_what_is_saved() {

@@ -155,7 +155,11 @@ pub struct JsonStore<T> {
     turn: Weak<Turn>,
     /// Why the newest change isn't in the file, and when saving was last tried.
     unsaved: Option<(String, Instant)>,
+    /// See [`JsonStore::before_save`].
+    before_save: Option<BeforeSave<T>>,
 }
+
+type BeforeSave<T> = Box<dyn FnMut(&mut T) + Send>;
 
 impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// Load `path`, or start from `T::default()` if it doesn't exist yet.
@@ -189,6 +193,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             generation: 0,
             turn: Weak::new(),
             unsaved: None,
+            before_save: None,
         }
     }
 
@@ -207,12 +212,20 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             generation: 0,
             turn: Weak::new(),
             unsaved: None,
+            before_save: None,
         }
     }
 
     /// Don't keep old versions of this file (for caches, status files, secrets).
     pub fn without_history(mut self) -> Self {
         self.history = false;
+        self
+    }
+
+    /// Always do this to the value just before it is written, so what follows from a change
+    /// is saved together with it instead of with a second save.
+    pub fn before_save(mut self, f: impl FnMut(&mut T) + Send + 'static) -> Self {
+        self.before_save = Some(Box::new(f));
         self
     }
 
@@ -337,6 +350,27 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         r
     }
 
+    /// The same, but save only when `f` says that it changed the value (its first answer).
+    /// For work that usually finds nothing to do.
+    pub fn update_if<R>(&mut self, f: impl FnOnce(&mut T) -> (bool, R)) -> R {
+        let turn = self.hold();
+        let (changed, r) = f(&mut self.data);
+        if changed {
+            let saved = turn.and_then(|_turn| self.write());
+            self.note_result(saved);
+        }
+        r
+    }
+
+    /// Change the value here, but not the file yet: for text while it is being typed, so
+    /// not every letter writes the whole file. **Remember the change** and make it again
+    /// inside [`Self::update`] within a second or so. Until then nobody else sees it, and
+    /// newer data in the file takes its place.
+    pub fn change_unsaved<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> R {
+        self.generation += 1;
+        f(&mut self.data)
+    }
+
     /// Load the newest data and keep everyone else from saving until the answer is
     /// dropped, for a job of several steps (look something up, then change it). Keep it
     /// short: the window may be waiting.
@@ -457,6 +491,9 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     fn write(&mut self) -> io::Result<()> {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
+        }
+        if let Some(f) = &mut self.before_save {
+            f(&mut self.data);
         }
         let json = serde_json::to_string_pretty(&self.data).map_err(io::Error::other)?;
         if let Err(err) = self.keep_history() {

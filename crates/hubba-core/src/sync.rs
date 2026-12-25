@@ -20,12 +20,45 @@ use serde::{Deserialize, Serialize};
 
 /// 64-bit FNV-1a. Stable across runs and machines (unlike `std`'s hasher).
 pub fn hash64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+    let mut h = Hash64::default();
+    h.add(bytes);
+    h.0
+}
+
+/// [`hash64`] of the JSON text of `value`, without making that text.
+pub fn json_hash64(value: &(impl Serialize + ?Sized)) -> u64 {
+    let mut h = Hash64::default();
+    // Can't fail for data that can be saved: writing to a hash always works.
+    let _ = serde_json::to_writer(&mut h, value);
+    h.0
+}
+
+struct Hash64(u64);
+
+impl Default for Hash64 {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
     }
-    h
+}
+
+impl Hash64 {
+    fn add(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+impl std::io::Write for Hash64 {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.add(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A new random id, 16 hex characters.
