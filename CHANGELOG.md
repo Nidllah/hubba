@@ -20,6 +20,53 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.33 (2026-12-25)
+
+### Improvements
+
+- **Smoother typing in tasks.** hubba saves when you pause or leave the field, not on every letter.
+  - On a board with 300 tasks it writes 94 % less to the disk while you type.
+  - If the computer loses power while you type, you can lose up to the last second of typing.
+- **The board is lighter to draw.** It takes about a quarter of the work it did before.
+  - You notice it most on slower computers, on battery and on boards with many tasks.
+- **You and your AI can write in the same task.** Both texts are kept, and you choose which one to use.
+  - Before, what your AI wrote was replaced if you were in the same field.
+- **Dialogs fit in small windows.** They get narrower and scroll instead of sticking out.
+  - The top of the board also makes room in a narrow window, so nothing lies on top of anything else.
+- **Tick boxes, fields and buttons are easier to see.** This goes for every theme.
+  - Buttons that can't be pressed yet have text you can read.
+- **Tab shows where you are.** A frame follows along when you move with the Tab key, and lists scroll.
+- **Tidier menus and lists.** Menus and texts line up, and everything you can click reacts to the mouse.
+  - The file list no longer jumps when you change folder.
+  - "Back to the board" is also in the trash.
+- **Smaller program on Windows.** Parts of the graphics that were never used there are gone.
+
+### Bug fixes
+
+- **A power cut no longer empties a board.** A file is now written in full before it replaces the old one.
+  - If a file is damaged anyway, hubba brings back the latest whole version instead of starting empty.
+  - Pictures in tasks are saved the same way.
+- **Big files can go both ways at once.** Before, two computers sending to each other stood still.
+  - It helps as soon as one of the two computers has this version.
+- **Big files continue after a lost connection.** Before, files of several GB could start over every time.
+  - The same file is no longer saved twice if the connection breaks just as it is done.
+  - Files you fetch end up in the folder you chose, even when it takes a long time.
+  - Files that are still growing, such as logs, can be sent.
+- **Your devices always end up with the same board.** Two rare clashes could leave them different.
+  - Changes from another computer are no longer lost if the board's file is locked for a moment.
+- **Half-written links no longer crash hubba.** Writing `http://[` in a task was enough.
+- **Very tall pictures can be opened.** Before, a picture of a whole long web page could crash hubba.
+- **Phone photos are the right way up.** Before, they could end up on their side in a task.
+- **Searching for a very long text no longer hangs.** Before, hubba could stop for minutes.
+- **No keys get stuck on the other computer.** Before, it could happen when the network was slow.
+  - The mouse also stays on the same screen while you drag with the right or middle button.
+- **Paired devices stay paired.** Before, a locked file could make hubba forget who it was.
+- **You always see when someone controls the computer.** On Linux the bar could end up off the screen.
+  - It happened after a screen had been unplugged.
+- **A broken plugin can be installed again.** Its data is kept.
+- **AI apps and autostart find hubba after an update.** On Linux they could look in the wrong place.
+- **Your AI can't put a task on two boards by mistake.** It could happen when it renamed a tag.
+
 ## 0.2.32 (2026-12-24)
 
 ### Features
