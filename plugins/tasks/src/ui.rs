@@ -2343,11 +2343,7 @@ fn why_no_cards(
         return Some("No cards with these tags");
     }
     let name = view.board.as_deref();
-    let never_used = match name {
-        Some(name) => board.board_counts(name) == (0, 0),
-        None => board.tasks.is_empty(),
-    };
-    if status != Status::Todo || !never_used {
+    if status != Status::Todo || board.has_tasks(name) {
         return None;
     }
     // An AI can't see a private board.
