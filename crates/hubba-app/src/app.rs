@@ -142,7 +142,7 @@ pub struct HubApp {
     /// [`Backend`]); otherwise closing it quits instead of doing nothing.
     can_hide: bool,
     ai: crate::ai_ui::AiPanel,
-    /// Fold the plugins' settings sections the next time Appearance is shown.
+    /// Fold the plugins' settings the next time Plugins in Settings is shown.
     fold_plugin_settings: bool,
     /// Unfold this plugin's settings section once (a plugin asked for it, T-46).
     unfold_plugin_settings: Option<String>,
@@ -1092,31 +1092,6 @@ impl HubApp {
                     let (settings, shown) = (&mut self.settings, &mut self.theme_previews);
                     crate::theme_ui::previews(ui, p, settings, shown, false);
                 }
-                // Plugin sections start folded every time the section is
-                // opened, even if they were left open (T-45).
-                let fold = std::mem::take(&mut self.fold_plugin_settings);
-                let unfold = self.unfold_plugin_settings.take();
-                for plugin in &mut self.plugins {
-                    if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
-                        // Partly shown, bottom fading out; ▾ shows it all (T-73).
-                        let set_open = if unfold.as_deref() == Some(plugin.id()) {
-                            Some(true)
-                        } else {
-                            fold.then_some(false)
-                        };
-                        let (icon, title) = (plugin.icon(), plugin.settings_title());
-                        group(ui, p, icon, title, "", |ui| {
-                            hubba_core::theme::fade_fold(
-                                ui,
-                                egui::Id::unique(("plugin_settings", plugin.id())),
-                                // Tall enough that the first rows stand clear of the fade.
-                                PLUGIN_SETTINGS_FOLDED,
-                                set_open,
-                                |ui| plugin.settings_ui(ui),
-                            );
-                        });
-                    }
-                }
             }
             SettingsSection::Shortcuts => {
                 group(
@@ -1139,7 +1114,10 @@ impl HubApp {
             SettingsSection::Ai => {
                 self.ai.ui(ui, p);
             }
-            SettingsSection::Plugins => self.plugin_toggles(ui, p),
+            SettingsSection::Plugins => {
+                self.plugin_toggles(ui, p);
+                self.plugin_settings(ui, p);
+            }
             SettingsSection::About => {
                 group(ui, p, "◆", "About", "", |ui| {
                     ui.label(
@@ -1154,6 +1132,36 @@ impl HubApp {
                 });
                 group(ui, p, "⚠", "Uninstall", "", |ui| {
                     self.uninstall_settings(ui, p);
+                });
+            }
+        }
+    }
+
+    /// What each plugin lets you set, and what it may reach: a card each.
+    fn plugin_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        use hubba_core::theme::{fade_fold, group};
+        // Plugin sections start folded every time the section is
+        // opened, even if they were left open (T-45).
+        let fold = std::mem::take(&mut self.fold_plugin_settings);
+        let unfold = self.unfold_plugin_settings.take();
+        for plugin in &mut self.plugins {
+            if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
+                // Partly shown, bottom fading out; ▾ shows it all (T-73).
+                let set_open = if unfold.as_deref() == Some(plugin.id()) {
+                    Some(true)
+                } else {
+                    fold.then_some(false)
+                };
+                let (icon, title) = (plugin.icon(), plugin.settings_title());
+                group(ui, p, icon, title, "", |ui| {
+                    fade_fold(
+                        ui,
+                        egui::Id::unique(("plugin_settings", plugin.id())),
+                        // Tall enough that the first rows stand clear of the fade.
+                        PLUGIN_SETTINGS_FOLDED,
+                        set_open,
+                        |ui| plugin.settings_ui(ui),
+                    );
                 });
             }
         }
@@ -1627,7 +1635,7 @@ impl eframe::App for HubApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(id) = hubba_core::plugin::take_settings_request(ctx) {
             self.show_settings = true;
-            self.settings_section = SettingsSection::Appearance;
+            self.settings_section = SettingsSection::Plugins;
             self.fold_plugin_settings = false;
             self.unfold_plugin_settings = Some(id);
         }
