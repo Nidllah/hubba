@@ -177,6 +177,14 @@ pub struct JsonStore<T> {
 
 type BeforeSave<T> = Box<dyn FnMut(&mut T) + Send>;
 
+/// A damaged file was put aside. See [`JsonStore::rescue`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rescue {
+    /// Unix time of the old version that took its place. None if there was none to read,
+    /// so everything started empty.
+    pub back_to: Option<i64>,
+}
+
 impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// Load `path`, or start from `T::default()` if it doesn't exist yet.
     ///
@@ -303,12 +311,28 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             // that reads `T` a second time.
             if matches!(Self::read(&tmp), Ok(Some(_))) {
                 eprintln!("hubba: went back to {}", copy.path.display());
+                note_rescue(path, Some(copy.time));
                 fs::rename(&tmp, path).ok()?;
                 return Self::read(path).ok()?;
             }
         }
         let _ = fs::remove_file(&tmp);
+        note_rescue(path, None);
         None
+    }
+
+    /// What happened if the file was damaged and put aside (see [`Self::open`]), by this
+    /// process or another one, until [`Self::rescue_seen`]. Looks on the disk.
+    pub fn rescue(&self) -> Option<Rescue> {
+        let note = fs::read_to_string(rescue_note(&self.path)).ok()?;
+        Some(Rescue {
+            back_to: note.trim().parse().ok(),
+        })
+    }
+
+    /// The person has been told about the [`Self::rescue`].
+    pub fn rescue_seen(&self) {
+        let _ = fs::remove_file(rescue_note(&self.path));
     }
 
     /// The old versions of this file, oldest first.
@@ -637,6 +661,19 @@ fn put_aside(path: &Path) -> io::Result<()> {
         .inspect_err(|err| eprintln!("hubba: could not move it aside: {err}"))
 }
 
+fn rescue_note(path: &Path) -> PathBuf {
+    path.with_extension("rescued")
+}
+
+/// Remember on the disk that `path` was damaged: it may be found out by a process without
+/// a window (`hubba mcp`).
+fn note_rescue(path: &Path, back_to: Option<i64>) {
+    let text = back_to.map_or_default(|t| t.to_string());
+    if let Err(err) = fs::write(rescue_note(path), text) {
+        eprintln!("hubba: could not note that a file was damaged: {err}");
+    }
+}
+
 /// Create a file only this user can read, before anything is written to it.
 fn create_private(path: &Path) -> io::Result<File> {
     // One left over from a crash would keep its own permissions.
@@ -932,7 +969,12 @@ mod tests {
         let mut a: JsonStore<Data> = JsonStore::open(&path);
         assert_eq!(a.get().n, 2);
         // Also for someone who opens it before it is saved again.
-        assert_eq!(JsonStore::<Data>::open(&path).get().n, 2);
+        let b = JsonStore::<Data>::open(&path);
+        assert_eq!(b.get().n, 2);
+        let back_to = Some(last);
+        assert_eq!(b.rescue(), Some(Rescue { back_to }));
+        b.rescue_seen();
+        assert_eq!(a.rescue(), None);
         a.update(|d| d.n += 10);
         assert_eq!(JsonStore::<Data>::open(&path).get().n, 12);
         let broken = fs::read_dir(&dir).unwrap().flatten();
@@ -949,6 +991,8 @@ mod tests {
         fs::write(&path, "{ not json").unwrap();
         let s: JsonStore<Data> = JsonStore::open(&path);
         assert_eq!(s.get(), &Data::default());
+        assert_eq!(s.rescue(), Some(Rescue { back_to: None }));
+        s.rescue_seen();
         let files = fs::read_dir(&dir).unwrap().flatten();
         let files = files.filter(|e| e.file_name() != ".locks");
         assert_eq!(files.count(), 1);
