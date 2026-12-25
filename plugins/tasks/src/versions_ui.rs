@@ -343,7 +343,7 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
                         .min_size(egui::vec2(0.0, 30.0))
                 };
                 let can = shown.then.is_ok() && !shown.changes.is_empty();
-                let restore = button(RichText::new("Restore").bold(p).color(p.on_fill));
+                let restore = button(RichText::new("Restore").bold(p).color(p.on_accent(can)));
                 if ui
                     .add_enabled(can, restore.filled(p, p.accent))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)

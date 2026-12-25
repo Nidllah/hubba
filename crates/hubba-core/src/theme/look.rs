@@ -712,10 +712,20 @@ impl Palette {
         }
     }
 
+    /// The fill of a field that lies on a card, a side panel or a dialog, where
+    /// [`Self::field`] may be the very colour behind it.
+    pub fn field_on_panel(&self) -> Color32 {
+        if self.field == self.panel && self.outline == Color32::TRANSPARENT {
+            self.column
+        } else {
+            self.field
+        }
+    }
+
     /// The text on a button in the accent colour. One that can't be pressed is faded,
     /// and then a new theme's [`Self::on_fill`] could not be read.
     pub fn on_accent(&self, enabled: bool) -> Color32 {
-        if enabled || !self.style.coloured {
+        if enabled || (self.dark && !self.style.coloured) {
             self.on_fill
         } else {
             self.text

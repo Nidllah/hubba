@@ -308,6 +308,7 @@ fn side_panel(
                 .show(ui, |ui| {
                     ui.set_width(w - 40.0);
                     ui.set_height(page_rect.height() - 40.0);
+                    ui.visuals_mut().extreme_bg_color = p.field_on_panel();
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                         match st_ui.panel_last.clone() {
                             View::ThisComputer => {
@@ -847,7 +848,7 @@ fn quick_actions(
     }
     let files = Button::new(
         RichText::new(label("📁", "Send files…"))
-            .color(p.on_fill)
+            .color(p.on_accent(d.connected))
             .bold(p),
     )
     .filled(p, p.accent);
@@ -1591,27 +1592,11 @@ fn tick_box(ui: &mut egui::Ui, p: &Palette, on: bool, usable: bool) -> egui::Res
     let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), sense);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, on, ""));
     if ui.is_rect_visible(rect) {
-        let hover = usable && r.hovered();
-        let fill = if on { p.accent } else { p.column };
-        let border = if on || hover { p.accent } else { p.line };
-        let fade = if usable { 1.0 } else { 0.35 };
-        let painter = ui.painter();
-        painter.rect(
-            rect,
-            p.corner.tick,
-            fill.gamma_multiply(fade),
-            egui::Stroke::new(if hover { 1.5 } else { 1.0 }, border.gamma_multiply(fade)),
-            egui::StrokeKind::Inside,
-        );
-        if on {
-            let c = rect.center();
-            let pts = vec![
-                c + egui::vec2(-4.5, 0.0),
-                c + egui::vec2(-1.5, 3.5),
-                c + egui::vec2(4.5, -3.5),
-            ];
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, p.on_fill)));
+        let mut painter = ui.painter().clone();
+        if !usable {
+            painter.multiply_opacity(0.35);
         }
+        theme::tick(&painter, p, rect, on, usable && r.hovered(), p.accent);
     }
     if usable {
         r.on_hover_cursor(egui::CursorIcon::PointingHand)

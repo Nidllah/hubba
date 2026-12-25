@@ -71,6 +71,7 @@ impl Dialog {
                         .inner_margin(inside)
                         .show(ui, |ui| {
                             ui.set_width(self.width.min(room.x));
+                            ui.visuals_mut().extreme_bg_color = p.field_on_panel();
                             content(ui)
                         })
                         .inner

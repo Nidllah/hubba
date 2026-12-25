@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText};
-use hubba_core::theme::{Palette, ThemedText};
+use hubba_core::theme::{self, Palette, ThemedText};
 use hubba_core::PluginContext;
 
 use crate::uninstall::{self, Report};
@@ -97,7 +97,8 @@ impl UninstallWindow {
         ui.add_space(12.0);
         match &self.deletable {
             Some(dir) => {
-                ui.checkbox(
+                theme::checkbox(
+                    ui,
                     &mut self.delete_data,
                     "Also delete my data (tasks, devices, settings)",
                 );
