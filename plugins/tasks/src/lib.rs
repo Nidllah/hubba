@@ -21,6 +21,8 @@ mod pictures_ui;
 mod presets_ui;
 mod quick;
 mod quick_ui;
+#[cfg(test)]
+mod random_sync;
 mod restore;
 mod safety_ui;
 mod steps;
@@ -98,6 +100,9 @@ struct SyncState {
     replica: String,
     /// Store generation we last stamped and published.
     done: Option<u64>,
+    /// Boards from other devices that were merged but couldn't be saved. Merged again
+    /// until they are: they aren't sent again until something changes there.
+    unsaved: Vec<Board>,
     /// When [`TasksPlugin::sync_tick`] last ran.
     last: Instant,
     /// Pictures each other device asked for (by device name).
@@ -141,6 +146,7 @@ impl TasksPlugin {
             replica: hub.replica_id(),
             hub: hub.clone(),
             done: None,
+            unsaved: Vec::new(),
             last: Instant::now(),
             wanted_by: HashMap::new(),
             offered: HashMap::new(),
@@ -352,21 +358,16 @@ impl TasksPlugin {
     fn sync_tick(&mut self) {
         let Some(s) = &mut self.sync else { return };
         s.last = Instant::now();
-        let remotes: Vec<Board> = s
-            .hub
-            .take_inbox(sync::DOC)
-            .into_iter()
-            .filter_map(|inc| match hubba_core::serde_json::from_str(&inc.data) {
+        let mut remotes = std::mem::take(&mut s.unsaved);
+        for inc in s.hub.take_inbox(sync::DOC) {
+            match hubba_core::serde_json::from_str(&inc.data) {
                 Ok(mut b) => {
                     sync::mark_arrived(&mut b, &inc.from);
-                    Some(b)
+                    remotes.push(b);
                 }
-                Err(e) => {
-                    eprintln!("hubba: tasks from {} could not be read: {e}", inc.from);
-                    None
-                }
-            })
-            .collect();
+                Err(e) => eprintln!("hubba: tasks from {} could not be read: {e}", inc.from),
+            }
+        }
         if remotes.is_empty() && s.done == Some(self.store.generation()) {
             return;
         }
@@ -397,6 +398,9 @@ impl TasksPlugin {
                 self.ui.renumbered(&moved);
                 self.view.update(|v| v.renumbered(&moved));
             }
+        }
+        if self.store.unsaved().is_some() {
+            s.unsaved = remotes;
         }
         s.done = Some(self.store.generation());
         match sync::to_share(self.store.get()) {
@@ -2019,6 +2023,9 @@ impl TasksPlugin {
             "add_note" => {
                 let id = task_arg(self.board(), &a, "id", false)?.id;
                 let text = args::required_str(&a, "text")?.trim().to_owned();
+                if text.is_empty() {
+                    return Err("`text` is empty: write what the note should say".into());
+                }
                 let author = args::str(&a, "author").unwrap_or("agent").to_owned();
                 self.store.update(|b| {
                     let t = b.get_mut(id).ok_or("the task is gone")?;
@@ -3520,6 +3527,43 @@ mod tests {
         let drafts = &p.view.get().note_drafts;
         assert_eq!(drafts.get(&open).unwrap(), "half a thou");
         assert_eq!(drafts.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Another device's changes arrive while the file can't be saved, and someone else saves
+    /// it before we can: they were gone until something changed on that device again.
+    #[test]
+    fn changes_that_arrive_when_saving_fails_are_not_lost() {
+        let root = std::env::temp_dir().join(format!("hubba-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut other = Board::default();
+        other.create("From the laptop");
+        let laptop = sync::Me {
+            id: "laptop".into(),
+            name: "Laptop".into(),
+        };
+        sync::stamp(&mut other, &laptop);
+        let ctx = PluginContext::new(&root).with_background_services(true);
+        let mut p = TasksPlugin::new(&ctx);
+        p.store.update(|b| b.create("Mine").id);
+        // A folder where the new version is written: saving fails.
+        let in_the_way = p.store.path().with_extension("json.new");
+        std::fs::create_dir(&in_the_way).unwrap();
+        ctx.sync_hub()
+            .deliver(sync::DOC, "Laptop", sync::to_share(&other).unwrap());
+        p.refresh();
+        assert!(p.store.unsaved().is_some());
+        std::fs::remove_dir(&in_the_way).unwrap();
+        TasksPlugin::new(&PluginContext::new(&root))
+            .store
+            .update(|b| b.create("By an agent").id);
+        p.refresh();
+        let mut titles: Vec<_> = p.board().tasks.iter().map(|t| &t.title).collect();
+        titles.sort();
+        assert_eq!(titles, ["By an agent", "From the laptop", "Mine"]);
+        assert!(p.store.unsaved().is_none());
+        p.refresh();
+        assert!(p.sync.as_ref().unwrap().unsaved.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

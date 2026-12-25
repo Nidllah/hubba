@@ -393,7 +393,7 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
     for (key, rp) in remote.tag_presets {
         let newer = match local.tag_presets.get(&key) {
             None => true,
-            Some(lp) => (rp.at, rp.removed) > (lp.at, lp.removed),
+            Some(lp) => (rp.at, rp.removed, whole(&rp)) > (lp.at, lp.removed, whole(lp)),
         };
         if newer {
             local.tag_presets.insert(key, rp);
@@ -407,10 +407,13 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
     for (key, rb) in remote.boards {
         let newer = match local.boards.get(&key) {
             None => true,
-            // Same time on two devices (both gave an old board its prefix): pick the
-            // same one everywhere. A board from an older hubba has no prefix: never
-            // newer at the same time.
-            Some(lb) => (rb.at, rb.removed, &rb.prefix) > (lb.at, lb.removed, &lb.prefix),
+            // Same time on two devices (both gave an old board its prefix, or both changed
+            // it in the same second): pick the same one everywhere. A board from an older
+            // hubba has no prefix: never newer at the same time.
+            Some(lb) => {
+                (rb.at, rb.removed, &rb.prefix, whole(&rb))
+                    > (lb.at, lb.removed, &lb.prefix, whole(lb))
+            }
         };
         if newer {
             local.boards.insert(key, rb);
@@ -430,6 +433,12 @@ pub fn merge(local: &mut Board, remote: Board) -> bool {
     // prefix: see `keys.rs`.
     changed |= local.settle_keys();
     changed
+}
+
+/// Everything in it, as text: to choose between two that were changed at the same time, so
+/// that every device ends up with the same one.
+fn whole(v: &impl serde::Serialize) -> String {
+    serde_json::to_string(v).unwrap_or_default()
 }
 
 fn merge_task(
@@ -538,6 +547,14 @@ fn merge_task(
     // Deleted or not.
     let (lc, rc) = (deleted_clock(lt), deleted_clock(rt));
     match compare(&lc.vv, &rc.vv) {
+        // Both have seen the same changes but settled them in another order: two devices
+        // deleted the task while a third changed it. Kept, like below, or it would be
+        // deleted on one device and on the board of another for good.
+        Causality::Same if *ldel && !rdel => {
+            *ldel = false;
+            lt.clocks.insert(DELETED.to_owned(), rc);
+            changed = true;
+        }
         Causality::Same | Causality::After => {}
         Causality::Before => {
             *ldel = rdel;
@@ -1197,6 +1214,57 @@ mod tests {
             assert_eq!(t.status, Status::Done);
             assert!(x.conflicts.is_empty());
         }
+    }
+
+    /// Two devices delete a task while a third changes it. It stayed deleted on one and on
+    /// the board of the others for good, because all had seen the same changes.
+    #[test]
+    fn deleted_on_two_devices_and_changed_on_a_third_is_settled() {
+        let (ma, mb, mc) = (me("a"), me("b"), me("c"));
+        let (mut a, mut b, mut c) = (Board::default(), Board::default(), Board::default());
+        a.create("one");
+        sync(&mut a, &ma, &mut b, &mb);
+        sync(&mut b, &mb, &mut c, &mc);
+        a.remove(1);
+        b.remove(1);
+        c.get_mut(1).unwrap().title = "still needed".into();
+        c.get_mut(1).unwrap().updated_at += 5;
+        for (x, m) in [(&mut a, &ma), (&mut b, &mb), (&mut c, &mc)] {
+            stamp(x, m);
+        }
+        let (was_a, was_b, was_c) = (a.clone(), b.clone(), c.clone());
+        // A hears of the other delete first, C of both after its own change.
+        for from in [&was_b, &was_c] {
+            merge(&mut a, from.clone());
+        }
+        for from in [&was_a, &was_b] {
+            merge(&mut c, from.clone());
+        }
+        sync(&mut a, &ma, &mut c, &mc);
+        sync(&mut b, &mb, &mut a, &ma);
+        for x in [&a, &b, &c] {
+            assert_eq!(x.get(1).expect("kept").title, "still needed");
+        }
+        // The same clocks but deleted: how it is stored where it had already happened.
+        let mut old = a.clone();
+        old.deleted.extend(old.tasks.pop());
+        assert!(!merge(&mut a, old.clone()));
+        assert!(merge(&mut old, a));
+        assert!(old.get(1).is_some());
+    }
+
+    #[test]
+    fn a_board_changed_twice_in_the_same_second_ends_up_the_same() {
+        let (mut a, _, mut b, _) = setup();
+        for (x, private) in [(&mut a, true), (&mut b, false)] {
+            x.create_board("Garden").unwrap();
+            let g = x.boards.get_mut("garden").unwrap();
+            (g.at, g.private) = (100, private);
+        }
+        let (was_a, was_b) = (a.clone(), b.clone());
+        merge(&mut a, was_b);
+        merge(&mut b, was_a);
+        assert_eq!(a.boards["garden"].private, b.boards["garden"].private);
     }
 
     /// What an older hubba (before T-159) keeps of a board: not the archived value.

@@ -106,6 +106,7 @@ plugins/tasks/         The first plugin: a task board
   src/quick.rs           "#bug !high" in a new task's title: what it means, suggestions
   src/quick_ui.rs        The "New task" field, and what is shown under it before Enter
   src/sync.rs            Sync rules: stamp local changes, merge another device's board
+  src/random_sync.rs     Test: devices change and sync at random, must agree and lose nothing
   src/conflict_ui.rs     "Changed on two devices" dialog (side by side, word diff)
   src/lib.rs             Plugin impl + agent tools
 plugins/devices/       Pair computers over wifi: clipboard + file transfer
