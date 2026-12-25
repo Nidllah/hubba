@@ -754,7 +754,9 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
             }
             ui.separator();
-            if theme::text_button(ui, "+  New board…", p.size.body, theme::Tone::Link)
+            let part = |s: &str| RichText::new(s).size(p.size.body).color(p.accent);
+            let new = theme::icon_row(part("+"), part("New board…")).frame_when_inactive(false);
+            if (ui.add(new).on_hover_cursor(egui::CursorIcon::PointingHand))
                 .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
                 .clicked()
             {
@@ -3474,7 +3476,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 });
             });
             ui.add_space(8.0);
-            if theme::text_button(ui, "Delete task", p.size.item, theme::Tone::Danger).clicked() {
+            if theme::text_button_first(ui, "Delete task", p.size.item, theme::Tone::Danger)
+                .clicked()
+            {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
             hubba_core::focus::follow(ui);

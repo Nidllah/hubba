@@ -473,7 +473,7 @@ fn list(
             if ui.button("Cancel").clicked() || left == Some(Left::Esc) {
                 st_ui.show_address = false;
             }
-        } else if theme::text_button(
+        } else if theme::text_button_first(
             ui,
             "Not showing up? Connect by address",
             p.size.note,
@@ -1158,7 +1158,7 @@ fn device_page(
         }
         ui.label(RichText::new(info).size(p.size.small).color(p.muted));
         ui.add_space(6.0);
-        if theme::text_button(ui, "Unpair…", p.size.item, theme::Tone::Danger)
+        if theme::text_button_first(ui, "Unpair…", p.size.item, theme::Tone::Danger)
             .on_hover_text("Stop trusting this device, or forget it everywhere if it's lost")
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()

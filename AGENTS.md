@@ -31,6 +31,8 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/theme/ink.rs       Fits the user's own tag colours to a theme
   src/theme/fjord.rs …   A theme each (its fonts and pictures are in assets/themes/)
   src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
+  src/theme/dialog.rs    The frame of every dialog, and its row of buttons
+  src/focus.rs           Going through hubba with Tab: the ring, and lists that scroll to it
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
   src/exe.rs             Path of the running hubba (use it, not `current_exe`: see there)
   src/web.rs             Web addresses in text: where one ends, which site it goes to
@@ -179,6 +181,12 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
    instead of `.strong()` (`use theme::ThemedText`). Is what you need missing? Add it to
    `theme/look.rs`, named after what it is for. A theme changes how things look, never
    where information or buttons are.
+   A question or a window on top is a `theme::Dialog` with its buttons in `theme::answers`
+   (it fits small windows by itself), a box to tick is `theme::checkbox`, a menu row with
+   an icon is `theme::icon_row`, and a text button first on its line is
+   `theme::text_button_first`. Call `focus::follow(ui)` last in a `ScrollArea`, so Tab can
+   scroll it. Everything that can be clicked reacts to the mouse: a pointing hand and a
+   change of colour.
    A new theme = one file like `theme/fjord.rs` plus its line in `theme::THEMES`; Settings
    and the agents' tool list it from there. Its fonts must allow being shipped (keep the
    licence beside the file). hubba's own two themes are what everything defaults to
