@@ -433,10 +433,10 @@ impl Watch {
         }
     }
 
-    /// The networks this computer is on right now.
-    pub fn look(&mut self) -> Vec<Network> {
+    /// The networks this computer is on right now. None if the system couldn't say.
+    pub fn look(&mut self) -> Option<Vec<Network>> {
         let local: Vec<Local> = if_addrs::get_if_addrs()
-            .unwrap_or_default()
+            .ok()?
             .into_iter()
             .filter_map(|i| {
                 let key = adapter_key(&i);
@@ -466,7 +466,7 @@ impl Watch {
             n.name.clone_from(&known.name);
             n.kind = known.kind;
         }
-        nets
+        Some(nets)
     }
 
     /// One network per local address, in the same order.
@@ -1119,7 +1119,7 @@ mod tests {
         w.forget();
         let mut found = Vec::new();
         for _ in 0..10 {
-            found = w.look();
+            found = w.look().unwrap_or_default();
             if found.iter().any(|n| n.id.starts_with("router ")) {
                 return;
             }

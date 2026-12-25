@@ -432,8 +432,8 @@ pub enum Event {
     /// This computer's network addresses changed (wifi back on, another network): links
     /// may be dead without knowing it, and devices that were out of reach may be back.
     NetworkChanged {
-        /// An address went away (not only new ones came).
-        lost: bool,
+        /// The addresses that went away (none if only new ones came).
+        lost: Vec<Ipv4Addr>,
     },
     /// A device that isn't paired (anymore) talks to us as if it is.
     ThinksPaired {
@@ -1323,9 +1323,10 @@ const SLEPT: Duration = Duration::from_secs(15);
 
 /// This computer's IPv4 addresses (not loopback), sorted. IPv6 is left out: its
 /// temporary addresses change by themselves now and then, and links use IPv4.
-fn local_addrs() -> Vec<Ipv4Addr> {
+/// None if the system couldn't say: that isn't the same as having none.
+fn local_addrs() -> Option<Vec<Ipv4Addr>> {
     let mut v: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
-        .map_or_default(|l| l)
+        .ok()?
         .into_iter()
         .filter_map(|i| match i.addr {
             if_addrs::IfAddr::V4(a) if !a.ip.is_loopback() => Some(a.ip),
@@ -1334,7 +1335,16 @@ fn local_addrs() -> Vec<Ipv4Addr> {
         .collect();
     v.sort_unstable();
     v.dedup();
-    v
+    Some(v)
+}
+
+/// A link from our own address `local` is dead now that the addresses `lost` are gone.
+fn cut_off(local: Option<IpAddr>, lost: &[Ipv4Addr]) -> bool {
+    match local.map(|ip| ip.to_canonical()) {
+        Some(IpAddr::V4(ip)) => lost.contains(&ip),
+        // Only IPv4 addresses are followed: it may have gone with them.
+        _ => !lost.is_empty(),
+    }
 }
 
 /// Keeps an eye on which networks this computer is on (T-152).
@@ -1342,6 +1352,8 @@ struct Surroundings {
     watch: Watch,
     networks: Vec<Network>,
     looked: Option<Instant>,
+    /// Slept, and the service hasn't heard since where this computer is.
+    unsure: bool,
     addrs: Vec<Ipv4Addr>,
     addrs_checked: Instant,
     clock: SystemTime,
@@ -1353,7 +1365,8 @@ impl Surroundings {
             watch: Watch::default(),
             networks: Vec::new(),
             looked: None,
-            addrs: local_addrs(),
+            unsure: false,
+            addrs: local_addrs().unwrap_or_default(),
             addrs_checked: Instant::now(),
             clock: SystemTime::now(),
         }
@@ -1369,13 +1382,14 @@ impl Surroundings {
             shared.gate.close();
             self.watch.forget();
             self.looked = None;
+            self.unsure = true;
         }
         let mut lost = None;
         if slept || self.addrs_checked.elapsed() >= ADDRS_EVERY {
             self.addrs_checked = Instant::now();
-            let now = local_addrs();
-            if now != self.addrs {
-                lost = Some(self.addrs.iter().any(|a| !now.contains(a)));
+            if let Some(now) = local_addrs().filter(|now| *now != self.addrs) {
+                self.addrs.retain(|a| !now.contains(a));
+                lost = Some(std::mem::take(&mut self.addrs));
                 self.addrs = now;
                 self.looked = None;
             }
@@ -1390,7 +1404,8 @@ impl Surroundings {
             if self.looked.is_none_or(|t| t.elapsed() >= every) {
                 let found = self.watch.look();
                 self.looked = Some(Instant::now());
-                if slept || found != self.networks {
+                if let Some(found) = found.filter(|f| self.unsure || *f != self.networks) {
+                    self.unsure = false;
                     self.networks.clone_from(&found);
                     let _ = shared.events.send(Event::Networks(found));
                 }
@@ -2460,11 +2475,16 @@ impl Core {
             Event::SyncChanged => self.push_sync(),
             Event::NetworkChanged { lost } => {
                 // An address we had is gone: a link over it is dead even if it doesn't
-                // know yet (it would wait up to 45 s, then TCP's own retry timer). Close
-                // them all; devices still reachable reconnect within a moment.
-                if lost {
-                    let peers: Vec<String> = self.links.keys().cloned().collect();
-                    for peer in peers {
+                // know yet (it would wait up to 45 s, then TCP's own retry timer). The
+                // others stay: a VPN that closes doesn't stop a file sent over wifi.
+                let dead: Vec<String> = self
+                    .links
+                    .iter()
+                    .filter(|(_, l)| cut_off(l.local, &lost))
+                    .map(|(peer, _)| peer.clone())
+                    .collect();
+                if !dead.is_empty() {
+                    for peer in dead {
                         if let Some(l) = self.links.get(&peer) {
                             let _ = l.tx.send(LinkCmd::Close);
                         }
@@ -4529,6 +4549,21 @@ mod tests {
             None,
             "another one"
         );
+    }
+
+    #[test]
+    fn only_links_over_a_lost_address_are_cut_off() {
+        let ip = |s: &str| Some(s.parse().unwrap());
+        let wifi = [Ipv4Addr::new(192, 168, 1, 20)];
+        assert!(cut_off(ip("192.168.1.20"), &wifi));
+        assert!(cut_off(ip("::ffff:192.168.1.20"), &wifi));
+        assert!(
+            !cut_off(ip("10.8.0.2"), &wifi),
+            "over a VPN that is still up"
+        );
+        assert!(!cut_off(ip("127.0.0.1"), &wifi));
+        assert!(cut_off(ip("fe80::1"), &wifi));
+        assert!(!cut_off(ip("fe80::1"), &[]), "only new addresses came");
     }
 
     #[test]

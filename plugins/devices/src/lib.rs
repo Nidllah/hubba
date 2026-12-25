@@ -1490,7 +1490,9 @@ mod end_to_end {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(20),
-                "timed out waiting for {what}"
+                "timed out waiting for {what}\nA: {:?}\nB: {:?}",
+                a.status().notices,
+                b.status().notices
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -2515,7 +2517,8 @@ mod end_to_end {
             ));
         };
         lie();
-        a.inject(Event::NetworkChanged { lost: true });
+        let lost = vec![std::net::Ipv4Addr::LOCALHOST];
+        a.inject(Event::NetworkChanged { lost });
         wait_for(&a, &b, "A and B find each other again", |_, _| {
             lie();
             sb_view(&a, &b_id, |d| d.connected) && sb_view(&b, &a_id, |d| d.connected)
