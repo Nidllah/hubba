@@ -275,8 +275,10 @@ impl Task {
         match self.pictures.iter_mut().find(|i| i.id == img.id) {
             Some(i) if !i.removed => return false,
             Some(i) => {
-                // Removed before: bring it back as a new picture (it wins over the removal).
-                *i = img;
+                // Removed before: bring it back as a new picture. Always later than the
+                // removal, which wins on other devices if the two are from the same second.
+                let at = img.at.max(i.at + 1);
+                *i = Image { at, ..img };
             }
             None => self.pictures.push(img),
         }
@@ -289,7 +291,8 @@ impl Task {
         match self.pictures.iter_mut().find(|i| i.id == id && !i.removed) {
             Some(i) => {
                 i.removed = true;
-                i.at = now_unix();
+                // Not before it was added, if the clock was set back since.
+                i.at = now_unix().max(i.at);
                 self.touch();
                 true
             }
@@ -1264,6 +1267,17 @@ impl Board {
         let (fk, nk) = (tag_key(old), tag_key(&new));
         if nk.is_empty() {
             return Err("a tag needs a name".into());
+        }
+        // Each task is on one board.
+        let elsewhere = |t: &Task| {
+            t.tags.iter().any(|x| tag_key(x) == fk)
+                && t.tags.iter().any(|x| tag_key(x) != nk && self.is_board(x))
+        };
+        if fk != nk && self.is_board(&nk) && self.tasks.iter().any(elsewhere) {
+            return Err(format!(
+                "“{new}” is a board, and tasks with “{}” are on another one: move them there instead",
+                old.trim()
+            ));
         }
         let old_def = self.find_board(&fk).cloned();
         let old_board = old_def.is_some();
@@ -2283,6 +2297,32 @@ mod tests {
         assert_eq!(b.get(c).unwrap().tags, vec!["App"]);
         assert!(b.rename_tag("nope", "x").is_err());
         assert!(b.rename_tag("other", " ").is_err());
+        // Never onto a second board: a task is on one.
+        b.create_board("Web").unwrap();
+        b.create("d").tags = vec!["Web".into(), "bug".into()];
+        assert!(b.rename_tag("bug", "app").is_err());
+        assert!(b.rename_tag("Web", "App").is_err());
+    }
+
+    /// Added again in the second it was removed: a removal wins a tie on other devices, so
+    /// the picture was there on one and gone on the other.
+    #[test]
+    fn a_picture_added_again_is_newer_than_its_removal() {
+        let mut t = Board::default().create("a").clone();
+        let img = |at| Image {
+            id: "x".into(),
+            w: 1,
+            h: 1,
+            at,
+            removed: false,
+        };
+        let now = now_unix() + 100; // as if the clock was set back since
+        t.add_image(img(now));
+        t.remove_image("x");
+        let removed = t.pictures[0].at;
+        assert!(removed >= now);
+        t.add_image(img(now_unix()));
+        assert!(t.pictures[0].at > removed);
     }
 
     #[test]
