@@ -2,9 +2,7 @@
 //! card.
 
 use hubba_core::edit::{self, Left};
-use hubba_core::egui::{
-    self, pos2, vec2, Color32, CursorIcon, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
-};
+use hubba_core::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, RichText, Sense, TextEdit};
 use hubba_core::theme::{self, soft, OpenCard, Palette, ThemedText};
 
 use crate::links;
@@ -172,7 +170,9 @@ fn row(
     let at = rect.min + PAD;
     let middle = at.y + first_row.max(BOX) / 2.0;
     let tick = Rect::from_center_size(pos2(at.x + BOX / 2.0, middle), vec2(BOX, BOX));
-    paint_tick(painter, p, tick, s.done, hovered);
+    // Filled when it is done, like the one in the approved sketch.
+    let green = status_color(p, Status::Done);
+    theme::tick(painter, p, tick, s.done, hovered, green);
     let text_at = pos2(at.x + BOX + GAP, middle - first_row / 2.0);
     painter.galley(text_at, galley.clone(), color);
 
@@ -212,25 +212,6 @@ fn row(
         }
     }
     (did, follow)
-}
-
-/// The box of a step, like the one in the approved sketch: filled when it is done.
-fn paint_tick(painter: &egui::Painter, p: &Palette, r: Rect, done: bool, hovered: bool) {
-    let green = status_color(p, Status::Done);
-    if !done {
-        let line = if hovered { p.text } else { p.muted };
-        let stroke = Stroke::new(1.5, line);
-        painter.rect_stroke(r, p.corner.tick, stroke, StrokeKind::Inside);
-        return;
-    }
-    painter.rect_filled(r, p.corner.tick, green);
-    let c = r.center();
-    let mark = vec![
-        c + vec2(-3.6, 0.2),
-        c + vec2(-1.1, 2.8),
-        c + vec2(3.8, -2.6),
-    ];
-    painter.line(mark, Stroke::new(2.0, p.on_fill));
 }
 
 /// ✎ or ✕ on the row under the mouse: grey, `hot` when the mouse is on it.

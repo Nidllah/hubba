@@ -1250,8 +1250,7 @@ impl HubApp {
         // checkbox that does nothing (T-172).
         let stays = self.tray.is_some() && self.can_hide;
         let mut on = *self.autostart.get_or_insert_with(crate::autostart::is_on);
-        if ui
-            .checkbox(&mut on, "Start hubba when I log in")
+        if theme::checkbox(ui, &mut on, "Start hubba when I log in")
             .on_hover_text(if stays {
                 "Starts hidden in the tray, so devices and sync are ready"
             } else {
@@ -1267,12 +1266,12 @@ impl HubApp {
         }
         let mut v = self.settings.get().close_to_tray;
         if stays
-            && ui
-                .checkbox(
-                    &mut v,
-                    "Keep hubba running in the tray when the window is closed",
-                )
-                .changed()
+            && theme::checkbox(
+                ui,
+                &mut v,
+                "Keep hubba running in the tray when the window is closed",
+            )
+            .changed()
         {
             self.settings.update(|s| s.close_to_tray = v);
         }
@@ -1368,10 +1367,7 @@ impl HubApp {
             }
         }
         let mut auto = self.settings.get().check_updates;
-        if ui
-            .checkbox(&mut auto, "Check for updates automatically")
-            .changed()
-        {
+        if theme::checkbox(ui, &mut auto, "Check for updates automatically").changed() {
             self.settings.update(|s| s.check_updates = auto);
         }
     }

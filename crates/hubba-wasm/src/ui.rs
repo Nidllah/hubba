@@ -258,9 +258,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             let text = shown(&mut c, ptr, len)?;
             let (ui, _) = top(&mut c)?;
             let mut on = on != 0;
-            let r = ui
-                .checkbox(&mut on, text)
-                .on_hover_cursor(CursorIcon::PointingHand);
+            let r = theme::checkbox(ui, &mut on, &text);
             remember(&mut c, r);
             Ok(i32::from(on))
         },
@@ -495,6 +493,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
                     let mut prepared = theme::card(&p, k == kind::CARD_SELECTED).begin(ui);
                     let inner = width.map_or(prepared.content_ui.available_width(), |w| w - 26.0);
                     prepared.content_ui.set_width(inner.max(10.0));
+                    prepared.content_ui.visuals_mut().extreme_bg_color = p.field_on_panel();
                     Level::Card(prepared)
                 }
                 _ => {

@@ -91,12 +91,8 @@ impl Palette {
             w.weak_bg_fill = fill;
         }
         if self.style.coloured {
-            // An empty checkbox, which would be hard to see on a card.
-            v.widgets.inactive.bg_fill = if self.outline == Color32::TRANSPARENT {
-                self.line
-            } else {
-                self.field
-            };
+            // The rail of a slider, which would be hard to see on a card.
+            v.widgets.inactive.bg_fill = self.unfilled();
         }
         // What `RichText::strong` is drawn in.
         v.widgets.active.fg_stroke.color = self.bold;
@@ -420,6 +416,62 @@ pub fn help_dot(ui: &mut Ui, open: bool) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The box to tick something with, filled with `color` when `on`.
+pub fn tick(
+    painter: &egui::Painter,
+    p: &Palette,
+    r: egui::Rect,
+    on: bool,
+    hovered: bool,
+    color: Color32,
+) {
+    if !on {
+        let line = if hovered { p.text } else { p.muted };
+        let stroke = Stroke::new(1.5, line);
+        painter.rect_stroke(r, p.corner.tick, stroke, egui::StrokeKind::Inside);
+        return;
+    }
+    painter.rect_filled(r, p.corner.tick, color);
+    let c = r.center();
+    let mark = vec![
+        c + egui::vec2(-3.6, 0.2),
+        c + egui::vec2(-1.1, 2.8),
+        c + egui::vec2(3.8, -2.6),
+    ];
+    painter.line(mark, Stroke::new(2.0, p.on_fill));
+}
+
+/// A box to tick with its text beside it: use it instead of `ui.checkbox`, whose empty box
+/// can hardly be seen on a card. `changed()` is true on the frame it was ticked or unticked.
+pub fn checkbox(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
+    const BOX: f32 = 16.0;
+    const GAP: f32 = 8.0;
+    let p = palette(ui.ctx());
+    let font = egui::FontId::proportional(p.size.body);
+    let room = (ui.available_width() - BOX - GAP).max(60.0);
+    let galley = ui.painter().layout(text.to_owned(), font, p.text, room);
+    let row = BOX.max(galley.size().y);
+    let size = egui::vec2(
+        BOX + GAP + galley.size().x,
+        row.max(ui.spacing().interact_size.y),
+    );
+    let (rect, mut r) = ui.allocate_exact_size(size, egui::Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, text));
+    if ui.is_rect_visible(rect) {
+        let left = rect.left_center();
+        let square =
+            egui::Rect::from_center_size(left + egui::vec2(BOX / 2.0, 0.0), egui::Vec2::splat(BOX));
+        tick(ui.painter(), &p, square, *on, r.hovered(), p.accent);
+        let at = left + egui::vec2(BOX + GAP, -galley.size().y / 2.0);
+        ui.painter().galley(at, galley, p.text);
+    }
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// An on/off switch, for settings (calmer than a column of checkboxes).
 /// Returns the response; `changed()` is true on the frame it was flipped.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
@@ -433,7 +485,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, ""));
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(r.id, *on);
-        let (off, off_knob) = match (p.style.coloured, r.hovered()) {
+        let (off, off_knob) = match (p.style.coloured || !p.dark, r.hovered()) {
             (true, true) => (p.muted, p.panel),
             (true, false) => (p.muted.lerp_to_gamma(p.panel, 0.4), p.panel),
             (false, true) => (p.muted, p.text),

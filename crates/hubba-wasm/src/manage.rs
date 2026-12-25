@@ -1243,7 +1243,7 @@ fn pointed(r: egui::Response) -> egui::Response {
 }
 
 fn filled(ui: &mut Ui, p: &Palette, text: &str, fill: egui::Color32) -> bool {
-    let b = egui::Button::new(RichText::new(text).color(p.on_fill))
+    let b = egui::Button::new(RichText::new(text).color(p.on_accent(ui.is_enabled())))
         .filled(p, fill)
         .corner_radius(p.corner.button);
     pointed(ui.add(b)).clicked()

@@ -203,7 +203,7 @@ impl AiPanel {
         self.instructions(ui, p, app, clicked);
         if app.target == Target::Claude {
             ui.add_space(4.0);
-            ui.checkbox(&mut self.claude_by_hand, "Show how to do it by hand");
+            theme::checkbox(ui, &mut self.claude_by_hand, "Show how to do it by hand");
             if self.claude_by_hand {
                 claude_by_hand(ui, p, launch);
             }
@@ -234,8 +234,10 @@ impl AiPanel {
                 ui.label("Can keep the board up to date by itself");
             } else {
                 let mut on = added.is_some();
-                let check = egui::Checkbox::new(&mut on, "Keeps the board up to date by itself");
-                if ui.add_enabled(self.busy.is_none(), check).changed() {
+                let text = "Keeps the board up to date by itself";
+                let check =
+                    ui.add_enabled_ui(self.busy.is_none(), |ui| theme::checkbox(ui, &mut on, text));
+                if check.inner.changed() {
                     let work = if on {
                         ai_apps::add_instructions
                     } else {
@@ -359,7 +361,7 @@ impl AiPanel {
                     .color(p.muted),
             );
         }
-        ui.checkbox(&mut self.other_by_hand, "Show how to do it by hand");
+        theme::checkbox(ui, &mut self.other_by_hand, "Show how to do it by hand");
         if self.other_by_hand {
             if apps.iter().any(|a| a.target == Target::Claude) {
                 claude_by_hand(ui, p, launch);
