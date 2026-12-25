@@ -42,8 +42,9 @@ pub use ui::start_new_task;
 use hubba_core::shortcuts::Shortcut;
 use hubba_core::sync::SyncHub;
 
-use hubba_core::plugin::args;
+use hubba_core::plugin::{args, Banner, BannerTone};
 use hubba_core::serde_json::{json, Value};
+use hubba_core::storage::Rescue;
 use hubba_core::{
     JsonStore, Plugin, PluginContext, SearchAction, SearchItem, ToolResult, ToolSpec,
 };
@@ -93,6 +94,34 @@ pub struct TasksPlugin {
     reminded: HashSet<(u64, Forgot)>,
     /// The same for tasks left In progress, which `list_tasks` mentions.
     reminded_quiet: HashSet<u64>,
+    /// The file with the tasks was damaged, and the person hasn't been told yet.
+    rescue: Option<Rescue>,
+}
+
+/// Tells that the file with the tasks was damaged, and what hubba did about it.
+fn rescue_banner(r: Rescue) -> Banner {
+    let (tone, title, text) = match r.back_to {
+        Some(t) => (
+            BannerTone::Good,
+            format!(
+                "The file with your tasks was damaged. hubba went back to how it was {}",
+                versions_ui::when(t)
+            ),
+            "Other times to go back to are in a board's ··· menu, under Older versions. The \
+             damaged file is kept.",
+        ),
+        None => (
+            BannerTone::Bad,
+            "The file with your tasks was damaged, and there was no older version".to_owned(),
+            "hubba starts with an empty board. The damaged file is kept in hubba's data folder.",
+        ),
+    };
+    Banner {
+        tone,
+        title,
+        text: text.to_owned(),
+        button: "OK".to_owned(),
+    }
 }
 
 struct SyncState {
@@ -174,6 +203,7 @@ impl TasksPlugin {
             });
         }
         Self {
+            rescue: store.rescue(),
             store,
             // Drafts are saved as they are typed.
             view: ctx.store(ID, "view.json").saved_often(),
@@ -206,6 +236,7 @@ impl TasksPlugin {
             keys_checked: None,
             archive_checked: None,
             reminded: HashSet::new(),
+            rescue: None,
             reminded_quiet: HashSet::new(),
         }
     }
@@ -1256,6 +1287,7 @@ impl Plugin for TasksPlugin {
         self.view.reload_if_changed();
         if self.store.reload_if_changed() {
             self.ui.external_change = true;
+            self.rescue = self.store.rescue();
         }
         // Also when the task's page isn't shown any more.
         ui::save_typed(self);
@@ -1334,6 +1366,15 @@ impl Plugin for TasksPlugin {
 
     fn run_action(&mut self, action_id: &str) {
         self.ui.asked = Some(action_id.to_owned());
+    }
+
+    fn banner(&self) -> Option<Banner> {
+        self.rescue.map(rescue_banner)
+    }
+
+    fn banner_clicked(&mut self) {
+        self.store.rescue_seen();
+        self.rescue = None;
     }
 
     fn go_home(&mut self) {
@@ -2667,6 +2708,31 @@ let (n, archived) = b.board_counts(&d.name);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An AI's hubba may be the one that finds the damage: the window tells all the same,
+    /// until the person has seen it.
+    #[test]
+    fn a_damaged_file_is_told_about_until_seen() {
+        let dir = std::env::temp_dir().join(format!("hubba-rescue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = PluginContext::new(&dir);
+        let mut p = TasksPlugin::new(&ctx);
+        p.store.update(|b| b.create("Water").id);
+        p.store.keep_version().unwrap();
+        assert_eq!(p.banner(), None);
+        drop(p);
+        std::fs::write(ctx.plugin_dir(ID).join("tasks.json"), [0; 12]).unwrap();
+
+        drop(TasksPlugin::new(&ctx));
+        let mut p = TasksPlugin::new(&ctx);
+        assert_eq!(p.board().tasks.len(), 1);
+        let b = p.banner().unwrap();
+        assert!(b.title.contains("went back to"), "{}", b.title);
+        p.banner_clicked();
+        assert_eq!(p.banner(), None);
+        assert_eq!(TasksPlugin::new(&ctx).banner(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// T-199: an AI plans its work as steps and ticks them.
     #[test]

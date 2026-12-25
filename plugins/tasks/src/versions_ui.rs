@@ -74,7 +74,7 @@ fn heading(ts: i64) -> &'static str {
 }
 
 /// "today at 14:02", "yesterday at 18:00", "on 21 Dec 18:04".
-fn when(ts: i64) -> String {
+pub fn when(ts: i64) -> String {
     match days_ago(ts) {
         Some(0) => format!("today at {}", local_clock(ts)),
         Some(1) => format!("yesterday at {}", local_clock(ts)),
