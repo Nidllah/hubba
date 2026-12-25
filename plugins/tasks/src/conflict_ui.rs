@@ -110,7 +110,7 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                     .corner_radius(p.corner.pill)
                     .inner_margin(Margin::symmetric(10, 3))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Conflict").size(p.size.small).color(p.on_fill));
+                        ui.label(RichText::new("Conflict").size(p.size.small).color(p.on_warning()));
                     });
                 ui.label(RichText::new(task.key()).number(p).color(p.muted));
                 ui.label(RichText::new(&task.title).size(p.size.task).title(p));

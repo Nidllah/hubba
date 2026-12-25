@@ -620,7 +620,7 @@ fn conflict_button(ui: &mut egui::Ui, p: &Palette, n: usize, after: f32) -> bool
         n => format!("{n} tasks changed on two devices"),
     };
     let button = |text: String| {
-        egui::Button::new(RichText::new(text).color(p.on_fill))
+        egui::Button::new(RichText::new(text).color(p.on_warning()))
             .filled(p, p.warning)
             .corner_radius(p.corner.pill)
     };
@@ -2317,7 +2317,7 @@ fn waiting_badge(
         p.warning
     };
     let text = RichText::new(text).size(p.size.small).bold(p);
-    let badge = theme::badge(ui, p, text.color(p.on_fill), fill);
+    let badge = theme::badge(ui, p, text.color(p.on_warning()), fill);
     let click = ui
         .interact(badge.rect.expand2(egui::vec2(0.0, 4.0)), id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
