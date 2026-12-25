@@ -192,6 +192,7 @@ fn page(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
                 ui.set_max_width(visible.clamp(200.0, 900.0));
                 add(ui);
             });
+        hubba_core::focus::follow(ui);
     });
 }
 pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
@@ -321,6 +322,7 @@ fn side_panel(
                             }
                             View::List | View::Files(_) | View::Networks => {}
                         }
+                        hubba_core::focus::follow(ui);
                     });
                 });
         });
@@ -530,6 +532,8 @@ fn clickable_card(
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // A click on a text is a click on the card.
+                ui.style_mut().interaction.selectable_labels = false;
                 add(ui);
             });
     });

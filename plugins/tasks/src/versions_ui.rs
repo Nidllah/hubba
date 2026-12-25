@@ -446,7 +446,9 @@ fn time_picker(ui: &mut egui::Ui, v: &Versions) -> Option<usize> {
             for i in 0..v.list.len() {
                 ui.selectable_value(&mut picked, i, label(i));
             }
-        });
+        })
+        .response
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     (picked != v.picked).then_some(picked)
 }
 

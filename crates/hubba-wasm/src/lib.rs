@@ -1025,6 +1025,7 @@ impl Plugin for WasmPlugin {
                         self.info_card(ui);
                     }
                 });
+                hubba_core::focus::follow(ui);
             });
     }
 

@@ -498,7 +498,11 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
             (false, true) => (p.muted, p.text),
             (false, false) => (p.line, p.text),
         };
-        let track = if *on { p.accent } else { off };
+        let track = match (*on, r.hovered()) {
+            (true, true) => p.accent.lerp_to_gamma(p.text, 0.2),
+            (true, false) => p.accent,
+            (false, _) => off,
+        };
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, track);
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
@@ -506,7 +510,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
         ui.painter()
             .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, knob);
     }
-    r
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A small framed box with a colour dot, an optional label and "▾" (T-73): the closed

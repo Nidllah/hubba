@@ -1046,6 +1046,7 @@ impl HubApp {
                                     });
                                 }
                             });
+                            hubba_core::focus::follow(ui);
                         });
                 });
             });
@@ -1795,6 +1796,7 @@ impl eframe::App for HubApp {
             sidebar::Edge::Still => self.sidebar_moving = None,
         }
         self.plugin_dialogs(ui);
+        hubba_core::focus::ring(ui.ctx(), &p);
         let unseen = self.hidden || ui.input(|i| i.viewport().minimized == Some(true));
         self.web.update(ui.ctx(), frame, unseen);
         if let Some(place) = self.place() {
@@ -2235,6 +2237,11 @@ fn brand(ui: &mut egui::Ui, p: &Palette, pictures: &Pictures, with_name: bool) -
     let width = mark + name_size.map_or(0.0, |s| gap + s.x);
     let (r, resp) = ui.allocate_exact_size(egui::vec2(width, mark), Sense::click());
     let mark_rect = egui::Rect::from_min_size(r.min, egui::vec2(mark, mark));
+    if resp.hovered() {
+        let around = r.expand2(egui::vec2(6.0, 4.0));
+        ui.painter()
+            .rect_filled(around, p.corner.nav, p.nav_hover());
+    }
     if !pictures.paint_logo(ui.painter(), mark_rect) {
         crate::logo::paint_mark(ui.painter(), mark_rect, p.dark, p.line);
     }

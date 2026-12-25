@@ -288,7 +288,9 @@ pub fn section_label(ui: &mut Ui, p: &Palette, text: &str) {
     if p.style.label != Label::Plain {
         label = label.extra_letter_spacing(1.2);
     }
-    ui.label(label.color(soft(p.label, p.detail.labels)));
+    let label = label.color(soft(p.label, p.detail.labels));
+    // Not something to mark and copy, so without the text cursor.
+    ui.add(egui::Label::new(label).selectable(false));
 }
 
 /// The same, for a part of the task panel, where a theme may dress it up.

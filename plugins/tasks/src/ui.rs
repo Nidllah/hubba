@@ -1743,6 +1743,7 @@ pub(crate) fn card_list(
             ui.allocate_space(egui::vec2(width, extra));
         }
     }
+    hubba_core::focus::follow(ui);
 }
 
 /// What happened to an edge that can be dragged.
@@ -3323,7 +3324,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             for x in Priority::ALL {
                                 ui.selectable_value(&mut pr, x, x.label());
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if pr != task.priority {
                         store.update(|b| {
                             b.get_mut(id).map(|t| {
@@ -3474,6 +3477,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             if theme::text_button(ui, "Delete task", p.size.item, theme::Tone::Danger).clicked() {
                 safety.request(crate::safety_ui::Removal::Task(id));
             }
+            hubba_core::focus::follow(ui);
         });
     if left_field {
         save_typed(plugin);
