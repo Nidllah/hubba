@@ -352,7 +352,7 @@ pub enum Tone {
     Quiet,
     /// Accent-coloured text, like a link.
     Link,
-    /// Warning-coloured text (Unpair, Delete task).
+    /// Red text, for what removes something (Unpair, Delete task).
     Danger,
     /// A small "✕": grey at rest, red on hover.
     Remove,
@@ -370,7 +370,7 @@ pub fn text_button(ui: &mut Ui, text: &str, size: f32, tone: Tone) -> egui::Resp
     let (rest, hover) = match tone {
         Tone::Quiet => (p.muted, p.text),
         Tone::Link => (p.accent, p.accent),
-        Tone::Danger => (p.warning, p.warning),
+        Tone::Danger => (p.danger, p.danger),
         Tone::Remove => (p.muted, p.danger),
     };
     let mut rt = RichText::new(text)

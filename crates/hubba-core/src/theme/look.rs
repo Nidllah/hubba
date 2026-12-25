@@ -189,9 +189,11 @@ pub struct Palette {
     pub accent: Color32,
     pub success: Color32,
     pub warning: Color32,
-    /// Red for "remove" crosses on hover and other destructive things.
+    /// Red for what deletes or removes something, and only for that: `warning` says that
+    /// something waits for you.
     pub danger: Color32,
-    /// Text on a button filled with the accent, success, warning or danger colour.
+    /// Text on a button filled with the accent, success or danger colour. On the warning
+    /// colour: [`Self::on_warning`].
     pub on_fill: Color32,
     /// Behind the text you write in a field.
     pub field: Color32,

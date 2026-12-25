@@ -111,7 +111,7 @@ impl UninstallWindow {
                         self.data_dir.display()
                     )
                 };
-                let color = if self.delete_data { p.warning } else { p.muted };
+                let color = if self.delete_data { p.danger } else { p.muted };
                 ui.label(RichText::new(note).size(p.size.note).color(color));
             }
             None => {
