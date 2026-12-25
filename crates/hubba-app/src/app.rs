@@ -364,6 +364,19 @@ impl HubApp {
         }
     }
 
+    /// A page was picked in the sidebar. The one that is open goes back to where it starts
+    /// (Devices leaves Networks, Tasks its archive).
+    fn page_clicked(&mut self, i: usize) {
+        if i == self.selected && !self.show_settings {
+            let plugin = &mut self.plugins[i];
+            if let Err(e) = crate::guard::guard(|| plugin.go_home()) {
+                self.crashed.insert(plugin.id(), e);
+            }
+        } else {
+            self.select(i);
+        }
+    }
+
     /// Runs every frame the search bar is drawn. Costs nearly nothing unless the query
     /// or a plugin's data changed: items are prepared once per change, not per keystroke
     /// (T-85), and nothing is prepared until the user actually searches.
@@ -535,7 +548,7 @@ impl HubApp {
             }
         }
         if let Some(i) = clicked {
-            self.select(i);
+            self.page_clicked(i);
         }
         let end = ui.cursor().top();
 
@@ -874,7 +887,7 @@ impl HubApp {
             }
         }
         if let Some(i) = clicked {
-            self.select(i);
+            self.page_clicked(i);
         }
         let end = ui.cursor().top();
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {

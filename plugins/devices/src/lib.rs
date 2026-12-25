@@ -425,6 +425,10 @@ impl Plugin for DevicesPlugin {
         self.ui.open_device(item_id);
     }
 
+    fn go_home(&mut self) {
+        self.ui.go_to_location("");
+    }
+
     fn location(&self) -> String {
         self.ui.location()
     }
@@ -1135,6 +1139,19 @@ mod agent_tools {
     }
 
     /// T-152: an agent can hide hubba on a network, and only that.
+    #[test]
+    fn a_click_in_the_sidebar_leaves_networks() {
+        let (mut p, d) = plugin("home");
+        for sub_page in ["@networks", "@this", "@files:abcdef123456:"] {
+            p.go_to_location(sub_page);
+            assert!(p.location().starts_with(sub_page));
+            p.go_home();
+            assert_eq!(p.location(), "");
+        }
+        drop(p);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[test]
     fn agents_can_hide_but_not_trust() {
         let (mut p, d) = plugin("net");
