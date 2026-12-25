@@ -314,7 +314,7 @@ impl Host {
         Ok(self
             .stores
             .entry(name.to_owned())
-            .or_insert_with(|| ctx.store(id, name)))
+            .or_insert_with(|| ctx.store(id, name).saved_often()))
     }
 
     /// Load the newest `name` and keep everyone else from saving it until the answer is

@@ -588,7 +588,7 @@ impl Manager {
         let id = offer.plugin().id();
         let update = match (now, changes) {
             (Now::Same(have), Some(changes)) => Some((*have, changes)),
-            (Now::Same(_), None) => {
+            (Now::Same(have), None) if have.is_in_place(id, self.ctx.data_dir()) => {
                 return Err(format!(
                     "{} is installed already. Updates show up in the list.",
                     offer.plugin().name()
@@ -599,6 +599,7 @@ impl Manager {
                 let id = update.unwrap_or(id);
                 return Err(format!("`{id}` is not installed any more"));
             }
+            // New, or its file is damaged or gone: put back like a new one, with its data.
             (now, None) => {
                 return Ok(Box::new(Shown {
                     own_file: now == Now::OwnFile,
@@ -606,7 +607,7 @@ impl Manager {
                     forms: self.forms(&offer, |_| true),
                     offer,
                     update: None,
-                    ai: false,
+                    ai: matches!(now, Now::Same(_)) && self.permissions.ai_may_use(id),
                     error: None,
                 }))
             }

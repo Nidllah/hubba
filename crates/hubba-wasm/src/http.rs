@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -133,7 +133,12 @@ impl Target {
 /// `location` (from a redirect) as a full URL, seen from `url`.
 fn resolve(url: &str, location: &str) -> Option<String> {
     let location = location.split('#').next()?.trim();
-    if location.contains("://") {
+    // Not "/login?next=http://…", which is a place on the same server.
+    if location
+        .split(['/', '?'])
+        .next()
+        .is_some_and(|start| start.ends_with(':'))
+    {
         return Some(location.to_owned());
     }
     let uri: ureq::http::Uri = url.parse().ok()?;
@@ -216,12 +221,14 @@ impl Requests {
             return Some(json!({"error": "unknown request (already picked up?)"}));
         };
         let answer = match wait {
-            None => rx.try_recv().ok(),
-            Some(d) => match rx.recv_timeout(d) {
-                Ok(a) => Some(a),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => Some(json!({"error": "request failed"})),
-            },
+            None => rx.try_recv().map_err(|e| e == TryRecvError::Disconnected),
+            Some(d) => rx
+                .recv_timeout(d)
+                .map_err(|e| e == RecvTimeoutError::Disconnected),
+        };
+        let answer = match answer {
+            Ok(a) => Some(a),
+            Err(gone) => gone.then(|| json!({"error": "request failed"})),
         };
         if answer.is_some() {
             self.running.remove(&handle);
@@ -619,7 +626,18 @@ mod tests {
         assert_eq!(at("/z"), "https://a.com:8443/z");
         assert_eq!(at("z"), "https://a.com:8443/x/z");
         assert_eq!(at("?q=2"), "https://a.com:8443/x/y?q=2");
+        let login = "/login?next=http://a.com/z";
+        assert_eq!(at(login), format!("https://a.com:8443{login}"));
         assert_eq!(resolve("https://a.com", "z").unwrap(), "https://a.com/z");
+    }
+
+    #[test]
+    fn a_request_whose_thread_died_ends() {
+        let mut r = super::Requests::default();
+        r.running.insert(1, std::sync::mpsc::channel().1);
+        let answer = r.poll(1, None).unwrap();
+        assert_eq!(answer["error"], "request failed");
+        assert!(r.running.is_empty());
     }
 
     #[test]

@@ -1236,7 +1236,7 @@ impl HubApp {
         );
         ui.add_space(6.0);
         if ui.button("Uninstall hubba…").clicked() {
-            let started = std::env::current_exe().and_then(|exe| {
+            let started = hubba_core::exe::path().and_then(|exe| {
                 std::process::Command::new(exe)
                     .arg("uninstall")
                     .arg("--data-dir")

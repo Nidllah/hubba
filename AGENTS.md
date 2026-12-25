@@ -32,6 +32,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/theme/fjord.rs …   A theme each (its fonts and pictures are in assets/themes/)
   src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
   src/edit.rs            How a text field is left: saved, or put back with Esc (rule 6)
+  src/exe.rs             Path of the running hubba (use it, not `current_exe`: see there)
   src/web.rs             Web addresses in text: where one ends, which site it goes to
   src/web_page.rs        A web page on a plugin's page: its place, how it is doing, its cookies
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the
@@ -434,7 +435,11 @@ enough:
   inside a plugin; see `plugins/devices/src/service.rs`). Agent tools that need the
   service can drop requests in a JSON file the service polls (`outbox.json` there).
 - **History.** `JsonStore` keeps old versions of each file in `.history/` (one copy per
-  10 min at most, compressed and sparser with age; `history.rs`). Use `.without_history()` for machine state and secrets.
+  10 min at most, compressed and sparser with age; `history.rs`). A file that can't be read
+  any more is replaced with the newest version there that can. Use `.without_history()` for
+  machine state and `.private()` for secrets.
+- **Power cuts.** A save waits until the data is on the disk (some milliseconds). For a
+  file that is saved while someone types or drags, add `.saved_often()`, so it doesn't.
 
 ## What CI checks (free, on GitHub's servers)
 

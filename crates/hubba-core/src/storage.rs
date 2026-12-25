@@ -2,7 +2,8 @@
 //!
 //! [`JsonStore`] keeps one value of type `T` in memory and mirrors it to a JSON file.
 //! Writes are atomic (write to a temp file, then rename), so a crash never leaves a
-//! half-written file. If another process (the MCP server, a future sync service…)
+//! half-written file, and real data is on the disk before it takes the old file's place, so
+//! neither does a power cut. If another process (the MCP server, a future sync service…)
 //! changes the file, [`JsonStore::reload_if_changed`] picks the change up.
 //!
 //! **One at a time.** The window and every `hubba mcp` change the same files. A change is
@@ -16,7 +17,8 @@
 //! **History.** Before a file is overwritten, the old version is put aside in
 //! `<folder>/.history/<file name>/` (see [`history`]). So even a bad edit, a bug or a sync
 //! mistake can be undone by hand. Turn it off with [`JsonStore::without_history`] for
-//! files that only hold machine state.
+//! files that only hold machine state. A file that can't be read when it is opened is
+//! replaced with the newest old version that can.
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write as _};
@@ -139,12 +141,25 @@ impl Drop for Tidying {
     }
 }
 
+/// The value while someone changes it. If that panics, what is half done must not stay: the
+/// next save would write it to the file. (A plugin that panics is only turned off, and may
+/// be turned on again.)
+struct Changing<'a, T: Serialize + DeserializeOwned + Default>(&'a mut JsonStore<T>);
+
+impl<T: Serialize + DeserializeOwned + Default> Drop for Changing<'_, T> {
+    fn drop(&mut self) {
+        self.0.go_back();
+    }
+}
+
 pub struct JsonStore<T> {
     path: PathBuf,
     lock_file: PathBuf,
     data: T,
     stamp: Option<Stamp>,
     history: bool,
+    /// See [`JsonStore::saved_often`].
+    flush: bool,
     /// Only for this user of the computer ([`JsonStore::private`]).
     private: bool,
     /// Unix time of the newest history copy, once known.
@@ -166,28 +181,33 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// Load `path`, or start from `T::default()` if it doesn't exist yet.
     ///
     /// If the file exists but isn't a readable `T`, it is renamed to
-    /// `<name>.broken-<unix time>` (never deleted) and the store starts empty. If the disk
-    /// won't let us read it, it is left alone: nothing is saved over it (see
-    /// [`Self::unsaved`]) until it can be read.
+    /// `<name>.broken-<unix time>` (never deleted), and the newest readable old version
+    /// takes its place. Without one the store starts empty. If the disk won't let us read
+    /// it, it is left alone: nothing is saved over it (see [`Self::unsaved`]) until it can
+    /// be read.
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
+        let lock_file = Turn::lock_file(&path);
         let (data, stamp) = match Self::read_patiently(&path) {
             Ok(Some(v)) => v,
             Ok(None) => (T::default(), None),
             Err(err) => {
                 eprintln!("hubba: could not read {}: {err}", path.display());
-                if err.kind() == io::ErrorKind::InvalidData {
-                    let _ = put_aside(&path);
-                }
-                (T::default(), None)
+                let repaired = if err.kind() == io::ErrorKind::InvalidData {
+                    Self::repair(&path, &lock_file)
+                } else {
+                    None
+                };
+                repaired.unwrap_or_default()
             }
         };
         Self {
-            lock_file: Turn::lock_file(&path),
+            lock_file,
             path,
             data,
             stamp,
             history: true,
+            flush: true,
             private: false,
             last_history: None,
             tidying: Tidying::default(),
@@ -208,6 +228,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             data,
             stamp: None,
             history: false,
+            flush: false,
             private: false,
             last_history: None,
             tidying: Tidying::default(),
@@ -222,6 +243,14 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// Don't keep old versions of this file (for caches, status files, secrets).
     pub fn without_history(mut self) -> Self {
         self.history = false;
+        self.saved_often()
+    }
+
+    /// For a file saved at every key press or many times a minute: don't wait for the disk
+    /// each time (some milliseconds). If the power is cut right after, the newest old
+    /// version is used instead.
+    pub fn saved_often(mut self) -> Self {
+        self.flush = false;
         self
     }
 
@@ -236,20 +265,50 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// of it are kept. (On Windows the user's own folder is closed to others already.)
     pub fn private(mut self) -> Self {
         self.private = true;
-        self.without_history()
+        self.history = false;
+        // One made before it was private, or put there by the user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let open = fs::metadata(&self.path).is_ok_and(|m| m.permissions().mode() & 0o77 != 0);
+            if open {
+                let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
+            }
+        }
+        self
     }
 
     /// Where old versions of this file are kept.
     pub fn history_dir(&self) -> PathBuf {
-        let name = self
-            .path
-            .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
-        self.path
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(".history")
-            .join(name)
+        history_dir(&self.path)
+    }
+
+    /// Put a file that can't be understood aside, and the newest old version that can in
+    /// its place.
+    fn repair(path: &Path, lock_file: &Path) -> Option<(T, Option<Stamp>)> {
+        let _turn = Turn::take(lock_file, TURN_WAIT).ok();
+        // Another hubba may have been here first.
+        match Self::read(path) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
+            r => return r.ok()?,
+        }
+        put_aside(path).ok()?;
+        let tmp = new_version(path);
+        for copy in history::copies(&history_dir(path)).into_iter().rev() {
+            let Ok(bytes) = copy.read() else { continue };
+            let mut file = File::create(&tmp).ok()?;
+            file.write_all(&bytes).and_then(|()| file.sync_all()).ok()?;
+            drop(file);
+            // Read from the file and not with `from_slice`: serde would build all the code
+            // that reads `T` a second time.
+            if matches!(Self::read(&tmp), Ok(Some(_))) {
+                eprintln!("hubba: went back to {}", copy.path.display());
+                fs::rename(&tmp, path).ok()?;
+                return Self::read(path).ok()?;
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        None
     }
 
     /// The old versions of this file, oldest first.
@@ -298,6 +357,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         Ok(())
     }
 
+    #[inline(never)] // all the code that reads `T`: once in the program is enough
     fn read(path: &Path) -> io::Result<Option<(T, Option<Stamp>)>> {
         let before = stamp(path);
         let text = match fs::read_to_string(path) {
@@ -352,7 +412,9 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// The same, but wait at most this long for someone else who is saving.
     pub fn update_within<R>(&mut self, wait: Duration, f: impl FnOnce(&mut T) -> R) -> R {
         let turn = self.hold_within(wait);
-        let r = f(&mut self.data);
+        let changing = Changing(self);
+        let r = f(&mut changing.0.data);
+        std::mem::forget(changing);
         // `turn` lives until the file is written.
         let saved = turn.and_then(|_turn| self.write());
         self.note_result(saved);
@@ -363,7 +425,9 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
     /// For work that usually finds nothing to do.
     pub fn update_if<R>(&mut self, f: impl FnOnce(&mut T) -> (bool, R)) -> R {
         let turn = self.hold();
-        let (changed, r) = f(&mut self.data);
+        let changing = Changing(self);
+        let (changed, r) = f(&mut changing.0.data);
+        std::mem::forget(changing);
         if changed {
             let saved = turn.and_then(|_turn| self.write());
             self.note_result(saved);
@@ -405,15 +469,22 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
 
     /// Drop a change that couldn't be saved and go back to what the file says.
     pub fn forget_unsaved(&mut self) {
-        if self.unsaved.take().is_some() {
-            match Self::read_patiently(&self.path) {
-                Ok(Some((data, stamp))) => (self.data, self.stamp) = (data, stamp),
-                Ok(None) => (self.data, self.stamp) = (T::default(), None),
-                // Read by the next reload, once it can be.
-                Err(_) => self.stamp = None,
-            }
-            self.generation += 1;
+        if self.unsaved.is_some() {
+            self.go_back();
         }
+    }
+
+    /// Forget what is in memory and use what the file says.
+    #[cold]
+    #[inline(never)] // every `update` has a call to it, for a panic
+    fn go_back(&mut self) {
+        self.unsaved = None;
+        // If it can't be read now, the next reload does, or the next change.
+        (self.data, self.stamp) = Self::read_patiently(&self.path)
+            .unwrap_or_default()
+            .unwrap_or_default();
+        self.generation += 1;
+        self.reads += 1;
     }
 
     fn note_result(&mut self, saved: io::Result<()>) {
@@ -513,9 +584,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
                 self.path.display()
             );
         }
-        // Not the name an older hubba uses (it takes no turns), so the two never write
-        // into the same file.
-        let tmp = self.path.with_extension("json.new");
+        let tmp = new_version(&self.path);
         let mut file = if self.private {
             create_private(&tmp)?
         } else {
@@ -528,6 +597,10 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
             if file.metadata()?.modified()? <= last {
                 file.set_modified(last + Duration::from_millis(1))?;
             }
+        }
+        // Or a power cut may leave the new name on the disk and nothing in it.
+        if self.flush {
+            file.sync_all()?;
         }
         drop(file);
         // Ours for certain, whoever writes right after us.
@@ -543,6 +616,17 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         self.generation += 1;
         Ok(())
     }
+}
+
+fn history_dir(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default();
+    path.with_file_name(".history").join(name)
+}
+
+/// Where the next version of a file is written before it gets the file's name. Not the name
+/// an older hubba uses (it takes no turns), so the two never write into the same file.
+fn new_version(path: &Path) -> PathBuf {
+    path.with_extension("json.new")
 }
 
 /// Rename a file that can't be understood, so it is never written over.
@@ -640,8 +724,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
+            let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(), 0o600);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(JsonStore::<Data>::open(&path).private().get().n, 2);
+            assert_eq!(mode(), 0o600);
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -798,6 +885,62 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A plugin that panics halfway is turned off and may be turned on again: what it had
+    /// half done was saved by its next change.
+    #[test]
+    fn a_change_that_panics_leaves_no_trace() {
+        let dir = temp_dir("panics");
+        let path = dir.join("data.json");
+        let mut a: JsonStore<List> = JsonStore::open(&path);
+        a.update(|d| d.items.extend([1, 2, 3]));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            a.update(|d| {
+                let items = std::mem::take(&mut d.items);
+                d.items.extend(items.iter().map(|n| 6 / (2 - n)));
+            });
+        }));
+        assert!(caught.is_err());
+        assert_eq!(a.get().items, [1, 2, 3]);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            a.update_if(|d| -> (bool, ()) { panic!("halfway, {:?}", d.items.pop()) });
+        }));
+        assert!(caught.is_err());
+        assert_eq!(a.get().items, [1, 2, 3]);
+        a.update(|d| d.items.push(4));
+        assert_eq!(JsonStore::<List>::open(&path).get().items, [1, 2, 3, 4]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What a power cut can leave: the right name and size, and only zeros.
+    #[test]
+    fn a_broken_file_is_replaced_with_the_newest_readable_version() {
+        let dir = temp_dir("repair");
+        let path = dir.join("data.json");
+        let mut a: JsonStore<Data> = JsonStore::open(&path);
+        a.update(|d| d.n = 1);
+        a.keep_version().unwrap();
+        a.update(|d| d.n = 2);
+        a.keep_version().unwrap();
+        a.update(|d| d.n = 3);
+        let last = a.versions().pop().unwrap().time;
+        drop(a);
+        // The newest copy didn't make it either.
+        let copies = dir.join(".history").join("data.json");
+        fs::write(copies.join(format!("{}.json", last + 1)), [0; 12]).unwrap();
+        fs::write(&path, [0; 12]).unwrap();
+
+        let mut a: JsonStore<Data> = JsonStore::open(&path);
+        assert_eq!(a.get().n, 2);
+        // Also for someone who opens it before it is saved again.
+        assert_eq!(JsonStore::<Data>::open(&path).get().n, 2);
+        a.update(|d| d.n += 10);
+        assert_eq!(JsonStore::<Data>::open(&path).get().n, 12);
+        let broken = fs::read_dir(&dir).unwrap().flatten();
+        let broken = broken.filter(|e| e.file_name().to_string_lossy().contains(".broken-"));
+        assert_eq!(broken.count(), 1, "the broken file is kept");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn broken_file_is_kept_aside() {
         let dir = temp_dir("broken");
@@ -806,8 +949,9 @@ mod tests {
         fs::write(&path, "{ not json").unwrap();
         let s: JsonStore<Data> = JsonStore::open(&path);
         assert_eq!(s.get(), &Data::default());
-        let backups = fs::read_dir(&dir).unwrap().count();
-        assert_eq!(backups, 1);
+        let files = fs::read_dir(&dir).unwrap().flatten();
+        let files = files.filter(|e| e.file_name() != ".locks");
+        assert_eq!(files.count(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

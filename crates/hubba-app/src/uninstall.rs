@@ -180,7 +180,7 @@ fn remove_data(data_dir: &Path, standard: &Path) -> (bool, String) {
 /// away and deleted as soon as this process exits (`self_replace` does that), and the
 /// install folder is removed with it.
 fn remove_program() -> (bool, String) {
-    let exe = match std::env::current_exe() {
+    let exe = match hubba_core::exe::path() {
         Ok(e) => e,
         Err(e) => return (false, format!("Can't find hubba's own path: {e}")),
     };
@@ -249,7 +249,7 @@ pub fn registry_file(exe: &Path, version: &str, size_kb: u64) -> String {
 pub fn register_windows() {
     #[cfg(windows)]
     {
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = hubba_core::exe::path() else {
             return;
         };
         if !is_installed_on_windows(&exe) {

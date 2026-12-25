@@ -36,7 +36,9 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, PostThreadMessageW,
     SetCursorPos, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION,
@@ -348,9 +350,11 @@ impl State {
                 return false;
             }
             let prev = self.last.replace(pt).unwrap_or(pt);
-            // Not while dragging something (a window, a selection) on this computer.
+            // Not while dragging something (a window, a selection) on this computer. With
+            // any button: its release would go to the device, and here it would stay down.
             // SAFETY: plain query.
-            if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0 {
+            let down = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+            if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(down) {
                 return false;
             }
             let Ok(r) = self.routes.read() else {

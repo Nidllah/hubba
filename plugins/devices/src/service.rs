@@ -754,8 +754,12 @@ pub struct Service {
 
 impl Service {
     pub fn start(ctx: &PluginContext) -> Result<Self, String> {
-        let mut id_store: JsonStore<IdentityFile> =
-            ctx.store(crate::ID, "identity.json").without_history();
+        let mut id_store: JsonStore<IdentityFile> = ctx.store(crate::ID, "identity.json").private();
+        // Certain about what is there first: with a new identity, every other device would
+        // have to be paired again.
+        let _turn = id_store
+            .hold()
+            .map_err(|e| format!("Can't read who this computer is: {e}"))?;
         let identity = match Identity::from_file(id_store.get()) {
             Some(id) => id,
             None => {

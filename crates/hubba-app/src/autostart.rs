@@ -37,7 +37,7 @@ pub fn set(on: bool, data_dir: &Path) -> Result<(), String> {
     if !on {
         return imp::remove().map(|_| ());
     }
-    let exe = std::env::current_exe().map_err(|e| format!("Can't find hubba's own path: {e}"))?;
+    let exe = hubba_core::exe::path().map_err(|e| format!("Can't find hubba's own path: {e}"))?;
     imp::add(&exe, &launch_args(data_dir, &crate::standard_data_dir()))
 }
 

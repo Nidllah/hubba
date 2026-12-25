@@ -51,7 +51,7 @@ impl Click {
             // A second start asks the running window to show itself.
             Click::Hubba => {
                 if let Ok(child) =
-                    std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn())
+                    hubba_core::exe::path().and_then(|exe| std::process::Command::new(exe).spawn())
                 {
                     crate::commands::reap(child);
                 }
