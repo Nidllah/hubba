@@ -46,7 +46,8 @@ use crate::link::{self, LinkCmd, LinkTx};
 use crate::links;
 use crate::model::{
     now_ms, Access, Action, BrowseResult, BrowseResults, CommandResult, Outbox, PairedDevice,
-    Script, Settings, Snapshot, SnapshotDevice, SnapshotNetwork, SnapshotTransfer,
+    Script, Settings, Snapshot, SnapshotDevice, SnapshotNetwork, SnapshotTransfer, Unfinished,
+    WaitingFile,
 };
 use crate::net::{Gate, Kind, KnownNetwork, Network, Watch};
 use crate::notify;
@@ -402,6 +403,8 @@ pub enum Event {
         data: String,
     },
     Transfer(TransferUpdate),
+    /// A file is being received into this folder.
+    ReceivingIn(PathBuf),
     Seen(Announce, IpAddr),
     Clipboard(String),
     /// The local clipboard, read because the user asked to send it to one device.
@@ -979,6 +982,10 @@ impl Service {
             window: ctx.clone(),
             settings,
             outbox: ctx.store(crate::ID, "outbox.json").without_history(),
+            // (Which files someone sends is nobody else's business.)
+            unfinished: ctx.store(crate::ID, "transfers.json").private(),
+            to_send_changed: false,
+            last_part_check: None,
             snapshot: ctx.store(crate::ID, "status.json").without_history(),
             browse_results: ctx.store(crate::ID, "browse.json").without_history(),
             links: HashMap::new(),
@@ -1601,6 +1608,12 @@ struct Core {
     transfers: Vec<TransferView>,
     /// Files waiting to be sent, per device, until the device confirms they're saved.
     queued: HashMap<String, Vec<(u64, PathBuf, Option<String>)>>,
+    /// The same on the disk, for the next start.
+    unfinished: JsonStore<Unfinished>,
+    /// `queued` is shorter than on the disk: saved within a second, not once per file.
+    to_send_changed: bool,
+    /// When half files that never became whole were last looked for.
+    last_part_check: Option<Instant>,
     clip_tx: Sender<ClipReq>,
     /// The text we last saw on (or put on) the local clipboard.
     last_clip: String,
@@ -1731,6 +1744,9 @@ const BROWSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// At most this many listings or file requests from other devices at once (each reads
 /// the disk on its own thread, so a slow disk never holds up the rest).
 const MAX_SERVING: usize = 4;
+/// Most folders remembered as received into, and how often they are looked through.
+const MAX_FOLDERS: usize = 50;
+const PART_CHECK: Duration = Duration::from_hours(24);
 /// The smallest share of the Files page either side can have.
 pub const MIN_SPLIT: f32 = 0.2;
 /// How long a file asked for into a folder ([`Shared::expect_file`]) may take to start,
@@ -1795,6 +1811,7 @@ impl Core {
         self.start_desk();
         self.battery = battery::read();
         self.last_battery_check = Some(Instant::now());
+        self.queue_from_last_time();
         self.publish();
         let mut last_tick = Instant::now();
         let mut silence = Silence::default();
@@ -1832,6 +1849,7 @@ impl Core {
             }
         }
         self.shared.stop();
+        self.save_queue();
         for l in self.links.values() {
             let _ = l.tx.send(LinkCmd::Close);
         }
@@ -1873,6 +1891,10 @@ impl Core {
             self.apply_networks();
             changed = true;
         }
+        if self.to_send_changed {
+            self.save_queue();
+        }
+        self.remove_old_parts();
         // Agent requests.
         self.outbox.reload_if_changed();
         if !self.outbox.get().requests.is_empty() {
@@ -2476,6 +2498,7 @@ impl Core {
                 data,
             } => self.on_doc(&peer, doc, hash, data),
             Event::Transfer(u) => self.on_transfer(u),
+            Event::ReceivingIn(folder) => self.remember_folder(&folder),
             Event::Seen(a, ip) => {
                 self.on_seen(a, ip);
             }
@@ -2912,9 +2935,7 @@ impl Core {
     fn on_transfer(&mut self, u: TransferUpdate) {
         let peer_name = self.name_of(&u.key.peer);
         if u.state.finished() && !u.key.incoming {
-            if let Some(q) = self.queued.get_mut(&u.key.peer) {
-                q.retain(|(tid, ..)| *tid != u.key.tid);
-            }
+            self.unqueue(&u.key);
         }
         let i = match self.transfers.iter().position(|t| t.key == u.key) {
             Some(i) => i,
@@ -3062,8 +3083,8 @@ impl Core {
                 }
             }
             Command::Cancel(key) => {
-                if let Some(q) = self.queued.get_mut(&key.peer) {
-                    q.retain(|(tid, ..)| *tid != key.tid);
+                if !key.incoming {
+                    self.unqueue(&key);
                 }
                 if let Some(l) = self.links.get(&key.peer) {
                     let _ = l.tx.send(LinkCmd::Cancel {
@@ -3251,34 +3272,9 @@ impl Core {
         if !self.shared.is_paired(&id) {
             return;
         }
-        let peer_name = self.name_of(&id);
         for path in paths {
             let tid = self.shared.next_id();
-            let name = path
-                .file_name()
-                .map_or_default(|n| n.to_string_lossy().into_owned());
-            self.queued
-                .entry(id.clone())
-                .or_default()
-                .push((tid, path.clone(), dest.clone()));
-            if let Some(d) = &dest {
-                self.sent_into.insert((id.clone(), tid), d.clone());
-            }
-            self.transfers.push(TransferView {
-                key: TransferKey {
-                    peer: id.clone(),
-                    tid,
-                    incoming: false,
-                },
-                name,
-                peer_name: peer_name.clone(),
-                size: std::fs::metadata(&path).map_or(0, |m| m.len()),
-                done: 0,
-                state: TransferState::Waiting,
-                finished_at: 0,
-                started: Instant::now(),
-                start_done: 0,
-            });
+            self.queue(&id, tid, path.clone(), dest.clone());
             if let Some(l) = self.links.get(&id) {
                 let _ = l.tx.send(LinkCmd::SendFile {
                     tid,
@@ -3287,6 +3283,116 @@ impl Core {
                 });
             }
         }
+        self.save_queue();
+    }
+
+    /// Show a file as waiting, and send it when the device is there.
+    fn queue(&mut self, id: &str, tid: u64, path: PathBuf, dest: Option<String>) {
+        let name = path
+            .file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned());
+        if let Some(d) = &dest {
+            self.sent_into.insert((id.to_owned(), tid), d.clone());
+        }
+        self.transfers.push(TransferView {
+            key: TransferKey {
+                peer: id.to_owned(),
+                tid,
+                incoming: false,
+            },
+            name,
+            peer_name: self.name_of(id),
+            size: std::fs::metadata(&path).map_or(0, |m| m.len()),
+            done: 0,
+            state: TransferState::Waiting,
+            finished_at: 0,
+            started: Instant::now(),
+            start_done: 0,
+        });
+        let queue = self.queued.entry(id.to_owned()).or_default();
+        queue.push((tid, path, dest));
+    }
+
+    /// This file isn't waiting any more.
+    fn unqueue(&mut self, key: &TransferKey) {
+        if let Some(q) = self.queued.get_mut(&key.peer) {
+            q.retain(|(tid, ..)| *tid != key.tid);
+            self.to_send_changed = true;
+        }
+    }
+
+    /// Files that were waiting when hubba was closed.
+    fn queue_from_last_time(&mut self) {
+        for f in self.unfinished.get().to_send.clone() {
+            // Unpaired since: not sent to it any more.
+            if self.shared.is_paired(&f.device_id) {
+                self.queue(&f.device_id, f.tid, f.path.into(), f.folder);
+            }
+        }
+    }
+
+    fn save_queue(&mut self) {
+        self.to_send_changed = false;
+        let mut to_send = Vec::new();
+        for (device_id, files) in &self.queued {
+            // (A name that isn't text can't be saved. It waits until hubba is closed.)
+            to_send.extend(files.iter().filter_map(|(tid, path, folder)| {
+                Some(WaitingFile {
+                    device_id: device_id.clone(),
+                    tid: *tid,
+                    path: path.to_str()?.to_owned(),
+                    folder: folder.clone(),
+                })
+            }));
+        }
+        // Each device's own files stay in order.
+        to_send.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        self.unfinished.update_if(|u| {
+            let changed = u.to_send != to_send;
+            u.to_send = to_send;
+            (changed, ())
+        });
+    }
+
+    fn remember_folder(&mut self, folder: &Path) {
+        let Some(folder) = folder.to_str().map(str::to_owned) else {
+            return;
+        };
+        self.unfinished.update_if(|u| {
+            if u.received_in.contains(&folder) {
+                return (false, ());
+            }
+            u.received_in.push(folder);
+            let too_many = u.received_in.len().saturating_sub(MAX_FOLDERS);
+            u.received_in.drain(..too_many);
+            (true, ())
+        });
+    }
+
+    /// Now and then, remove halves of files that never came whole.
+    fn remove_old_parts(&mut self) {
+        if self
+            .last_part_check
+            .is_some_and(|t| t.elapsed() < PART_CHECK)
+        {
+            return;
+        }
+        self.last_part_check = Some(Instant::now());
+        let received_in = &self.unfinished.get().received_in;
+        let mut folders: Vec<PathBuf> = received_in.iter().map(PathBuf::from).collect();
+        folders.push(self.shared.download_dir());
+        // On its own thread: a network folder may take long to say that it is gone.
+        spawn("hubba-parts", move || {
+            for folder in folders {
+                let removed = crate::model::remove_old_parts(&folder);
+                if removed > 0 {
+                    eprintln!(
+                        "hubba: removed {removed} half-received file(s) in {}",
+                        folder.display()
+                    );
+                }
+            }
+        });
     }
 
     /// Whether a paired device may browse our shared folders.
@@ -3941,6 +4047,7 @@ impl Core {
         }
         self.update_known_ips();
         self.queued.remove(id);
+        self.save_queue();
         self.pairing.remove(id);
         // Right now, not at the next tick: until then it would still be trusted, and not
         // be told that it's unpaired if it came back within that second.

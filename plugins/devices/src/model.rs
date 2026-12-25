@@ -569,6 +569,56 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .expect("some number is free")
 }
 
+/// `transfers.json`: what must go on after hubba was closed in the middle of it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Unfinished {
+    /// Files the other device hasn't said it saved. In the order they are sent.
+    pub to_send: Vec<WaitingFile>,
+    /// Folders where files were received lately, newest last: half a file may be left
+    /// there (see [`remove_old_parts`]).
+    pub received_in: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WaitingFile {
+    pub device_id: String,
+    /// Kept too: the device knows a file it already has by it.
+    pub tid: u64,
+    pub path: String,
+    /// The folder on that device, if not its download folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// Half a file that hasn't grown for this long is not continued any more.
+pub const PART_KEPT: std::time::Duration = std::time::Duration::from_hours(7 * 24);
+
+/// Remove what is left in `folder` of files that never came whole ([`part_path`]) and
+/// haven't grown for [`PART_KEPT`]. Nothing else is touched. Returns how many.
+pub fn remove_old_parts(folder: &Path) -> usize {
+    let mut removed = 0;
+    for f in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = f.file_name();
+        let ours = name.to_str().and_then(|n| {
+            let key = n.strip_prefix('.')?.strip_suffix(".hubba-part")?;
+            Some(key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        // (Of a link, this is the link itself: it stays.)
+        let old = |m: std::fs::Metadata| {
+            let age = m.modified().ok()?.elapsed().ok()?;
+            Some(m.is_file() && age > PART_KEPT)
+        };
+        if ours == Some(true)
+            && f.metadata().ok().and_then(old) == Some(true)
+            && std::fs::remove_file(f.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Where a file being received is kept until it is complete. The name is stable for
 /// the same file from the same device, so a broken transfer can continue later.
 pub fn part_path(dir: &Path, sender: &str, name: &str, size: u64) -> PathBuf {
@@ -692,6 +742,33 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(1_400_000), "1.4 MB");
         assert_eq!(human_size(820_000), "820 KB");
+    }
+
+    #[test]
+    fn only_old_halves_of_files_are_removed() {
+        let d = std::env::temp_dir().join(format!("hubba-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let old = std::time::SystemTime::now() - PART_KEPT - std::time::Duration::from_mins(1);
+        let make = |path: PathBuf, is_old: bool| {
+            let f = std::fs::File::create(&path).unwrap();
+            if is_old {
+                f.set_modified(old).unwrap();
+            }
+            path
+        };
+        let gone = make(part_path(&d, "a", "old.iso", 1), true);
+        let stay = [
+            make(part_path(&d, "a", "new.iso", 1), false),
+            make(d.join("holiday.jpg"), true),
+            make(d.join(".notes.hubba-part"), true),
+            make(d.join("0123456789abcdef.hubba-part"), true),
+        ];
+        assert_eq!(remove_old_parts(&d), 1);
+        assert!(!gone.exists());
+        assert!(stay.iter().all(|p| p.exists()));
+        assert_eq!(remove_old_parts(&d.join("not there")), 0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

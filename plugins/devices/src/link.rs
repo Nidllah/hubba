@@ -1284,6 +1284,7 @@ impl Link {
         })?;
         match opened {
             Ok((file, part, have, hasher)) => {
+                let _ = self.shared.events.send(Event::ReceivingIn(dir));
                 self.incoming.insert(
                     id,
                     InFile {
