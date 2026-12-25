@@ -2674,6 +2674,8 @@ impl Core {
                 }
             });
             self.update_known_ips();
+            // Our name, in case it changed after this connection's own hello was made.
+            let _ = tx.send(LinkCmd::Send(self.shared.hello()));
             // The desk first: then a device's Commands (with its screen) come after its
             // own monitors, and an older version is told apart by sending none.
             let _ = tx.send(LinkCmd::Send(self.desk_msg()));
@@ -4055,7 +4057,8 @@ impl Core {
         self.notice(format!("Paired with {name}."));
         // What we allow here (commands, links, mouse and keyboard) is only sent to paired
         // devices: the link came up before the pairing, so send it now. Otherwise the
-        // other side only learns it at the next reconnect.
+        // other side only learns it at the next reconnect. The same goes for a new name.
+        self.send_to(id, self.shared.hello());
         self.send_to(id, self.desk_msg());
         self.send_to(id, self.commands_msg(id));
         self.send_to(id, self.files_msg(id));

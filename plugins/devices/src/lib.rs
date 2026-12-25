@@ -1763,6 +1763,41 @@ mod end_to_end {
         tidy("hugeboard");
     }
 
+    /// Its new name went only to paired devices, so the other one kept the old name until
+    /// the next connection.
+    #[test]
+    fn renamed_between_connecting_and_pairing() {
+        let (da, db) = (temp("renamed-a"), temp("renamed-b"));
+        let (ctx_a, ctx_b) = (
+            PluginContext::new(da.join("data")),
+            PluginContext::new(db.join("data")),
+        );
+        let a = Service::start(&ctx_a).unwrap();
+        let b = Service::start(&ctx_b).unwrap();
+        wait_for(&a, &b, "start", |sa, sb| sa.port != 0 && sb.port != 0);
+        b.send(Command::ConnectTo(format!("127.0.0.1:{}", a.status().port)));
+        wait_for(&a, &b, "connection", |sa, sb| {
+            sa.devices.iter().any(|d| d.connected) && sb.devices.iter().any(|d| d.connected)
+        });
+        let (a_id, b_id) = (a.status().my_id, b.status().my_id);
+        a.send(Command::SetName("Desk".into()));
+        b.send(Command::SetName("Laptop".into()));
+        wait_for(&a, &b, "renamed", |sa, sb| {
+            sa.my_name == "Desk" && sb.my_name == "Laptop"
+        });
+        pair(&a, &b, &a_id, &b_id);
+        wait_for(&a, &b, "the new names", |sa, sb| {
+            sa.devices
+                .iter()
+                .any(|d| d.id == b_id && d.name == "Laptop")
+                && sb.devices.iter().any(|d| d.id == a_id && d.name == "Desk")
+        });
+        drop((a, b));
+        for dir in [da, db] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn pair_and_send_a_file() {
         let (da, db) = (temp("a"), temp("b"));
