@@ -147,8 +147,11 @@ impl Pictures {
             self.textures.insert(key.clone(), Tex::Loading);
             let (tx, ctx) = (self.tx.clone(), ctx.clone());
             let path = store.path(id);
+            // The graphics card can't take more: a screenshot of a whole long web page
+            // would crash hubba.
+            let side = ctx.input(|i| i.max_texture_side) as u32;
             std::thread::spawn(move || {
-                let fit = (!key.1).then_some(THUMB_PX);
+                let fit = if key.1 { (side, side) } else { THUMB_PX };
                 let r = path
                     .ok_or_else(|| "bad id".to_owned())
                     .and_then(|p| crate::images::decode(&p, fit))
@@ -440,6 +443,27 @@ mod tests {
         let e = super::save_file(&store, &text).unwrap_err();
         assert_eq!(e, "notes.txt isn't a PNG or JPEG picture");
         assert!(super::save_file(&store, &dir).is_err(), "a folder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Clicking such a picture closed hubba: no graphics card takes a side that long.
+    #[test]
+    fn a_very_tall_picture_can_be_shown_full_size() {
+        let dir = std::env::temp_dir().join(format!("hubba-tall-{}", std::process::id()));
+        let store = crate::images::Images::new(&dir);
+        let img = store.save_rgba(4, 5000, vec![200; 4 * 4 * 5000]).unwrap();
+        let ctx = hubba_core::egui::Context::default();
+        let most = ctx.input(|i| i.max_texture_side);
+        assert!(most < 5000);
+        let mut pics = super::Pictures::default();
+        let shown = loop {
+            pics.poll(&ctx);
+            if let Some(t) = pics.texture(&ctx, &store, &img.id, true) {
+                break t.resolution();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(shown[1], most);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

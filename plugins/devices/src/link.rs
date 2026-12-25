@@ -1,6 +1,7 @@
 //! One encrypted connection to one other device, run on its own thread.
 //!
-//! The thread owns the socket and the TLS state. It:
+//! The thread owns the TLS state; two more only read and write the socket, so it never
+//! waits for the network with something to do. It:
 //! - sends what the service asks it to ([`LinkCmd`]),
 //! - streams files (one at a time, in order, resuming where a broken transfer stopped),
 //! - receives files straight to disk and checks them with SHA-256,
@@ -12,6 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,7 +23,7 @@ use rustls::pki_types::ServerName;
 use crate::crypto::{fingerprint, hex};
 use crate::guard::Slot;
 use crate::input::InputIn;
-use crate::model::{part_path, safe_file_name, unique_path};
+use crate::model::{part_path, safe_file_name};
 use crate::service::{Ends, Event, Shared, TransferKey, TransferState, TransferUpdate};
 use crate::wire::{self, Frame, InputEv, Msg};
 
@@ -149,6 +151,10 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How many raw chunks the socket reader may run ahead of the link (about 1 MB).
 const READ_AHEAD: usize = 16;
 
+/// While this much still waits to go out, no more file pieces or mouse moves are added:
+/// what matters more would have to wait behind them.
+const PLENTY: usize = 256 * 1024;
+
 /// Connect to `addr` and run the link. Blocks until the link ends; call on a new thread.
 pub fn run_outgoing(shared: Arc<Shared>, addr: SocketAddr, expect: Option<String>) {
     // Only over a network we may use (T-152).
@@ -184,10 +190,66 @@ struct Tls {
     /// Raw bytes from the socket reader thread, once the link is up. An empty chunk
     /// means the other side closed the connection.
     from_reader: Option<Receiver<Inbound>>,
+    /// Writes to the socket, once the link is up.
+    writer: Option<Writer>,
+}
+
+/// A thread that writes to the socket, so the link never waits there. If both sides did,
+/// each sending a big file, neither read any more and both stood still.
+struct Writer {
+    tx: Sender<Vec<u8>>,
+    /// Bytes given to it that aren't written yet.
+    waiting: Arc<AtomicUsize>,
+    /// Closes when it is done.
+    done: Receiver<()>,
+}
+
+impl Writer {
+    fn start(mut sock: TcpStream, wake: SyncSender<Inbound>) -> io::Result<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (ending, done) = std::sync::mpsc::channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let left = waiting.clone();
+        std::thread::Builder::new()
+            .name("hubba-devices-write".into())
+            .spawn(move || {
+                let _ending: Sender<()> = ending;
+                for bytes in rx {
+                    if sock.write_all(&bytes).is_err() {
+                        // The reader notices, and the link ends once it has handled what
+                        // still came in.
+                        let _ = sock.shutdown(Shutdown::Both);
+                        return;
+                    }
+                    let before = left.fetch_sub(bytes.len(), Ordering::AcqRel);
+                    if before >= PLENTY && before - bytes.len() < PLENTY {
+                        // Full means the link has plenty to wake up for already.
+                        let _ = wake.try_send(Inbound::Wake);
+                    }
+                }
+            })?;
+        Ok(Self { tx, waiting, done })
+    }
+
+    fn send(&self, bytes: Vec<u8>) {
+        self.waiting.fetch_add(bytes.len(), Ordering::AcqRel);
+        // It only stops when the connection is gone, which the reader tells.
+        let _ = self.tx.send(bytes);
+    }
 }
 
 impl Tls {
     fn flush(&mut self) -> io::Result<()> {
+        if let Some(writer) = &self.writer {
+            let mut bytes = Vec::new();
+            while self.conn.wants_write() {
+                self.conn.write_tls(&mut bytes)?;
+            }
+            if !bytes.is_empty() {
+                writer.send(bytes);
+            }
+            return Ok(());
+        }
         while self.conn.wants_write() {
             self.conn.write_tls(&mut self.sock)?;
         }
@@ -202,6 +264,25 @@ impl Tls {
             self.flush()?;
         }
         Ok(())
+    }
+
+    /// Is enough on its way out already (see [`PLENTY`])? The link is woken when it isn't.
+    fn has_plenty(&self) -> bool {
+        self.writer
+            .as_ref()
+            .is_some_and(|w| w.waiting.load(Ordering::Acquire) >= PLENTY)
+    }
+
+    /// Say goodbye and close, giving what is on its way out up to `wait` to get there.
+    fn close(&mut self, wait: Duration) {
+        self.conn.send_close_notify();
+        let _ = self.flush();
+        if let Some(Writer { tx, done, .. }) = self.writer.take() {
+            drop(tx);
+            let _ = done.recv_timeout(wait);
+        }
+        // Wakes the reader thread, which then ends.
+        let _ = self.sock.shutdown(Shutdown::Both);
     }
 
     fn send_msg(&mut self, msg: &Msg) -> io::Result<()> {
@@ -299,15 +380,18 @@ impl Tls {
         Ok(true)
     }
 
-    /// From now on a thread of its own reads the socket, with no timeout, and the link
-    /// waits on a channel instead.
+    /// From now on one thread reads the socket and one writes to it, with no timeouts, and
+    /// the link waits on a channel instead.
     ///
     /// Waiting on the socket with a short read timeout is not safe on Windows: once a
     /// receive times out the socket's state is undefined, and the link sooner or later
     /// dies with "Overlapped I/O operation is in progress" (os error 997).
     /// Returns a sender that can wake the link (see [`LinkTx`]).
-    fn start_reader(&mut self) -> io::Result<SyncSender<Inbound>> {
+    fn start_threads(&mut self) -> io::Result<SyncSender<Inbound>> {
         self.sock.set_read_timeout(None)?;
+        // The link itself notices a silent device (see [`DEAD_AFTER`]). One that reads
+        // through a big file may well take nothing for longer than a timeout here.
+        self.sock.set_write_timeout(None)?;
         let mut sock = self.sock.try_clone()?;
         let (tx, rx) = std::sync::mpsc::sync_channel(READ_AHEAD);
         let wake = tx.clone();
@@ -315,6 +399,7 @@ impl Tls {
             .name("hubba-devices-read".into())
             .spawn(move || read_socket(&mut sock, &tx))?;
         self.from_reader = Some(rx);
+        self.writer = Some(Writer::start(self.sock.try_clone()?, wake.clone())?);
         Ok(wake)
     }
 }
@@ -360,6 +445,7 @@ fn run(
         conn,
         sock,
         from_reader: None,
+        writer: None,
     };
     let Some((peer_id, hello, mut inbuf)) = handshake(&shared, &mut tls) else {
         if expect.is_some() {
@@ -374,7 +460,7 @@ fn run(
             return;
         }
     }
-    let Ok(wake) = tls.start_reader() else {
+    let Ok(wake) = tls.start_threads() else {
         if expect.is_some() {
             let _ = shared.events.send(Event::ConnectFailed { addr, expect });
         }
@@ -417,10 +503,7 @@ fn run(
         eprintln!("hubba devices: link to {addr} ended: {e}");
     }
     let _ = shared.input.send(InputIn::Gone(peer_id.clone()));
-    tls.conn.send_close_notify();
-    let _ = tls.flush();
-    // Wakes the reader thread, which then ends.
-    let _ = tls.sock.shutdown(Shutdown::Both);
+    tls.close(Duration::from_secs(if why.is_ok() { 10 } else { 1 }));
     let _ = shared.events.send(Event::Down {
         conn: conn_id,
         peer: peer_id,
@@ -659,10 +742,13 @@ impl Link {
                     Err(TryRecvError::Empty) => break,
                 }
             }
-            let evs = self
-                .input
-                .lock()
-                .map_or_default(|mut q| std::mem::take(&mut *q));
+            let evs = if tls.has_plenty() {
+                Vec::new()
+            } else {
+                self.input
+                    .lock()
+                    .map_or_default(|mut q| std::mem::take(&mut *q))
+            };
             if !evs.is_empty() {
                 self.mouse.sending(&evs);
                 // The other side takes no more than this from one message.
@@ -759,6 +845,9 @@ impl Link {
         done: u64,
         state: TransferState,
     ) {
+        if incoming {
+            self.shared.file_moved_on(&self.peer, tid, state.finished());
+        }
         let _ = self.shared.events.send(Event::Transfer(TransferUpdate {
             key: TransferKey {
                 peer: self.peer.clone(),
@@ -836,56 +925,54 @@ impl Link {
             }
             return Ok(false);
         }
-        if f.done_sent || f.file.is_none() {
+        if f.done_sent || f.file.is_none() || tls.has_plenty() {
             return Ok(false);
         }
-        // Send up to 1 MB per round, then look at incoming messages again.
+        // One piece, then look at incoming messages again.
         let mut buf = vec![0u8; wire::CHUNK];
-        for _ in 0..4 {
-            let file = f.file.as_mut().expect("checked above");
-            // Never more than was offered: the file may be growing (a log, a download).
-            let want = (f.size - f.sent).min(wire::CHUNK as u64) as usize;
-            let n = match file.read(&mut buf[..want]) {
-                Ok(n) => n,
-                Err(e) => {
-                    let (tid, name) = (f.tid, f.name.clone());
-                    self.out.pop_front();
-                    self.send(
-                        tls,
-                        &Msg::FileCancel {
-                            id: tid,
-                            reason: "could not read the file".into(),
-                        },
-                    )?;
-                    self.update(
-                        tid,
-                        false,
-                        &name,
-                        0,
-                        0,
-                        TransferState::Failed(format!("could not read the file: {e}")),
-                    );
-                    return Ok(false);
-                }
-            };
-            if n > 0 {
-                if let Some(h) = f.hasher.as_mut() {
-                    h.update(&buf[..n]);
-                }
-                f.sent += n as u64;
-                self.last_sent = Instant::now();
-                tls.send(&wire::encode_chunk(f.tid, &buf[..n]))?;
-            }
-            if n == 0 || f.sent >= f.size {
-                let sha = f.hasher.take().map_or_default(|h| hex(h.finish().as_ref()));
-                f.done_sent = true;
-                let done = Msg::FileDone {
-                    id: f.tid,
-                    sha256: sha,
-                };
-                self.send(tls, &done)?;
+        let file = f.file.as_mut().expect("checked above");
+        // Never more than was offered: the file may be growing (a log, a download).
+        let want = (f.size - f.sent).min(wire::CHUNK as u64) as usize;
+        let n = match file.read(&mut buf[..want]) {
+            Ok(n) => n,
+            Err(e) => {
+                let (tid, name) = (f.tid, f.name.clone());
+                self.out.pop_front();
+                self.send(
+                    tls,
+                    &Msg::FileCancel {
+                        id: tid,
+                        reason: "could not read the file".into(),
+                    },
+                )?;
+                self.update(
+                    tid,
+                    false,
+                    &name,
+                    0,
+                    0,
+                    TransferState::Failed(format!("could not read the file: {e}")),
+                );
                 return Ok(false);
             }
+        };
+        if n > 0 {
+            if let Some(h) = f.hasher.as_mut() {
+                h.update(&buf[..n]);
+            }
+            f.sent += n as u64;
+            self.last_sent = Instant::now();
+            tls.send(&wire::encode_chunk(f.tid, &buf[..n]))?;
+        }
+        if n == 0 || f.sent >= f.size {
+            let sha = f.hasher.take().map_or_default(|h| hex(h.finish().as_ref()));
+            f.done_sent = true;
+            let done = Msg::FileDone {
+                id: f.tid,
+                sha256: sha,
+            };
+            self.send(tls, &done)?;
+            return Ok(false);
         }
         let f = self.out.front_mut().expect("still there");
         if f.last_progress.elapsed() > PROGRESS_EVERY {
@@ -1065,7 +1152,7 @@ impl Link {
             // Asked for from here, into a folder chosen here (the Files page).
             None => self
                 .shared
-                .expected_folder(&self.peer, &name)
+                .expected_folder(&self.peer, &name, id)
                 .and_then(|f| self.shared.access().resolve(&f).ok())
                 .filter(|d| d.is_dir())
                 .unwrap_or_else(|| self.shared.download_dir()),
@@ -1228,6 +1315,7 @@ impl Link {
             ..
         } = f;
         let ok = received == size && hex(hasher.finish().as_ref()) == sha;
+        let (shared, peer) = (self.shared.clone(), self.peer.clone());
         let saved = self.stay_alive(tls, || {
             file.sync_all()?;
             drop(file);
@@ -1235,9 +1323,11 @@ impl Link {
                 return Err(io::Error::other("the file was damaged on the way"));
             }
             let dir = part.parent().map_or_default(PathBuf::from);
-            let dest = unique_path(&dir, &name);
-            fs::rename(&part, &dest)?;
-            Ok(dest)
+            let mut saved = shared
+                .saved
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            saved.keep((&peer, id, sha), &part, &dir, &name)
         })?;
         match saved {
             Ok(dest) => {
