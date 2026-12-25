@@ -3333,45 +3333,39 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 });
             }
 
-            ui.add_space(8.0);
-            egui::Grid::new("task-fields")
-                .num_columns(2)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Priority").color(p.muted));
-                    let mut pr = task.priority;
-                    let mut shown = RichText::new(pr.label());
-                    if p.style.coloured && pr == Priority::High {
-                        shown = if p.style.loud_high {
-                            RichText::new(format!(" {} ", pr.label().to_uppercase()))
-                                .background_color(p.high_fill)
-                        } else {
-                            shown
-                        };
-                        shown = shown.bold(p).color(p.high);
+            ui.add_space(12.0);
+            theme::section_heading(ui, p, "Priority");
+            let mut pr = task.priority;
+            let mut shown = RichText::new(pr.label());
+            if p.style.coloured && pr == Priority::High {
+                shown = if p.style.loud_high {
+                    RichText::new(format!(" {} ", pr.label().to_uppercase()))
+                        .background_color(p.high_fill)
+                } else {
+                    shown
+                };
+                shown = shown.bold(p).color(p.high);
+            }
+            egui::ComboBox::from_id_salt("task-priority")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for x in Priority::ALL {
+                        ui.selectable_value(&mut pr, x, x.label());
                     }
-                    egui::ComboBox::from_id_salt("task-priority")
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            for x in Priority::ALL {
-                                ui.selectable_value(&mut pr, x, x.label());
-                            }
-                        })
-                        .response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if pr != task.priority {
-                        store.update(|b| {
-                            b.get_mut(id).map(|t| {
-                                t.priority = pr;
-                                t.touch();
-                            })
-                        });
-                    }
-                    ui.end_row();
+                })
+                .response
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if pr != task.priority {
+                store.update(|b| {
+                    b.get_mut(id).map(|t| {
+                        t.priority = pr;
+                        t.touch();
+                    })
                 });
-            ui.add_space(8.0);
-            ui.label(RichText::new("Tags").color(p.muted));
-            ui.add_space(2.0);
+            }
+
+            ui.add_space(12.0);
+            theme::section_heading(ui, p, "Tags");
             let mut open_settings = false;
             let picked = tag_picker(
                 ui,
