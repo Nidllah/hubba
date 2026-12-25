@@ -378,7 +378,7 @@ cargo run -- tools        # see its agent tools
 | `agent_guide` | when an AI connects, and by `hubba_guide` | plain-English how-to for AIs; first paragraph = the short version (see below) |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
 | `go_home` | the page's row in the sidebar is clicked while it is open | back to the start view: close sub-pages and what is open |
-| `has_settings` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, shown in its own card (the plugin's icon + `settings_title`, default: the plugin's name) under Appearance, folded; to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
+| `has_settings` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, shown in its own card (the plugin's icon + `settings_title`, default: the plugin's name) under Plugins, folded; to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
 
 ## Teach the AI your plugin
 

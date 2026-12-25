@@ -402,7 +402,7 @@ pub trait Plugin {
         false
     }
 
-    /// Title of the plugin's settings on the Settings page (Appearance section, folded
+    /// Title of the plugin's settings on the Settings page (Plugins section, folded
     /// away until clicked). Defaults to the plugin's name.
     fn settings_title(&self) -> &'static str {
         self.name()
@@ -439,7 +439,7 @@ fn settings_request_id() -> egui::Id {
     egui::Id::unique("hubba-open-plugin-settings")
 }
 
-/// Ask the app to show this plugin's settings: Settings → Appearance with the plugin's
+/// Ask the app to show this plugin's settings: Settings → Plugins with the plugin's
 /// section unfolded (e.g. from a ⚙ button, T-46). Takes effect next frame.
 pub fn open_settings(ctx: &egui::Context, plugin_id: &str) {
     ctx.data_mut(|d| d.insert_temp(settings_request_id(), plugin_id.to_owned()));
