@@ -110,7 +110,7 @@ def mcp_session(exe, env):
     return took, max(peak_kb, before) / 1024
 
 
-BENCH_CASES = ["fill", "search", "list"]
+BENCH_CASES = ["fill", "search", "list", "draw"]
 
 
 def instructions(exe, case):

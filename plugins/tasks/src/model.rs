@@ -1,6 +1,7 @@
 //! The task data and everything you can do to it, without any UI.
 //! Both the board UI and the agent tools (MCP) go through these functions.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -344,19 +345,15 @@ impl Task {
     /// Has every tag in `tags` (compared with [`tag_key`]). An empty list matches all.
     pub fn has_tags(&self, tags: &[String]) -> bool {
         tags.iter()
-            .all(|w| self.tags.iter().any(|t| tag_key(t) == tag_key(w)))
+            .all(|w| self.tags.iter().any(|t| same_tag(t, w)))
     }
 
     /// Issue (tag "issue" or "bug") or feature (tag "feature"); issue wins if both.
     pub fn kind(&self) -> Option<Kind> {
-        let has = |names: &[&str]| {
-            self.tags
-                .iter()
-                .any(|t| names.contains(&tag_key(t).as_str()))
-        };
-        if has(&["issue", "bug"]) {
+        let has = |name| self.tags.iter().any(|t| same_tag(t, name));
+        if has("issue") || has("bug") {
             Some(Kind::Issue)
-        } else if has(&["feature"]) {
+        } else if has("feature") {
             Some(Kind::Feature)
         } else {
             None
@@ -603,7 +600,23 @@ pub const BLUE: u32 = TAG_COLORS[5].1;
 
 /// How tags are compared: "Issue", "#issue" and "issue" are the same tag.
 pub fn tag_key(tag: &str) -> String {
-    tag.trim().trim_start_matches('#').to_lowercase()
+    tag_name(tag).to_lowercase()
+}
+
+/// A tag without spaces around it and without its "#".
+fn tag_name(tag: &str) -> &str {
+    tag.trim().trim_start_matches('#')
+}
+
+/// Whether two names are the same tag ([`tag_key`]). Asked for every task in every frame, so
+/// names in plain letters are compared where they are.
+pub fn same_tag(a: &str, b: &str) -> bool {
+    let (x, y) = (tag_name(a), tag_name(b));
+    if x.is_ascii() && y.is_ascii() {
+        x.eq_ignore_ascii_case(y)
+    } else {
+        x.to_lowercase() == y.to_lowercase()
+    }
 }
 
 /// What kind of work a task is, from its tags. An issue has a red edge on its card.
@@ -1104,12 +1117,9 @@ impl Board {
         let recent = |a: &&Task, b: &&Task| b.updated_at.cmp(&a.updated_at);
         match sort {
             // Issues (bugs) always come first, whatever their priority (T-55).
-            Sort::Priority => v.sort_by(|a, b| {
-                let issue = |t: &&Task| t.kind() == Some(Kind::Issue);
-                issue(b)
-                    .cmp(&issue(a))
-                    .then(b.priority.cmp(&a.priority))
-                    .then(recent(a, b))
+            Sort::Priority => v.sort_by_cached_key(|t| {
+                let issue = t.kind() == Some(Kind::Issue);
+                Reverse((issue, t.priority, t.updated_at))
             }),
             Sort::Recent => v.sort_by(recent),
             Sort::Oldest => v.sort_by_key(|t| (t.created_at, t.id)),
@@ -1545,9 +1555,7 @@ impl Board {
 
     /// Is task `t` on the board `key` ([`tag_key`] of its name)?
     pub fn on_board(&self, t: &Task, key: &str) -> bool {
-        t.tags
-            .iter()
-            .any(|x| tag_key(x) == key && self.boards.contains_key(key))
+        t.tags.iter().any(|x| same_tag(x, key)) && self.boards.contains_key(key)
     }
 
     /// A board's tags (T-143), most used first: the tags on its tasks (Done included,
@@ -1567,7 +1575,7 @@ impl Board {
         };
         for t in self.tasks.iter().filter(|t| self.on_board(t, &key)) {
             for tag in t.tags.iter().filter(|x| !self.is_board(x)) {
-                match v.iter_mut().find(|x| tag_key(&x.name) == tag_key(tag)) {
+                match v.iter_mut().find(|x| same_tag(&x.name, tag)) {
                     Some(x) => x.count += 1,
                     None => v.push(info(self, tag, 1)),
                 }
@@ -1575,7 +1583,7 @@ impl Board {
         }
         if let Some(b) = self.boards.get(&key) {
             for tag in &b.tags {
-                if !self.is_board(tag) && !v.iter().any(|x| tag_key(&x.name) == tag_key(tag)) {
+                if !self.is_board(tag) && !v.iter().any(|x| same_tag(&x.name, tag)) {
                     v.push(info(self, tag, 0));
                 }
             }
@@ -1949,7 +1957,7 @@ impl Board {
     pub fn tags(&self) -> Vec<TagInfo> {
         let mut v: Vec<TagInfo> = Vec::new();
         for tag in self.tasks.iter().flat_map(|t| &t.tags) {
-            match v.iter_mut().find(|x| tag_key(&x.name) == tag_key(tag)) {
+            match v.iter_mut().find(|x| same_tag(&x.name, tag)) {
                 Some(x) => x.count += 1,
                 None => v.push(TagInfo {
                     name: tag.clone(),
@@ -2302,6 +2310,19 @@ mod tests {
         b.create("d").tags = vec!["Web".into(), "bug".into()];
         assert!(b.rename_tag("bug", "app").is_err());
         assert!(b.rename_tag("Web", "App").is_err());
+    }
+
+    #[test]
+    fn the_same_tag() {
+        let all = [
+            "bug", " #Bug ", "##BUG", "bugs", "", "#", "Å", "å", "#Å ", "İ", "i", "\u{212a}", "k",
+            "ß", "ΟΔΟΣ", "οδος", "a b", "A b",
+        ];
+        for a in all {
+            for b in all {
+                assert_eq!(same_tag(a, b), tag_key(a) == tag_key(b), "{a:?} {b:?}");
+            }
+        }
     }
 
     /// Added again in the second it was removed: a removal wins a tie on other devices, so

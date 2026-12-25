@@ -37,6 +37,7 @@ impl Line {
 pub(crate) fn read(b: &Board, open: Option<&str>, text: &str) -> Line {
     // Names with a space in them can be written too, longest first.
     let mut spaced: Vec<String> = open
+        .filter(|_| text.contains('#'))
         .map_or_default(|o| b.board_tags(o))
         .into_iter()
         .map(|t| t.name)
@@ -69,6 +70,9 @@ pub(crate) fn read(b: &Board, open: Option<&str>, text: &str) -> Line {
     let named = tags.iter().rev().find_map(|t| b.find_board(t));
     line.board = named.map(|d| d.name.clone()).or(open.map(str::to_owned));
     line.elsewhere = named.is_some() && line.board.as_deref().map(tag_key) != open.map(tag_key);
+    if tags.is_empty() {
+        return line;
+    }
     let known = line.board.as_deref().map_or_default(|n| b.board_tags(n));
     for tag in tags {
         let key = tag_key(&tag);
