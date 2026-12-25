@@ -35,7 +35,9 @@ tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 # Only to ask D-Bus whether the panel has a tray (already used by the tray icon itself).
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 # Same winit as eframe; only to run the window through Xwayland under Wayland (T-76).
-winit = { version = "0.30", default-features = false, features = ["x11"] }
+# Its default features draw the window's frame under a Wayland that has none.
+winit = "0.30"
+wgpu = { workspace = true, features = ["gles", "vulkan"] }
 # The window of a web page (web/linux.rs), and looking up WebKitGTK only when one is shown.
 x11rb = { version = "0.13", features = ["shape"] }
 libloading = "0.8"
@@ -43,6 +45,8 @@ libloading = "0.8"
 [target.'cfg(windows)'.dependencies]
 # Same winit as eframe; only for the taskbar's icon, which eframe sets once and never changes.
 winit = { version = "0.30", default-features = false }
+# No Vulkan: see gpu.rs. It was 1 MB of the program.
+wgpu = { workspace = true, features = ["dx12", "gles"] }
 # To change the icon of hubba's own shortcuts (Start menu, pinned to the taskbar), and for
 # the window of a web page (web/windows.rs).
 windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse"] }
@@ -50,6 +54,11 @@ windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_Sys
 webview2-com = "0.39"
 # Whether animations are switched off in Windows (motion.rs). Already here through others.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+# One of eframe's default features: no trembling while the window is resized.
+egui-wgpu = { version = "0.38", default-features = false, features = ["macos-window-resize-jitter-fix"] }
 
 [build-dependencies]
 winresource = "0.1.34"

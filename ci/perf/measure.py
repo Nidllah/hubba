@@ -18,6 +18,11 @@ On Windows and macOS CI only checks the size of the binary:
 
     python ci/perf/measure.py target/release/hubba.exe --size-only=binary_windows_mb
 
+and on Windows that the window opens (the runner has no OpenGL, so this is the Direct3D
+way of crates/hubba-app/src/gpu.rs):
+
+    python ci/perf/measure.py target/release/hubba.exe --opens
+
 What it does, all in a throw-away data folder (never your real data):
   1. `hubba mcp`: creates TASKS tasks with notes and runs searches, like an agent would.
      Measures how long that takes and the MCP server's peak memory.
@@ -218,6 +223,17 @@ def main():
     exe = str(Path(args[0]).resolve())
     if size_only:
         finish({size_only: os.path.getsize(exe) / 1e6}, update, "Binary size")
+        return
+    if "--opens" in sys.argv:
+        with tempfile.TemporaryDirectory(prefix="hubba-perf-", ignore_cleanup_errors=True) as d:
+            env = env_for(d)
+            del env["WGPU_BACKEND"]
+            p, _, ms = start_window(exe, env)
+            time.sleep(3)
+            if p.poll() is not None:
+                sys.exit(f"hubba quit right after the first frame (exit {p.poll()})")
+            stop(p)
+        print(f"the window drew its first frame after {ms} ms")
         return
     if "--bench" in sys.argv:
         results = {f"bench_{case}": instructions(exe, case) for case in BENCH_CASES}

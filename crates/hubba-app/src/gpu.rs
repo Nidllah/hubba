@@ -5,8 +5,12 @@
 //! 30 s after start, 2026-12-08): Vulkan 373 MB, Direct3D 12 360 MB, OpenGL 161 MB.
 //! hubba's flat UI needs nothing the bigger APIs add, so on Windows the window uses
 //! OpenGL when the computer has a driver for it, and wgpu's usual choice otherwise (e.g.
-//! over Remote Desktop, where Direct3D still works). Setting `WGPU_BACKEND` (`dx12`,
-//! `vulkan`, `gl`) still picks one by hand. Other systems keep wgpu's choice.
+//! over Remote Desktop, where Direct3D still works). Setting `WGPU_BACKEND` (`dx12`, `gl`)
+//! still picks one by hand. Other systems keep wgpu's choice.
+//!
+//! The APIs in the program are picked in Cargo.toml: OpenGL and Direct3D 12 on Windows
+//! (every Windows 10 and 11 has the latter, so Vulkan was 1 MB that never ran), OpenGL and
+//! Vulkan on Linux, Metal on macOS.
 
 use eframe::egui_wgpu;
 

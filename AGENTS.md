@@ -453,8 +453,8 @@ enough:
 
 Every pull request and every push to `main` runs `.github/workflows/ci.yml`:
 
-- **Linux, Windows:** fmt, clippy (pedantic, no warnings), all tests, a release
-  build. Rust is pinned in `rust-toolchain.toml`, so a new Rust release can't change
+- **Linux, Windows:** fmt, clippy (pedantic, no warnings) and all tests; next to them a
+  release build, whose window must open. Rust is pinned in `rust-toolchain.toml`, so a new Rust release can't change
   lints or numbers by surprise.
 - **macOS** is not part of it, because GitHub often has no Mac free. `macos.yml` runs the
   same checks on `main` every morning; a red run there is fixed first thing. The pull request
@@ -463,7 +463,7 @@ Every pull request and every push to `main` runs `.github/workflows/ci.yml`:
   `gh workflow run macos.yml --ref main`.
 - **Dependencies:** `cargo deny` (known security holes, licences, sources; rules in
   `deny.toml`) and `cargo machete` (dependencies nothing uses).
-- **Resource budget** (Linux job): `ci/perf/measure.py` seeds 200 tasks through
+- **Resource budget** (Linux release build): `ci/perf/measure.py` seeds 200 tasks through
   `hubba mcp`, opens the window under Xvfb and measures time to first frame, idle CPU,
   memory, threads and how often one wakes up, plus the binary size on every OS.
 - **Benchmarks:** `plugins/tasks/examples/bench.rs` workloads under valgrind count

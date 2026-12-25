@@ -20,7 +20,10 @@ publish = false
 # default_fonts: the app has them through eframe anyway; the devices plugin draws its
 # "being controlled" bar with them outside any window (bar.rs), tests included.
 egui = { version = "0.38", features = ["default_fonts"] }
-eframe = "0.38"
+# Its default features, but the graphics APIs are picked per system in hubba-app.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu_no_default_features", "x11"] }
+# The one eframe uses. Only to pick its graphics APIs.
+wgpu = { version = "30", default-features = false, features = ["parking_lot", "std", "wgsl"] }
 serde = { version = "1", features = ["derive"] }
 # raw_value: a plugin file's data stays text (hubba-wasm), not a tree 30 times its size.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
