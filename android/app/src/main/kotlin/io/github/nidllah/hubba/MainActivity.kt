@@ -228,8 +228,10 @@ class MainActivity : Activity() {
                     .show()
             }
         }
-        title("Found on this wifi")
-        if (found.isEmpty()) note("Looking for computers running hubba…")
+        title(if (paired.isEmpty()) "Found on this wifi" else "Not paired yet")
+        if (found.isEmpty()) {
+            note(if (paired.isEmpty()) "Looking for computers running hubba…" else "No other computers on this wifi.")
+        }
         for (d in found) {
             button("Pair with ${d.getString("name")} (${d.getString("address")})") {
                 ask("pair") { put("device", d.getString("id")) }

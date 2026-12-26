@@ -146,6 +146,17 @@ picture("1-wifi")
 assert not find("Found on this wifi"), "it may not look for anyone before the answer"
 press("Yes, it")
 
+# "Here I am", as every computer on the wifi says it. (Broadcasts don't get out of the
+# emulator or into it, so it comes from the phone's own address on the wifi.)
+phone_ip = re.search(r"inet (\S+)/", sh("ip -4 addr show wlan0"))[1]
+here_i_am = json.dumps({"hubba": 1, "id": "ab" * 32, "name": "On the wifi", "port": 41821})
+for to in (phone_ip, "255.255.255.255"):
+    name = f"Wifi {to}"
+    say = here_i_am.replace("On the wifi", name).replace("abab", "ab" + f"{len(to):02x}")
+    flag = "-b " if to.endswith("255") else ""
+    print(sh(f"echo '{say}' | nc -u {flag}-w 1 -s {phone_ip} {to} 41820; ss -lun", check=False))
+    until(f"a computer that says it is here ({to}) is listed", lambda: find(f"Pair with {name}"), 20)
+
 press("Connect by address")
 until("the address can be typed", lambda: find("The computer"))
 sh("input text " + f"{computer.ip}:{computer.state['port']}")
