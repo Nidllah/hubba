@@ -27,6 +27,36 @@ fn launch_args(data_dir: &Path, standard: &Path) -> Vec<String> {
     args
 }
 
+/// Is this the first start in the tray since the person logged in? Only that one is the
+/// login's own. Someone who quits hubba and opens it again wants to see it, whatever
+/// started it (T-223: a Linux panel may repeat the login's command). True where hubba
+/// can't tell.
+#[cfg(target_os = "linux")]
+pub fn first_since_login(data_dir: &Path) -> bool {
+    // Emptied by the system when the person logs out.
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else {
+        return true;
+    };
+    let session = std::env::var("XDG_SESSION_ID").unwrap_or_default();
+    first_in(Path::new(&dir), &session, data_dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn first_since_login(_data_dir: &Path) -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn first_in(dir: &Path, session: &str, data_dir: &Path) -> bool {
+    let file = dir.join("hubba-login");
+    let now = format!("{session}\n{}", data_dir.display());
+    if std::fs::read_to_string(&file).is_ok_and(|old| old == now) {
+        return false;
+    }
+    let _ = std::fs::write(&file, now);
+    true
+}
+
 /// Is hubba set to start at login on this computer?
 pub fn is_on() -> bool {
     imp::is_on()
@@ -310,6 +340,18 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_first_start_after_login_hides() {
+        let dir = std::env::temp_dir().join(format!("hubba-login-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = Path::new("/home/f/data");
+        assert!(first_in(&dir, "2", data), "the login");
+        assert!(!first_in(&dir, "2", data), "opened again later");
+        assert!(first_in(&dir, "3", data), "the next login");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn standard_data_folder_is_left_out() {
