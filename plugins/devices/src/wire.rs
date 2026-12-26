@@ -605,6 +605,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // megabytes of text: far too slow in the interpreter
     fn an_older_hubba_never_gets_a_frame_it_rejects() {
         let frame = |data: &str| {
             encode_msg(&Msg::SyncDoc {
