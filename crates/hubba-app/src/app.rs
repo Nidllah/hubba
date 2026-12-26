@@ -301,7 +301,7 @@ impl HubApp {
             if let Some(tray) = &mut self.tray {
                 tray.set_theme(theme);
             }
-            crate::app_icon::update_shortcuts(theme, &self.data_dir);
+            crate::app_icon::update_shortcuts(theme, &self.data_dir, ctx);
         }
     }
 
