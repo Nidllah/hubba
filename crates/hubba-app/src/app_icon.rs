@@ -7,13 +7,15 @@
 //!
 //! - **Windows:** `hubba.lnk` in the Start menu and the one Windows made when hubba was
 //!   pinned. The `.exe` file itself keeps hubba's own icon: it can't change while it runs.
-//! - **Linux:** `hubba.desktop`, which `install.sh` made.
+//! - **Linux:** `hubba.desktop`, which `install.sh` made. The panel needs a nudge after that
+//!   ([`NUDGES`]).
 //! - **macOS:** nothing; the Dock takes the theme's icon when hubba starts.
 //!
 //! A shortcut whose icon the person picked is left alone, and a test copy (another data
 //! folder, or a program that isn't the installed one) touches no shortcuts.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use eframe::egui::IconData;
 use hubba_core::theme::Theme;
@@ -96,6 +98,28 @@ pub fn for_new_window(theme: &Theme) -> IconData {
     }
 }
 
+/// Linux: how long after a change of `hubba.desktop` the window's icon is set again.
+///
+/// Cinnamon's panel shows the icon from that file, but draws its button again only when the
+/// window's icon changes, and reads the file a while after it was written. So a button drawn
+/// at the switch still gets the theme before (T-221). Nothing tells when the file has been
+/// read; a slow or busy computer gets a few more chances. Without a change to see, setting
+/// the icon again shows nothing.
+const NUDGES: &[std::time::Duration] = if cfg!(target_os = "linux") {
+    &[
+        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(4),
+        std::time::Duration::from_secs(10),
+    ]
+} else {
+    &[]
+};
+
+/// Set by the thread that waits for [`NUDGES`], taken by [`WindowIcon::follow`].
+static SET_AGAIN: AtomicBool = AtomicBool::new(false);
+
 /// The running window's icon in the taskbar.
 #[derive(Default)]
 pub struct WindowIcon {
@@ -104,14 +128,15 @@ pub struct WindowIcon {
 }
 
 impl WindowIcon {
-    /// Show the theme's icon. Does nothing while neither the theme nor the screen changed,
-    /// so it can be called on every wake.
+    /// Show the theme's icon. Does nothing while neither the theme nor the screen changed
+    /// (and the panel needs no nudge), so it can be called on every wake.
     pub fn follow(&mut self, theme: &Theme, ctx: &eframe::egui::Context, frame: &eframe::Frame) {
         let Some(window) = frame.winit_window() else {
             return;
         };
         let now = Some((theme.id, window.scale_factor()));
-        if self.shown == now {
+        let again = SET_AGAIN.swap(false, Ordering::Relaxed);
+        if self.shown == now && !again {
             return;
         }
         #[cfg(windows)]
@@ -128,7 +153,7 @@ impl WindowIcon {
         }
         // The window was made with the right one.
         #[cfg(not(windows))]
-        if self.shown.is_some_and(|(id, _)| id != theme.id) {
+        if again || self.shown.is_some_and(|(id, _)| id != theme.id) {
             let icon = picture(theme, 256).map(std::sync::Arc::new);
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Icon(icon));
         }
@@ -138,8 +163,7 @@ impl WindowIcon {
 
 /// Give hubba's own shortcuts the theme's icon, in the background. Only what differs is
 /// written, so it is also called at every start (an update may bring a new picture).
-pub fn update_shortcuts(theme: &'static Theme, data_dir: &Path) {
-    use std::sync::atomic::{AtomicU64, Ordering};
+pub fn update_shortcuts(theme: &'static Theme, data_dir: &Path, ctx: &eframe::egui::Context) {
     static NEWEST: AtomicU64 = AtomicU64::new(0);
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -150,29 +174,45 @@ pub fn update_shortcuts(theme: &'static Theme, data_dir: &Path) {
         return;
     };
     let number = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let ctx = ctx.clone();
     let _ = std::thread::Builder::new()
         .name("hubba-icon".into())
         .spawn(move || {
-            let _turn = TURN.lock();
-            // The theme was changed again while this one waited.
-            if NEWEST.load(Ordering::Relaxed) == number {
-                shortcuts::update(theme, &exe);
+            // False when the theme was changed again after this one.
+            let newest = || NEWEST.load(Ordering::Relaxed) == number;
+            let turn = TURN.lock();
+            if !newest() {
+                return;
+            }
+            let changed = shortcuts::update(theme, &exe);
+            drop(turn);
+            if changed {
+                let written = std::time::Instant::now();
+                for after in NUDGES {
+                    std::thread::sleep(after.saturating_sub(written.elapsed()));
+                    if !newest() {
+                        return;
+                    }
+                    SET_AGAIN.store(true, Ordering::Relaxed);
+                    ctx.request_repaint();
+                }
             }
         });
 }
 
-/// Write `bytes` unless the file already has them.
+/// Write `bytes` unless the file already has them. True if it was written.
 #[cfg(not(target_os = "macos"))]
-fn write_if_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_if_new(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path)?;
+    Ok(true)
 }
 
 /// Where the icon files for `hubba.desktop` are. `hubba uninstall` removes the folder.
@@ -184,18 +224,20 @@ pub fn linux_icon_dir(home: &Path) -> std::path::PathBuf {
 mod shortcuts {
     use super::{linux_icon_dir, picture, write_if_new, Path, Theme};
 
-    pub fn update(theme: &Theme, exe: &Path) {
-        if let Some(dirs) = directories::BaseDirs::new() {
-            if let Err(e) = update_in(dirs.home_dir(), theme, exe) {
+    /// True if the menu entry was changed.
+    pub fn update(theme: &Theme, exe: &Path) -> bool {
+        directories::BaseDirs::new().is_some_and(|dirs| {
+            update_in(dirs.home_dir(), theme, exe).unwrap_or_else(|e| {
                 eprintln!("hubba: the icon in the app menu: {e}");
-            }
-        }
+                false
+            })
+        })
     }
 
-    fn update_in(home: &Path, theme: &Theme, exe: &Path) -> std::io::Result<()> {
+    fn update_in(home: &Path, theme: &Theme, exe: &Path) -> std::io::Result<bool> {
         let file = home.join(".local/share/applications/hubba.desktop");
         let Ok(old) = std::fs::read_to_string(&file) else {
-            return Ok(()); // not installed with install.sh
+            return Ok(false); // not installed with install.sh
         };
         let dir = linux_icon_dir(home);
         // A file per theme: panels remember the picture they read from a path.
@@ -207,7 +249,7 @@ mod shortcuts {
             .as_ref()
             .map_or("hubba".into(), |i| i.to_string_lossy().into_owned());
         let Some(new) = with_icon(&old, &name, &dir, exe) else {
-            return Ok(());
+            return Ok(false);
         };
         if let Some(icon) = &icon {
             use eframe::icon_data::IconDataExt as _;
@@ -256,12 +298,13 @@ mod shortcuts {
             let png = linux_icon_dir(&home).join("fjord.png");
 
             std::fs::write(&file, entry("hubba")).unwrap();
-            update_in(&home, fjord, Path::new("/elsewhere/hubba")).unwrap();
+            assert!(!update_in(&home, fjord, Path::new("/elsewhere/hubba")).unwrap());
             assert_eq!(read(), entry("hubba"), "another program's entry");
             assert!(!png.exists());
 
-            update_in(&home, fjord, &exe).unwrap();
+            assert!(update_in(&home, fjord, &exe).unwrap());
             assert_eq!(read(), entry(&png.to_string_lossy()));
+            assert!(!update_in(&home, fjord, &exe).unwrap(), "nothing new");
             assert!(png.exists());
 
             update_in(&home, &theme::HUBBA_DARK, &exe).unwrap();
@@ -314,25 +357,26 @@ mod shortcuts {
         IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_FLUSH,
     };
 
-    pub fn update(theme: &Theme, exe: &Path) {
+    /// True if a shortcut was changed.
+    pub fn update(theme: &Theme, exe: &Path) -> bool {
         if !crate::uninstall::is_installed_on_windows(exe) {
-            return;
+            return false;
         }
         // In the install folder, so uninstalling removes it.
         let Some(icons) = exe.parent().map(|d| d.join("icons")) else {
-            return;
+            return false;
         };
         let icon = if theme.pictures.icon.is_some() {
             let file = icons.join(format!("{}.ico", theme.id));
             let written = ico(theme).is_some_and(|bytes| match write_if_new(&file, &bytes) {
-                Ok(()) => true,
+                Ok(_) => true,
                 Err(e) => {
                     eprintln!("hubba: {}: {e}", file.display());
                     false
                 }
             });
             if !written {
-                return;
+                return false;
             }
             file
         } else {
@@ -340,7 +384,7 @@ mod shortcuts {
         };
         // SAFETY: this thread is hubba's own and uses COM only between these two calls.
         if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
-            return;
+            return false;
         }
         let mut changed = false;
         for shortcut in own_shortcuts() {
@@ -358,6 +402,7 @@ mod shortcuts {
         }
         // SAFETY: as above; every COM object is gone by now.
         unsafe { CoUninitialize() };
+        changed
     }
 
     /// The Start menu's hubba and everything pinned to the taskbar ([`set_icon`] finds the
@@ -463,7 +508,9 @@ mod shortcuts {
 
 #[cfg(target_os = "macos")]
 mod shortcuts {
-    pub fn update(_: &super::Theme, _: &super::Path) {}
+    pub fn update(_: &super::Theme, _: &super::Path) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
