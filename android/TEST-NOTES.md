@@ -1,5 +1,5 @@
 A small app for trying out whether hubba works on a phone: pair it with hubba on a
-computer, send files both ways, and see what it costs in battery. It isn't the real
+computer, and send files both ways. It only runs while it is open. It isn't the real
 hubba for Android yet, and it doesn't look like it will.
 
 Needs Android 10 or newer, and hubba 0.2.25 or newer on the computer. **This is not a

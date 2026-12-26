@@ -10,7 +10,10 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.format.Formatter
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.widget.Button
@@ -29,9 +32,23 @@ class MainActivity : Activity() {
     private lateinit var page: LinearLayout
     private lateinit var hearing: WifiManager.MulticastLock
     private var drawn = ""
+    private var touching = false
+
+    /** While the person looks, more often than the network service does it by itself. */
+    private val main = Handler(Looper.getMainLooper())
+    private val search = object : Runnable {
+        override fun run() {
+            val network = HubbaService.state.optJSONObject("network")
+            if (network?.getString("state") == "trusted") ask("rescan")
+            main.postDelayed(this, 5_000)
+        }
+    }
 
     /** The device "Send files" was pressed on, while the person picks them. */
     private var sendingTo: String? = null
+
+    /** What they picked, until it can be sent, and to which device. */
+    private var toSend: Pair<String, List<Uri>>? = null
 
     /** From another app's share menu, until the person says to which computer. */
     private var sharedFiles = emptyList<Uri>()
@@ -69,10 +86,7 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
-        if (saved == null) {
-            takeShared(intent)
-            HubbaService.start(this)
-        }
+        if (saved == null) takeShared(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -89,15 +103,30 @@ class MainActivity : Activity() {
         super.onStart()
         hearing.acquire()
         HubbaService.onChange = ::draw
-        if (HubbaService.running != null) ask("rescan")
+        HubbaService.start(this)
+        search.run()
         drawn = ""
         draw()
     }
 
     override fun onStop() {
         HubbaService.onChange = null
+        main.removeCallbacks(search)
+        HubbaService.leave(picking = sendingTo != null)
         hearing.release()
         super.onStop()
+    }
+
+    /** Drawing anew under a finger would lose the press. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touching = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                touching = false
+                main.post(::draw)
+            }
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     override fun onDestroy() {
@@ -133,12 +162,26 @@ class MainActivity : Activity() {
         } else {
             listOfNotNull(data.data)
         }
-        HubbaService.running?.send(to, picked)
+        toSend = to to picked
+        sendPicked()
+    }
+
+    /** hubba may have rested while the person picked: then as soon as the computer is there. */
+    private fun sendPicked() {
+        val (to, picked) = toSend ?: return
+        val there = HubbaService.state.list("devices")
+            .any { it.getString("id") == to && it.getBoolean("connected") }
+        val service = HubbaService.running ?: return
+        if (!there) return
+        toSend = null
+        service.send(to, picked)
     }
 
     // --- Drawing -------------------------------------------------------------------------
 
     private fun draw() {
+        sendPicked()
+        if (touching) return
         val s = HubbaService.state
         val on = HubbaService.running != null
         showPairing(s)
@@ -177,9 +220,6 @@ class MainActivity : Activity() {
         transfers(s)
         s.optJSONArray("problems")?.let { p -> (0 until p.length()).forEach { note(p.getString(it)) } }
         s.list("notices").lastOrNull()?.let { note(it.getString("text")) }
-        title("Battery test")
-        note(Use.inWords())
-        button("Turn off hubba") { stopService(Intent(this, HubbaService::class.java)) }
     }
 
     private fun devices(s: JSONObject) {
@@ -228,13 +268,22 @@ class MainActivity : Activity() {
                     .show()
             }
         }
-        title("Found on this wifi")
-        if (found.isEmpty()) note("Looking for computers running hubba…")
+        title(if (paired.isEmpty()) "Found on this wifi" else "Not paired yet")
+        if (found.isEmpty()) {
+            note(if (paired.isEmpty()) "Looking for computers running hubba…" else "No other computers on this wifi.")
+        }
         for (d in found) {
             button("Pair with ${d.getString("name")} (${d.getString("address")})") {
                 ask("pair") { put("device", d.getString("id")) }
             }
         }
+        val search = s.optJSONObject("search")
+        note(
+            "Searching all the time. Asked ${search?.optInt("asked") ?: 0} times, " +
+                "got ${search?.optInt("answers") ?: 0} answers" +
+                (search?.optInt("ignored")?.takeIf { it > 0 }?.let { " and $it from elsewhere" } ?: "") + ".",
+        )
+        button("Search again") { ask("rescan") }
         button("Connect by address") {
             val address = EditText(this).apply { hint = "192.168.1.20" }
             AlertDialog.Builder(this)

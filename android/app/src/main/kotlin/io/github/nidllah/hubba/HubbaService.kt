@@ -32,19 +32,60 @@ import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-/** Keeps hubba connected, also when the app isn't open, until the person turns it off. */
+/**
+ * Keeps hubba connected while the app is open, and until what is on its way has come
+ * across. Then it rests: nothing runs until the app is opened again.
+ */
 class HubbaService : Service() {
     private val files = Executors.newSingleThreadExecutor()
     private lateinit var outgoing: Outgoing
     private lateinit var received: Received
     private lateinit var awake: PowerManager.WakeLock
+    /** Until it rests: a phone that dozes off first would keep hubba on for hours. */
+    private lateinit var leaving: PowerManager.WakeLock
     private lateinit var wifiAwake: WifiManager.WifiLock
     private val networks = LinkedHashMap<Network, LinkProperties>()
 
     @Volatile
     private var stopping = false
+
+    /** Files being copied to or from the phone's own folders. */
+    private val copying = AtomicInteger()
+
+    private fun inFiles(job: () -> Unit) {
+        copying.incrementAndGet()
+        files.execute {
+            try {
+                job()
+            } finally {
+                copying.decrementAndGet()
+            }
+        }
+    }
+
+    /** The app was left. Rest, unless something is still on its way. */
+    private val rest = object : Runnable {
+        override fun run() {
+            val here = state.list("devices").filter { it.getBoolean("connected") }.map { it.getString("id") }
+            val moving = state.list("transfers").any {
+                when (it.getString("state")) {
+                    "running" -> true
+                    // For a computer that isn't here it can wait for days: next time, then.
+                    "waiting" -> it.getString("device") in here
+                    else -> false
+                }
+            }
+            if (moving || copying.get() > 0) {
+                main.postDelayed(this, 5_000)
+            } else {
+                resting = true
+                stopSelf()
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,8 +108,10 @@ class HubbaService : Service() {
         }
         outgoing = Outgoing(this)
         received = Received(this)
-        awake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hubba:files")
+        val power = getSystemService(PowerManager::class.java)
+        awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hubba:files")
+            .apply { setReferenceCounted(false) }
+        leaving = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hubba:leaving")
             .apply { setReferenceCounted(false) }
         @Suppress("DEPRECATION") // What replaces it only works while the screen is on.
         wifiAwake = getSystemService(WifiManager::class.java)
@@ -85,20 +128,21 @@ class HubbaService : Service() {
             return
         }
         problem = null
-        files.execute(received::saveLeftovers)
+        inFiles(received::saveLeftovers)
         watchNetworks()
-        registerReceiver(power, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        registerReceiver(this.power, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         running = this
         thread(name = "hubba-changes") { follow() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) stopSelf()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         stopping = true
+        main.removeCallbacks(rest)
         if (running === this) {
             running = null
             unregisterReceiver(power)
@@ -106,6 +150,7 @@ class HubbaService : Service() {
             connectivity.unregisterNetworkCallback(networkCallback)
             connectivity.bindProcessToNetwork(null)
             stayAwake(false)
+            if (leaving.isHeld) leaving.release()
             Native.stop()
             state = JSONObject()
             tell()
@@ -116,7 +161,7 @@ class HubbaService : Service() {
 
     /** Copy what the person picked (other apps' files can't be read later), then send it. */
     fun send(device: String, picked: List<Uri>) {
-        files.execute {
+        inFiles {
             val copies = picked.mapNotNull(outgoing::copy)
             if (copies.size < picked.size) toast("Couldn't read ${picked.size - copies.size} of the files")
             if (copies.isNotEmpty()) {
@@ -143,7 +188,7 @@ class HubbaService : Service() {
                 stayAwake(moving.isNotEmpty())
                 val sending = now.list("transfers")
                     .any { !it.getBoolean("incoming") && it.getString("state") in UNFINISHED }
-                if (!sending) files.execute(outgoing::clearOld)
+                if (!sending && !stopping) inFiles(outgoing::clearOld)
                 val text = summary(now)
                 if (text != shown) {
                     shown = text
@@ -158,7 +203,7 @@ class HubbaService : Service() {
 
     private fun handle(what: JSONObject) {
         when (what.getString("t")) {
-            "file" -> files.execute {
+            "file" -> inFiles {
                 received.save(File(what.getString("path")), what.getString("name"), what.getString("from"))
             }
 
@@ -223,8 +268,6 @@ class HubbaService : Service() {
             if (level < 0 || scale <= 0) return
             val percent = level * 100 / scale
             Native.battery(percent, intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
-            if (Use.batteryAtStart < 0) Use.batteryAtStart = percent
-            Use.batteryNow = percent
         }
     }
 
@@ -296,8 +339,28 @@ class HubbaService : Service() {
 
         private fun tell() = onChange?.invoke()
 
+        private var resting = false
+
+        /** The app is open. */
         fun start(context: Context) {
+            running?.let {
+                main.removeCallbacks(it.rest)
+                if (it.leaving.isHeld) it.leaving.release()
+            }
+            if (running != null && !resting) return
+            resting = false
             context.startForegroundService(Intent(context, HubbaService::class.java))
+        }
+
+        /**
+         * The app isn't open any more. It may only have been for a moment, or to pick a
+         * file, which can take longer ([picking]).
+         */
+        fun leave(picking: Boolean) {
+            val it = running ?: return
+            main.removeCallbacks(it.rest)
+            main.postDelayed(it.rest, if (picking) 600_000 else 60_000)
+            if (!picking) it.leaving.acquire(70_000)
         }
 
         fun ask(what: JSONObject) {

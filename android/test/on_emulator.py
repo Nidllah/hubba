@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Tries the app in a running emulator, the way a person would: pairs it with hubba on
-this computer (`other_end`, the same code), sends files both ways, also while the phone
-sleeps, and says what hubba costs while nothing happens.
+this computer (`other_end`, the same code), sends files both ways, also while the app
+is left, and looks that hubba rests after that.
 
     on_emulator.py APP.apk OTHER_END
 """
 
+import atexit
 import hashlib
 import json
 import os
@@ -46,6 +47,7 @@ class Computer:
             [other_end, str(tmp / "computer"), "CI computer", adapter, router, "--trust", "--yes"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
+        atexit.register(self.p.kill)
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self):
@@ -84,9 +86,24 @@ def screen():
     sh("uiautomator dump /data/local/tmp/ui.xml", check=False)
     xml = sh("cat /data/local/tmp/ui.xml", check=False)
     try:
-        return [n.attrib for n in ET.fromstring(xml).iter("node")]
+        nodes = [n.attrib for n in ET.fromstring(xml).iter("node")]
     except ET.ParseError:
         return []
+    # A slow emulator says this about its other apps, on top of ours.
+    slow = next((n["text"] for n in nodes if "isn't responding" in n["text"]), None)
+    if slow:
+        assert "hubba" not in slow, slow
+        print("the emulator:", slow)
+        wait = next((n for n in nodes if n["text"] == "Wait"), None)
+        if wait:
+            tap(wait)
+        return []
+    return nodes
+
+
+def tap(node):
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
+    sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
 
 
 def find(text):
@@ -100,9 +117,7 @@ def press(text, seconds=60):
             sh("input swipe 500 1200 500 700 200")
         return n
 
-    n = until(f"“{text}” is on the screen", look, seconds)
-    x1, y1, x2, y2 = map(int, re.findall(r"\d+", n["bounds"]))
-    sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    tap(until(f"“{text}” is on the screen", look, seconds))
 
 
 def picture(name):
@@ -115,12 +130,6 @@ def new_file(name, size):
     path = tmp / name
     path.write_bytes(os.urandom(size))
     return path, hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def cpu():
-    pid = sh(f"pidof {APP}").strip()
-    f = sh(f"cat /proc/{pid}/stat").rsplit(")", 1)[1].split()
-    return (int(f[11]) + int(f[12])) / 100
 
 
 def arrives(name, sha, seconds=90):
@@ -146,19 +155,27 @@ picture("1-wifi")
 assert not find("Found on this wifi"), "it may not look for anyone before the answer"
 press("Yes, it")
 
+# "Here I am", the way a computer on the wifi answers the phone. (Nothing but the emulator
+# is on its wifi, so it comes from the phone's own address there.)
+phone_ip = re.search(r"inet (\S+)/", sh("ip -4 addr show wlan0"))[1]
+here_i_am = json.dumps({"hubba": 1, "id": "ab" * 32, "name": "Another one", "port": 41821})
+print(sh(f"echo '{here_i_am}' | timeout 3 nc -u -s {phone_ip} {phone_ip} 41820", check=False))
+until("a computer that says it is here is listed", lambda: find("Pair with Another one"), 20)
+picture("2-found")
+
 press("Connect by address")
 until("the address can be typed", lambda: find("The computer"))
 sh("input text " + f"{computer.ip}:{computer.state['port']}")
 press("Connect")
 press("Pair with CI computer")
 until("both show a code", lambda: find("The code matches"))
-picture("2-code")
+picture("3-code")
 code = until("the computer has one", lambda: (computer.phone() or {}).get("code"))
 assert find(code), f"another code than {code}"
 print("ok: the same code on both")
 press("The code matches")
 until("paired and connected", lambda: find("CI computer: connected"))
-picture("3-paired")
+picture("4-paired")
 
 press("Send files to CI computer")
 press("from-phone")
@@ -170,28 +187,29 @@ until("back in hubba", lambda: find("hubba test"))
 _, sha = new_file("to-phone.bin", 20_000_000)
 arrives("to-phone.bin", sha)
 computer.ask(t="send_text", device="*", text="hej")
-picture("4-files")
+picture("5-files")
 
-print("-- in the background, screen off, saving battery")
+print("-- the app is left: what is on its way comes whole, then hubba rests")
+_, sha = new_file("while-leaving.bin", 80_000_000)
+computer.ask(t="send_files", device="*", files=[str(tmp / "while-leaving.bin")])
+until("it is on its way", lambda: any(t["name"] == "while-leaving.bin" and t["done"]
+                                      for t in computer.state["transfers"]))
 sh("input keyevent KEYCODE_HOME")
-sh("dumpsys battery unplug")
 sh("input keyevent KEYCODE_SLEEP")
-sh("dumpsys deviceidle force-idle", check=False)
-print("Android says:", sh("dumpsys deviceidle get deep", check=False).strip())
-before = cpu()
-time.sleep(60)
-print(f"MEASURED {cpu() - before:.2f} s of processor time in a minute of nothing")
-until("still connected", lambda: (computer.phone() or {}).get("connected"))
-_, sha = new_file("while-asleep.bin", 20_000_000)
-arrives("while-asleep.bin", sha)
+until("while-leaving.bin is in the phone's Downloads", lambda: sha in sh(
+    "sha256sum /sdcard/Download/hubba/while-leaving.bin", check=False), 90)
+until("hubba rests", lambda: "HubbaService" not in sh(f"dumpsys activity services {APP}"), 120)
+until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 30)
+
+print("-- opened again: connected without asking anything")
+sh("input keyevent KEYCODE_WAKEUP")
+sh("wm dismiss-keyguard", check=False)
+sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
+until("connected by itself", lambda: find("CI computer: connected"), 30)
 memory = re.search(r"TOTAL PSS:\s+(\d+)", sh(f"dumpsys meminfo {APP}"))
 print("MEASURED memory:", memory and f"{int(memory[1]) / 1000:.0f} MB")
 
 print("-- after wifi off and on it hides again until asked")
-sh("dumpsys deviceidle unforce", check=False)
-sh("dumpsys battery reset")
-sh("input keyevent KEYCODE_WAKEUP")
-sh("wm dismiss-keyguard", check=False)
 sh("svc wifi disable")
 until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 90)
 sh("svc wifi enable")
@@ -201,5 +219,4 @@ until("connected again by itself", lambda: find("CI computer: connected"), 120)
 
 log = sh("logcat -d", check=False)
 assert "FATAL EXCEPTION" not in log and "Fatal signal" not in log, log[-20000:]
-computer.p.kill()
 print("ALL OK")
