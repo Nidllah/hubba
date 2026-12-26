@@ -15,21 +15,21 @@
 //! hide. On macOS other devices can't control the computer, so there is no bar.
 
 // macOS has no bar: the drawing below is only used elsewhere.
-#![cfg_attr(target_os = "macos", allow(dead_code))]
+#![cfg_attr(any(target_os = "macos", target_os = "android"), allow(dead_code))]
 
 use hubba_core::egui::epaint::text::{FontDefinitions, Fonts, TextOptions};
 use hubba_core::egui::{pos2, vec2, Color32, FontId, Pos2, Rect, Vec2};
 
 #[cfg(windows)]
 mod win;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 mod x11;
 
 /// The bar, as the service sees it.
 pub struct Bar {
     #[cfg(windows)]
     inner: win::Bar,
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     inner: x11::Bar,
 }
 
@@ -37,7 +37,7 @@ pub struct Bar {
 pub type OnStop = Box<dyn Fn() + Send>;
 
 impl Bar {
-    /// `None` where there is no bar (macOS, no display).
+    /// `None` where there is no bar (macOS, a phone, no display).
     pub fn start(on_stop: OnStop) -> Option<Self> {
         #[cfg(windows)]
         {
@@ -45,13 +45,13 @@ impl Bar {
                 inner: win::Bar::start(on_stop)?,
             })
         }
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
         {
             Some(Self {
                 inner: x11::Bar::start(on_stop)?,
             })
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         {
             let _ = on_stop;
             None
@@ -59,11 +59,17 @@ impl Bar {
     }
 
     /// Show the bar for this device (by name), or hide it (`None`).
-    #[cfg_attr(target_os = "macos", allow(clippy::unused_self))]
+    #[cfg_attr(
+        any(target_os = "macos", target_os = "android"),
+        allow(clippy::unused_self)
+    )]
     pub fn show(&self, device: Option<&str>) {
-        #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+        #[cfg(any(
+            windows,
+            all(unix, not(any(target_os = "macos", target_os = "android")))
+        ))]
         self.inner.show(device.map(str::to_owned));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         let _ = device;
     }
 }

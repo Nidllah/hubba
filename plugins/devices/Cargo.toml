@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# For the phone app (android/): the app does what the desktop does elsewhere (network,
+# battery, clipboard, notifications), see src/phone.rs. Works on Linux too, to test it.
+phone = []
+
 [dependencies]
 hubba-core.workspace = true
 serde.workspace = true
@@ -19,6 +24,9 @@ socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 # Waiting for several sockets at once (wait.rs). Already part of the window on Linux.
 polling = "3.12"
+
+# The computer's clipboard and file dialogs. (On a phone the app has its own.)
+[target.'cfg(not(target_os = "android"))'.dependencies]
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
@@ -31,7 +39,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 # What Windows calls the network (net.rs). Already part of the build through the window.
 windows = { version = "0.62", features = ["Win32_Networking_NetworkListManager", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant"] }
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))'.dependencies]
 x11rb = { version = "0.13", features = ["xtest", "randr", "xinput", "xkb", "xfixes"] }
 
 # The virtual mouse and keyboard under Wayland (input/uinput.rs), and waiting for X
@@ -46,7 +54,7 @@ core-foundation-sys = "0.8"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 
 # 4.18+ needs Rust 1.89 and a second zbus; 4.17 shares zbus 5 with the window.
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(not(any(windows, target_os = "android")))'.dependencies]
 notify-rust = { version = "~4.17", default-features = false, features = ["z"] }
 
 [lints]

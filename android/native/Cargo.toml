@@ -1,0 +1,25 @@
+[package]
+name = "hubba-android"
+version = "0.1.0"
+description = "hubba's network service (plugins/devices) for the Android app: the bridge to Kotlin."
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "hubba"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hubba-devices = { path = "../../plugins/devices", features = ["phone"] }
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Its own workspace, so the desktop app's checks and builds never compile any of this.
+[workspace]

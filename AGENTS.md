@@ -138,6 +138,8 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/networks_ui.rs     The Networks page, the strip and sign on every page, "are you sure?"
   src/ui.rs              The Devices page
   src/files_ui.rs        The Files page: this computer and a device side by side, drag to copy
+  src/phone.rs, phone/   The same service inside the Android app (feature `phone`)
+android/               The Android app, for now a small test app: see android/README.md
 ```
 
 ## Rules for agents

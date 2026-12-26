@@ -1,0 +1,121 @@
+name: Android
+
+# The Android app (android/). Runs only when it, or the code it shares with the desktop
+# (plugins/devices), is touched, beside the desktop's checks and never in their way.
+#
+# Started by hand on main it also publishes the test app, as a *pre-release* called
+# android-test-<N>: the desktop's updater and install scripts only look at GitHub's
+# "latest release", which a pre-release never is.
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "plugins/devices/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Build the Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install && rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/native
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.9.3
+      - name: Rust checks
+        run: |
+          cargo fmt --check --manifest-path android/native/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path android/native/Cargo.toml -- -D warnings
+      - name: The version other devices are told
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          echo "HUBBA_BUILD=${tag#build-}" >> "$GITHUB_ENV"
+      - name: hubba's network service
+        run: android/native/build.sh
+      - name: The other end, for the test
+        run: cargo build --release --locked --example other_end --manifest-path android/native/Cargo.toml
+      - name: The app
+        run: |
+          gradle -p android :app:lintRelease :app:assembleRelease "-Pbuild=$GITHUB_RUN_NUMBER"
+          mkdir out
+          cp android/app/build/outputs/apk/release/app-release.apk out/hubba-android-test.apk
+          cp android/native/target/release/examples/other_end out/
+          ls -l out android/app/src/main/jniLibs/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: out/
+
+  try:
+    name: Try it on Android ${{ matrix.android }}
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { android: 12, api: 31 }
+          - { android: 15, api: 35 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: android
+          path: out/
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          chmod +x out/other_end
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: python3 -u android/test/on_emulator.py out/hubba-android-test.apk out/other_end
+
+  publish:
+    name: Publish the test app
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: try
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: android
+          path: out/
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "android-test-$GITHUB_RUN_NUMBER" out/hubba-android-test.apk \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "hubba for Android, test $GITHUB_RUN_NUMBER" --notes-file android/TEST-NOTES.md
+          # The desktop must still find its own newest version.
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name | grep -q '^build-'
