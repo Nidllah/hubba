@@ -193,13 +193,54 @@ fn same_net(ip: Ipv4Addr, mask: Ipv4Addr, other: Ipv4Addr) -> bool {
 // ---------------------------------------------------------------------------------------
 // The gate
 
+/// What hubba may do on a network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// The person said it is theirs: show ourselves, listen and connect.
+    Open,
+    /// A phone on a network nobody said anything about. It says nothing to anyone and
+    /// takes no connections, but it may knock where a paired device was last, or where
+    /// one says it is. Only that device's own key opens the conversation: anyone else
+    /// there learns that something tried an address, not what or who (see
+    /// `crypto::TlsConfigs::client_for`).
+    ///
+    /// Someone in between can pass the traffic on to the real device somewhere else, so
+    /// an answer doesn't prove where the phone is. That is why it opens nothing more.
+    Quiet,
+    Hidden,
+}
+
+impl From<bool> for Use {
+    fn from(open: bool) -> Self {
+        if open {
+            Self::Open
+        } else {
+            Self::Hidden
+        }
+    }
+}
+
+/// Our address on a network, and its mask.
+type Place = (Ipv4Addr, Ipv4Addr);
+
+fn is_in(places: &[Place], ip: Ipv4Addr) -> bool {
+    places.iter().any(|(ours, mask)| same_net(*ours, *mask, ip))
+}
+
 #[derive(Default)]
 struct Open {
     /// No networks are looked at (tests, which only use this computer itself).
     everything: bool,
-    /// (Our address there, mask) of the networks hubba may use, and of the others.
-    mine: Vec<(Ipv4Addr, Ipv4Addr)>,
-    hidden: Vec<(Ipv4Addr, Ipv4Addr)>,
+    mine: Vec<Place>,
+    quiet: Vec<Place>,
+    hidden: Vec<Place>,
+}
+
+impl Open {
+    /// Networks we don't show ourselves on.
+    fn others(&self) -> impl Iterator<Item = &Place> {
+        self.hidden.iter().chain(&self.quiet)
+    }
 }
 
 /// Where hubba may send, listen and connect. Closed until told otherwise.
@@ -235,28 +276,29 @@ impl Gate {
         self.version.load(Ordering::Acquire)
     }
 
-    /// Use the networks marked `true`. Returns whether that is a change.
-    pub fn set(&self, networks: &[(Network, bool)]) -> bool {
-        let pick = |want: bool| -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    /// What to do on each network. Returns whether that is a change.
+    pub fn set<U: Into<Use> + Copy>(&self, networks: &[(Network, U)]) -> bool {
+        let pick = |want: Use| -> Vec<Place> {
             let mut v: Vec<_> = networks
                 .iter()
-                .filter(|(_, open)| *open == want)
+                .filter(|(_, u)| (*u).into() == want)
                 .map(|(n, _)| (n.ip, n.mask))
                 .collect();
             v.sort_unstable();
             v.dedup();
             v
         };
-        let (mine, hidden) = (pick(true), pick(false));
+        let (mine, quiet, hidden) = (pick(Use::Open), pick(Use::Quiet), pick(Use::Hidden));
         let Ok(mut now) = self.now.write() else {
             return false;
         };
-        if !now.everything && now.mine == mine && now.hidden == hidden {
+        if !now.everything && now.mine == mine && now.quiet == quiet && now.hidden == hidden {
             return false;
         }
         *now = Open {
             everything: false,
             mine,
+            quiet,
             hidden,
         };
         drop(now);
@@ -270,12 +312,18 @@ impl Gate {
     /// Nothing at all, until [`Gate::set`]: this computer slept, and may be somewhere else.
     pub fn close(&self) {
         if self.read(|n| n.everything) != Some(true) {
-            self.set(&[]);
+            self.set::<Use>(&[]);
         }
     }
 
     /// Nowhere to go at all.
     pub fn is_closed(&self) -> bool {
+        self.read(|n| !n.everything && n.mine.is_empty() && n.quiet.is_empty())
+            .unwrap_or(true)
+    }
+
+    /// Nobody can see this device on any network it is on.
+    pub fn is_hiding(&self) -> bool {
         self.read(|n| !n.everything && n.mine.is_empty())
             .unwrap_or(true)
     }
@@ -322,10 +370,34 @@ impl Gate {
         };
         self.read(|n| {
             n.everything
-                || (n.mine.iter().any(|(ip, m)| same_net(*ip, *m, from))
-                    && !n.hidden.iter().any(|(ip, m)| same_net(*ip, *m, from)))
+                || (is_in(&n.mine, from) && !n.others().any(|(ip, m)| same_net(*ip, *m, from)))
         })
         .unwrap_or(false)
+    }
+
+    /// Something from this address came over a quiet network ([`Use::Quiet`]): only a
+    /// paired device's "here I am" matters, and it gets no answer.
+    pub fn may_overhear(&self, from: IpAddr) -> bool {
+        let IpAddr::V4(from) = from.to_canonical() else {
+            return false;
+        };
+        self.read(|n| is_in(&n.quiet, from) && !is_in(&n.hidden, from))
+            .unwrap_or(false)
+    }
+
+    /// `ip` is our own address on a quiet network.
+    pub fn is_quiet(&self, ip: IpAddr) -> bool {
+        let IpAddr::V4(ip) = ip.to_canonical() else {
+            return false;
+        };
+        self.read(|n| n.quiet.iter().any(|(ours, _)| *ours == ip))
+            .unwrap_or(false)
+    }
+
+    /// A connection to a paired device at `to` would stay on a quiet network: it doesn't
+    /// go through the router there.
+    pub fn may_knock(&self, to: SocketAddr) -> bool {
+        self.may_overhear(to.ip()) && way_to(to).is_some_and(|ours| self.is_quiet(ours))
     }
 
     /// A connection to `to` would go over a network hubba may use.
@@ -333,18 +405,7 @@ impl Gate {
         if self.read(|n| n.everything) == Some(true) {
             return true;
         }
-        let any: IpAddr = if to.is_ipv4() {
-            Ipv4Addr::UNSPECIFIED.into()
-        } else {
-            std::net::Ipv6Addr::UNSPECIFIED.into()
-        };
-        // Asks the system which way it would go. Nothing is sent.
-        UdpSocket::bind((any, 0))
-            .and_then(|s| {
-                s.connect(to)?;
-                s.local_addr()
-            })
-            .is_ok_and(|a| self.is_open(a.ip()))
+        way_to(to).is_some_and(|ours| self.is_open(ours))
     }
 
     /// Where to announce ourselves: the broadcast address of every open network.
@@ -357,23 +418,34 @@ impl Gate {
             let mut v: Vec<SocketAddr> = n
                 .mine
                 .iter()
-                // The same range on a hidden network too: it could go out there.
+                // The same range on another network too: it could go out there.
                 .filter(|(ip, m)| {
-                    !n.hidden
-                        .iter()
+                    !n.others()
                         .any(|(h, hm)| same_net(*ip, *m, *h) || same_net(*h, *hm, *ip))
                 })
                 .filter(|(_, m)| u32::from(*m).leading_ones() < 31)
                 .map(|(ip, m)| to(Ipv4Addr::from(u32::from(*ip) | !u32::from(*m))))
                 .collect();
             // The general one goes where the system likes.
-            if !n.mine.is_empty() && n.hidden.is_empty() {
+            if !n.mine.is_empty() && n.others().next().is_none() {
                 v.push(to(Ipv4Addr::BROADCAST));
             }
             v
         })
         .unwrap_or_default()
     }
+}
+
+/// Our own address on the way to `to`, from the system. Nothing is sent.
+fn way_to(to: SocketAddr) -> Option<IpAddr> {
+    let any: IpAddr = if to.is_ipv4() {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        std::net::Ipv6Addr::UNSPECIFIED.into()
+    };
+    let s = UdpSocket::bind((any, 0)).ok()?;
+    s.connect(to).ok()?;
+    Some(s.local_addr().ok()?.ip())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1001,6 +1073,33 @@ mod tests {
         g.close();
         assert!(g.is_closed());
         assert!(!g.may_reach("192.168.1.77:41821".parse().unwrap()));
+    }
+
+    #[test]
+    fn on_a_quiet_network_only_paired_devices_are_looked_for() {
+        let g = Gate::default();
+        let (cafe, home) = (net("cafe", "192.168.1.5"), net("home", "10.0.0.7"));
+        g.set(&[(cafe.clone(), Use::Quiet)]);
+        assert!(g.is_hiding() && !g.is_closed());
+        assert!(g.listen_on().is_empty() && g.broadcasts().is_empty());
+        let (ours, there) = (ip("192.168.1.5").into(), ip("192.168.1.77").into());
+        assert!(g.is_quiet(ours) && !g.is_open(ours));
+        assert!(g.may_overhear(there) && !g.may_hear(there));
+        // Not through its router to somewhere else.
+        assert!(!g.may_overhear(ip("192.168.2.77").into()));
+        assert!(!g.may_knock((ip("192.168.2.77"), 41821).into()));
+        // Beside a network of ours: that one only, also if both use the same addresses.
+        g.set(&[(cafe, Use::Quiet), (home, Use::Open)]);
+        assert_eq!(g.listen_on(), [ip("10.0.0.7")]);
+        assert_eq!(
+            g.broadcasts(),
+            [(ip("10.0.0.255"), wire::DISCOVERY_PORT).into()]
+        );
+        g.set(&[
+            (net("cafe", "10.0.0.9"), Use::Quiet),
+            (net("home", "10.0.0.7"), Use::Open),
+        ]);
+        assert!(g.broadcasts().is_empty() && !g.may_hear(ip("10.0.0.77").into()));
     }
 
     #[test]

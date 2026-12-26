@@ -16,12 +16,8 @@ pub fn file_received(from: &str, name: &str, path: PathBuf) {
 /// The app is told with the text itself (see `clip`).
 pub fn clipboard_received(_from: &str) {}
 
-/// The phone is on a network the person hasn't said anything about.
-pub fn new_network(name: &str) {
-    happened(Happened::Network {
-        name: name.to_owned(),
-    });
-}
+/// The app asks about a network when the person wants to look for new devices on it.
+pub fn new_network(_name: &str) {}
 
 /// Only the desktop's page asks for this.
 pub fn open_path(_: &Path) {}

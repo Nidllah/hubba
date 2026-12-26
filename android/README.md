@@ -15,14 +15,21 @@ app/        The app (Kotlin, no libraries)
   Files.kt          Files out (copies) and in (to Download/hubba)
   MainActivity.kt   A plain screen
 test/on_emulator.py   Pairs and sends files in an emulator, also after the app is left
+test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger who claims to
+                      be the computer, and one who passes everything on to it
 ```
 
 What the phone does differently is in `plugins/devices/src/phone.rs`. Everything else, the
 protocol and the pairing with it, is the desktop's own code.
 
-- **The phone hides until the person says the wifi is theirs**, as on a computer. Android
-  doesn't tell apps the router's hardware address, so the answer only counts until the
-  phone leaves the wifi (`PhoneNetwork::connection`).
+- **On a wifi nobody said anything about it stays silent**, and only knocks on the computers
+  it is paired with, on that same wifi (`net::Use::Quiet`). They prove who they are before
+  the phone says anything, so it needs no answer about the wifi to work at home. Someone in
+  between could pass the traffic on to the real computer, so a computer that answers doesn't
+  prove that this is home, and nothing more is opened because of it.
+- **To look for new computers it asks whether the wifi is the person's own.** Android doesn't
+  tell apps the router's hardware address, so the answer only counts until the phone leaves
+  the wifi (`PhoneNetwork::connection`).
 - **Pairing is the person's to accept**, with the same code on both screens.
 - It never uses the mobile network, shares none of the phone's files by itself, can't be
   controlled, and gets no tasks yet.

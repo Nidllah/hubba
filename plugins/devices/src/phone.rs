@@ -35,7 +35,9 @@ pub struct PhoneNetwork {
     /// Stands for this one connection to it, and is another one after every reconnect.
     /// A phone doesn't tell apps the router's hardware address, which is how a computer
     /// knows a network again. An address range is no proof (half of all networks are
-    /// 192.168.1.x), so the person is asked once per connection.
+    /// 192.168.1.x), so what the person says counts for one connection. On a network they
+    /// said nothing about, the phone only talks to devices it is paired with (see
+    /// [`crate::net::Use::Quiet`]): they only have to be asked before it looks for new ones.
     pub connection: String,
     #[serde(default)]
     pub kind: Option<Kind>,
@@ -53,8 +55,6 @@ pub enum Happened {
     },
     /// Another device sent this text for the clipboard.
     Clipboard { text: String },
-    /// hubba hides on this network until the person says it is theirs.
-    Network { name: String },
 }
 
 /// What the app can ask for.
