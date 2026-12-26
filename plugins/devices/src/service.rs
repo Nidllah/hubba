@@ -2146,6 +2146,8 @@ impl Core {
             .or_default()
             .insert(doc.clone(), hash);
         self.hub.deliver(&doc, &self.name_of(peer), data);
+        #[cfg(feature = "phone")]
+        crate::phone::changed();
     }
 
     /// The other side has our copy of a plugin's data, or can't take it.
@@ -4069,9 +4071,11 @@ impl Core {
         self.send_to(&peer, msg);
     }
 
-    /// Paired, and task sync with it isn't switched off.
+    /// Paired, and task sync with it isn't switched off. (A phone has no switch for it. Its
+    /// first version had no tasks either, and noted `false` for whoever it was paired with.)
     fn syncs_with(&self, id: &str) -> bool {
-        self.settings.get().paired(id).is_some_and(|d| d.sync_tasks)
+        let paired = self.settings.get().paired(id);
+        paired.is_some_and(|d| d.sync_tasks || cfg!(feature = "phone"))
     }
 
     fn add_paired(&mut self, id: &str) {
@@ -4093,8 +4097,7 @@ impl Core {
                     last_addr: addr,
                     paired_at: now_unix(),
                     last_seen: now_unix(),
-                    // The phone has no tasks yet: it wouldn't do anything with them.
-                    sync_tasks: !cfg!(feature = "phone"),
+                    sync_tasks: true,
                     browse_files: false,
                     add_files: false,
                     files_split: None,

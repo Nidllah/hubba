@@ -2,7 +2,6 @@ package io.github.nidllah.hubba
 
 import android.animation.ValueAnimator
 import android.text.InputType
-import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -27,18 +26,34 @@ interface Doing {
     fun ask(cancel: () -> Unit, content: List<Item>)
     fun closeQuestion()
     fun say(text: String)
+    /** Says what was done, with a button to take it back. */
+    fun undo(text: String, does: () -> Unit)
     /** Draw again in a moment, though nothing happened. */
     fun soon(inMs: Long)
     fun redraw()
 }
 
 /** [title]: over a page that is opened from another one. None: a tab. */
-abstract class Page(protected val ui: Ui, protected val doing: Doing, val title: String? = null) {
+abstract class Page(protected val ui: Ui, protected val doing: Doing, title: String? = null) {
+    open val title: String? = title
+
     /** What is on it now. */
     abstract fun items(state: JSONObject): List<Item>
 
     open fun opened() {}
     open fun left() {}
+
+    /** Where "back" goes. None: the first tab. */
+    open val behind: Page? = null
+
+    /** What the round + button makes, and that it can now. */
+    open val plus: Pair<String, () -> Unit>? = null
+
+    /** What the three dots in the corner show. */
+    open val more: (() -> Unit)? = null
+
+    /** How far down the person was, for when they come back. */
+    var scrolled = 0
 
     protected fun ask(what: String, more: JSONObject.() -> Unit = {}) =
         HubbaService.ask(JSONObject().put("t", what).apply(more))
@@ -259,7 +274,7 @@ class DevicesPage(ui: Ui, doing: Doing) : Page(ui, doing) {
             }
 
             History.How.DONE -> {
-                val then = if (e.place != null) "tap to open" else time(e.at)
+                val then = if (e.place != null) "tap to open" else ui.time(e.at)
                 Item(e.id, listOf(e.what, then)) {
                     val row = line(icon, e.what, "$way · $then", ui.color.muted)
                     if (e.place == null) row else with(ui) { row.press { doing.open(e) } }
@@ -311,40 +326,10 @@ class DevicesPage(ui: Ui, doing: Doing) : Page(ui, doing) {
         }
     }
 
-    private fun time(at: Long): String = when {
-        DateUtils.isToday(at) -> DateUtils.formatDateTime(ui.context, at, DateUtils.FORMAT_SHOW_TIME)
-        DateUtils.isToday(at + DateUtils.DAY_IN_MILLIS) -> "yesterday"
-        else -> DateUtils.formatDateTime(ui.context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
-    }
-
     private companion object {
         /** How long it says that it looks before it says what may be wrong. */
         const val PATIENCE = 12_000L
     }
-}
-
-// ---------------------------------------------------------------------------------------
-
-/** The boards. The next thing to build. */
-class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
-    override fun items(state: JSONObject) = listOf(
-        Item("soon") {
-            with(ui) {
-                column(
-                    icon(Icon.TASKS, 44, color.muted),
-                    heading("Your boards come here").margins(top = 18),
-                    text("That is the next thing we build. For now this app sends and receives.", color = color.muted)
-                        .margins(top = 8),
-                ).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    for (i in 1 until childCount) {
-                        (getChildAt(i) as TextView).gravity = Gravity.CENTER
-                    }
-                    pad(20, 90)
-                }.wide()
-            }
-        },
-    )
 }
 
 // ---------------------------------------------------------------------------------------
@@ -445,28 +430,16 @@ class AddPage(ui: Ui, doing: Doing) : Page(ui, doing, "Add a computer") {
     private fun times(n: Int, what: String) = if (n == 1) "1 $what" else "$n ${what}s"
 
     private fun askAddress() {
-        val field = with(ui) {
-            EditText(context).apply {
-                hint = "192.168.1.20"
-                textSize = size.body
-                typeface = look.body.face
-                setTextColor(color.text)
-                setHintTextColor(color.muted)
-                background = box(color.field, look.corner.button, color.line)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-                    InputType.TYPE_TEXT_VARIATION_URI
-                imeOptions = EditorInfo.IME_ACTION_GO
-                pad(14, 13)
-            }.wide()
-        }
+        lateinit var field: EditText
         fun connect() {
             val address = field.text.toString().trim()
             if (address.isNotEmpty()) ask("connect_to") { put("address", address) }
             doing.closeQuestion()
         }
-        field.setOnEditorActionListener { _, _, _ ->
-            connect()
-            true
+        field = ui.field("192.168.1.20", done = ::connect).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
         }
         doing.ask(
             cancel = doing::closeQuestion,
@@ -483,7 +456,7 @@ class AddPage(ui: Ui, doing: Doing) : Page(ui, doing, "Add a computer") {
                 },
             ),
         )
-        field.requestFocus()
+        ui.write(field)
     }
 }
 

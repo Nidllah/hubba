@@ -6,6 +6,7 @@ import android.os.Build
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.window.OnBackInvokedDispatcher
@@ -43,8 +44,11 @@ class Screen(activity: Activity, ui: Ui, clear: Boolean = false) {
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 val keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom
-                page.setPadding(bars.left, bars.top, bars.right, if (under == null) bars.bottom else 0)
-                under?.setPadding(0, 0, 0, bars.bottom)
+                // (Only when the person writes on the page itself, not in a question on top of it.)
+                val writing = keyboard > bars.bottom && page.findFocus() is EditText
+                val low = if (writing) keyboard else bars.bottom
+                page.setPadding(bars.left, bars.top, bars.right, if (under == null || writing) low else 0)
+                under?.setPadding(0, 0, 0, if (writing) 0 else bars.bottom)
                 over.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard))
                 WindowInsets.CONSUMED
             }

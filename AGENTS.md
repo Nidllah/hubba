@@ -102,6 +102,7 @@ plugins/tasks/         The first plugin: a task board
   src/actions.rs         What the search bar can do here: new task, move the open one…
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
   src/restore.rs         Take one board back to an older version (a copy from `.history/`)
+  src/phone.rs           The boards inside the Android app: what a page shows, what a press does
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
   src/steps.rs           Steps in a task: each one merged on its own, kept by older hubbas
   src/steps_ui.rs        The checklist in the open task, "3 of 5" and the bar on its card

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tries the app in a running emulator, the way a person would: pairs it with hubba on
-this computer (`other_end`, the same code), sends files both ways, also while the app
-is left, looks that hubba rests after that, and shares to it while it rests.
+this computer (`other_end`, the same code), sends files both ways, uses its task board,
+sends while the app is left, looks that hubba rests after that, shares to it while it
+rests, and makes a task without wifi.
 
     on_emulator.py APP.apk OTHER_END
 """
@@ -43,7 +44,7 @@ class Computer:
         route = subprocess.check_output(["ip", "route", "get", "1.1.1.1"], text=True)
         self.ip = re.search(r"src (\S+)", route)[1]
         router, adapter = re.search(r"via (\S+) dev (\S+)", route).groups()
-        self.state, self.happened = {}, []
+        self.state, self.happened, self.tasks = {}, [], []
         self.p = subprocess.Popen(
             [other_end, str(tmp / "computer"), "CI computer", adapter, router, "--trust", "--yes"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -58,12 +59,17 @@ class Computer:
                 self.state = json.loads(rest)
             elif kind == "HAPPENED":
                 self.happened += json.loads(rest)
+            elif kind == "TASKS":
+                self.tasks = json.loads(rest)["tasks"]
             else:
                 print("computer:", line.strip())
 
     def ask(self, **what):
         self.p.stdin.write(json.dumps(what) + "\n")
         self.p.stdin.flush()
+
+    def task(self, title):
+        return next((t for t in self.tasks if t["title"] == title), {})
 
     def phone(self):
         return next((d for d in self.state.get("devices", []) if d["address"]), None)
@@ -120,6 +126,22 @@ def press(text, seconds=60):
         return n
 
     tap(until(f"“{text}” is on the screen", look, seconds))
+
+
+def write(text):
+    # Not a moment before the field is there: this types faster than anyone can.
+    until("a field is waiting", lambda: next(
+        (n for n in screen() if n["focused"] == "true" and "EditText" in n["class"]), None))
+    sh(f"input text {text.replace(' ', '%s')}")
+    until(f"“{text}” is written", lambda: find(text))
+
+
+def new_task(title):
+    press("New task")
+    until("it can be written", lambda: find("gives it a tag"))
+    write(title)
+    press("Add")
+    until("it is on the board", lambda: find(f"Mark “{title}” as done"))
 
 
 def picture(name):
@@ -253,12 +275,39 @@ arrives("to-phone.bin", sha)
 until("hubba tells that it came", lambda: find("tap to open"))
 computer.ask(t="send_text", device="*", text="hej")
 picture("7-files")
+
+print("-- the task board")
+computer.ask(tool="create_board", args={"name": "Garden"})
+computer.ask(tool="create_task", args={"board": "Garden", "title": "Water the tomatoes", "steps": ["Fill the can", "Pour"]})
 press("Tasks")
-until("the other tab", lambda: find("Your boards come here"))
+until("the computer's task is on the phone", lambda: find("Mark “Water the tomatoes” as done"))
+key = until("the computer has it", lambda: computer.task("Water the tomatoes").get("key"))
+new_task("From the phone")
+until("the computer has the phone's", lambda: computer.task("From the phone"))
+picture("8-board")
+press("Mark “From the phone” as done")
+until("done on the computer", lambda: computer.task("From the phone")["status"] == "done")
+press("Undo")
+until("not done after all", lambda: computer.task("From the phone")["status"] == "todo")
+press(f"{key} · ")
+press("Mark step “Fill the can” as done")
+until("the step is done on the computer", lambda: computer.task("Water the tomatoes")["steps_done"] == [1, 2])
+press("Describe it")
+write("Every morning")
+until("saved without a button", lambda: computer.task("Water the tomatoes")["description"] == "Every morning")
+press("Write a note")
+write("Dry today")
+picture("9-task")
+# (One closes the keyboard, if there is one.)
+for _ in range(3):
+    if find("Devices"):
+        break
+    sh("input keyevent KEYCODE_BACK")
+until("a note that nobody sent is a note", lambda: computer.task("Water the tomatoes")["notes"] == ["Dry today"])
 press("Devices")
 press("Settings")
 until("the settings", lambda: find("This phone"))
-picture("8-settings")
+picture("10-settings")
 sh("input keyevent KEYCODE_BACK")
 until("back goes back", lambda: find("Send files to CI computer"))
 
@@ -289,9 +338,9 @@ number = re.search(r"_id=(\d+), _display_name=to-phone.bin", files)[1]
 to_phone_sha = hashlib.sha256((tmp / "to-phone.bin").read_bytes()).hexdigest()
 share(f"-t application/octet-stream --eu android.intent.extra.STREAM content://media/external/downloads/{number}")
 time.sleep(0.5)
-picture("9-share")
+picture("11-share")
 time.sleep(0.5)
-picture("10-share")
+picture("12-share")
 until("the shared file arrived whole", came("to-phone.bin", to_phone_sha))
 
 
@@ -316,9 +365,16 @@ print("-- a new wifi, that nobody said anything about: the computer is found all
 sh("svc wifi disable")
 until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 90)
 until("it says why", lambda: find("Not on wifi"), 30)
+press("Tasks")
+new_task("Without wifi")
+computer.ask(tool="create_task", args={"board": "Garden", "title": "At home meanwhile"})
+press("Devices")
 sh("svc wifi enable")
 open_hubba()
 until("connected again without a question", lambda: find("Connected"), 120)
+until("the task made without wifi came along", lambda: computer.task("Without wifi"))
+press("Tasks")
+until("and the other way", lambda: find("Mark “At home meanwhile” as done"))
 press("Settings")
 until("and nobody else can see the phone", lambda: find("Only your own computers can see the phone"))
 

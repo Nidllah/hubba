@@ -1,7 +1,7 @@
 name: Android
 
 # The Android app (android/). Runs only when it, or the code it shares with the desktop
-# (plugins/devices), is touched, beside the desktop's checks and never in their way.
+# (plugins/devices, plugins/tasks), is touched, beside the desktop's checks and never in their way.
 #
 # Started by hand on main it also publishes the app, with its own version (versionName in
 # android/app/build.gradle.kts), as a *pre-release* called android-<version>: the desktop's
@@ -13,6 +13,7 @@ on:
     paths:
       - "android/**"
       - "plugins/devices/**"
+      - "plugins/tasks/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
 

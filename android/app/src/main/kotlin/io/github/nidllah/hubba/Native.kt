@@ -1,16 +1,20 @@
 package io.github.nidllah.hubba
 
 /**
- * hubba's network service, the same code as on the computers (`plugins/devices` through
- * `android/native`). Texts are JSON, described in `plugins/devices/src/phone.rs`.
+ * hubba's network service and task boards, the same code as on the computers
+ * (`plugins/devices` and `plugins/tasks`, through `android/native`). Texts are JSON,
+ * described in each one's `src/phone.rs`.
  */
 object Native {
     init {
         System.loadLibrary("hubba")
     }
 
+    /** The app's own folder: before anything else. */
+    external fun home(data: String)
+
     /** Returns what went wrong, or null. */
-    external fun start(data: String, arrivals: String, name: String): String?
+    external fun start(arrivals: String, name: String): String?
 
     external fun stop()
 
@@ -26,6 +30,12 @@ object Native {
     external fun state(): String
 
     external fun happened(): String
+
+    /** The boards ([Boards]), or null if they are as they were. Not on the main thread. */
+    external fun tasks(theme: String): String?
+
+    /** Returns `{"task": …}`, or `{"wrong": …}`. Not on the main thread either. */
+    external fun askTasks(ask: String): String
 
     /** A theme to draw with ([Look]), described in `android/native/src/look.rs`. */
     external fun look(theme: String): String?

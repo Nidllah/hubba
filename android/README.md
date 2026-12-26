@@ -1,28 +1,31 @@
 # hubba for Android
 
 Sends pictures, files and copied text to the person's own computers and takes what comes
-from them, over their own wifi. The task board is next (the second tab).
+from them, over their own wifi. The second tab is the task boards, kept the same as on them.
 
 ```
-native/     The bridge: hubba's own network service (plugins/devices, feature `phone`),
-            built for Android. Its own cargo workspace, so the desktop never compiles it.
+native/     The bridge: hubba's own network service (plugins/devices, feature `phone`) and
+            task boards (plugins/tasks/src/phone.rs), built for Android. Its own cargo workspace, so the desktop never compiles it.
   src/look.rs The desktop's themes, as the app draws them: colours, corners, sizes, fonts
   build.sh    Builds it into app/src/main/jniLibs
-  examples/other_end.rs   The phone's side on a Linux computer, for tests
+  examples/other_end.rs   The phone's side and a task board on a Linux computer, for tests
 app/        The app (Kotlin, no libraries)
   Native.kt         What the bridge offers
   HubbaService.kt   Runs hubba while the app is open and files are on their way, then
                     rests; tells it about the network and the battery
   Files.kt          Files out (copies) and in (to Download/hubba)
   History.kt        What was sent and received ("Latest")
+  Boards.kt         The task boards as they are now, and what the person does with them
   Look.kt           The theme, from look.rs. Nothing else in the app knows a colour or a font
   Ui.kt, Icons.kt   What pages are built of, drawn in that theme
-  Pages.kt          The pages: Devices, Tasks, Add a computer, Settings, the pairing question
+  Pages.kt          The pages: Devices, Add a computer, Settings, the pairing question
+  Tasks.kt          The Tasks tab, and an open task
+  Written.kt        A text that becomes a field when it is pressed, and saves itself
   MainActivity.kt   The two tabs, and what needs the phone: picking files, the camera…
   ShareActivity.kt  The sheet on top of another app when the person shares to hubba
 new-key.sh, sign.sh   The key every version is signed with (see Publishing)
-test/on_emulator.py   Pairs and sends files in an emulator, also after the app is left, and
-                      shares to it while it rests
+test/on_emulator.py   Pairs, sends files and uses the task board in an emulator, also after
+                      the app is left and without wifi, and shares to it while it rests
 test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger who claims to
                       be the computer, and one who passes everything on to it
 ```
@@ -44,8 +47,17 @@ protocol and the pairing with it, is the desktop's own code.
   tell apps the router's hardware address, so the answer only counts until the phone leaves
   the wifi (`PhoneNetwork::connection`).
 - **Pairing is the person's to accept**, with the same code on both screens.
-- It never uses the mobile network, shares none of the phone's files by itself, can't be
-  controlled, and gets no tasks yet.
+- It never uses the mobile network, shares none of the phone's files by itself, and can't be
+  controlled.
+
+The task boards are the desktop's own code too (`plugins/tasks/src/phone.rs`), with the same
+files and the same rules for what was changed in two places.
+
+- **They work without a computer and without wifi.** Changes go across the next time.
+- **A phone never makes the first board.** It could take the place of one that hasn't come
+  across yet, so an empty phone waits for the computer's.
+- Only the pictures of the open task are fetched. Old Done tasks are left to the computers
+  to put away, and which of two versions to keep is chosen there.
 
 Build it: Android's SDK and NDK, Gradle 9.9, then `native/build.sh` and
 `gradle -p android :app:assembleRelease`. The workflow *Android* does that for every pull

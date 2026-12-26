@@ -1,7 +1,7 @@
 [package]
 name = "hubba-android"
 version = "0.1.0"
-description = "hubba's network service (plugins/devices) for the Android app: the bridge to Kotlin."
+description = "hubba's network service (plugins/devices) and task boards (plugins/tasks) for the Android app: the bridge to Kotlin."
 edition = "2021"
 license = "Apache-2.0"
 publish = false
@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 hubba-devices = { path = "../../plugins/devices", features = ["phone"] }
+hubba-tasks = { path = "../../plugins/tasks" }
 hubba-core = { path = "../../crates/hubba-core" }
 jni = { version = "0.21", default-features = false }
 

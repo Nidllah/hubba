@@ -17,6 +17,7 @@ mod images;
 mod keys;
 mod links;
 mod model;
+pub mod phone;
 mod pictures_ui;
 mod presets_ui;
 mod quick;
@@ -96,6 +97,17 @@ pub struct TasksPlugin {
     reminded_quiet: HashSet<u64>,
     /// The file with the tasks was damaged, and the person hasn't been told yet.
     rescue: Option<Rescue>,
+    /// Whose pictures are fetched from the other devices.
+    pictures_of: PicturesOf,
+}
+
+/// See [`TasksPlugin::pictures_of`].
+#[derive(Default)]
+enum PicturesOf {
+    #[default]
+    Every,
+    /// On a phone: only of the open task (its `uid`), if there is one.
+    Open(Option<String>),
 }
 
 /// Tells that the file with the tasks was damaged, and what hubba did about it.
@@ -218,6 +230,7 @@ impl TasksPlugin {
             archive_checked: None,
             reminded: HashSet::new(),
             reminded_quiet: HashSet::new(),
+            pictures_of: PicturesOf::Every,
         }
     }
 
@@ -238,6 +251,7 @@ impl TasksPlugin {
             reminded: HashSet::new(),
             rescue: None,
             reminded_quiet: HashSet::new(),
+            pictures_of: PicturesOf::Every,
         }
     }
 
@@ -342,6 +356,10 @@ impl TasksPlugin {
             .get()
             .tasks
             .iter()
+            .filter(|t| match &self.pictures_of {
+                PicturesOf::Every => true,
+                PicturesOf::Open(uid) => uid.as_ref() == Some(&t.uid),
+            })
             .flat_map(model::Task::images)
             .filter(|i| !self.images.has(&i.id))
             .map(|i| i.id.clone())

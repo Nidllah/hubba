@@ -27,9 +27,15 @@ class MainActivity : Activity(), Doing {
     private lateinit var ui: Ui
     private lateinit var screen: Screen
     private lateinit var top: FrameLayout
+    /** What [top] was made for. */
+    private var titled: String? = null
     private lateinit var scroll: ScrollView
     private lateinit var items: Items
     private lateinit var tabs: LinearLayout
+    /** Over the end of the page: the round button, and what can be taken back. */
+    private lateinit var low: LinearLayout
+    private lateinit var plus: View
+    private var undo: View? = null
     private lateinit var question: Sheet
     private lateinit var pairing: Sheet
     private lateinit var devices: Page
@@ -57,11 +63,18 @@ class MainActivity : Activity(), Doing {
         ui = Ui(this)
         screen = Screen(this, ui)
         devices = DevicesPage(ui, this)
-        tasks = TasksPage(ui, this)
-        page = devices
+        tasks = TasksPage(ui, this) { key, uid -> show(TaskPage(ui, this, key, uid, tasks)) }
+        page = if (saved?.getBoolean("tasks") == true) tasks else devices
         with(ui) {
             top = FrameLayout(context).pad(8, 6)
-            val list = column().pad(16, 8)
+            val list = column().pad(16, 8).apply {
+                // Where the focus goes when a field is left. Otherwise Android gives it to the next one.
+                isFocusableInTouchMode = true
+                // (A field that is being written in reaches a bit further out than its text.)
+                clipToPadding = false
+                defaultFocusHighlightEnabled = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
             items = Items(list)
             scroll = ScrollView(context).apply {
                 isFillViewport = true
@@ -70,7 +83,19 @@ class MainActivity : Activity(), Doing {
             }
             tabs = LinearLayout(context).apply { setBackgroundColor(color.bar) }.lineAbove()
             screen.page.addView(top, LinearLayout.LayoutParams(FILL, WRAP))
-            screen.page.addView(scroll, LinearLayout.LayoutParams(FILL, 0, 1f))
+            plus = icon(Icon.ADD, 28, color.onAccent).apply {
+                scaleType = ImageView.ScaleType.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                press(box(color.accent, look.corner.sheet), look.corner.sheet, color.onAccent and 0x33ffffff) {
+                    page.plus?.second?.invoke()
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { gravity = Gravity.END }
+            }.margins(end = 18, bottom = 18)
+            low = column(plus)
+            val middle = FrameLayout(context)
+            middle.addView(scroll, FrameLayout.LayoutParams(FILL, FILL))
+            middle.addView(low, FrameLayout.LayoutParams(FILL, WRAP, Gravity.BOTTOM))
+            screen.page.addView(middle, LinearLayout.LayoutParams(FILL, 0, 1f))
             screen.page.addView(tabs, LinearLayout.LayoutParams(FILL, WRAP))
         }
         question = Sheet(ui, screen.over)
@@ -85,16 +110,20 @@ class MainActivity : Activity(), Doing {
         out.putString("to", sendingTo?.first)
         out.putString("name", sendingTo?.second)
         out.putString("picture", picture?.toString())
+        out.putBoolean("tasks", page === tasks || page.behind != null)
     }
 
     override fun onStart() {
         super.onStart()
-        page.opened()
         HubbaService.open(this, changed)
+        page.opened()
+        Boards.refresh()
         draw()
     }
 
     override fun onStop() {
+        // What is being written is saved.
+        currentFocus?.clearFocus()
         page.left()
         HubbaService.close(changed, picking = sendingTo != null)
         main.removeCallbacks(redraw)
@@ -104,20 +133,25 @@ class MainActivity : Activity(), Doing {
     // --- Going between the pages ---------------------------------------------------------
 
     override fun show(page: Page) {
+        currentFocus?.let {
+            it.clearFocus()
+            it.hideKeyboard()
+        }
         this.page.left()
+        this.page.scrolled = scroll.scrollY
         this.page = if (page is DevicesPage) devices else page
         question.close()
         this.page.opened()
-        scroll.scrollTo(0, 0)
         frame()
         draw()
+        scroll.post { scroll.scrollTo(0, this.page.scrolled) }
     }
 
     /** Returns whether there was somewhere to go. */
     private fun back(): Boolean {
         if (pairing.back() || question.back()) return true
         if (page === devices) return false
-        show(devices)
+        show(page.behind ?: devices)
         return true
     }
 
@@ -132,9 +166,15 @@ class MainActivity : Activity(), Doing {
     private fun frame() = with(ui) {
         top.removeAllViews()
         val title = page.title
+        titled = title
         top.addView(
             if (title != null) {
-                row(iconButton(Icon.BACK, "Back") { back() }, heading(title).margins(start = 6))
+                val more = page.more?.let { iconButton(Icon.MORE, "More", does = it) }
+                row(
+                    iconButton(Icon.BACK, "Back") { back() },
+                    heading(title).stretch().margins(start = 6),
+                    *listOfNotNull(more).toTypedArray(),
+                )
             } else {
                 row(name().stretch().margins(start = 12), iconButton(Icon.SETTINGS, "Settings") { show(SettingsPage(ui, this@MainActivity)) })
             },
@@ -193,6 +233,10 @@ class MainActivity : Activity(), Doing {
             return
         }
         items.show(page.items(state))
+        if (page.title != titled) frame()
+        val can = page.plus
+        plus.visibility = if (can != null) View.VISIBLE else View.GONE
+        plus.contentDescription = can?.first
     }
 
     /** What hubba itself wants to say: "PC did not accept the pairing." */
@@ -206,7 +250,35 @@ class MainActivity : Activity(), Doing {
 
     override fun ask(cancel: () -> Unit, content: List<Item>) = question.show(cancel, content)
 
-    override fun closeQuestion() = question.close()
+    override fun closeQuestion() {
+        if (question.isOpen) screen.root.hideKeyboard()
+        question.close()
+    }
+
+    override fun undo(text: String, does: () -> Unit) = with(ui) {
+        val bar = row(
+            text(text, size.small).stretch(),
+            button("Undo", Ui.Tone.QUIET) {
+                removeUndo()
+                does()
+            },
+        ).apply {
+            background = box(color.button, look.corner.card, color.line)
+            isClickable = true
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(dp(16), dp(2), dp(4), dp(2))
+        }.wide().margins(start = 12, end = 12, bottom = 12)
+        removeUndo()
+        undo = bar
+        low.addView(bar)
+        bar.postDelayed({ if (undo === bar) removeUndo() }, 7_000)
+        Unit
+    }
+
+    private fun removeUndo() {
+        undo?.let(low::removeView)
+        undo = null
+    }
 
     override fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
