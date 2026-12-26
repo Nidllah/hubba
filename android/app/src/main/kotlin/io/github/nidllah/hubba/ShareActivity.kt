@@ -26,7 +26,10 @@ class ShareActivity : Activity() {
     private var chosen: String? = null
     private var lookingSince = 0L
 
-    /** What is being sent, in the history. */
+    /** It was handed over: only once, though the screen is drawn again while that happens. */
+    private var handedOver = false
+
+    /** What is being sent, in the history. (Words are there at once, and aren't in it.) */
     private var sent: String? = null
     private var closing = false
 
@@ -35,7 +38,8 @@ class ShareActivity : Activity() {
         take(intent)
         sent = saved?.getString("sent")
         chosen = saved?.getString("chosen")
-        if (files.isEmpty() && text.isNullOrEmpty()) return finish()
+        handedOver = saved?.getBoolean("handed over") ?: false
+        if (files.isEmpty() && text.isNullOrEmpty() || handedOver && sent == null) return finish()
         ui = Ui(this)
         val screen = Screen(this, ui, clear = true)
         sheet = Sheet(ui, screen.over)
@@ -50,6 +54,7 @@ class ShareActivity : Activity() {
         super.onSaveInstanceState(out)
         out.putString("sent", sent)
         out.putString("chosen", chosen)
+        out.putBoolean("handed over", handedOver)
     }
 
     override fun onStart() {
@@ -88,6 +93,8 @@ class ShareActivity : Activity() {
 
     private fun send(to: Device) {
         val service = HubbaService.running ?: return
+        if (handedOver) return
+        handedOver = true
         val words = text
         if (words == null) {
             sent = service.send(to.id, to.name, files)

@@ -436,11 +436,13 @@ class AddPage(ui: Ui, doing: Doing) : Page(ui, doing, "Add a computer") {
             },
             // Tells what is wrong when nothing is found: no answers at all, or from elsewhere.
             Item("count", update = {
-                (it as TextView).text = "Asked $asked times, got $answers answers" +
+                (it as TextView).text = "Asked ${times(asked, "time")}, got ${times(answers, "answer")}" +
                     if (elsewhere > 0) " and $elsewhere from elsewhere" else ""
             }) { with(ui) { muted("", size.caption).pad(4, 6) } },
         )
     }
+
+    private fun times(n: Int, what: String) = if (n == 1) "1 $what" else "$n ${what}s"
 
     private fun askAddress() {
         val field = with(ui) {
