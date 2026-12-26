@@ -44,6 +44,8 @@ class HubbaService : Service() {
     private lateinit var outgoing: Outgoing
     private lateinit var received: Received
     private lateinit var awake: PowerManager.WakeLock
+    /** Until it rests: a phone that dozes off first would keep hubba on for hours. */
+    private lateinit var leaving: PowerManager.WakeLock
     private lateinit var wifiAwake: WifiManager.WifiLock
     private val networks = LinkedHashMap<Network, LinkProperties>()
 
@@ -106,8 +108,10 @@ class HubbaService : Service() {
         }
         outgoing = Outgoing(this)
         received = Received(this)
-        awake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hubba:files")
+        val power = getSystemService(PowerManager::class.java)
+        awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hubba:files")
+            .apply { setReferenceCounted(false) }
+        leaving = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hubba:leaving")
             .apply { setReferenceCounted(false) }
         @Suppress("DEPRECATION") // What replaces it only works while the screen is on.
         wifiAwake = getSystemService(WifiManager::class.java)
@@ -126,7 +130,7 @@ class HubbaService : Service() {
         problem = null
         inFiles(received::saveLeftovers)
         watchNetworks()
-        registerReceiver(power, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        registerReceiver(this.power, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         running = this
         thread(name = "hubba-changes") { follow() }
     }
@@ -146,6 +150,7 @@ class HubbaService : Service() {
             connectivity.unregisterNetworkCallback(networkCallback)
             connectivity.bindProcessToNetwork(null)
             stayAwake(false)
+            if (leaving.isHeld) leaving.release()
             Native.stop()
             state = JSONObject()
             tell()
@@ -338,7 +343,10 @@ class HubbaService : Service() {
 
         /** The app is open. */
         fun start(context: Context) {
-            running?.let { main.removeCallbacks(it.rest) }
+            running?.let {
+                main.removeCallbacks(it.rest)
+                if (it.leaving.isHeld) it.leaving.release()
+            }
             if (running != null && !resting) return
             resting = false
             context.startForegroundService(Intent(context, HubbaService::class.java))
@@ -352,6 +360,7 @@ class HubbaService : Service() {
             val it = running ?: return
             main.removeCallbacks(it.rest)
             main.postDelayed(it.rest, if (picking) 600_000 else 60_000)
+            if (!picking) it.leaving.acquire(70_000)
         }
 
         fun ask(what: JSONObject) {
