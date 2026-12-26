@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tries the app in a running emulator, the way a person would: pairs it with hubba on
-this computer (`other_end`, the same code), sends files both ways, also while the phone
-sleeps, and says what hubba costs while nothing happens.
+this computer (`other_end`, the same code), sends files both ways, also while the app
+is left, and looks that hubba rests after that.
 
     on_emulator.py APP.apk OTHER_END
 """
@@ -117,12 +117,6 @@ def new_file(name, size):
     return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def cpu():
-    pid = sh(f"pidof {APP}").strip()
-    f = sh(f"cat /proc/{pid}/stat").rsplit(")", 1)[1].split()
-    return (int(f[11]) + int(f[12])) / 100
-
-
 def arrives(name, sha, seconds=90):
     """From the computer to the phone's Downloads, whole."""
     computer.ask(t="send_files", device="*", files=[str(tmp / name)])
@@ -183,26 +177,27 @@ arrives("to-phone.bin", sha)
 computer.ask(t="send_text", device="*", text="hej")
 picture("4-files")
 
-print("-- in the background, screen off, saving battery")
+print("-- the app is left: what is on its way comes whole, then hubba rests")
+_, sha = new_file("while-leaving.bin", 80_000_000)
+computer.ask(t="send_files", device="*", files=[str(tmp / "while-leaving.bin")])
+until("it is on its way", lambda: any(t["name"] == "while-leaving.bin" and t["done"]
+                                      for t in computer.state["transfers"]))
 sh("input keyevent KEYCODE_HOME")
-sh("dumpsys battery unplug")
 sh("input keyevent KEYCODE_SLEEP")
-sh("dumpsys deviceidle force-idle", check=False)
-print("Android says:", sh("dumpsys deviceidle get deep", check=False).strip())
-before = cpu()
-time.sleep(60)
-print(f"MEASURED {cpu() - before:.2f} s of processor time in a minute of nothing")
-until("still connected", lambda: (computer.phone() or {}).get("connected"))
-_, sha = new_file("while-asleep.bin", 20_000_000)
-arrives("while-asleep.bin", sha)
+until("while-leaving.bin is in the phone's Downloads", lambda: sha in sh(
+    "sha256sum /sdcard/Download/hubba/while-leaving.bin", check=False), 90)
+until("hubba rests", lambda: "HubbaService" not in sh(f"dumpsys activity services {APP}"), 120)
+until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 30)
+
+print("-- opened again: connected without asking anything")
+sh("input keyevent KEYCODE_WAKEUP")
+sh("wm dismiss-keyguard", check=False)
+sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
+until("connected by itself", lambda: find("CI computer: connected"), 30)
 memory = re.search(r"TOTAL PSS:\s+(\d+)", sh(f"dumpsys meminfo {APP}"))
 print("MEASURED memory:", memory and f"{int(memory[1]) / 1000:.0f} MB")
 
 print("-- after wifi off and on it hides again until asked")
-sh("dumpsys deviceidle unforce", check=False)
-sh("dumpsys battery reset")
-sh("input keyevent KEYCODE_WAKEUP")
-sh("wm dismiss-keyguard", check=False)
 sh("svc wifi disable")
 until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 90)
 sh("svc wifi enable")

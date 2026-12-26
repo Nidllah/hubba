@@ -1502,6 +1502,8 @@ fn discovery(shared: Arc<Shared>) {
             for t in shared.gate.broadcasts() {
                 let _ = sender.send_to(&bytes, t);
             }
+            #[cfg(feature = "phone")]
+            crate::phone::searched(|s| s.asked += 1);
         }
         let heard_one = listening.as_ref().map(|s| s.recv_from(&mut buf));
         let Some(Ok((n, from))) = heard_one else {
@@ -1516,6 +1518,8 @@ fn discovery(shared: Arc<Shared>) {
         heard.1 += 1;
         // Nothing from (or to) a network we hide on.
         if heard.1 > MAX_HEARD || !shared.gate.may_hear(from.ip()) {
+            #[cfg(feature = "phone")]
+            crate::phone::searched(|s| s.ignored += 1);
             continue;
         }
         let Some(a) = Announce::parse(&buf[..n]) else {
@@ -1524,6 +1528,8 @@ fn discovery(shared: Arc<Shared>) {
         if a.id == shared.identity.fingerprint {
             continue;
         }
+        #[cfg(feature = "phone")]
+        crate::phone::searched(|s| s.answers += 1);
         // Answer a new device directly so it finds us without waiting for our next
         // broadcast (at most every 10 s per device, so two devices can't ping-pong).
         let fresh = answered

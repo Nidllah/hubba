@@ -1,7 +1,7 @@
 # hubba for Android (a test app)
 
 Finds out whether hubba works on a phone, before anyone designs the real app: pairing,
-files both ways, and what staying connected costs in battery.
+and files both ways.
 
 ```
 native/     The bridge: hubba's own network service (plugins/devices, feature `phone`),
@@ -10,10 +10,11 @@ native/     The bridge: hubba's own network service (plugins/devices, feature `p
   examples/other_end.rs   The phone's side on a Linux computer, for tests
 app/        The app (Kotlin, no libraries)
   Native.kt         What the bridge offers
-  HubbaService.kt   Keeps hubba running; tells it about the network and the battery
+  HubbaService.kt   Runs hubba while the app is open and files are on their way, then
+                    rests; tells it about the network and the battery
   Files.kt          Files out (copies) and in (to Download/hubba)
   MainActivity.kt   A plain screen
-test/on_emulator.py   Pairs and sends files in an emulator, also while the phone sleeps
+test/on_emulator.py   Pairs and sends files in an emulator, also after the app is left
 ```
 
 What the phone does differently is in `plugins/devices/src/phone.rs`. Everything else, the

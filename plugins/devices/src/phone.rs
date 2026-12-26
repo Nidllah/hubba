@@ -99,12 +99,25 @@ pub enum Ask {
     },
 }
 
+/// How looking for computers goes, for the screen: without it nobody can tell whether the
+/// phone looks at all, or whether nobody answers.
+#[derive(Serialize, Clone, Copy)]
+pub(crate) struct Search {
+    /// Times the phone said "here I am", which computers answer.
+    pub asked: u32,
+    /// Times another device said it.
+    pub answers: u32,
+    /// Times something came that wasn't from the phone's own network.
+    pub ignored: u32,
+}
+
 /// What the app told us, and what it hasn't fetched yet.
 struct Around {
     name: Option<String>,
     arrivals: Option<PathBuf>,
     networks: Vec<PhoneNetwork>,
     battery: Option<Battery>,
+    search: Search,
     happened: VecDeque<Happened>,
     /// Goes up with every change.
     version: u64,
@@ -115,6 +128,11 @@ static AROUND: Mutex<Around> = Mutex::new(Around {
     arrivals: None,
     networks: Vec::new(),
     battery: None,
+    search: Search {
+        asked: 0,
+        answers: 0,
+        ignored: 0,
+    },
     happened: VecDeque::new(),
     version: 0,
 });
@@ -138,6 +156,14 @@ pub(crate) fn happened(what: Happened) {
         a.happened.pop_front();
     }
     a.happened.push_back(what);
+    a.version += 1;
+    drop(a);
+    CHANGED.notify_all();
+}
+
+pub(crate) fn searched(what: impl FnOnce(&mut Search)) {
+    let mut a = around();
+    what(&mut a.search);
     a.version += 1;
     drop(a);
     CHANGED.notify_all();
@@ -287,6 +313,7 @@ impl Phone {
             "name": s.my_name,
             "port": s.port,
             "network": network,
+            "search": around().search,
             "devices": s.devices.iter().map(device).collect::<Vec<_>>(),
             "transfers": s.transfers.iter().map(transfer).collect::<Vec<_>>(),
             "problems": s.problems,
