@@ -129,6 +129,9 @@ def press(text, seconds=60):
 
 
 def write(text):
+    # Not a moment before the field is there: this types faster than anyone can.
+    until("a field is waiting", lambda: next(
+        (n for n in screen() if n["focused"] == "true" and "EditText" in n["class"]), None))
     sh(f"input text {text.replace(' ', '%s')}")
     until(f"“{text}” is written", lambda: find(text))
 
