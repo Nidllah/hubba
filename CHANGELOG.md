@@ -38,7 +38,8 @@ everything KDE Connect can (that will be 1.0).
   - Update hubba on all your computers. If one has an older version that can't take the board, hubba
     shows a "!" at Devices and says where to update. Nothing is lost, and it catches up afterwards.
   - The board is also packed before it is sent, so there is less to send.
-- **Files wait for a computer that is off.** They arrive when it is on again, even if you closed hubba.
+- **A file that was cut off arrives later.** If the other computer goes to sleep while you send, it
+  comes when that computer is back, even if you closed hubba.
   - Half-received files are cleaned up after a week.
 - **Red means delete.** Orange now only means that something is waiting for you.
 - **An empty board says how to start.** You see it in the To do column.

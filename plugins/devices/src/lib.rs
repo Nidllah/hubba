@@ -729,6 +729,11 @@ impl Plugin for DevicesPlugin {
                     }
                     None => {
                         self.needs_window()?;
+                        // As in the window: a file is only sent to a device that is there.
+                        let snap = self.snapshot.get();
+                        if !snap.devices.iter().any(|d| d.id == id && d.connected) {
+                            return Err("that device isn't connected right now, so nothing was sent; list_devices shows when it is back".into());
+                        }
                         self.queue(OutboxItem {
                             device_id: id.clone(),
                             file: Some(file),
@@ -1277,6 +1282,34 @@ mod agent_tools {
         );
         // The window applies settings itself, so the file isn't touched here.
         assert_eq!(p.settings.get().name, "");
+
+        // A file only goes to a device that is there.
+        p.settings.update(|s| {
+            s.paired.push(model::PairedDevice {
+                id: "abcdef123456".into(),
+                name: "Desktop".into(),
+                last_addr: String::new(),
+                paired_at: 0,
+                last_seen: 0,
+                sync_tasks: true,
+                browse_files: false,
+                add_files: false,
+                files_split: None,
+                control: false,
+                run_commands: false,
+                open_links: false,
+            });
+        });
+        let file = d.join("photo.jpg");
+        std::fs::write(&file, "x").unwrap();
+        let send = json!({"device": "desk", "path": file});
+        p.snapshot.update(|s| s.devices[0].connected = false);
+        let refused = p.call_tool("send_file", send.clone()).unwrap_err();
+        assert!(refused.contains("isn't connected"), "{refused}");
+        assert!(p.outbox.get().requests.is_empty());
+        p.snapshot.update(|s| s.devices[0].connected = true);
+        p.call_tool("send_file", send).unwrap();
+        assert_eq!(p.outbox.get().requests.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 
