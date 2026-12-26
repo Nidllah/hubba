@@ -20,6 +20,18 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.35 (2026-12-26)
+
+### Bug fixes
+
+- **Files never go to the wrong computer.** Drop a file on a computer that is off, and nothing is sent.
+  - Before, if one other device was connected, the file was sent to that one instead.
+  - Your AI follows the same rule: it gets a clear no if the device isn't connected.
+- **The right icon after a theme change on Linux.** The panel showed the icon of the theme you had before.
+  - Now it changes to the new theme's icon within a few seconds.
+- **The right name after pairing.** A computer you had just renamed could show up with its old name.
+  - Before, the new name only showed the next time the two connected.
+
 ## 0.2.34 (2026-12-25)
 
 ### Features
@@ -58,7 +70,6 @@ everything KDE Connect can (that will be 1.0).
 - **Old requests from your AI are thrown away.** Before, they could be carried out long after a crash.
   - Devices tells you when it happens.
 - **Files sorts numbers the right way.** Now photo 2 comes before photo 10.
-- **The right icon after a theme change on Linux.** The panel showed the icon of the theme you had before.
 - **Devices in the sidebar takes you back.** Before, nothing happened if you were on Networks.
 - **Fewer needless questions after a sync.** hubba no longer asks about tags when the answer is given.
 - **Web addresses are left alone.** Changing a board's prefix could change task numbers inside links.
