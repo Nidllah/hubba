@@ -38,7 +38,8 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val search = object : Runnable {
         override fun run() {
-            if (HubbaService.running != null) ask("rescan")
+            val network = HubbaService.state.optJSONObject("network")
+            if (network?.getString("state") == "trusted") ask("rescan")
             main.postDelayed(this, 5_000)
         }
     }

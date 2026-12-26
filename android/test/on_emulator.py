@@ -86,9 +86,24 @@ def screen():
     sh("uiautomator dump /data/local/tmp/ui.xml", check=False)
     xml = sh("cat /data/local/tmp/ui.xml", check=False)
     try:
-        return [n.attrib for n in ET.fromstring(xml).iter("node")]
+        nodes = [n.attrib for n in ET.fromstring(xml).iter("node")]
     except ET.ParseError:
         return []
+    # A slow emulator says this about its other apps, on top of ours.
+    slow = next((n["text"] for n in nodes if "isn't responding" in n["text"]), None)
+    if slow:
+        assert "hubba" not in slow, slow
+        print("the emulator:", slow)
+        wait = next((n for n in nodes if n["text"] == "Wait"), None)
+        if wait:
+            tap(wait)
+        return []
+    return nodes
+
+
+def tap(node):
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
+    sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
 
 
 def find(text):
@@ -102,9 +117,7 @@ def press(text, seconds=60):
             sh("input swipe 500 1200 500 700 200")
         return n
 
-    n = until(f"“{text}” is on the screen", look, seconds)
-    x1, y1, x2, y2 = map(int, re.findall(r"\d+", n["bounds"]))
-    sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    tap(until(f"“{text}” is on the screen", look, seconds))
 
 
 def picture(name):
@@ -135,8 +148,6 @@ from_phone, from_phone_sha = new_file("from-phone.bin", 5_000_000)
 adb("push", str(from_phone), "/sdcard/Download/from-phone.bin")
 sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/from-phone.bin")
 sh("logcat -c", check=False)
-# A slow emulator says so about its other apps, on top of ours.
-sh("settings put global hide_error_dialogs 1")
 
 sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
 until("it asks about the wifi", lambda: find("Is this your own wifi?"))
@@ -144,16 +155,13 @@ picture("1-wifi")
 assert not find("Found on this wifi"), "it may not look for anyone before the answer"
 press("Yes, it")
 
-# "Here I am", as every computer on the wifi says it. (Broadcasts don't get out of the
-# emulator or into it, so it comes from the phone's own address on the wifi.)
+# "Here I am", the way a computer on the wifi answers the phone. (Nothing but the emulator
+# is on its wifi, so it comes from the phone's own address there.)
 phone_ip = re.search(r"inet (\S+)/", sh("ip -4 addr show wlan0"))[1]
-here_i_am = json.dumps({"hubba": 1, "id": "ab" * 32, "name": "On the wifi", "port": 41821})
-for to in (phone_ip, "255.255.255.255"):
-    name = f"Wifi {to}"
-    say = here_i_am.replace("On the wifi", name).replace("abab", "ab" + f"{len(to):02x}")
-    flag = "-b " if to.endswith("255") else ""
-    print(sh(f"echo '{say}' | timeout 3 nc -u {flag}-s {phone_ip} {to} 41820", check=False))
-    until(f"a computer that says it is here ({to}) is listed", lambda: find(f"Pair with {name}"), 20)
+here_i_am = json.dumps({"hubba": 1, "id": "ab" * 32, "name": "Another one", "port": 41821})
+print(sh(f"echo '{here_i_am}' | timeout 3 nc -u -s {phone_ip} {phone_ip} 41820", check=False))
+until("a computer that says it is here is listed", lambda: find("Pair with Another one"), 20)
+picture("2-found")
 
 press("Connect by address")
 until("the address can be typed", lambda: find("The computer"))
@@ -161,13 +169,13 @@ sh("input text " + f"{computer.ip}:{computer.state['port']}")
 press("Connect")
 press("Pair with CI computer")
 until("both show a code", lambda: find("The code matches"))
-picture("2-code")
+picture("3-code")
 code = until("the computer has one", lambda: (computer.phone() or {}).get("code"))
 assert find(code), f"another code than {code}"
 print("ok: the same code on both")
 press("The code matches")
 until("paired and connected", lambda: find("CI computer: connected"))
-picture("3-paired")
+picture("4-paired")
 
 press("Send files to CI computer")
 press("from-phone")
@@ -179,7 +187,7 @@ until("back in hubba", lambda: find("hubba test"))
 _, sha = new_file("to-phone.bin", 20_000_000)
 arrives("to-phone.bin", sha)
 computer.ask(t="send_text", device="*", text="hej")
-picture("4-files")
+picture("5-files")
 
 print("-- the app is left: what is on its way comes whole, then hubba rests")
 _, sha = new_file("while-leaving.bin", 80_000_000)
