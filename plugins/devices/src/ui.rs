@@ -1727,6 +1727,34 @@ fn transfers(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)
     }
 }
 
+/// Where files dropped on the window go.
+#[derive(Debug, PartialEq, Eq)]
+enum DropTo {
+    Device(String),
+    /// It isn't connected (the card says so while the files are over it), or none is.
+    Nowhere,
+    Ask,
+}
+
+/// `on`: the device whose card or page they were dropped on. `paired`: id and whether it
+/// is connected.
+fn drop_to(on: Option<&str>, paired: &[(&str, bool)]) -> DropTo {
+    // Meant for this one: never send them to another device instead.
+    if let Some((id, connected)) = paired.iter().find(|(id, ..)| Some(*id) == on) {
+        return if *connected {
+            DropTo::Device((*id).to_owned())
+        } else {
+            DropTo::Nowhere
+        };
+    }
+    let mut there = paired.iter().filter(|(_, connected)| *connected);
+    match (there.next(), there.next()) {
+        (None, _) => DropTo::Nowhere,
+        (Some((id, _)), None) => DropTo::Device((*id).to_owned()),
+        _ => DropTo::Ask,
+    }
+}
+
 /// Files were dropped on the window. On a device's card (or its page): send them there.
 /// Elsewhere: to the only connected device, or ask which one.
 fn handle_drops(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(Command)) {
@@ -1772,19 +1800,16 @@ fn handle_drops(ui: &egui::Ui, st: &Status, st_ui: &mut UiState, send: &dyn Fn(C
         }),
         View::ThisComputer | View::Networks => None,
     };
-    if let Some(id) = target.filter(|id| connected(id)) {
-        send(Command::SendFiles(id, files));
-        return;
-    }
-    let targets: Vec<&DeviceView> = st
+    let paired: Vec<(&str, bool)> = st
         .devices
         .iter()
-        .filter(|d| d.paired && d.connected)
+        .filter(|d| d.paired)
+        .map(|d| (d.id.as_str(), d.connected))
         .collect();
-    match targets.as_slice() {
-        [] => {}
-        [one] => send(Command::SendFiles(one.id.clone(), files)),
-        _ => st_ui.dropped = files,
+    match drop_to(target.as_deref(), &paired) {
+        DropTo::Device(id) => send(Command::SendFiles(id, files)),
+        DropTo::Nowhere => {}
+        DropTo::Ask => st_ui.dropped = files,
     }
 }
 
@@ -2389,6 +2414,25 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn dropped_files_never_go_to_another_device_than_the_one_they_were_dropped_on() {
+        let to = |id: &str| DropTo::Device(id.into());
+        let (laptop_off, deck, pc) = (("laptop", false), ("deck", true), ("pc", true));
+        let laptop = Some("laptop");
+        assert_eq!(drop_to(laptop, &[laptop_off, deck]), DropTo::Nowhere);
+        assert_eq!(drop_to(laptop, &[laptop_off, deck, pc]), DropTo::Nowhere);
+        assert_eq!(drop_to(Some("deck"), &[laptop_off, deck, pc]), to("deck"));
+        // Beside the cards.
+        assert_eq!(drop_to(None, &[laptop_off, deck]), to("deck"));
+        assert_eq!(drop_to(None, &[deck, pc]), DropTo::Ask);
+        assert_eq!(drop_to(None, &[laptop_off]), DropTo::Nowhere);
     }
 }
 
