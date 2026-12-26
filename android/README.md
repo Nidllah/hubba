@@ -58,9 +58,10 @@ The app has its own version, apart from the desktop's. Raise `versionName` in
 by hand on main, once the maintainer has said yes. It tries the app and publishes it as
 `android-<version>`, always as a pre-release: "latest" on GitHub is the desktop's.
 
-Every version is signed with the same key, or Android refuses the update. The key is in the
-repository's secrets (`ANDROID_SIGNING_KEY`: a PKCS12 file in base64, and
-`ANDROID_SIGNING_PASSWORD`) with a copy at the maintainer's, never in the repository itself.
+Every version is signed with the same key, or Android refuses the update. The key is in
+GitHub's environment `android-release` (`ANDROID_SIGNING_KEY`: a PKCS12 file in base64, and
+`ANDROID_SIGNING_PASSWORD`), which only opens for main, with a copy at the maintainer's. It
+is never in the repository, a log or an artifact.
 `signing-certificate.sha256` is its public fingerprint, and a version with another one isn't
 published. `new-key.sh` made it. If the key is lost, everyone has to uninstall the app once
 and pair again.

@@ -182,6 +182,10 @@ def arrives(name, sha, seconds=90):
 
 
 print("Android", sh("getprop ro.build.version.release").strip())
+# A slow emulator's other apps ("Pixel Launcher isn't responding") may not get in between.
+# (Android reads this again when something else about its looks changes: hence the night.)
+sh("settings put global hide_error_dialogs 1")
+sh("cmd uimode night yes")
 computer = Computer()
 address = on_the_phones_wifi(until("the computer is on its network", lambda: computer.state.get("port")))
 adb("install", "-r", apk)
@@ -218,6 +222,7 @@ picture("3-found")
 press("Type its address")
 until("the address can be typed", lambda: find("The computer's address"))
 sh(f"input text {address}")
+until("it is typed", lambda: find(address))
 picture("4-address")
 press("Connect")
 press("Pair with CI computer")
@@ -319,4 +324,5 @@ until("and nobody else can see the phone", lambda: find("Only your own computers
 
 log = sh("logcat -d", check=False)
 assert "FATAL EXCEPTION" not in log and "Fatal signal" not in log, log[-20000:]
+assert f"ANR in {APP}" not in log, "hubba hung for a while"
 print("ALL OK")

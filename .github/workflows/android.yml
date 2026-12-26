@@ -123,6 +123,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: try
     runs-on: ubuntu-latest
+    # The signing key is in here, and GitHub only opens it for main: no pull request, no
+    # other branch and no fork gets it, whatever their workflow says.
+    environment: android-release
     permissions:
       contents: write
     steps:
