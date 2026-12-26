@@ -29,10 +29,16 @@ class Look private constructor(private val id: String, look: JSONObject) {
         val good = c.getInt("good")
         /** Something waits for the person, or went wrong. */
         val warning = c.getInt("warning")
+        /** A task of high priority. */
+        val high = c.getInt("high")
         /** Only for what removes something. */
         val danger = c.getInt("danger")
         val onDanger = c.getInt("on_danger")
         val field = c.getInt("field")
+        /** Behind a few choices beside each other, and the chosen one. */
+        val choices = c.getInt("choices")
+        val chosen = c.getInt("chosen")
+        val onChosen = c.getInt("on_chosen")
     }
 
     /** In dp. */
@@ -99,7 +105,7 @@ class Look private constructor(private val id: String, look: JSONObject) {
 
     companion object {
         /** The only one so far. Choosing another goes here. */
-        private const val THEME = "fjord"
+        const val THEME = "fjord"
 
         private var now: Look? = null
 

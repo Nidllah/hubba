@@ -1,17 +1,40 @@
-//! The bridge between the Android app (Kotlin, `Native.kt`) and hubba's network service.
-//! Text in, text out: what the texts mean is in `hubba_devices::phone`.
+//! The bridge between the Android app (Kotlin, `Native.kt`) and hubba's network service and
+//! task boards. Text in, text out: what the texts mean is in `hubba_devices::phone` and
+//! `hubba_tasks::phone`.
 
 mod look;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use hubba_core::{serde_json::json, PluginContext};
 use hubba_devices::phone::{self, Phone};
+use hubba_tasks::phone::{PhoneTasks, Version};
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
 
 static PHONE: Mutex<Option<Phone>> = Mutex::new(None);
+
+/// The app's folder, and what the boards and the network service hand each other.
+static HOME: OnceLock<PluginContext> = OnceLock::new();
+
+/// The boards, once somebody asked for them. They stay while the network service rests:
+/// the person can go on with them, and it all goes on its way when it is back.
+static TASKS: Mutex<Option<PhoneTasks>> = Mutex::new(None);
+
+/// What the app has on its screen: the theme, and how the boards were.
+static SHOWN: Mutex<Option<(String, Version)>> = Mutex::new(None);
+
+fn home() -> Result<&'static PluginContext, String> {
+    HOME.get().ok_or_else(|| "hubba has no folder yet".into())
+}
+
+fn tasks<R>(f: impl FnOnce(&mut PhoneTasks) -> R) -> Result<R, String> {
+    let home = home()?;
+    let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(f(tasks.get_or_insert_with(|| PhoneTasks::new(home))))
+}
 
 fn phone() -> MutexGuard<'static, Option<Phone>> {
     PHONE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -35,20 +58,31 @@ fn outcome(env: &JNIEnv, r: Result<(), String>) -> jstring {
     }
 }
 
+/// First of all: the app's own folder. Only the first call counts.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_home<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    data: JString<'l>,
+) {
+    if let Ok(data) = text(&mut env, &data) {
+        HOME.get_or_init(|| PluginContext::new(data).with_background_services(true));
+    }
+}
+
 #[no_mangle]
 extern "system" fn Java_io_github_nidllah_hubba_Native_start<'l>(
     mut env: JNIEnv<'l>,
     _: JObject<'l>,
-    data: JString<'l>,
     arrivals: JString<'l>,
     name: JString<'l>,
 ) -> jstring {
     let mut start = || {
         let mut running = phone();
         if running.is_none() {
-            let (data, arrivals) = (text(&mut env, &data)?, text(&mut env, &arrivals)?);
+            let arrivals = text(&mut env, &arrivals)?;
             let name = text(&mut env, &name)?;
-            *running = Some(Phone::start(data.into(), arrivals.into(), &name)?);
+            *running = Some(Phone::start(home()?, arrivals.into(), &name)?);
         }
         Ok(())
     };
@@ -123,6 +157,49 @@ extern "system" fn Java_io_github_nidllah_hubba_Native_happened(
     _: JObject,
 ) -> jstring {
     give(&env, &phone::take_happened())
+}
+
+/// The boards as they are now, in the colours of `theme`, with what arrived taken in and
+/// what changed here on its way. Null if nothing changed since the last call. Works with files, so never on the app's main thread.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_tasks<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    theme: JString<'l>,
+) -> jstring {
+    let state = text(&mut env, &theme).and_then(|theme| {
+        let p = look::palette(&theme).ok_or("no such theme")?;
+        tasks(|t| {
+            t.tick();
+            let now = Some((theme, t.version()));
+            let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+            if *shown == now {
+                return None;
+            }
+            *shown = now;
+            Some(t.state(&p))
+        })
+    });
+    match state {
+        Ok(Some(s)) => give(&env, &s),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// What the person did with a task. Returns `{"task": …}`, or `{"wrong": …}`. Not on the
+/// main thread either.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_askTasks<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    ask: JString<'l>,
+) -> jstring {
+    let done = text(&mut env, &ask).and_then(|a| tasks(|t| t.ask(&a))?);
+    let answer = match done {
+        Ok(task) => json!({ "task": task }),
+        Err(wrong) => json!({ "wrong": wrong }),
+    };
+    give(&env, &answer.to_string())
 }
 
 /// What to draw with (see [`look`]). Null if there is no such theme.

@@ -245,16 +245,16 @@ pub struct Phone {
 }
 
 impl Phone {
-    /// `data`: the app's own folder. `arrivals`: where received files are put. `name`:
-    /// what other devices see.
-    pub fn start(data: PathBuf, arrivals: PathBuf, name: &str) -> Result<Self, String> {
+    /// `ctx`: the app's own folder, and what its plugins share with other devices (with
+    /// [`PluginContext::with_background_services`]). `arrivals`: where received files are
+    /// put. `name`: what other devices see.
+    pub fn start(ctx: &PluginContext, arrivals: PathBuf, name: &str) -> Result<Self, String> {
         {
             let mut a = around();
             a.name = Some(crate::wire::clean_name(name));
             a.arrivals = Some(arrivals);
         }
-        let ctx = PluginContext::new(data).with_background_services(true);
-        let service = Service::start(&ctx)?;
+        let service = Service::start(ctx)?;
         Ok(Self { service })
     }
 

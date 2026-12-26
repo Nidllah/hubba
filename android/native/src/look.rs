@@ -6,7 +6,7 @@
 
 use hubba_core::egui::Color32;
 use hubba_core::serde_json::{json, Map, Value};
-use hubba_core::theme::{Font, Strength, Theme, FJORD};
+use hubba_core::theme::{Font, Palette, Strength, Theme, FJORD};
 
 /// The themes that are in the app. Each brings its fonts and pictures along.
 static THEMES: [&Theme; 1] = [&FJORD];
@@ -32,11 +32,14 @@ fn fonts(t: &Theme) -> [(&'static str, Option<Font>); 4] {
     ]
 }
 
+pub fn palette(id: &str) -> Option<Palette> {
+    // (The accent is for hubba's own two themes, where the person picks it.)
+    Some(find(id)?.palette(Color32::from_rgb(0x4c, 0x8d, 0xff), Strength::Medium))
+}
+
 /// The theme as JSON.
 pub fn describe(id: &str) -> Option<String> {
-    let t = find(id)?;
-    // (The accent is for hubba's own two themes, where the person picks it.)
-    let p = t.palette(Color32::from_rgb(0x4c, 0x8d, 0xff), Strength::Medium);
+    let (t, p) = (find(id)?, palette(id)?);
     let fonts: Map<String, Value> = fonts(t)
         .into_iter()
         .filter_map(|(name, f)| {
@@ -61,9 +64,14 @@ pub fn describe(id: &str) -> Option<String> {
             "on_accent": color(p.on_accent(true)),
             "good": color(p.success),
             "warning": color(p.warning),
+            "high": color(p.high),
             "danger": color(p.danger),
             "on_danger": color(p.on_fill),
             "field": color(p.field_on_panel()),
+            // A few choices beside each other, and the chosen one.
+            "choices": color(p.column),
+            "chosen": color(p.nav_on),
+            "on_chosen": color(p.nav_on_text),
         },
         "corner": {
             // As big as a dialog on a computer: a card is as wide as the whole phone.

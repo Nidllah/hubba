@@ -6,11 +6,18 @@
 //! ```
 //!
 //! Takes requests as JSON lines (`hubba_devices::phone::Ask`; in `device`, `*` is the
-//! first device there is) and prints what changes. `--trust`: this network is ours.
+//! first device there is) and prints what changes. It has a computer's task boards too: a
+//! line `{"tool": …, "args": {…}}` calls one of the tools an AI has there
+//! (`hubba_tasks::TasksPlugin`), and `TASKS` shows all tasks when they change. `--trust`: this network is ours.
 //! `--again`: another connection to it than without. `--yes`: say yes to every pairing code. That is the person's to do anywhere else.
 
 use std::io::BufRead;
+use std::sync::mpsc;
 use std::time::Duration;
+
+use hubba_core::serde_json::{self, json, Value};
+use hubba_core::{Plugin, PluginContext};
+use hubba_tasks::TasksPlugin;
 
 use hubba_devices::phone::{take_happened, wait, Phone};
 
@@ -23,16 +30,22 @@ fn main() {
     let (trust, yes) = (has("--trust"), has("--yes"));
     let connection = if has("--again") { "second" } else { "first" };
     let arrivals = std::path::Path::new(data).join("arrivals");
-    let phone: &Phone = Box::leak(Box::new(
-        Phone::start(data.into(), arrivals, name).expect("start"),
-    ));
+    let ctx = PluginContext::new(data).with_background_services(true);
+    let phone: &Phone = Box::leak(Box::new(Phone::start(&ctx, arrivals, name).expect("start")));
     phone
         .set_networks(&format!(
             r#"[{{"adapter":"{adapter}","router":"{router}","connection":"{connection}","kind":"wifi"}}]"#
         ))
         .expect("networks");
+    let (tool, tools) = mpsc::channel();
+    std::thread::spawn(move || boards(&ctx, &tools));
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let ask: Value = serde_json::from_str(&line).unwrap_or_default();
+            if ask["tool"].is_string() {
+                let _ = tool.send(ask);
+                continue;
+            }
             let id = part(&phone.state(), r#""devices":[{"id":""#).unwrap_or_default();
             if let Err(e) = phone.command(&line.replace('*', &id)) {
                 println!("REFUSED {e}");
@@ -69,6 +82,38 @@ fn main() {
             }
         }
         last = state;
+    }
+}
+
+/// What hubba's window does with the boards, without drawing them.
+fn boards(ctx: &PluginContext, tools: &mpsc::Receiver<Value>) {
+    let mut tasks = TasksPlugin::new(ctx);
+    let mut last = Value::Null;
+    loop {
+        tasks.refresh();
+        let all: Vec<Value> = (tasks.board().tasks.iter())
+            .map(|t| {
+                json!({
+                    "key": t.key(),
+                    "title": t.title,
+                    "description": t.description,
+                    "status": t.status,
+                    "steps_done": t.steps_done(),
+                    "notes": t.notes.iter().map(|n| &n.text).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let now = json!({"tasks": all, "conflicts": tasks.board().open_conflicts(None).count()});
+        if now != last {
+            println!("TASKS {now}");
+            last = now;
+        }
+        if let Ok(ask) = tools.recv_timeout(Duration::from_millis(200)) {
+            let name = ask["tool"].as_str().unwrap_or_default();
+            if let Err(e) = tasks.call_tool(name, ask["args"].clone()) {
+                println!("REFUSED {e}");
+            }
+        }
     }
 }
 

@@ -94,6 +94,13 @@ enum class Icon(val draw: Path.() -> Unit) {
         line(19f, 12f, 5f, 12f)
         line(11f, 6f, 5f, 12f, 11f, 18f)
     }),
+    /** There is more to choose from below. */
+    OPENS({ line(7f, 10f, 12f, 15f, 17f, 10f) }),
+    MORE({
+        addCircle(12f, 5f, 0.7f, Path.Direction.CW)
+        addCircle(12f, 12f, 0.7f, Path.Direction.CW)
+        addCircle(12f, 19f, 0.7f, Path.Direction.CW)
+    }),
     CLOSE({
         line(6.5f, 6.5f, 17.5f, 17.5f)
         line(17.5f, 6.5f, 6.5f, 17.5f)

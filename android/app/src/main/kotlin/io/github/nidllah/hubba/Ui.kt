@@ -7,12 +7,18 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.InputType
+import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -36,10 +42,19 @@ class Ui(val context: Context, val look: Look = Look.now()) {
         letters: Look.Letters = look.body,
     ) = TextView(context).apply {
         text = what
-        textSize = size * letters.scale
-        setTextColor(color)
-        typeface = letters.face
-        setLineSpacing(0f, 1.12f)
+        dress(this, size, letters, color)
+    }
+
+    fun dress(
+        it: TextView,
+        size: Float = look.size.body,
+        letters: Look.Letters = look.body,
+        color: Int = look.color.text,
+    ) {
+        it.textSize = size * letters.scale
+        it.typeface = letters.face
+        it.setTextColor(color)
+        it.setLineSpacing(0f, 1.12f)
     }
 
     fun muted(what: String, size: Float = look.size.small) = text(what, size, color.muted)
@@ -51,6 +66,13 @@ class Ui(val context: Context, val look: Look = Look.now()) {
 
     fun heading(what: String, size: Float = look.size.sheet) =
         text(what, size, color.text, look.heading).apply { isAccessibilityHeading = true }
+
+    /** When it was: "14:05", "yesterday", "12 Dec". */
+    fun time(at: Long): String = when {
+        DateUtils.isToday(at) -> DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_TIME)
+        DateUtils.isToday(at + DateUtils.DAY_IN_MILLIS) -> "yesterday"
+        else -> DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+    }
 
     // --- Shapes --------------------------------------------------------------------------
 
@@ -123,6 +145,87 @@ class Ui(val context: Context, val look: Look = Look.now()) {
             press(fill?.let { box(it, look.corner.button, line) }, look.corner.button, pressed, does)
         }
     }
+
+    /**
+     * A field to write in. [many]: it can hold several lines, and "enter" makes a new one.
+     * Otherwise a long text wraps, and "enter" says that it is [done].
+     */
+    fun field(
+        hint: String,
+        many: Boolean = false,
+        letters: Look.Letters = look.body,
+        size: Float = look.size.body,
+        done: (() -> Unit)? = null,
+    ) = EditText(context).apply {
+        this.hint = hint
+        dress(this, size, letters)
+        setHintTextColor(color.muted)
+        background = box(color.field, look.corner.button, color.line)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+            if (many) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
+        if (!many) {
+            setHorizontallyScrolling(false)
+            maxLines = 8
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, _, _ ->
+                done?.invoke()
+                true
+            }
+        }
+        pad(14, 13)
+        wide()
+    }
+
+    /** Ready to write, with the keyboard up. */
+    fun write(field: EditText) {
+        field.requestFocus()
+        field.post {
+            context.getSystemService(InputMethodManager::class.java)
+                .showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    // --- Choosing ------------------------------------------------------------------------
+
+    /** A few things beside each other, one of them chosen. */
+    fun choices(names: List<String>, chosen: Int, pick: (Int) -> Unit) = row(
+        *names.mapIndexed { i, name ->
+            val here = i == chosen
+            text(name, size.small, if (here) color.onChosen else color.muted, look.name).apply {
+                gravity = Gravity.CENTER
+                minHeight = dp(44)
+                isSelected = here
+                press(if (here) box(color.chosen, look.corner.button) else null, look.corner.button) { pick(i) }
+            }.stretch()
+        }.toTypedArray(),
+    ).apply {
+        background = box(color.choices, look.corner.button)
+        pad(4)
+        wide()
+    }
+
+    /** A box that is ticked or not. [says]: what a press does, for those who can't see it. */
+    fun tick(on: Boolean, says: String, does: () -> Unit) = FrameLayout(context).apply {
+        val square = if (on) box(color.accent, 6) else box(0, 6, color.muted)
+        val side = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+        addView(View(context).apply { background = square }, side)
+        if (on) addView(icon(Icon.DONE, 16, color.onAccent), FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        contentDescription = says
+        press(corner = 24, does = does)
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+    }
+
+    /** One line in a list to choose from. */
+    fun choice(what: String, about: String? = null, chosen: Boolean = false, tone: Int = color.text, does: () -> Unit) =
+        row(
+            column(text(what, color = tone), *listOfNotNull(about?.let { muted(it, size.caption) }).toTypedArray()).stretch(),
+            *listOfNotNull(icon(Icon.DONE, 20, color.accent).takeIf { chosen }).toTypedArray(),
+            gap = 12,
+        ).apply {
+            minimumHeight = dp(52)
+            isSelected = chosen
+            press(corner = look.corner.button, does = does)
+        }.pad(10, 7).wide()
 
     // --- Places --------------------------------------------------------------------------
 
@@ -203,6 +306,42 @@ class Bar(ui: Ui) : View(ui.context) {
     }
 }
 
+/** Beside each other, and on the next line when there is no more room. */
+class Flow(ui: Ui, inside: List<View>) : ViewGroup(ui.context) {
+    private val gap = ui.dp(8)
+
+    init {
+        inside.forEach { addView(it, LayoutParams(WRAP, WRAP)) }
+    }
+
+    /** Puts everything in its place, or only looks how high it gets. */
+    private fun place(wide: Int, put: Boolean): Int {
+        var (x, y, high) = Triple(0, 0, 0)
+        for (i in 0 until childCount) {
+            val v = getChildAt(i)
+            if (x > 0 && x + v.measuredWidth > wide) {
+                x = 0
+                y += high + gap
+                high = 0
+            }
+            if (put) v.layout(x, y, x + v.measuredWidth, y + v.measuredHeight)
+            x += v.measuredWidth + gap
+            high = maxOf(high, v.measuredHeight)
+        }
+        return y + high
+    }
+
+    override fun onMeasure(wide: Int, high: Int) {
+        val room = MeasureSpec.getSize(wide)
+        measureChildren(MeasureSpec.makeMeasureSpec(room, MeasureSpec.AT_MOST), MeasureSpec.UNSPECIFIED)
+        setMeasuredDimension(room, place(room, put = false))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        place(r - l, put = true)
+    }
+}
+
 /**
  * One thing on a page. It is only built again when [looks] changes: so nothing flickers,
  * and nothing disappears under a finger. [update] is for what changes all the time.
@@ -244,14 +383,16 @@ class Items(val into: LinearLayout) {
 /** Something on top of the page, from the bottom: a question, or what is going on. */
 class Sheet(private val ui: Ui, private val over: FrameLayout) {
     private val place = FrameLayout(ui.context)
-    private val panel = with(ui) {
-        column().apply {
-            background = box(color.card, look.corner.sheet, color.line)
-            pad(20, 22)
-            isClickable = true
-        }
+    private val inside = with(ui) { column().pad(20, 22) }
+    /** (Rolls when there is more than fits.) */
+    private val panel = ScrollView(ui.context).apply {
+        background = ui.box(ui.color.card, ui.look.corner.sheet, ui.color.line)
+        clipToOutline = true
+        isVerticalScrollBarEnabled = false
+        isClickable = true
+        addView(inside)
     }
-    private val items = Items(panel)
+    private val items = Items(inside)
     private var cancel: (() -> Unit)? = null
 
     val isOpen get() = place.parent != null
@@ -272,6 +413,7 @@ class Sheet(private val ui: Ui, private val over: FrameLayout) {
         this.cancel = cancel
         items.show(content)
         if (isOpen) return
+        panel.scrollTo(0, 0)
         over.addView(place, FrameLayout.LayoutParams(FILL, FILL))
         place.alpha = 0f
         panel.translationY = ui.dp(60).toFloat()

@@ -122,7 +122,8 @@ class HubbaService : Service() {
         val arrivals = received.folder
         arrivals.mkdirs()
         val name = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
-        val wrong = Native.start(File(filesDir, "hubba").path, arrivals.path, name ?: Build.MODEL)
+        home(this)
+        val wrong = Native.start(arrivals.path, name ?: Build.MODEL)
         if (wrong != null) {
             problem = wrong
             stopSelf()
@@ -218,6 +219,7 @@ class HubbaService : Service() {
         while (!stopping) {
             seen = Native.await(seen, 60_000)
             if (stopping) break
+            Boards.refresh()
             val happened = JSONArray(Native.happened())
             for (i in 0 until happened.length()) handle(happened.getJSONObject(i))
             val now = JSONObject(Native.state())
@@ -386,10 +388,14 @@ class HubbaService : Service() {
         /** The screens that are open: called after every change. */
         private val screens = mutableListOf<() -> Unit>()
 
-        private fun tell() = screens.toList().forEach { it() }
+        fun tell() = screens.toList().forEach { it() }
+
+        /** Where hubba keeps everything: its settings, the boards. */
+        private fun home(context: Context) = Native.home(File(context.filesDir, "hubba").path)
 
         /** hubba starts, if it rested, and [screen] hears of every change. */
         fun open(context: Context, screen: () -> Unit) {
+            home(context)
             screens += screen
             off = false
             start(context)
