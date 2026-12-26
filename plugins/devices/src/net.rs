@@ -435,6 +435,7 @@ impl Watch {
 
     /// The networks this computer is on right now. None if the system couldn't say.
     pub fn look(&mut self) -> Option<Vec<Network>> {
+        let routers = os::routers();
         let local: Vec<Local> = if_addrs::get_if_addrs()
             .ok()?
             .into_iter()
@@ -445,8 +446,11 @@ impl Watch {
                     _ => None,
                 }
             })
+            // A phone's other adapters are the mobile network's: never for hubba.
+            .filter(|(key, ..)| {
+                !cfg!(feature = "phone") || routers.iter().any(|r| r.adapter == *key)
+            })
             .collect();
-        let routers = os::routers();
         let mut nets = self.networks(&local, &routers, os::mac_of, Instant::now());
         for (n, (adapter, ..)) in nets.iter_mut().zip(&local) {
             if n.id.is_empty() {

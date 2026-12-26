@@ -75,6 +75,7 @@ def until(what, look, seconds=60):
             return found
         time.sleep(0.5)
     picture("failed")
+    print(sh("ip -4 addr", check=False))
     print(sh("logcat -d -t 300", check=False))
     raise SystemExit(f"FAILED: {what}")
 
