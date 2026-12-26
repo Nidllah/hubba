@@ -159,8 +159,15 @@ press("Yes, it")
 # is on its wifi, so it comes from the phone's own address there.)
 phone_ip = re.search(r"inet (\S+)/", sh("ip -4 addr show wlan0"))[1]
 here_i_am = json.dumps({"hubba": 1, "id": "ab" * 32, "name": "Another one", "port": 41821})
-print(sh(f"echo '{here_i_am}' | timeout 3 nc -u -s {phone_ip} {phone_ip} 41820", check=False))
-until("a computer that says it is here is listed", lambda: find("Pair with Another one"), 20)
+
+
+def listed():
+    # Again and again, as a computer does: the phone may not listen yet the first time.
+    sh(f"echo '{here_i_am}' | timeout 1 nc -u -s {phone_ip} {phone_ip} 41820", check=False)
+    return find("Pair with Another one")
+
+
+until("a computer that says it is here is listed", listed, 30)
 picture("2-found")
 
 press("Connect by address")
