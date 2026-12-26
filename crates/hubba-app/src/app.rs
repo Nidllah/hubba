@@ -160,6 +160,9 @@ pub struct HubApp {
     editing_shortcut: Option<crate::shortcuts_ui::Editing>,
     /// Frames left in which to hide the window, when started in the tray (T-78).
     hide_frames: u8,
+    /// The window has not been shown since hubba started in the tray ([`crate::start_hidden`]).
+    #[cfg(target_os = "linux")]
+    never_shown: bool,
     /// Whether hubba starts at login, read from the system when Settings opens (T-78).
     autostart: Option<bool>,
     /// Why turning "start at login" on or off failed, if it did.
@@ -197,6 +200,13 @@ pub fn run(
             // eframe shows the window after its first frame whatever the builder says,
             // so hide it from the first two frames on (no tray: it is minimized instead).
             app.hide_frames = if in_tray { 2 } else { 0 };
+            // On Linux it doesn't have to be shown at all.
+            #[cfg(target_os = "linux")]
+            if in_tray && app.can_hide && app.tray.is_some() && crate::start_hidden::prepare(cc) {
+                app.never_shown = true;
+                app.hidden = true;
+                app.hide_frames = 0;
+            }
             if let Some(listener) = listener {
                 crate::instance::listen(listener, app.requests.sender());
             }
@@ -265,6 +275,8 @@ impl HubApp {
             shortcuts_for: None,
             editing_shortcut: None,
             hide_frames: 0,
+            #[cfg(target_os = "linux")]
+            never_shown: false,
             autostart: None,
             autostart_error: None,
         }
@@ -1712,6 +1724,10 @@ impl eframe::App for HubApp {
             match r {
                 Request::Show => {
                     self.hidden = false;
+                    #[cfg(target_os = "linux")]
+                    if std::mem::take(&mut self.never_shown) {
+                        crate::start_hidden::undo(frame);
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1723,6 +1739,7 @@ impl eframe::App for HubApp {
                 Request::Hide => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Request::Quit => {
                     self.quitting = true;
+                    crate::instance::quitting();
                     exit_soon();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1743,6 +1760,7 @@ impl eframe::App for HubApp {
             self.hidden = true;
         } else if close && !self.quitting {
             self.quitting = true;
+            crate::instance::quitting();
             exit_soon();
         }
     }

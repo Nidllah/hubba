@@ -573,11 +573,17 @@ fn download_to(
 /// opens its window, instead of finding this window still running and just showing it.
 pub const RESTART_ENV: &str = "HUBBA_RESTARTED";
 
+/// What this copy was started with, except the wish to start in the tray: the person just
+/// pressed a button in the window, so the new copy's window shall show (T-223).
+fn restart_args(args: impl Iterator<Item = String>) -> Vec<String> {
+    args.filter(|a| a != crate::autostart::TRAY_ARG).collect()
+}
+
 /// Start the (new) binary again and quit this one. Returns an error (and keeps running)
 /// if the new copy could not be started.
 pub fn restart() -> Result<(), String> {
     let exe = hubba_core::exe::path().map_err(|e| format!("Could not restart hubba: {e}"))?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = restart_args(std::env::args().skip(1));
     std::process::Command::new(&exe)
         .args(args)
         .env(RESTART_ENV, "1")
@@ -607,6 +613,15 @@ pub fn wait_for_old_copy(data_dir: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_restart_shows_the_window_also_when_hubba_started_in_the_tray() {
+        let args = ["--tray", "--data-dir", "/tmp/x"].map(String::from);
+        assert_eq!(
+            super::restart_args(args.into_iter()),
+            ["--data-dir", "/tmp/x"]
+        );
+    }
+
     /// A release starts with only the Windows and Linux files: they update at once, a Mac
     /// sees no update (and no error) until its file has been added.
     #[test]
