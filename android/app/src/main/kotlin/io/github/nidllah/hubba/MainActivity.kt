@@ -1,6 +1,7 @@
 package io.github.nidllah.hubba
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
@@ -120,6 +121,7 @@ class MainActivity : Activity(), Doing {
         return true
     }
 
+    @SuppressLint("GestureBackNavigation") // Only for Android 12 and older.
     @Deprecated("Newer Android versions ask in another way (Screen.onBack)")
     override fun onBackPressed() {
         @Suppress("DEPRECATION")

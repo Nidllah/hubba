@@ -27,6 +27,7 @@ android {
     }
     lint {
         abortOnError = true
+        textReport = true
         // The newest Android is a decision (see targetSdk), and hubba is in English only.
         disable += listOf("OldTargetApi", "GradleDependency", "SetTextI18n")
     }

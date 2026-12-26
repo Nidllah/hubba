@@ -1,5 +1,6 @@
 package io.github.nidllah.hubba
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -65,6 +66,7 @@ class ShareActivity : Activity() {
         super.onStop()
     }
 
+    @SuppressLint("GestureBackNavigation") // Only for Android 12 and older.
     @Deprecated("Newer Android versions ask in another way (Screen.onBack)")
     override fun onBackPressed() = leave()
 
