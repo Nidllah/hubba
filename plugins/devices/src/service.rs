@@ -49,7 +49,7 @@ use crate::model::{
     Script, Settings, Snapshot, SnapshotDevice, SnapshotNetwork, SnapshotTransfer, Unfinished,
     WaitingFile,
 };
-use crate::net::{Gate, Kind, KnownNetwork, Network, Watch};
+use crate::net::{Gate, Kind, KnownNetwork, Network, Use, Watch};
 use crate::notify;
 use crate::wait::{Waiter, Watched};
 use crate::wire::{self, Announce, Msg, Screen, ScriptInfo};
@@ -1499,11 +1499,14 @@ fn discovery(shared: Arc<Shared>) {
             step += 1;
             last_announce = Some(Instant::now());
             let bytes = shared.announce().to_bytes();
-            for t in shared.gate.broadcasts() {
+            let to = shared.gate.broadcasts();
+            for t in &to {
                 let _ = sender.send_to(&bytes, t);
             }
             #[cfg(feature = "phone")]
-            crate::phone::searched(|s| s.asked += 1);
+            if !to.is_empty() {
+                crate::phone::searched(|s| s.asked += 1);
+            }
         }
         let heard_one = listening.as_ref().map(|s| s.recv_from(&mut buf));
         let Some(Ok((n, from))) = heard_one else {
@@ -1517,7 +1520,8 @@ fn discovery(shared: Arc<Shared>) {
         }
         heard.1 += 1;
         // Nothing from (or to) a network we hide on.
-        if heard.1 > MAX_HEARD || !shared.gate.may_hear(from.ip()) {
+        let quiet = shared.gate.may_overhear(from.ip());
+        if heard.1 > MAX_HEARD || !(quiet || shared.gate.may_hear(from.ip())) {
             #[cfg(feature = "phone")]
             crate::phone::searched(|s| s.ignored += 1);
             continue;
@@ -1526,6 +1530,13 @@ fn discovery(shared: Arc<Shared>) {
             continue;
         };
         if a.id == shared.identity.fingerprint {
+            continue;
+        }
+        if quiet {
+            // No answer to anyone, but we may knock there.
+            if shared.is_paired(&a.id) {
+                let _ = shared.events.send(Event::Seen(a, from.ip()));
+            }
             continue;
         }
         #[cfg(feature = "phone")]
@@ -2316,10 +2327,18 @@ impl Core {
     /// nowhere else (T-152).
     fn apply_networks(&mut self) {
         let known = &self.settings.get().networks;
-        let marked: Vec<(Network, bool)> = self
+        let marked: Vec<(Network, Use)> = self
             .networks
             .iter()
-            .map(|n| (n.clone(), known.trusts(&n.id)))
+            .map(|n| {
+                let answered = known.get(&n.id).is_some_and(|k| k.trusted.is_some());
+                let what = if cfg!(feature = "phone") && !answered && n.is_shared() {
+                    Use::Quiet
+                } else {
+                    known.trusts(&n.id).into()
+                };
+                (n.clone(), what)
+            })
             .collect();
         // (Tests start with everything open and nothing known.)
         if (cfg!(test) && marked.is_empty()) || !self.shared.gate.set(&marked) {
@@ -2329,7 +2348,7 @@ impl Core {
         let closed: Vec<String> = self
             .links
             .iter()
-            .filter(|(_, l)| !l.local.is_some_and(|ip| gate.is_open(ip)))
+            .filter(|(id, l)| !self.may_stay(id, l.local, l.outgoing))
             .map(|(id, _)| id.clone())
             .collect();
         self.discovered
@@ -2345,6 +2364,15 @@ impl Core {
         self.backoff.clear();
         self.trying.clear();
         self.auto_connect();
+    }
+
+    /// A link with our address `local` is on a network we may use: one that is ours, or a
+    /// quiet one where we knocked on a paired device.
+    fn may_stay(&self, peer: &str, local: Option<IpAddr>, outgoing: bool) -> bool {
+        let gate = &self.shared.gate;
+        local.is_some_and(|ip| {
+            gate.is_open(ip) || (outgoing && gate.is_quiet(ip) && self.shared.is_paired(peer))
+        })
     }
 
     /// The networks for the page: the ones this computer is on first, then the others
@@ -2640,7 +2668,7 @@ impl Core {
         tx: LinkTx,
     ) {
         // The network was closed while this connection was being made.
-        if !local.is_some_and(|ip| self.shared.gate.is_open(ip)) {
+        if !self.may_stay(&peer, local, outgoing) {
             let _ = tx.send(LinkCmd::Close);
             self.connecting.remove(&addr);
             return;
@@ -3186,13 +3214,8 @@ impl Core {
                     *d = self.settings.get().download_dir();
                 }
             }
-            Command::ConnectTo(_) | Command::Rescan if self.shared.gate.is_closed() => {
-                self.notice(if self.networks.is_empty() {
-                    "This computer isn't on a network.".into()
-                } else {
-                    "hubba hides on this network, because you haven't said you trust it.".into()
-                });
-            }
+            Command::ConnectTo(_) if self.shared.gate.is_hiding() => self.say_hiding(),
+            Command::Rescan if self.shared.gate.is_closed() => self.say_hiding(),
             Command::TrustNetwork(id, yes) => self.trust_network(&id, yes),
             Command::ConnectTo(text) => match parse_address(&text) {
                 Some(addr) => {
@@ -4341,6 +4364,14 @@ impl Core {
             .unwrap_or_else(|| crate::crypto::short_id(id))
     }
 
+    fn say_hiding(&mut self) {
+        self.notice(if self.networks.is_empty() {
+            "This computer isn't on a network.".into()
+        } else {
+            "hubba hides on this network, because you haven't said you trust it.".into()
+        });
+    }
+
     fn notice(&mut self, text: String) {
         self.notices.push((now_unix(), text));
         if self.notices.len() > 5 {
@@ -4466,7 +4497,7 @@ impl Core {
             problems: problems.clone(),
             command_results: self.command_results.clone(),
             controlled_by: self.controlled_by.as_ref().map(|id| self.name_of(id)),
-            hidden: self.shared.gate.is_closed(),
+            hidden: self.shared.gate.is_hiding(),
             networks: networks.iter().map(snapshot_network).collect(),
         };
         let mut old = self.snapshot.get().clone();

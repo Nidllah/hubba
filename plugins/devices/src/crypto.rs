@@ -188,6 +188,8 @@ fn provider() -> Arc<CryptoProvider> {
 #[derive(Debug)]
 struct AnyPeer {
     provider: Arc<CryptoProvider>,
+    /// Hang up on every other device, before telling it who we are.
+    only: Option<String>,
 }
 
 impl AnyPeer {
@@ -229,13 +231,18 @@ impl AnyPeer {
 impl ServerCertVerifier for AnyPeer {
     fn verify_server_cert(
         &self,
-        _end_entity: &CertificateDer<'_>,
+        end_entity: &CertificateDer<'_>,
         _intermediates: &[CertificateDer<'_>],
         _server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
+        match &self.only {
+            Some(id) if fingerprint(end_entity) != *id => Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            )),
+            _ => Ok(ServerCertVerified::assertion()),
+        }
     }
 
     fn verify_tls12_signature(
@@ -309,6 +316,7 @@ impl TlsConfigs {
         let provider = provider();
         let verifier = Arc::new(AnyPeer {
             provider: provider.clone(),
+            only: None,
         });
         let client = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -328,6 +336,23 @@ impl TlsConfigs {
             server: Arc::new(server),
         })
     }
+
+    /// To connect to one device we know. Whoever else answers there gets nothing: our own
+    /// certificate (which is always the same, so it tells who we are) and our name are
+    /// only sent after the other side has shown the certificate of `id` and proved that
+    /// it has its key.
+    pub fn client_for(&self, id: &str) -> Arc<rustls::ClientConfig> {
+        let mut config = (*self.client).clone();
+        config
+            .dangerous()
+            .set_certificate_verifier(Arc::new(AnyPeer {
+                provider: provider(),
+                only: Some(id.to_owned()),
+            }));
+        // Always the whole handshake, so it is checked every time.
+        config.resumption = rustls::client::Resumption::disabled();
+        Arc::new(config)
+    }
 }
 
 #[cfg(test)]
@@ -342,6 +367,54 @@ mod tests {
         assert_eq!(back.fingerprint, id.fingerprint);
         assert!(Identity::from_file(&IdentityFile::default()).is_none());
         TlsConfigs::new(&back).unwrap();
+    }
+
+    /// Runs a handshake in memory. Returns the certificate the server got to see, and
+    /// whether the client was content.
+    fn meet(client: Arc<rustls::ClientConfig>, server: &TlsConfigs) -> (Option<String>, bool) {
+        let name = ServerName::try_from("192.168.1.20").unwrap();
+        let mut c = rustls::ClientConnection::new(client, name).unwrap();
+        let mut s = rustls::ServerConnection::new(server.server.clone()).unwrap();
+        for _ in 0..5 {
+            let mut wire = Vec::new();
+            while c.wants_write() {
+                c.write_tls(&mut wire).unwrap();
+            }
+            let mut wire = &wire[..];
+            while !wire.is_empty() && s.read_tls(&mut wire).is_ok() {
+                let _ = s.process_new_packets();
+            }
+            let mut wire = Vec::new();
+            while s.wants_write() {
+                s.write_tls(&mut wire).unwrap();
+            }
+            let mut wire = &wire[..];
+            while !wire.is_empty() {
+                c.read_tls(&mut wire).unwrap();
+                if c.process_new_packets().is_err() {
+                    break;
+                }
+            }
+        }
+        let seen = s.peer_certificates().and_then(|c| c.first());
+        (seen.map(|c| fingerprint(c)), !c.is_handshaking())
+    }
+
+    #[test]
+    fn whoever_else_answers_doesnt_learn_who_we_are() {
+        let new = || {
+            let id = Identity::generate().unwrap();
+            (TlsConfigs::new(&id).unwrap(), id.fingerprint)
+        };
+        let ((phone, phone_id), (computer, computer_id), (stranger, _)) = (new(), new(), new());
+        let to_it = || phone.client_for(&computer_id);
+        assert_eq!(meet(to_it(), &computer), (Some(phone_id.clone()), true));
+        assert_eq!(meet(to_it(), &stranger), (None, false));
+        // Anyone, to ask for pairing.
+        assert_eq!(
+            meet(phone.client.clone(), &stranger),
+            (Some(phone_id), true)
+        );
     }
 
     #[test]

@@ -213,9 +213,6 @@ class HubbaService : Service() {
                     .setPrimaryClip(ClipData.newPlainText("hubba", text))
                 toast("Text from your computer is on the clipboard")
             }
-
-            // The notification that is there anyway says it (see summary).
-            "network" -> {}
         }
     }
 

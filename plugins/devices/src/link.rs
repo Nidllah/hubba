@@ -164,17 +164,23 @@ const PLENTY: usize = 256 * 1024;
 
 /// Connect to `addr` and run the link. Blocks until the link ends; call on a new thread.
 pub fn run_outgoing(shared: Arc<Shared>, addr: SocketAddr, expect: Option<String>) {
-    // Only over a network we may use (T-152).
-    let stream = shared
-        .gate
-        .may_reach(addr)
+    // Only over a network we may use (T-152), or quietly to a paired device.
+    let quietly = || {
+        let paired = expect.as_ref().is_some_and(|id| shared.is_paired(id));
+        paired && shared.gate.may_knock(addr)
+    };
+    let stream = (shared.gate.may_reach(addr) || quietly())
         .then(|| TcpStream::connect_timeout(&addr, Duration::from_secs(4)));
     let Some(Ok(stream)) = stream else {
         let _ = shared.events.send(Event::ConnectFailed { addr, expect });
         return;
     };
     let server_name = ServerName::IpAddress(addr.ip().into());
-    let conn = match rustls::ClientConnection::new(shared.tls.client.clone(), server_name) {
+    let tls = match &expect {
+        Some(id) => shared.tls.client_for(id),
+        None => shared.tls.client.clone(),
+    };
+    let conn = match rustls::ClientConnection::new(tls, server_name) {
         Ok(c) => rustls::Connection::Client(c),
         Err(_) => return,
     };

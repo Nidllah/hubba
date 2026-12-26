@@ -2,12 +2,12 @@
 //! against the app in an emulator:
 //!
 //! ```text
-//! cargo run --example other_end -- DATA_DIR NAME ADAPTER ROUTER [--trust] [--yes]
+//! cargo run --example other_end -- DATA_DIR NAME ADAPTER ROUTER [--trust] [--yes] [--again]
 //! ```
 //!
 //! Takes requests as JSON lines (`hubba_devices::phone::Ask`; in `device`, `*` is the
 //! first device there is) and prints what changes. `--trust`: this network is ours.
-//! `--yes`: say yes to every pairing code. That is the person's to do anywhere else.
+//! `--again`: another connection to it than without. `--yes`: say yes to every pairing code. That is the person's to do anywhere else.
 
 use std::io::BufRead;
 use std::time::Duration;
@@ -17,17 +17,18 @@ use hubba_devices::phone::{take_happened, wait, Phone};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [data, name, adapter, router, flags @ ..] = &args[..] else {
-        panic!("DATA_DIR NAME ADAPTER ROUTER [--trust] [--yes]");
+        panic!("DATA_DIR NAME ADAPTER ROUTER [--trust] [--yes] [--again]");
     };
     let has = |f: &str| flags.iter().any(|x| x == f);
     let (trust, yes) = (has("--trust"), has("--yes"));
+    let connection = if has("--again") { "second" } else { "first" };
     let arrivals = std::path::Path::new(data).join("arrivals");
     let phone: &Phone = Box::leak(Box::new(
         Phone::start(data.into(), arrivals, name).expect("start"),
     ));
     phone
         .set_networks(&format!(
-            r#"[{{"adapter":"{adapter}","router":"{router}","connection":"test","kind":"wifi"}}]"#
+            r#"[{{"adapter":"{adapter}","router":"{router}","connection":"{connection}","kind":"wifi"}}]"#
         ))
         .expect("networks");
     std::thread::spawn(move || {

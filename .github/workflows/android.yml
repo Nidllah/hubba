@@ -54,6 +54,10 @@ jobs:
         run: android/native/build.sh
       - name: The other end, for the test
         run: cargo build --release --locked --example other_end --manifest-path android/native/Cargo.toml
+      - name: On a wifi nobody said anything about
+        run: |
+          sudo apt-get install -y tcpdump
+          sudo python3 android/test/unknown_wifi.py android/native/target/release/examples/other_end
       - name: The app
         run: |
           gradle -p android :app:lintRelease :app:assembleRelease "-Pbuild=$GITHUB_RUN_NUMBER"
