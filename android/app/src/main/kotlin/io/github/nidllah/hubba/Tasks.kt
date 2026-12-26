@@ -2,6 +2,7 @@ package io.github.nidllah.hubba
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.text.SpannableStringBuilder
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
@@ -585,7 +586,10 @@ class OpenTask(
             field.hideKeyboard()
         }.wide().margins(top = 8)
         fun look() {
+            val before = add.visibility
             add.visibility = if (field.text.isBlank()) View.GONE else View.VISIBLE
+            // Above the keyboard, once it is there.
+            if (add.visibility != before) add.post { add.requestRectangleOnScreen(Rect(0, 0, add.width, add.height)) }
         }
         look()
         field.changes {
