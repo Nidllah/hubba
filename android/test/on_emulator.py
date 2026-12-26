@@ -283,7 +283,10 @@ files = sh("content query --uri content://media/external/downloads --projection 
 number = re.search(r"_id=(\d+), _display_name=to-phone.bin", files)[1]
 to_phone_sha = hashlib.sha256((tmp / "to-phone.bin").read_bytes()).hexdigest()
 share(f"-t application/octet-stream --eu android.intent.extra.STREAM content://media/external/downloads/{number}")
+time.sleep(0.5)
 picture("9-share")
+time.sleep(0.5)
+picture("10-share")
 until("the shared file arrived whole", came("to-phone.bin", to_phone_sha))
 
 

@@ -3,9 +3,10 @@ name: Android
 # The Android app (android/). Runs only when it, or the code it shares with the desktop
 # (plugins/devices), is touched, beside the desktop's checks and never in their way.
 #
-# Started by hand on main it also publishes the test app, as a *pre-release* called
-# android-test-<N>: the desktop's updater and install scripts only look at GitHub's
-# "latest release", which a pre-release never is.
+# Started by hand on main it also publishes the app, with its own version (versionName in
+# android/app/build.gradle.kts), as a *pre-release* called android-<version>: the desktop's
+# updater and install scripts only look at GitHub's "latest release", which a pre-release
+# never is. Like a desktop release, only when the maintainer said so.
 
 on:
   pull_request:
@@ -29,6 +30,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - name: Not a version that is out already
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)"
+          if gh release view "android-$version" > /dev/null; then
+            echo "::error::android-$version is out. Raise versionName first."
+            exit 1
+          fi
       - run: rustup toolchain install && rustup target add aarch64-linux-android x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
@@ -64,6 +75,11 @@ jobs:
           mkdir out
           cp android/app/build/outputs/apk/release/app-release.apk out/hubba-android.apk
           cp android/native/target/release/examples/other_end out/
+          # Signed the way a published one is, but with a key that is only for this try.
+          android/new-key.sh "$RUNNER_TEMP/key"
+          KEY="$(base64 "$RUNNER_TEMP/key/hubba-android.p12")" \
+            KEY_PASSWORD="$(cat "$RUNNER_TEMP/key/password.txt")" \
+            android/sign.sh out/hubba-android.apk "$RUNNER_TEMP/key/signing-certificate.sha256"
           ls -l out android/app/src/main/jniLibs/*
       - uses: actions/upload-artifact@v7
         with:
@@ -103,7 +119,7 @@ jobs:
           script: python3 -u android/test/on_emulator.py out/hubba-android.apk out/other_end
 
   publish:
-    name: Publish the test app
+    name: Publish the app
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: try
     runs-on: ubuntu-latest
@@ -115,11 +131,24 @@ jobs:
         with:
           name: android
           path: out/
-      - env:
+      # The app that was tried, now with hubba's own key.
+      - name: Sign it
+        env:
+          KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::The signing key isn't here: see Publishing in android/README.md."
+            exit 1
+          fi
+          android/sign.sh out/hubba-android.apk android/signing-certificate.sha256
+      - name: Publish it
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "android-test-$GITHUB_RUN_NUMBER" out/hubba-android.apk \
+          version="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)"
+          gh release create "android-$version" out/hubba-android.apk \
             --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "hubba for Android, test $GITHUB_RUN_NUMBER" --notes-file android/TEST-NOTES.md
+            --title "hubba for Android $version" --notes-file android/RELEASE-NOTES.md
           # The desktop must still find its own newest version.
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name | grep -q '^build-'
