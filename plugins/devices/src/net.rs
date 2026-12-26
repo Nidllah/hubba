@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::wire;
 
-type Mac = [u8; 6];
+pub(crate) type Mac = [u8; 6];
 
 /// How this computer reaches a network, as far as the system says.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,9 +381,9 @@ impl Gate {
 
 /// A router the system sends through, and the adapter it is on (see [`adapter_key`]).
 #[derive(Clone, Debug, PartialEq)]
-struct Router {
-    adapter: String,
-    ip: Ipv4Addr,
+pub(crate) struct Router {
+    pub(crate) adapter: String,
+    pub(crate) ip: Ipv4Addr,
 }
 
 /// A local address: (adapter, our address, mask).
@@ -558,7 +558,7 @@ fn clean(name: &str) -> String {
 }
 
 /// `aa:bb:c:dd:ee:ff` (macOS leaves out leading zeros). All zeros is no answer.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, feature = "phone"), allow(dead_code))]
 fn parse_mac(s: &str) -> Option<Mac> {
     let mut m = [0; 6];
     let mut parts = s.split(':');
@@ -568,7 +568,11 @@ fn parse_mac(s: &str) -> Option<Mac> {
     (parts.next().is_none() && m != [0; 6]).then_some(m)
 }
 
-#[cfg(target_os = "linux")]
+/// The phone's system tells the app, and the app tells us.
+#[cfg(feature = "phone")]
+use crate::phone::os;
+
+#[cfg(all(target_os = "linux", not(feature = "phone")))]
 mod os {
     use super::{parse_mac, Ipv4Addr, Kind, Mac, Router};
 

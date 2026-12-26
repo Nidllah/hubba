@@ -24,7 +24,7 @@ fn screen_px() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&raw mut pt) } != 0).then_some((pt.x, pt.y))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn screen_px() -> Option<(i32, i32)> {
     use std::sync::{Mutex, OnceLock};
     use x11rb::connection::Connection;
@@ -47,7 +47,7 @@ fn screen_px() -> Option<(i32, i32)> {
     Some((r.root_x.into(), r.root_y.into()))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 fn screen_px() -> Option<(i32, i32)> {
     None
 }

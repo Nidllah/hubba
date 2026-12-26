@@ -28,7 +28,7 @@ pub mod layout;
 mod uinput;
 #[cfg(windows)]
 mod win;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 mod x11;
 
 use std::collections::BTreeSet;
@@ -233,13 +233,13 @@ pub fn monitors() -> Vec<Rect> {
         m.sort_by_key(|r| (r.x, r.y));
         m
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {
         let mut m = x11::monitors();
         m.sort_by_key(|r| (r.x, r.y));
         m
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     {
         Vec::new()
     }
@@ -304,7 +304,7 @@ fn steam_deck() -> bool {
 
 /// Tests that use the X display (under `xvfb-run`) take turns: they all move its one
 /// pointer.
-#[cfg(all(test, unix, not(target_os = "macos")))]
+#[cfg(all(test, unix, not(any(target_os = "macos", target_os = "android"))))]
 pub static X_DISPLAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the link threads hand to the input thread.
@@ -327,13 +327,13 @@ fn platform_screen() -> Option<(u32, u32)> {
     win::screen()
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn platform_screen() -> Option<(u32, u32)> {
     // Under Wayland this is Xwayland's screen, which covers every monitor too.
     x11::screen()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 fn platform_screen() -> Option<(u32, u32)> {
     None
 }

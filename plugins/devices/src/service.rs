@@ -1128,6 +1128,12 @@ impl Service {
     pub fn is_stopped(&self) -> bool {
         self.shared.is_stopping()
     }
+
+    /// The phone is on another network (see `phone::set_networks`).
+    #[cfg(feature = "phone")]
+    pub fn look_around(&self) {
+        self.shared.discovery.wake();
+    }
 }
 
 impl Drop for Service {
@@ -1314,9 +1320,17 @@ const MAX_DISCOVERED: usize = 64;
 const ADDRS_EVERY: Duration = Duration::from_secs(2);
 /// How often it looks whether the router is still the same one, when the addresses are.
 /// On macOS that takes starting two small programs.
-const LOOK_EVERY: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 30 } else { 10 });
+/// On a phone the app has the answer ready.
+const LOOK_EVERY: Duration = Duration::from_secs(if cfg!(feature = "phone") {
+    0
+} else if cfg!(target_os = "macos") {
+    30
+} else {
+    10
+});
 /// The longest [`discovery`] sleeps, so waking up somewhere else is noticed at once.
-const ROUND: Duration = Duration::from_secs(1);
+/// A phone sleeps between any two moments, and its system says when the network changes.
+const ROUND: Duration = Duration::from_secs(if cfg!(feature = "phone") { 5 } else { 1 });
 /// The clock jumped this much between two rounds of [`discovery`] (at most [`ROUND`]
 /// apart): this computer slept, and may have been carried somewhere else.
 const SLEPT: Duration = Duration::from_secs(15);
@@ -1375,7 +1389,8 @@ impl Surroundings {
     /// Tell the service what changed. Cheap; call it every [`ROUND`].
     fn check(&mut self, shared: &Shared) {
         let now = SystemTime::now();
-        let slept = now.duration_since(self.clock).is_ok_and(|d| d > SLEPT);
+        let slept =
+            !cfg!(feature = "phone") && now.duration_since(self.clock).is_ok_and(|d| d > SLEPT);
         self.clock = now;
         if slept {
             // Quiet until we know where we are.
@@ -1856,7 +1871,9 @@ impl Core {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if last_tick.elapsed() >= if self.look { TICK } else { every } {
-                let beat = self.shared.heartbeat.swap(false, Ordering::Relaxed);
+                // On a phone the app starts and stops us itself.
+                let beat =
+                    self.shared.heartbeat.swap(false, Ordering::Relaxed) || cfg!(feature = "phone");
                 if silence.too_long(beat, last_tick.elapsed()) {
                     break;
                 }
@@ -4040,7 +4057,8 @@ impl Core {
                     last_addr: addr,
                     paired_at: now_unix(),
                     last_seen: now_unix(),
-                    sync_tasks: true,
+                    // The phone has no tasks yet: it wouldn't do anything with them.
+                    sync_tasks: !cfg!(feature = "phone"),
                     browse_files: false,
                     add_files: false,
                     files_split: None,
@@ -4487,6 +4505,8 @@ impl Core {
             }
         }
         self.window.request_repaint();
+        #[cfg(feature = "phone")]
+        crate::phone::changed();
     }
 }
 

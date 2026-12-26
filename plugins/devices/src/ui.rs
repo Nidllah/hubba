@@ -861,6 +861,7 @@ fn quick_actions(
         .on_hover_text("Pick files to send, or drop them on this card")
         .clicked()
     {
+        #[cfg(not(feature = "phone"))]
         if let Some(files) = rfd::FileDialog::new().pick_files() {
             send(Command::SendFiles(d.id.clone(), files));
         }
@@ -1467,6 +1468,7 @@ fn this_computer_page(
                 crate::notify::open_path(&st.download_dir);
             }
             if ui.button("Change…").clicked() {
+                #[cfg(not(feature = "phone"))]
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     send(Command::SetDownloadDir(dir.to_string_lossy().into_owned()));
                 }

@@ -94,6 +94,9 @@ pub static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::ne
 
 #[cfg(not(test))]
 fn launch(url: &str) -> Result<(), String> {
+    if cfg!(feature = "phone") {
+        return Err("a phone doesn't open links yet".into());
+    }
     #[cfg(target_os = "windows")]
     let r = std::process::Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
