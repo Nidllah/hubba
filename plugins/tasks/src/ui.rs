@@ -1221,6 +1221,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let widths = share_room(&shares, room, MIN_DRAGGED);
     // Where each column (or strip) ended up, for the edges between them.
     let mut placed: Vec<egui::Rect> = Vec::with_capacity(statuses.len());
+    // How far down each one is drawn: a column with few cards is shorter than its place.
+    let mut bottoms: Vec<f32> = Vec::with_capacity(statuses.len());
     let col_h = ui.available_height();
     ui.horizontal_top(|ui| {
         for &status in &statuses {
@@ -1231,6 +1233,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     glide.in_strip(t.id, rect);
                 }
                 placed.push(rect);
+                bottoms.push(rect.bottom());
                 continue;
             }
             let col_w = open
@@ -1473,8 +1476,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             Edge::Still => {}
                         }
                     }
+                    response.rect.bottom()
                 },
             );
+            bottoms.push(column.inner);
             placed.push(egui::Rect::from_min_size(
                 column.response.rect.min,
                 egui::vec2(col_w, col_h),
@@ -1490,7 +1495,11 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         let (Some(left), Some(right)) = (left, right) else {
             continue;
         };
-        let between = egui::Rect::from_min_max(placed[i - 1].right_top(), placed[i].left_bottom());
+        // As tall as the taller of its two columns, not the whole page (T-225).
+        let between = egui::Rect::from_min_max(
+            placed[i - 1].right_top(),
+            egui::pos2(placed[i].left(), bottoms[i - 1].max(bottoms[i])),
+        );
         match column_edge(ui, p, i, between) {
             Edge::Moved(by) => {
                 let at = |s: &Status| open.iter().position(|o| o == s).unwrap_or(0);
@@ -1782,7 +1791,7 @@ fn edge(
     }
 }
 
-/// The edge between two columns (`between` = the gap, as tall as the board): drag it to
+/// The edge between two columns (`between` = the gap, as tall as they are): drag it to
 /// give one of them more room (T-176).
 fn column_edge(ui: &egui::Ui, p: &Palette, i: usize, between: egui::Rect) -> Edge {
     let r = ui
@@ -3819,6 +3828,35 @@ mod tests {
         assert!(p.board().get(1).is_none());
         assert_eq!(p.board().deleted[0].description, "ab");
         assert!(p.board().conflicts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn the_bar_between_columns_is_as_tall_as_the_taller_one() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("column-bar");
+        let ctx = egui::Context::default();
+        let bar = |p: &mut TasksPlugin, i: usize| {
+            for _ in 0..3 {
+                frame(p, &ctx, vec![]);
+            }
+            let id = egui::Id::unique(("tasks-column-edge", i));
+            ctx.read_response(id).expect("a bar").rect.height()
+        };
+        // Few cards, and Done folded: both bars end with "In progress", far up the page.
+        let (first, second) = (bar(&mut p, 1), bar(&mut p, 2));
+        assert!((100.0..400.0).contains(&first), "{first}");
+        assert!((100.0..=first).contains(&second), "{second}");
+        // More cards in one of its columns: taller. The other bar stays.
+        for i in 0..4 {
+            let task = json!({ "title": format!("Task {i}"), "status": "todo" });
+            p.call_tool("create_task", task).unwrap();
+        }
+        assert!(bar(&mut p, 1) > first + 50.0);
+        assert!((bar(&mut p, 2) - second).abs() < 1.0);
+        // Done opened fills the page, and so does the bar beside it.
+        p.view.update(|v| v.set_collapsed(Status::Done, false));
+        assert!(bar(&mut p, 2) > 500.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
