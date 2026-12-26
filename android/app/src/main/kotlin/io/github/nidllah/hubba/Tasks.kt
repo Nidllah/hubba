@@ -73,7 +73,7 @@ class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: Strin
                     }.margins(bottom = 12)
                 }
             },
-            away(state),
+            away(),
         ) + cards.take(most).map { card(it, now) } + listOfNotNull(
             Item("more", cards.size) {
                 ui.button("Show ${cards.size - most} more", Ui.Tone.QUIET) {
@@ -119,7 +119,7 @@ class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: Strin
     }
 
     /** No computer is here: the board can be used all the same. */
-    private fun away(state: JSONObject): Item? {
+    private fun away(): Item? {
         val devices = HubbaService.devices().filter { it.paired }
         if (devices.any { it.connected }) return null
         val left = since + PATIENCE - System.currentTimeMillis()
@@ -130,7 +130,7 @@ class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: Strin
         val why = when {
             HubbaService.off -> "hubba is turned off."
             devices.isEmpty() -> "No computer is paired."
-            state.length() > 0 && state.optJSONObject("network") == null -> "Not on wifi."
+            HubbaService.noWifi -> "Not on wifi."
             else -> "No computer is here right now."
         }
         return Item("away", why) {
@@ -150,7 +150,7 @@ class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: Strin
                 },
             )
         }
-        trouble(state)?.let { return listOf(it) }
+        trouble()?.let { return listOf(it) }
         val here = paired.firstOrNull { it.connected }
         val left = since + PATIENCE - System.currentTimeMillis()
         if (left > 0) doing.soon(left)

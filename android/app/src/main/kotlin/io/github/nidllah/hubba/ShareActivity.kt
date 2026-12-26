@@ -123,12 +123,11 @@ class ShareActivity : Activity() {
         val paired = HubbaService.devices().filter { it.paired }
         val to = if (paired.size == 1) paired[0] else paired.firstOrNull { it.id == chosen }
         when {
-            // It is just waking up.
-            state.length() == 0 && HubbaService.problem == null -> looking("One moment…")
+            HubbaService.waking || (state.length() == 0 && HubbaService.problem == null) -> looking("One moment…")
 
             HubbaService.problem != null -> say("hubba can't start", HubbaService.problem.orEmpty())
 
-            state.optJSONObject("network") == null ->
+            HubbaService.noWifi ->
                 say("Not on wifi", "Connect the phone to the same wifi as your computer.")
 
             paired.isEmpty() -> say("No computer yet", "Open hubba and pair the phone with your computer first.") {
