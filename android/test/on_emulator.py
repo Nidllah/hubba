@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Tries the app in a running emulator, the way a person would: pairs it with hubba on
+this computer (`other_end`, the same code), sends files both ways, also while the phone
+sleeps, and says what hubba costs while nothing happens.
+
+    on_emulator.py APP.apk OTHER_END
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+APP = "io.github.nidllah.hubba.test"
+apk, other_end = sys.argv[1:3]
+tmp = Path(tempfile.mkdtemp())
+
+
+def adb(*args, check=True, binary=False):
+    r = subprocess.run(["adb", *args], capture_output=True, timeout=120)
+    if check and r.returncode:
+        raise SystemExit(f"adb {args}: {r.stderr.decode()} {r.stdout.decode()}")
+    return r.stdout if binary else r.stdout.decode(errors="replace")
+
+
+def sh(command, check=True):
+    return adb("shell", command, check=check)
+
+
+class Computer:
+    """hubba on this computer."""
+
+    def __init__(self):
+        route = subprocess.check_output(["ip", "route", "get", "1.1.1.1"], text=True)
+        self.ip = re.search(r"src (\S+)", route)[1]
+        router, adapter = re.search(r"via (\S+) dev (\S+)", route).groups()
+        self.state, self.happened = {}, []
+        self.p = subprocess.Popen(
+            [other_end, str(tmp / "computer"), "CI computer", adapter, router, "--trust", "--yes"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        for line in self.p.stdout:
+            kind, _, rest = line.partition(" ")
+            if kind == "STATE":
+                self.state = json.loads(rest)
+            elif kind == "HAPPENED":
+                self.happened += json.loads(rest)
+            else:
+                print("computer:", line.strip())
+
+    def ask(self, **what):
+        self.p.stdin.write(json.dumps(what) + "\n")
+        self.p.stdin.flush()
+
+    def phone(self):
+        return next((d for d in self.state.get("devices", []) if d["address"]), None)
+
+
+def until(what, look, seconds=60):
+    end = time.time() + seconds
+    while time.time() < end:
+        found = look()
+        if found:
+            print("ok:", what, flush=True)
+            return found
+        time.sleep(0.5)
+    picture("failed")
+    print(sh("ip -4 addr", check=False))
+    print(sh("logcat -d -t 300", check=False))
+    raise SystemExit(f"FAILED: {what}")
+
+
+def screen():
+    sh("uiautomator dump /data/local/tmp/ui.xml", check=False)
+    xml = sh("cat /data/local/tmp/ui.xml", check=False)
+    try:
+        return [n.attrib for n in ET.fromstring(xml).iter("node")]
+    except ET.ParseError:
+        return []
+
+
+def find(text):
+    return next((n for n in screen() if text in n["text"]), None)
+
+
+def press(text, seconds=60):
+    def look():
+        n = find(text)
+        if n is None:
+            sh("input swipe 500 1200 500 700 200")
+        return n
+
+    n = until(f"“{text}” is on the screen", look, seconds)
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", n["bounds"]))
+    sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+
+
+def picture(name):
+    """Into the log: that is the only place it can be read from everywhere."""
+    subprocess.run(["bash", "-c", f"adb exec-out screencap -p > {name}.png; echo PICTURE {name}; "
+                    f"base64 -w 2000 {name}.png; echo END"], check=False)
+
+
+def new_file(name, size):
+    path = tmp / name
+    path.write_bytes(os.urandom(size))
+    return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def cpu():
+    pid = sh(f"pidof {APP}").strip()
+    f = sh(f"cat /proc/{pid}/stat").rsplit(")", 1)[1].split()
+    return (int(f[11]) + int(f[12])) / 100
+
+
+def arrives(name, sha, seconds=90):
+    """From the computer to the phone's Downloads, whole."""
+    computer.ask(t="send_files", device="*", files=[str(tmp / name)])
+    until(f"{name} is in the phone's Downloads", lambda: sha in sh(
+        f"sha256sum /sdcard/Download/hubba/{name}", check=False), seconds)
+
+
+print("Android", sh("getprop ro.build.version.release").strip())
+computer = Computer()
+until("the computer is on its network", lambda: computer.state.get("port"))
+adb("install", "-r", apk)
+sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
+from_phone, from_phone_sha = new_file("from-phone.bin", 5_000_000)
+adb("push", str(from_phone), "/sdcard/Download/from-phone.bin")
+sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/from-phone.bin")
+sh("logcat -c", check=False)
+
+sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
+until("it asks about the wifi", lambda: find("Is this your own wifi?"))
+picture("1-wifi")
+assert not find("Found on this wifi"), "it may not look for anyone before the answer"
+press("Yes, it")
+
+press("Connect by address")
+until("the address can be typed", lambda: find("The computer"))
+sh("input text " + f"{computer.ip}:{computer.state['port']}")
+press("Connect")
+press("Pair with CI computer")
+until("both show a code", lambda: find("The code matches"))
+picture("2-code")
+code = until("the computer has one", lambda: (computer.phone() or {}).get("code"))
+assert find(code), f"another code than {code}"
+print("ok: the same code on both")
+press("The code matches")
+until("paired and connected", lambda: find("CI computer: connected"))
+picture("3-paired")
+
+press("Send files to CI computer")
+press("from-phone")
+got = tmp / "computer" / "arrivals" / "from-phone.bin"
+until("the phone's file arrived whole", lambda: got.exists()
+      and hashlib.sha256(got.read_bytes()).hexdigest() == from_phone_sha)
+until("back in hubba", lambda: find("hubba test"))
+
+_, sha = new_file("to-phone.bin", 20_000_000)
+arrives("to-phone.bin", sha)
+computer.ask(t="send_text", device="*", text="hej")
+picture("4-files")
+
+print("-- in the background, screen off, saving battery")
+sh("input keyevent KEYCODE_HOME")
+sh("dumpsys battery unplug")
+sh("input keyevent KEYCODE_SLEEP")
+sh("dumpsys deviceidle force-idle", check=False)
+print("Android says:", sh("dumpsys deviceidle get deep", check=False).strip())
+before = cpu()
+time.sleep(60)
+print(f"MEASURED {cpu() - before:.2f} s of processor time in a minute of nothing")
+until("still connected", lambda: (computer.phone() or {}).get("connected"))
+_, sha = new_file("while-asleep.bin", 20_000_000)
+arrives("while-asleep.bin", sha)
+memory = re.search(r"TOTAL PSS:\s+(\d+)", sh(f"dumpsys meminfo {APP}"))
+print("MEASURED memory:", memory and f"{int(memory[1]) / 1000:.0f} MB")
+
+print("-- after wifi off and on it hides again until asked")
+sh("dumpsys deviceidle unforce", check=False)
+sh("dumpsys battery reset")
+sh("input keyevent KEYCODE_WAKEUP")
+sh("wm dismiss-keyguard", check=False)
+sh("svc wifi disable")
+until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 90)
+sh("svc wifi enable")
+sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
+press("Yes, it", 120)
+until("connected again by itself", lambda: find("CI computer: connected"), 120)
+
+log = sh("logcat -d", check=False)
+assert "FATAL EXCEPTION" not in log and "Fatal signal" not in log, log[-20000:]
+computer.p.kill()
+print("ALL OK")

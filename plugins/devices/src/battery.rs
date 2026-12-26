@@ -44,13 +44,15 @@ pub fn read() -> Option<Battery> {
     if let Some(b) = *FAKE.lock().unwrap() {
         return Some(b);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(feature = "phone")]
+    return crate::phone::battery();
+    #[cfg(all(target_os = "linux", not(feature = "phone")))]
     return linux::read(std::path::Path::new("/sys/class/power_supply"));
     #[cfg(windows)]
     return windows::read();
     #[cfg(target_os = "macos")]
     return macos::read();
-    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    #[cfg(not(any(feature = "phone", target_os = "linux", windows, target_os = "macos")))]
     None
 }
 

@@ -50,6 +50,10 @@ pub fn shared_roots() -> Vec<Share> {
     if let Some(roots) = TEST_ROOTS.lock().ok().and_then(|r| r.clone()) {
         return shares(&roots);
     }
+    // An app sees next to nothing of a phone's files, and hubba shares none of them.
+    if cfg!(feature = "phone") {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     if let Some(home) = directories::UserDirs::new() {
         out.push(Share {

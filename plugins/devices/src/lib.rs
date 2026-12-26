@@ -11,9 +11,18 @@
 //! The network service only runs inside the window (`hubba`), never inside `hubba mcp`.
 //! Agent tools talk to it through `outbox.json` and read `status.json`.
 
+#![cfg_attr(
+    feature = "phone",
+    allow(dead_code, reason = "the phone app draws its own screen")
+)]
+
 mod bar;
 mod battery;
 mod browse;
+#[cfg(not(feature = "phone"))]
+mod clip;
+#[cfg(feature = "phone")]
+#[path = "phone/clip.rs"]
 mod clip;
 mod commands;
 mod crypto;
@@ -28,7 +37,13 @@ mod links;
 mod model;
 mod net;
 mod networks_ui;
+#[cfg(not(feature = "phone"))]
 mod notify;
+#[cfg(feature = "phone")]
+#[path = "phone/notify.rs"]
+mod notify;
+#[cfg(feature = "phone")]
+pub mod phone;
 mod service;
 mod ui;
 mod wait;

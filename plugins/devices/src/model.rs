@@ -501,6 +501,10 @@ pub struct SnapshotTransfer {
 
 /// The computer's own name, e.g. "filip-laptop".
 pub fn hostname() -> String {
+    #[cfg(feature = "phone")]
+    if let Some(name) = crate::phone::name() {
+        return name;
+    }
     let from_env = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok();
@@ -517,6 +521,10 @@ pub fn hostname() -> String {
 }
 
 pub fn default_download_dir() -> PathBuf {
+    #[cfg(feature = "phone")]
+    if let Some(dir) = crate::phone::arrivals() {
+        return dir;
+    }
     directories::UserDirs::new()
         .and_then(|u| u.download_dir().map(Path::to_path_buf))
         .or_else(|| directories::UserDirs::new().map(|u| u.home_dir().join("Downloads")))
