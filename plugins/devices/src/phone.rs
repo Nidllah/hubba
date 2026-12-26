@@ -357,6 +357,7 @@ fn transfer(t: &TransferView) -> Value {
         "id": t.key.tid,
         "incoming": t.key.incoming,
         "name": t.name,
+        "path": t.path,
         "size": t.size,
         "done": t.done,
         "speed": t.speed(),

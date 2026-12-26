@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The waves of the Fjord logo (crates/hubba-core/assets/themes/fjord). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#10222E"
+        android:pathData="M0,0h108v108h-108z" />
+    <group
+        android:scaleX="1.05"
+        android:scaleY="1.05"
+        android:translateX="1.5">
+        <path
+            android:pathData="M-5,-40C20,-58 28,-4 52,-8S76,-44 105,-46M-5,-26C20,-44 28,10 52,6S76,-30 105,-32M-5,-12C20,-30 28,24 52,20S76,-16 105,-18M-5,2C20,-16 28,38 52,34S76,-2 105,-4M-5,16C20,-2 28,52 52,48S76,12 105,10M-5,30C20,12 28,66 52,62S76,26 105,24M-5,44C20,26 28,80 52,76S76,40 105,38M-5,58C20,40 28,94 52,90S76,54 105,52M-5,72C20,54 28,108 52,104S76,68 105,66M-5,86C20,68 28,122 52,118S76,82 105,80M-5,100C20,82 28,136 52,132S76,96 105,94M-5,114C20,96 28,150 52,146S76,110 105,108"
+            android:strokeAlpha="0.5"
+            android:strokeWidth="1.9"
+            android:strokeColor="#79D3F8" />
+    </group>
+</vector>

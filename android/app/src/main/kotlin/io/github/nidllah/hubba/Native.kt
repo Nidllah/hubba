@@ -26,4 +26,10 @@ object Native {
     external fun state(): String
 
     external fun happened(): String
+
+    /** A theme to draw with ([Look]), described in `android/native/src/look.rs`. */
+    external fun look(theme: String): String?
+
+    /** A font or a picture of it. */
+    external fun lookFile(theme: String, name: String): ByteArray?
 }

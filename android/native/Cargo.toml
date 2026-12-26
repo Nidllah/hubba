@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 hubba-devices = { path = "../../plugins/devices", features = ["phone"] }
+hubba-core = { path = "../../crates/hubba-core" }
 jni = { version = "0.21", default-features = false }
 
 [profile.release]

@@ -1,12 +1,14 @@
 //! The bridge between the Android app (Kotlin, `Native.kt`) and hubba's network service.
 //! Text in, text out: what the texts mean is in `hubba_devices::phone`.
 
+mod look;
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hubba_devices::phone::{self, Phone};
 use jni::objects::{JObject, JString};
-use jni::sys::{jboolean, jint, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
 
 static PHONE: Mutex<Option<Phone>> = Mutex::new(None);
@@ -121,4 +123,32 @@ extern "system" fn Java_io_github_nidllah_hubba_Native_happened(
     _: JObject,
 ) -> jstring {
     give(&env, &phone::take_happened())
+}
+
+/// What to draw with (see [`look`]). Null if there is no such theme.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_look<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    theme: JString<'l>,
+) -> jstring {
+    let look = text(&mut env, &theme).ok().and_then(|t| look::describe(&t));
+    look.map_or(std::ptr::null_mut(), |l| give(&env, &l))
+}
+
+/// A font or a picture that [`look`] names. Null if the theme has none.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_lookFile<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    theme: JString<'l>,
+    name: JString<'l>,
+) -> jbyteArray {
+    let (theme, name) = (text(&mut env, &theme), text(&mut env, &name));
+    let file = theme
+        .ok()
+        .zip(name.ok())
+        .and_then(|(t, n)| look::file(&t, &n));
+    file.and_then(|f| env.byte_array_from_slice(f).ok())
+        .map_or(std::ptr::null_mut(), |a| a.into_raw())
 }

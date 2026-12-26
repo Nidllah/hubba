@@ -62,7 +62,7 @@ jobs:
         run: |
           gradle -p android :app:lintRelease :app:assembleRelease "-Pbuild=$GITHUB_RUN_NUMBER"
           mkdir out
-          cp android/app/build/outputs/apk/release/app-release.apk out/hubba-android-test.apk
+          cp android/app/build/outputs/apk/release/app-release.apk out/hubba-android.apk
           cp android/native/target/release/examples/other_end out/
           ls -l out android/app/src/main/jniLibs/*
       - uses: actions/upload-artifact@v7
@@ -100,7 +100,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: python3 -u android/test/on_emulator.py out/hubba-android-test.apk out/other_end
+          script: python3 -u android/test/on_emulator.py out/hubba-android.apk out/other_end
 
   publish:
     name: Publish the test app
@@ -118,7 +118,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "android-test-$GITHUB_RUN_NUMBER" out/hubba-android-test.apk \
+          gh release create "android-test-$GITHUB_RUN_NUMBER" out/hubba-android.apk \
             --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "hubba for Android, test $GITHUB_RUN_NUMBER" --notes-file android/TEST-NOTES.md
           # The desktop must still find its own newest version.
