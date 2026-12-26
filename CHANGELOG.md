@@ -58,6 +58,7 @@ everything KDE Connect can (that will be 1.0).
 - **Old requests from your AI are thrown away.** Before, they could be carried out long after a crash.
   - Devices tells you when it happens.
 - **Files sorts numbers the right way.** Now photo 2 comes before photo 10.
+- **The right icon after a theme change on Linux.** The panel showed the icon of the theme you had before.
 - **Devices in the sidebar takes you back.** Before, nothing happened if you were on Networks.
 - **Fewer needless questions after a sync.** hubba no longer asks about tags when the answer is given.
 - **Web addresses are left alone.** Changing a board's prefix could change task numbers inside links.
