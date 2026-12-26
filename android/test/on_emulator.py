@@ -6,6 +6,7 @@ is left, and looks that hubba rests after that.
     on_emulator.py APP.apk OTHER_END
 """
 
+import atexit
 import hashlib
 import json
 import os
@@ -46,6 +47,7 @@ class Computer:
             [other_end, str(tmp / "computer"), "CI computer", adapter, router, "--trust", "--yes"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
+        atexit.register(self.p.kill)
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self):
@@ -133,6 +135,8 @@ from_phone, from_phone_sha = new_file("from-phone.bin", 5_000_000)
 adb("push", str(from_phone), "/sdcard/Download/from-phone.bin")
 sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/from-phone.bin")
 sh("logcat -c", check=False)
+# A slow emulator says so about its other apps, on top of ours.
+sh("settings put global hide_error_dialogs 1")
 
 sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
 until("it asks about the wifi", lambda: find("Is this your own wifi?"))
@@ -148,7 +152,7 @@ for to in (phone_ip, "255.255.255.255"):
     name = f"Wifi {to}"
     say = here_i_am.replace("On the wifi", name).replace("abab", "ab" + f"{len(to):02x}")
     flag = "-b " if to.endswith("255") else ""
-    print(sh(f"echo '{say}' | nc -u {flag}-w 1 -s {phone_ip} {to} 41820; ss -lun", check=False))
+    print(sh(f"echo '{say}' | timeout 3 nc -u {flag}-s {phone_ip} {to} 41820", check=False))
     until(f"a computer that says it is here ({to}) is listed", lambda: find(f"Pair with {name}"), 20)
 
 press("Connect by address")
@@ -207,5 +211,4 @@ until("connected again by itself", lambda: find("CI computer: connected"), 120)
 
 log = sh("logcat -d", check=False)
 assert "FATAL EXCEPTION" not in log and "Fatal signal" not in log, log[-20000:]
-computer.p.kill()
 print("ALL OK")
