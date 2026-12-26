@@ -20,6 +20,7 @@ app/        The app (Kotlin, no libraries)
   Pages.kt          The pages: Devices, Tasks, Add a computer, Settings, the pairing question
   MainActivity.kt   The two tabs, and what needs the phone: picking files, the camera…
   ShareActivity.kt  The sheet on top of another app when the person shares to hubba
+new-key.sh, sign.sh   The key every version is signed with (see Publishing)
 test/on_emulator.py   Pairs and sends files in an emulator, also after the app is left, and
                       shares to it while it rests
 test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger who claims to
@@ -48,5 +49,19 @@ protocol and the pairing with it, is the desktop's own code.
 
 Build it: Android's SDK and NDK, Gradle 9.9, then `native/build.sh` and
 `gradle -p android :app:assembleRelease`. The workflow *Android* does that for every pull
-request that touches it. Started by hand on main it also publishes the app as a
-pre-release, `android-test-<N>`.
+request that touches it.
+
+## Publishing
+
+The app has its own version, apart from the desktop's. Raise `versionName` in
+`app/build.gradle.kts`, rewrite `RELEASE-NOTES.md`, merge, and start the workflow *Android*
+by hand on main, once the maintainer has said yes. It tries the app and publishes it as
+`android-<version>`, always as a pre-release: "latest" on GitHub is the desktop's.
+
+Every version is signed with the same key, or Android refuses the update. The key is in
+GitHub's environment `android-release` (`ANDROID_SIGNING_KEY`: a PKCS12 file in base64, and
+`ANDROID_SIGNING_PASSWORD`), which only opens for main, with a copy at the maintainer's. It
+is never in the repository, a log or an artifact.
+`signing-certificate.sha256` is its public fingerprint, and a version with another one isn't
+published. `new-key.sh` made it. If the key is lost, everyone has to uninstall the app once
+and pair again.
