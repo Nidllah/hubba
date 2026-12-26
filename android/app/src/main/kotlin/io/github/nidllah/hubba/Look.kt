@@ -1,0 +1,109 @@
+package io.github.nidllah.hubba
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily
+import org.json.JSONObject
+import java.nio.ByteBuffer
+
+/**
+ * A theme: every colour, corner, text size, font and picture the app draws with. They are
+ * the desktop's own themes (`crates/hubba-core/src/theme`), so there is one place to
+ * change them. Nothing else in the app may write a colour, a corner or a text size.
+ */
+class Look private constructor(private val id: String, look: JSONObject) {
+    class Colors(c: JSONObject) {
+        val page = c.getInt("page")
+        /** The tabs at the bottom. */
+        val bar = c.getInt("bar")
+        val card = c.getInt("card")
+        val line = c.getInt("line")
+        val text = c.getInt("text")
+        val muted = c.getInt("muted")
+        val button = c.getInt("button")
+        val pressed = c.getInt("pressed")
+        val accent = c.getInt("accent")
+        val onAccent = c.getInt("on_accent")
+        val good = c.getInt("good")
+        /** Something waits for the person, or went wrong. */
+        val warning = c.getInt("warning")
+        /** Only for what removes something. */
+        val danger = c.getInt("danger")
+        val onDanger = c.getInt("on_danger")
+        val field = c.getInt("field")
+    }
+
+    /** In dp. */
+    class Corners(c: JSONObject) {
+        val card = c.getInt("card")
+        val button = c.getInt("button")
+        val sheet = c.getInt("sheet")
+    }
+
+    /** In sp. */
+    class Sizes(s: JSONObject) {
+        val body = s.getDouble("body").toFloat()
+        val title = s.getDouble("title").toFloat()
+        val small = s.getDouble("small").toFloat()
+        val caption = s.getDouble("caption").toFloat()
+        val sheet = s.getDouble("sheet").toFloat()
+        val page = s.getDouble("page").toFloat()
+        val code = s.getDouble("code").toFloat()
+    }
+
+    /** One of the theme's fonts, or the phone's own when it brings none. */
+    class Letters(val face: Typeface, val scale: Float)
+
+    val dark = look.getBoolean("dark")
+    val color = Colors(look.getJSONObject("color"))
+    val corner = Corners(look.getJSONObject("corner"))
+    val size = Sizes(look.getJSONObject("size"))
+
+    val body: Letters
+    /** The name of something on a card or a button. */
+    val name: Letters
+    val bold: Letters
+    val heading: Letters
+
+    val wordmark: Bitmap? by lazy { picture("wordmark") }
+    /** In dp. */
+    val wordmarkHeight = look.optDouble("wordmark_height", 0.0).toFloat()
+    val icon: Bitmap? by lazy { picture("icon") }
+
+    init {
+        val fonts = look.getJSONObject("font")
+        body = letters(fonts, "body", 400)
+        name = letters(fonts, "card", 500)
+        bold = letters(fonts, "bold", 600)
+        heading = letters(fonts, "heading", 700)
+    }
+
+    private fun letters(fonts: JSONObject, name: String, usual: Int): Letters {
+        val f = fonts.optJSONObject(name)
+        val file = f?.let { Native.lookFile(id, "font/$name") }
+            ?: return Letters(Typeface.create(Typeface.DEFAULT, usual, false), 1f)
+        val memory = ByteBuffer.allocateDirect(file.size).put(file)
+        memory.rewind()
+        val font = Font.Builder(memory)
+        if (!f.isNull("weight")) font.setFontVariationSettings("'wght' ${f.getDouble("weight")}")
+        val face = Typeface.CustomFallbackBuilder(FontFamily.Builder(font.build()).build())
+            .setSystemFallback("sans-serif")
+            .build()
+        return Letters(face, f.getDouble("scale").toFloat())
+    }
+
+    private fun picture(name: String): Bitmap? =
+        Native.lookFile(id, name)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+
+    companion object {
+        /** The only one so far. Choosing another goes here. */
+        private const val THEME = "fjord"
+
+        private var now: Look? = null
+
+        fun now(): Look = now
+            ?: Look(THEME, JSONObject(checkNotNull(Native.look(THEME)))).also { now = it }
+    }
+}

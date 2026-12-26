@@ -1,11 +1,12 @@
-# hubba for Android (a test app)
+# hubba for Android
 
-Finds out whether hubba works on a phone, before anyone designs the real app: pairing,
-and files both ways.
+Sends pictures, files and copied text to the person's own computers and takes what comes
+from them, over their own wifi. The task board is next (the second tab).
 
 ```
 native/     The bridge: hubba's own network service (plugins/devices, feature `phone`),
             built for Android. Its own cargo workspace, so the desktop never compiles it.
+  src/look.rs The desktop's themes, as the app draws them: colours, corners, sizes, fonts
   build.sh    Builds it into app/src/main/jniLibs
   examples/other_end.rs   The phone's side on a Linux computer, for tests
 app/        The app (Kotlin, no libraries)
@@ -13,11 +14,22 @@ app/        The app (Kotlin, no libraries)
   HubbaService.kt   Runs hubba while the app is open and files are on their way, then
                     rests; tells it about the network and the battery
   Files.kt          Files out (copies) and in (to Download/hubba)
-  MainActivity.kt   A plain screen
-test/on_emulator.py   Pairs and sends files in an emulator, also after the app is left
+  History.kt        What was sent and received ("Latest")
+  Look.kt           The theme, from look.rs. Nothing else in the app knows a colour or a font
+  Ui.kt, Icons.kt   What pages are built of, drawn in that theme
+  Pages.kt          The pages: Devices, Tasks, Add a computer, Settings, the pairing question
+  MainActivity.kt   The two tabs, and what needs the phone: picking files, the camera…
+  ShareActivity.kt  The sheet on top of another app when the person shares to hubba
+test/on_emulator.py   Pairs and sends files in an emulator, also after the app is left, and
+                      shares to it while it rests
 test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger who claims to
                       be the computer, and one who passes everything on to it
 ```
+
+A page says what is on it now, as a list of `Item`s, every time something changes. An item
+is only built again when its `looks` change.
+
+**A new theme** is one line in `THEMES` in `look.rs`, once the desktop has it.
 
 What the phone does differently is in `plugins/devices/src/phone.rs`. Everything else, the
 protocol and the pairing with it, is the desktop's own code.

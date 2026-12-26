@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tries the app in a running emulator, the way a person would: pairs it with hubba on
 this computer (`other_end`, the same code), sends files both ways, also while the app
-is left, and looks that hubba rests after that.
+is left, looks that hubba rests after that, and shares to it while it rests.
 
     on_emulator.py APP.apk OTHER_END
 """
@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-APP = "io.github.nidllah.hubba.test"
+APP = "io.github.nidllah.hubba"
 apk, other_end = sys.argv[1:3]
 tmp = Path(tempfile.mkdtemp())
 
@@ -107,7 +108,8 @@ def tap(node):
 
 
 def find(text):
-    return next((n for n in screen() if text in n["text"]), None)
+    """What is on the screen, or what is said about it to those who can't see it."""
+    return next((n for n in screen() if text in n["text"] or text in n["content-desc"]), None)
 
 
 def press(text, seconds=60):
@@ -126,6 +128,46 @@ def picture(name):
                     f"base64 -w 2000 {name}.png; echo END"], check=False)
 
 
+def open_hubba():
+    sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
+
+
+def share(what):
+    """The way another app's share menu does it."""
+    sh(f"am start -a android.intent.action.SEND -n {APP}/io.github.nidllah.hubba.ShareActivity {what}")
+
+
+def on_the_phones_wifi(port):
+    """The emulator's phone knows this computer as 10.0.2.2, on the same wifi as itself, and
+    ends up at 127.0.0.1 here. hubba only listens on its real network, so pass it on."""
+    def carry(a, b):
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def serve():
+        while True:
+            phone, _ = here.accept()
+            try:
+                there = socket.create_connection((computer.ip, port))
+            except OSError:
+                phone.close()
+                continue
+            for pair in ((phone, there), (there, phone)):
+                threading.Thread(target=carry, args=pair, daemon=True).start()
+
+    here = socket.create_server(("127.0.0.1", port))
+    threading.Thread(target=serve, daemon=True).start()
+    return f"10.0.2.2:{port}"
+
+
 def new_file(name, size):
     path = tmp / name
     path.write_bytes(os.urandom(size))
@@ -141,7 +183,7 @@ def arrives(name, sha, seconds=90):
 
 print("Android", sh("getprop ro.build.version.release").strip())
 computer = Computer()
-until("the computer is on its network", lambda: computer.state.get("port"))
+address = on_the_phones_wifi(until("the computer is on its network", lambda: computer.state.get("port")))
 adb("install", "-r", apk)
 sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 from_phone, from_phone_sha = new_file("from-phone.bin", 5_000_000)
@@ -149,10 +191,13 @@ adb("push", str(from_phone), "/sdcard/Download/from-phone.bin")
 sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/from-phone.bin")
 sh("logcat -c", check=False)
 
-sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
+open_hubba()
+until("it says what it is for", lambda: find("Send things to your computer"))
+picture("1-first")
+press("Find my computer")
 until("it asks about the wifi", lambda: find("Is this your own wifi?"))
-picture("1-wifi")
-assert not find("Found on this wifi"), "it may not look for anyone before the answer"
+picture("2-wifi")
+assert not find("Looking for"), "it may not look for anyone before the answer"
 press("Yes, it")
 
 # "Here I am", the way a computer on the wifi answers the phone. (Nothing but the emulator
@@ -168,33 +213,49 @@ def listed():
 
 
 until("a computer that says it is here is listed", listed, 30)
-picture("2-found")
+picture("3-found")
 
-press("Connect by address")
-until("the address can be typed", lambda: find("The computer"))
-sh("input text " + f"{computer.ip}:{computer.state['port']}")
+press("Type its address")
+until("the address can be typed", lambda: find("The computer's address"))
+sh(f"input text {address}")
+picture("4-address")
 press("Connect")
 press("Pair with CI computer")
 until("both show a code", lambda: find("The code matches"))
-picture("3-code")
+picture("5-code")
 code = until("the computer has one", lambda: (computer.phone() or {}).get("code"))
 assert find(code), f"another code than {code}"
 print("ok: the same code on both")
 press("The code matches")
-until("paired and connected", lambda: find("CI computer: connected"))
-picture("4-paired")
+until("paired and connected", lambda: find("Connected"))
+until("back on the first page", lambda: find("Send files to CI computer"))
+picture("6-paired")
 
 press("Send files to CI computer")
 press("from-phone")
-got = tmp / "computer" / "arrivals" / "from-phone.bin"
-until("the phone's file arrived whole", lambda: got.exists()
-      and hashlib.sha256(got.read_bytes()).hexdigest() == from_phone_sha)
-until("back in hubba", lambda: find("hubba test"))
+arrivals = tmp / "computer" / "arrivals"
+
+
+def came(name, sha):
+    return lambda: (arrivals / name).exists() and hashlib.sha256((arrivals / name).read_bytes()).hexdigest() == sha
+
+
+until("the phone's file arrived whole", came("from-phone.bin", from_phone_sha))
+until("hubba tells that it did", lambda: find("To CI computer"))
 
 _, sha = new_file("to-phone.bin", 20_000_000)
 arrives("to-phone.bin", sha)
+until("hubba tells that it came", lambda: find("tap to open"))
 computer.ask(t="send_text", device="*", text="hej")
-picture("5-files")
+picture("7-files")
+press("Tasks")
+until("the other tab", lambda: find("Your boards come here"))
+press("Devices")
+press("Settings")
+until("the settings", lambda: find("This phone"))
+picture("8-settings")
+sh("input keyevent KEYCODE_BACK")
+until("back goes back", lambda: find("Send files to CI computer"))
 
 print("-- the app is left: what is on its way comes whole, then hubba rests")
 _, sha = new_file("while-leaving.bin", 80_000_000)
@@ -205,24 +266,53 @@ sh("input keyevent KEYCODE_HOME")
 sh("input keyevent KEYCODE_SLEEP")
 until("while-leaving.bin is in the phone's Downloads", lambda: sha in sh(
     "sha256sum /sdcard/Download/hubba/while-leaving.bin", check=False), 90)
-until("hubba rests", lambda: "HubbaService" not in sh(f"dumpsys activity services {APP}"), 120)
-until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 30)
 
-print("-- opened again: connected without asking anything")
+
+def rests():
+    until("hubba rests", lambda: "HubbaService" not in sh(f"dumpsys activity services {APP}"), 120)
+    until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 30)
+
+
+rests()
+
+print("-- shared from another app while it rests: hubba itself never opens")
 sh("input keyevent KEYCODE_WAKEUP")
 sh("wm dismiss-keyguard", check=False)
-sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
-until("connected by itself", lambda: find("CI computer: connected"), 30)
+# (A file hubba got itself is one it may read without another app's permission.)
+files = sh("content query --uri content://media/external/downloads --projection _id:_display_name")
+number = re.search(r"_id=(\d+), _display_name=to-phone.bin", files)[1]
+to_phone_sha = hashlib.sha256((tmp / "to-phone.bin").read_bytes()).hexdigest()
+share(f"-t application/octet-stream --eu android.intent.extra.STREAM content://media/external/downloads/{number}")
+picture("9-share")
+until("the shared file arrived whole", came("to-phone.bin", to_phone_sha))
+
+
+def gone():
+    now = sh("dumpsys activity activities")
+    return not re.search(rf"ResumedActivity.*{re.escape(APP)}", now)
+
+
+until("the sheet went away by itself", gone, 30)
+share("-t text/plain --es android.intent.extra.TEXT shared-words")
+until("the shared words are on the computer's clipboard",
+      lambda: {"t": "clipboard", "text": "shared-words"} in computer.happened, 30)
+until("the sheet went away again", gone, 30)
+
+print("-- opened again: connected without asking anything")
+open_hubba()
+until("connected by itself", lambda: find("Connected"), 30)
 memory = re.search(r"TOTAL PSS:\s+(\d+)", sh(f"dumpsys meminfo {APP}"))
 print("MEASURED memory:", memory and f"{int(memory[1]) / 1000:.0f} MB")
 
-print("-- after wifi off and on it hides again until asked")
+print("-- a new wifi, that nobody said anything about: the computer is found all the same")
 sh("svc wifi disable")
 until("the computer lost it", lambda: not (computer.phone() or {}).get("connected"), 90)
+until("it says why", lambda: find("Not on wifi"), 30)
 sh("svc wifi enable")
-sh(f"am start -n {APP}/io.github.nidllah.hubba.MainActivity")
-press("Yes, it", 120)
-until("connected again by itself", lambda: find("CI computer: connected"), 120)
+open_hubba()
+until("connected again without a question", lambda: find("Connected"), 120)
+press("Settings")
+until("and nobody else can see the phone", lambda: find("Only your own computers can see the phone"))
 
 log = sh("logcat -d", check=False)
 assert "FATAL EXCEPTION" not in log and "Fatal signal" not in log, log[-20000:]

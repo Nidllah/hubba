@@ -31,6 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -128,7 +129,8 @@ class HubbaService : Service() {
             return
         }
         problem = null
-        inFiles(received::saveLeftovers)
+        val old = history(this)
+        inFiles { received.saveLeftovers { main.post { old.add(it) } } }
         watchNetworks()
         registerReceiver(this.power, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         running = this
@@ -136,7 +138,10 @@ class HubbaService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) stopSelf()
+        if (intent?.action == STOP) {
+            off = true
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
@@ -159,16 +164,51 @@ class HubbaService : Service() {
         super.onDestroy()
     }
 
-    /** Copy what the person picked (other apps' files can't be read later), then send it. */
-    fun send(device: String, picked: List<Uri>) {
+    /**
+     * Copy what the person picked (other apps' files can't be read later), then send it.
+     * Returns its number in the history.
+     */
+    fun send(device: String, name: String, picked: List<Uri>): String {
+        val history = history(this)
+        val entry = History.Entry(
+            id = UUID.randomUUID().toString(), incoming = false, what = outgoing.describe(picked),
+            device = device, deviceName = name, at = System.currentTimeMillis(),
+            how = History.How.PREPARING, files = picked.size,
+        )
+        history.add(entry)
+        tell()
         inFiles {
-            val copies = picked.mapNotNull(outgoing::copy)
-            if (copies.size < picked.size) toast("Couldn't read ${picked.size - copies.size} of the files")
+            val copies = picked.mapIndexedNotNull { i, from -> outgoing.copy(from, entry.id, i) }
+            main.post {
+                history.changed(entry) {
+                    files = copies.size
+                    if (copies.isEmpty()) {
+                        how = History.How.FAILED
+                        why = "hubba wasn't allowed to read it"
+                    }
+                }
+                val lost = picked.size - copies.size
+                if (lost > 0 && copies.isNotEmpty()) toast("Couldn't read $lost of the ${picked.size} files")
+                tell()
+            }
             if (copies.isNotEmpty()) {
                 val paths = JSONArray(copies.map { it.path })
                 ask(JSONObject().put("t", "send_files").put("device", device).put("files", paths))
             }
         }
+        return entry.id
+    }
+
+    /** Put [text] on the computer's clipboard. */
+    fun sendText(device: String, name: String, text: String) {
+        ask(JSONObject().put("t", "send_text").put("device", device).put("text", text))
+        history(this).add(
+            History.Entry(
+                id = UUID.randomUUID().toString(), incoming = false, what = "Copied text",
+                device = device, deviceName = name, at = System.currentTimeMillis(), how = History.How.DONE,
+            ),
+        )
+        tell()
     }
 
     // --- What changes in hubba -----------------------------------------------------------
@@ -184,11 +224,13 @@ class HubbaService : Service() {
             main.post {
                 if (stopping) return@post
                 state = now
+                history(this).follow(now.list("transfers"))
                 val moving = now.list("transfers").filter { it.getString("state") == "running" }
                 stayAwake(moving.isNotEmpty())
                 val sending = now.list("transfers")
-                    .any { !it.getBoolean("incoming") && it.getString("state") in UNFINISHED }
-                if (!sending && !stopping) inFiles(outgoing::clearOld)
+                    .any { !it.getBoolean("incoming") && it.getString("state") in History.UNFINISHED }
+                if (wasSending && !sending && !stopping) inFiles(outgoing::clearOld)
+                wasSending = sending
                 val text = summary(now)
                 if (text != shown) {
                     shown = text
@@ -201,10 +243,18 @@ class HubbaService : Service() {
 
     private var shown = ""
 
+    /** (At first: some may be left from last time.) */
+    private var wasSending = true
+
     private fun handle(what: JSONObject) {
         when (what.getString("t")) {
             "file" -> inFiles {
-                received.save(File(what.getString("path")), what.getString("name"), what.getString("from"))
+                val from = what.getString("from")
+                val entry = received.save(File(what.getString("path")), what.getString("name"), from, null)
+                main.post {
+                    entry?.let(history(this)::add)
+                    tell()
+                }
             }
 
             "clipboard" -> main.post {
@@ -217,11 +267,9 @@ class HubbaService : Service() {
     }
 
     private fun summary(s: JSONObject): String {
-        val network = s.optJSONObject("network") ?: return "Not on wifi"
+        s.optJSONObject("network") ?: return "Not on wifi"
         val connected = s.list("devices").filter { it.getBoolean("paired") && it.getBoolean("connected") }
         return when {
-            network.getString("state") == "new" -> "Hiding: open hubba and say if this wifi is yours"
-            network.getString("state") == "not_trusted" -> "Hiding on this wifi"
             connected.isEmpty() -> "No computer connected"
             else -> "Connected to " + connected.joinToString { it.getString("name") }
         }
@@ -320,7 +368,6 @@ class HubbaService : Service() {
         const val ARRIVED = "arrived"
         private const val RUNNING = "running"
         private const val STOP = "stop"
-        private val UNFINISHED = setOf("waiting", "running")
         private val main = Handler(Looper.getMainLooper())
 
         /** Set and read on the main thread, like everything below. */
@@ -331,15 +378,75 @@ class HubbaService : Service() {
         var problem: String? = null
             private set
 
-        /** The screen, while it is open: called after every change. */
-        var onChange: (() -> Unit)? = null
+        private var history: History? = null
 
-        private fun tell() = onChange?.invoke()
+        fun history(context: Context): History =
+            history ?: History(context.applicationContext.filesDir).also { history = it }
+
+        /** The screens that are open: called after every change. */
+        private val screens = mutableListOf<() -> Unit>()
+
+        private fun tell() = screens.toList().forEach { it() }
+
+        /** hubba starts, if it rested, and [screen] hears of every change. */
+        fun open(context: Context, screen: () -> Unit) {
+            screens += screen
+            off = false
+            start(context)
+            if (screens.size > 1) return
+            val hear = hearing ?: context.applicationContext.getSystemService(WifiManager::class.java)
+                .createMulticastLock("hubba:find").apply { setReferenceCounted(false) }
+            hearing = hear
+            hear.acquire()
+            search.run()
+        }
+
+        /** The person had turned it off, in the notification. */
+        fun turnOn(context: Context) {
+            off = false
+            start(context)
+        }
+
+        /** They did, and it stays off until they say otherwise or open the app again. */
+        var off = false
+            private set
+
+        /** Without it Android keeps "here I am" from computers to itself, to save power. */
+        private var hearing: WifiManager.MulticastLock? = null
+
+        /** See [leave]. */
+        fun close(screen: () -> Unit, picking: Boolean) {
+            screens -= screen
+            if (screens.isNotEmpty()) return
+            main.removeCallbacks(search)
+            hearing?.release()
+            leave(picking)
+        }
+
+        /**
+         * While the person looks and a computer isn't here yet, or they want a new one:
+         * more often than the network service looks for it by itself.
+         */
+        private val search = object : Runnable {
+            override fun run() {
+                if (searchForNew || devices().any { it.paired && !it.connected }) searchNow()
+                main.postDelayed(this, 5_000)
+            }
+        }
+
+        /** The person is adding a computer. */
+        var searchForNew = false
+
+        fun searchNow() {
+            if (running != null && state.optJSONObject("network") != null) ask(JSONObject().put("t", "rescan"))
+        }
+
+        fun devices(): List<Device> = state.list("devices").map(::Device)
 
         private var resting = false
 
         /** The app is open. */
-        fun start(context: Context) {
+        private fun start(context: Context) {
             running?.let {
                 main.removeCallbacks(it.rest)
                 if (it.leaving.isHeld) it.leaving.release()
@@ -353,7 +460,7 @@ class HubbaService : Service() {
          * The app isn't open any more. It may only have been for a moment, or to pick a
          * file, which can take longer ([picking]).
          */
-        fun leave(picking: Boolean) {
+        private fun leave(picking: Boolean) {
             val it = running ?: return
             main.removeCallbacks(it.rest)
             main.postDelayed(it.rest, if (picking) 600_000 else 60_000)
@@ -373,4 +480,21 @@ class HubbaService : Service() {
 fun JSONObject.list(name: String): List<JSONObject> {
     val a = optJSONArray(name) ?: return emptyList()
     return (0 until a.length()).map(a::getJSONObject)
+}
+
+/** A computer, as hubba tells of it (`phone::device` in the Rust code). */
+class Device(d: JSONObject) {
+    val id: String = d.getString("id")
+    val name: String = d.getString("name")
+    val paired = d.getBoolean("paired")
+    val connected = d.getBoolean("connected")
+    val address: String = d.optString("address")
+    /** "outgoing" or "incoming" while pairing, otherwise empty. */
+    val pairing: String = d.getString("pairing")
+    /** What both screens show then. Empty until it is known. */
+    val code: String = d.getString("code")
+    /** The person said here that the codes match. */
+    val confirmed = d.getBoolean("confirmed")
+    /** Of a laptop, in percent. */
+    val battery: Int? = d.optJSONObject("battery")?.getInt("percent")
 }

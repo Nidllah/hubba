@@ -649,6 +649,9 @@ pub struct TransferView {
     pub done: u64,
     pub state: TransferState,
     pub finished_at: i64,
+    /// The file being sent (None: it comes to us).
+    #[cfg(feature = "phone")]
+    pub path: Option<PathBuf>,
     started: Instant,
     start_done: u64,
 }
@@ -3024,6 +3027,8 @@ impl Core {
                     done: u.done,
                     state: TransferState::Waiting,
                     finished_at: 0,
+                    #[cfg(feature = "phone")]
+                    path: None,
                     started: Instant::now(),
                     start_done: u.done,
                 });
@@ -3401,6 +3406,8 @@ impl Core {
             done: 0,
             state: TransferState::Waiting,
             finished_at: 0,
+            #[cfg(feature = "phone")]
+            path: Some(path.clone()),
             started: Instant::now(),
             start_done: 0,
         });

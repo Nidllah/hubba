@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For phones that draw all icons in one colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.72"
+        android:scaleY="0.72"
+        android:translateX="17"
+        android:translateY="18">
+        <path
+            android:pathData="M34,22V77M34,54a16,16 0,0 1,32 0V57"
+            android:strokeWidth="11"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M57.5,74a8.5,8.5 0,1 1,17 0a8.5,8.5 0,1 1,-17 0"
+            android:strokeWidth="6"
+            android:strokeColor="#FFFFFFFF" />
+    </group>
+</vector>

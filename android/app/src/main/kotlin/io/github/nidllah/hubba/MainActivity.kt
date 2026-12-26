@@ -1,423 +1,342 @@
 package io.github.nidllah.hubba
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.format.Formatter
-import android.view.MotionEvent
+import android.os.ext.SdkExtensions
+import android.provider.MediaStore
+import android.view.Gravity
 import android.view.View
-import android.view.WindowInsets
-import android.widget.Button
-import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.TextView
-import org.json.JSONObject
+import android.widget.Toast
 
-/**
- * A plain screen, only for trying out whether hubba works on a phone. How hubba for
- * Android will look is not decided here.
- */
-class MainActivity : Activity() {
-    private lateinit var page: LinearLayout
-    private lateinit var hearing: WifiManager.MulticastLock
-    private var drawn = ""
-    private var touching = false
+/** hubba on the phone: two tabs, and the pages that are opened from them. */
+class MainActivity : Activity(), Doing {
+    private lateinit var ui: Ui
+    private lateinit var screen: Screen
+    private lateinit var top: FrameLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var items: Items
+    private lateinit var tabs: LinearLayout
+    private lateinit var question: Sheet
+    private lateinit var pairing: Sheet
+    private lateinit var devices: Page
+    private lateinit var tasks: Page
+    private lateinit var page: Page
 
-    /** While the person looks, more often than the network service does it by itself. */
     private val main = Handler(Looper.getMainLooper())
-    private val search = object : Runnable {
-        override fun run() {
-            val network = HubbaService.state.optJSONObject("network")
-            if (network?.getString("state") == "trusted") ask("rescan")
-            main.postDelayed(this, 5_000)
-        }
-    }
+    private val redraw = Runnable { draw() }
+    private val changed: () -> Unit = ::draw
 
-    /** The device "Send files" was pressed on, while the person picks them. */
-    private var sendingTo: String? = null
+    /** The computer the person picks something for, and its name. */
+    private var sendingTo: Pair<String, String>? = null
+    private var picture: Uri? = null
 
-    /** What they picked, until it can be sent, and to which device. */
-    private var toSend: Pair<String, List<Uri>>? = null
+    /** What they picked, until hubba is awake and the computer is there. */
+    private var toSend: Triple<String, String, List<Uri>>? = null
 
-    /** From another app's share menu, until the person says to which computer. */
-    private var sharedFiles = emptyList<Uri>()
-    private var sharedText: String? = null
-
-    private var pairing: AlertDialog? = null
-    private var pairingShows = ""
+    /** The newest of hubba's own messages that was shown. */
+    private var told = System.currentTimeMillis() / 1000
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        sendingTo = saved?.getString("sendingTo")
-        page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val edge = dp(20)
-            setPadding(edge, edge, edge, edge)
-        }
-        val scroll = ScrollView(this).apply {
-            clipToPadding = false
-            addView(page)
-            setOnApplyWindowInsetsListener { v, insets ->
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                } else {
-                    v.onApplyWindowInsets(insets)
-                }
-                insets
+        saved?.getString("to")?.let { sendingTo = it to saved.getString("name").orEmpty() }
+        picture = saved?.getString("picture")?.let(Uri::parse)
+        ui = Ui(this)
+        screen = Screen(this, ui)
+        devices = DevicesPage(ui, this)
+        tasks = TasksPage(ui, this)
+        page = devices
+        with(ui) {
+            top = FrameLayout(context).pad(8, 6)
+            val list = column().pad(16, 8)
+            items = Items(list)
+            scroll = ScrollView(context).apply {
+                isFillViewport = true
+                isVerticalScrollBarEnabled = false
+                addView(list)
             }
+            tabs = LinearLayout(context).apply { setBackgroundColor(color.bar) }.lineAbove()
+            screen.page.addView(top, LinearLayout.LayoutParams(FILL, WRAP))
+            screen.page.addView(scroll, LinearLayout.LayoutParams(FILL, 0, 1f))
+            screen.page.addView(tabs, LinearLayout.LayoutParams(FILL, WRAP))
         }
-        setContentView(scroll)
-        hearing = getSystemService(WifiManager::class.java).createMulticastLock("hubba:find")
-            .apply { setReferenceCounted(false) }
+        question = Sheet(ui, screen.over)
+        pairing = Sheet(ui, screen.over)
+        setContentView(screen.root)
+        screen.onBack(this, ::back)
+        frame()
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("to", sendingTo?.first)
+        out.putString("name", sendingTo?.second)
+        out.putString("picture", picture?.toString())
+    }
+
+    override fun onStart() {
+        super.onStart()
+        page.opened()
+        HubbaService.open(this, changed)
+        draw()
+    }
+
+    override fun onStop() {
+        page.left()
+        HubbaService.close(changed, picking = sendingTo != null)
+        main.removeCallbacks(redraw)
+        super.onStop()
+    }
+
+    // --- Going between the pages ---------------------------------------------------------
+
+    override fun show(page: Page) {
+        this.page.left()
+        this.page = if (page is DevicesPage) devices else page
+        question.close()
+        this.page.opened()
+        scroll.scrollTo(0, 0)
+        frame()
+        draw()
+    }
+
+    /** Returns whether there was somewhere to go. */
+    private fun back(): Boolean {
+        if (pairing.back() || question.back()) return true
+        if (page === devices) return false
+        show(devices)
+        return true
+    }
+
+    @SuppressLint("GestureBackNavigation") // Only for Android 12 and older.
+    @Deprecated("Newer Android versions ask in another way (Screen.onBack)")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (!back()) super.onBackPressed()
+    }
+
+    /** What is around the page: its top, and the tabs. */
+    private fun frame() = with(ui) {
+        top.removeAllViews()
+        val title = page.title
+        top.addView(
+            if (title != null) {
+                row(iconButton(Icon.BACK, "Back") { back() }, heading(title).margins(start = 6))
+            } else {
+                row(name().stretch().margins(start = 12), iconButton(Icon.SETTINGS, "Settings") { show(SettingsPage(ui, this@MainActivity)) })
+            },
+            FrameLayout.LayoutParams(FILL, WRAP),
+        )
+        tabs.visibility = if (title == null) View.VISIBLE else View.GONE
+        screen.under = tabs.takeIf { title == null }
+        tabs.removeAllViews()
+        for ((icon, name, to) in listOf(Triple(Icon.DEVICES, "Devices", devices), Triple(Icon.TASKS, "Tasks", tasks))) {
+            val here = to === page
+            val ink = if (here) color.accent else color.muted
+            val tab = column(icon(icon, 24, ink), text(name, size.caption, ink, look.name)).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(64)
+                contentDescription = name
+                isSelected = here
+                press { if (!here) show(to) }
+                for (i in 0 until childCount) getChildAt(i).layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+            }
+            tabs.addView(tab, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+    }
+
+    /** "hubba", as the theme writes it. */
+    private fun name(): View = with(ui) {
+        val drawn = look.wordmark ?: return heading("hubba", size.page)
+        val high = dp(look.wordmarkHeight)
+        FrameLayout(context).apply {
+            contentDescription = "hubba"
+            val picture = ImageView(context).apply { setImageBitmap(drawn) }
+            addView(picture, FrameLayout.LayoutParams(high * drawn.width / drawn.height, high))
+            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+        }
+    }
+
+    // --- Drawing -------------------------------------------------------------------------
+
+    override fun redraw() = draw()
+
+    override fun soon(inMs: Long) {
+        main.removeCallbacks(redraw)
+        main.postDelayed(redraw, inMs + 20)
+    }
+
+    private fun draw() {
+        val state = HubbaService.state
+        sendPicked()
+        tellNews()
+        val asks = HubbaService.devices().firstOrNull { it.pairing.isNotEmpty() }
+        if (asks != null) pairing.show(cancel = null, pairing(ui, asks)) else pairing.close()
+        val added = (page as? AddPage)?.added()
+        if (added != null) {
+            say("Paired with ${added.name}")
+            show(devices)
+            askForNotifications()
+            return
+        }
+        items.show(page.items(state))
+    }
+
+    /** What hubba itself wants to say: "PC did not accept the pairing." */
+    private fun tellNews() {
+        val news = HubbaService.state.list("notices").filter { it.getLong("at") > told }
+        told = news.maxOfOrNull { it.getLong("at") } ?: return
+        val last = news.last().getString("text")
+        // The pages say these in their own way.
+        if (!last.startsWith("Paired with") && !last.startsWith("This computer isn't on")) say(last)
+    }
+
+    override fun ask(cancel: () -> Unit, content: List<Item>) = question.show(cancel, content)
+
+    override fun closeQuestion() = question.close()
+
+    override fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    /** To hear of files that arrive. Asked when that can happen, not before. */
+    private fun askForNotifications() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
-        if (saved == null) takeShared(intent)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        takeShared(intent)
-    }
+    // --- Sending -------------------------------------------------------------------------
 
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
-        out.putString("sendingTo", sendingTo)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        hearing.acquire()
-        HubbaService.onChange = ::draw
-        HubbaService.start(this)
-        search.run()
-        drawn = ""
-        draw()
-    }
-
-    override fun onStop() {
-        HubbaService.onChange = null
-        main.removeCallbacks(search)
-        HubbaService.leave(picking = sendingTo != null)
-        hearing.release()
-        super.onStop()
-    }
-
-    /** Drawing anew under a finger would lose the press. */
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> touching = true
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                touching = false
-                main.post(::draw)
-            }
+    private fun pick(to: Device, how: Int, ask: Intent) {
+        sendingTo = to.id to to.name
+        try {
+            @Suppress("DEPRECATION") // The replacement needs a library.
+            startActivityForResult(ask, how)
+        } catch (e: ActivityNotFoundException) {
+            sendingTo = null
+            forgetPicture()
+            say("No app on this phone can do that")
         }
-        return super.dispatchTouchEvent(event)
     }
 
-    override fun onDestroy() {
-        pairing?.dismiss()
-        super.onDestroy()
-    }
+    private fun documents(vararg types: String) = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        .setType(types.singleOrNull() ?: "*/*")
+        .putExtra(Intent.EXTRA_MIME_TYPES, types)
+        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
 
-    @Suppress("DEPRECATION") // The new calls are only there from Android 13.
-    private fun takeShared(intent: Intent) {
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                sharedFiles = listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM))
-                sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).takeIf { sharedFiles.isEmpty() }
-            }
-
-            Intent.ACTION_SEND_MULTIPLE -> {
-                sharedFiles = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-                sharedText = null
-            }
+    override fun pickPictures(to: Device) {
+        // Android's own picture picker needs no permission, but older phones don't have it.
+        val hasPicker = Build.VERSION.SDK_INT >= 33 ||
+            Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2
+        val ask = if (hasPicker) {
+            Intent(MediaStore.ACTION_PICK_IMAGES)
+                .putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit())
+        } else {
+            documents("image/*", "video/*")
         }
-        drawn = ""
-        draw()
+        pick(to, PICK, ask)
+    }
+
+    override fun pickFiles(to: Device) = pick(to, PICK, documents("*/*"))
+
+    override fun takePicture(to: Device) {
+        val place = Camera.place(this) ?: return say("There is no room for a picture")
+        picture = place
+        val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        pick(to, PHOTO, Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, place).addFlags(both))
+    }
+
+    private fun forgetPicture() {
+        picture?.let { Camera.forget(this, it) }
+        picture = null
     }
 
     @Deprecated("The replacement needs a library")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
-        val to = sendingTo ?: return
+        val (to, name) = sendingTo ?: return
         sendingTo = null
-        if (request != PICK || result != RESULT_OK || data == null) return
-        val many = data.clipData
-        val picked = if (many != null) {
-            (0 until many.itemCount).map { many.getItemAt(it).uri }
-        } else {
-            listOfNotNull(data.data)
+        val picked = when (request) {
+            PHOTO -> if (result == RESULT_OK) {
+                listOfNotNull(picture).also { picture = null }
+            } else {
+                emptyList<Uri>().also { forgetPicture() }
+            }
+
+            else -> if (result == RESULT_OK) data?.let(::uris).orEmpty() else emptyList()
         }
-        toSend = to to picked
+        if (picked.isEmpty()) return
+        toSend = Triple(to, name, picked)
         sendPicked()
     }
 
     /** hubba may have rested while the person picked: then as soon as the computer is there. */
     private fun sendPicked() {
-        val (to, picked) = toSend ?: return
-        val there = HubbaService.state.list("devices")
-            .any { it.getString("id") == to && it.getBoolean("connected") }
+        val (to, name, picked) = toSend ?: return
         val service = HubbaService.running ?: return
-        if (!there) return
+        if (HubbaService.devices().none { it.id == to && it.connected }) return
         toSend = null
-        service.send(to, picked)
+        service.send(to, name, picked)
     }
 
-    // --- Drawing -------------------------------------------------------------------------
-
-    private fun draw() {
-        sendPicked()
-        if (touching) return
-        val s = HubbaService.state
-        val on = HubbaService.running != null
-        showPairing(s)
-        // Everything is drawn anew, so only when there is something new.
-        val now = "$on $s ${HubbaService.problem} $sharedFiles $sharedText"
-        if (now == drawn) return
-        drawn = now
-        page.removeAllViews()
-        title("hubba test")
-        if (!on) {
-            HubbaService.problem?.let(::note)
-            note("hubba is off.")
-            button("Turn on") { HubbaService.start(this) }
-            return
-        }
-        val network = s.optJSONObject("network")
-        note("This phone is called ${s.optString("name")}.")
-        when (network?.getString("state")) {
-            null -> note("Connect the phone to the same wifi as your computer.")
-
-            "new", "not_trusted" -> {
-                title("Is this your own wifi?")
-                note(
-                    "hubba hides until you say so. Android doesn't tell hubba which wifi this is, " +
-                        "so it asks every time the phone connects. Only say yes at home.",
-                )
-                val id = network.getString("id")
-                button("Yes, it's mine", guarded = true) { ask("trust_network") { put("network", id).put("yes", true) } }
-                if (network.getString("state") == "new") {
-                    button("No, stay hidden") { ask("trust_network") { put("network", id).put("yes", false) } }
-                }
-            }
-
-            else -> devices(s)
-        }
-        transfers(s)
-        s.optJSONArray("problems")?.let { p -> (0 until p.length()).forEach { note(p.getString(it)) } }
-        s.list("notices").lastOrNull()?.let { note(it.getString("text")) }
-    }
-
-    private fun devices(s: JSONObject) {
-        val (paired, found) = s.list("devices").partition { it.getBoolean("paired") }
-        val sharing = sharedText != null || sharedFiles.isNotEmpty()
-        if (sharing) {
-            title(if (sharedText != null) "Send the text to" else "Send ${sharedFiles.size} file(s) to")
-            val connected = paired.filter { it.getBoolean("connected") }
-            if (connected.isEmpty()) note("No computer is connected.")
-            for (d in connected) {
-                button(d.getString("name")) {
-                    val id = d.getString("id")
-                    val text = sharedText
-                    if (text != null) sendText(id, text) else HubbaService.running?.send(id, sharedFiles)
-                    endSharing()
-                }
-            }
-            button("Cancel") { endSharing() }
-        }
-        title("Paired")
-        if (paired.isEmpty()) note("No computers yet.")
-        for (d in paired) {
-            val connected = d.getBoolean("connected")
-            val battery = d.optJSONObject("battery")?.let { ", battery ${it.getInt("percent")} %" }.orEmpty()
-            note(d.getString("name") + if (connected) ": connected$battery" else ": not connected")
-            val id = d.getString("id")
-            if (connected) {
-                button("Send files to ${d.getString("name")}") {
-                    sendingTo = id
-                    @Suppress("DEPRECATION")
-                    startActivityForResult(
-                        Intent(Intent.ACTION_OPEN_DOCUMENT)
-                            .addCategory(Intent.CATEGORY_OPENABLE)
-                            .setType("*/*")
-                            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
-                        PICK,
-                    )
-                }
-                button("Send what I copied") { sendClipboard(id) }
-            }
-            button("Unpair ${d.getString("name")}") {
-                AlertDialog.Builder(this)
-                    .setTitle("Unpair ${d.getString("name")}?")
-                    .setPositiveButton("Unpair") { _, _ -> ask("unpair") { put("device", id) } }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-        }
-        title(if (paired.isEmpty()) "Found on this wifi" else "Not paired yet")
-        if (found.isEmpty()) {
-            note(if (paired.isEmpty()) "Looking for computers running hubba…" else "No other computers on this wifi.")
-        }
-        for (d in found) {
-            button("Pair with ${d.getString("name")} (${d.getString("address")})") {
-                ask("pair") { put("device", d.getString("id")) }
-            }
-        }
-        val search = s.optJSONObject("search")
-        note(
-            "Searching all the time. Asked ${search?.optInt("asked") ?: 0} times, " +
-                "got ${search?.optInt("answers") ?: 0} answers" +
-                (search?.optInt("ignored")?.takeIf { it > 0 }?.let { " and $it from elsewhere" } ?: "") + ".",
-        )
-        button("Search again") { ask("rescan") }
-        button("Connect by address") {
-            val address = EditText(this).apply { hint = "192.168.1.20" }
-            AlertDialog.Builder(this)
-                .setTitle("The computer's address")
-                .setMessage("It is on the Devices page in hubba on the computer.")
-                .setView(address)
-                .setPositiveButton("Connect") { _, _ ->
-                    ask("connect_to") { put("address", address.text.toString().trim()) }
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-    }
-
-    private fun transfers(s: JSONObject) {
-        val all = s.list("transfers").asReversed().take(10)
-        if (all.isEmpty()) return
-        title("Files")
-        for (t in all) {
-            val way = if (t.getBoolean("incoming")) "from" else "to"
-            val size = Formatter.formatShortFileSize(this, t.getLong("size"))
-            val how = when (t.getString("state")) {
-                "running" -> Formatter.formatShortFileSize(this, t.getDouble("speed").toLong()) + "/s"
-                "failed" -> "failed: ${t.getString("why")}"
-                else -> t.getString("state")
-            }
-            note("${t.getString("name")} $way ${t.getString("device_name")}, $size, $how")
-            if (t.getString("state") == "running") {
-                val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-                bar.max = 1000
-                bar.progress = (t.getLong("done") * 1000 / t.getLong("size").coerceAtLeast(1)).toInt()
-                page.addView(bar)
-                button("Stop") {
-                    ask("cancel") {
-                        put("device", t.getString("device")).put("id", t.getLong("id"))
-                            .put("incoming", t.getBoolean("incoming"))
-                    }
-                }
-            }
-        }
-    }
-
-    /** The question both screens ask while pairing. Only the person answers it. */
-    private fun showPairing(s: JSONObject) {
-        val d = s.list("devices").firstOrNull { it.getString("pairing") != "" }
-        val shows = d?.run { getString("id") + getString("code") + getBoolean("confirmed") }.orEmpty()
-        if (shows == pairingShows) return
-        pairingShows = shows
-        pairing?.dismiss()
-        pairing = null
-        if (d == null) return
-        val id = d.getString("id")
-        val name = d.getString("name")
-        val code = d.getString("code")
-        val ask = AlertDialog.Builder(this).setCancelable(false)
-            .setNegativeButton("No") { _, _ -> ask("reject_pair") { put("device", id) } }
+    override fun sendClipboard(to: Device) {
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }
+        val first = clip?.getItemAt(0)
+        val file = first?.uri?.takeIf { first.text == null }
+        val text = first?.coerceToText(this)?.toString()
         when {
-            code.isEmpty() -> ask.setTitle("Pairing with $name").setMessage("Waiting for its code…")
+            // A copied picture.
+            file != null -> HubbaService.running?.send(to.id, to.name, listOf(file))
 
-            d.getBoolean("confirmed") ->
-                ask.setTitle("Now $name").setMessage("Say on $name too that the code is\n\n$code")
+            text.isNullOrEmpty() -> say("There is nothing on the clipboard")
 
-            else -> ask.setTitle("Pair with $name?")
-                .setMessage("Only say yes if $name shows this same code:\n\n$code")
-                .setPositiveButton("The code matches, pair") { _, _ -> ask("accept_pair") { put("device", id) } }
-        }
-        pairing = ask.show().also {
-            it.findViewById<TextView>(android.R.id.message)?.textSize = 20f
-            // Not while another app covers part of the question.
-            it.getButton(AlertDialog.BUTTON_POSITIVE)?.filterTouchesWhenObscured = true
+            else -> {
+                HubbaService.running?.sendText(to.id, to.name, text)
+                say("It is on the clipboard on ${to.name}")
+            }
         }
     }
 
-    // --- Small things --------------------------------------------------------------------
-
-    private fun ask(what: String, more: JSONObject.() -> Unit = {}) {
-        HubbaService.ask(JSONObject().put("t", what).apply(more))
-    }
-
-    private fun sendText(device: String, text: String) {
-        ask("send_text") { put("device", device).put("text", text) }
-        HubbaService.running?.toast("Sent. It is on the computer's clipboard.")
-    }
-
-    private fun sendClipboard(device: String) {
-        val clip = getSystemService(ClipboardManager::class.java).primaryClip
-        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-        if (text.isNullOrEmpty()) {
-            HubbaService.running?.toast("There is no text on the clipboard.")
-        } else {
-            sendText(device, text)
+    override fun open(file: History.Entry) {
+        try {
+            startActivity(open(file.place ?: return, file.type))
+        } catch (e: ActivityNotFoundException) {
+            say("No app on this phone can open it. It is in Download/hubba.")
+        } catch (e: SecurityException) {
+            say("It isn't there any more")
         }
     }
 
-    private fun endSharing() {
-        sharedFiles = emptyList()
-        sharedText = null
-        draw()
+    override fun openLink(address: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)))
+        } catch (e: ActivityNotFoundException) {
+            say("There is no browser on this phone")
+        }
     }
 
-    private fun title(text: String) {
-        page.addView(
-            TextView(this).apply {
-                this.text = text
-                textSize = 20f
-                setPadding(0, dp(18), 0, dp(4))
-            },
-        )
+    private companion object {
+        const val PICK = 1
+        const val PHOTO = 2
     }
+}
 
-    private fun note(text: String) {
-        page.addView(
-            TextView(this).apply {
-                this.text = text
-                textSize = 16f
-                setPadding(0, dp(4), 0, dp(4))
-            },
-        )
-    }
-
-    private fun button(text: String, guarded: Boolean = false, press: (View) -> Unit) {
-        page.addView(
-            Button(this).apply {
-                this.text = text
-                isAllCaps = false
-                filterTouchesWhenObscured = guarded
-                setOnClickListener(press)
-            },
-        )
-    }
-
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-
-    companion object {
-        private const val PICK = 1
-    }
+/** The files another app gives in an answer. */
+fun uris(data: Intent): List<Uri> {
+    val many = data.clipData ?: return listOfNotNull(data.data)
+    return (0 until many.itemCount).mapNotNull { many.getItemAt(it).uri }
 }

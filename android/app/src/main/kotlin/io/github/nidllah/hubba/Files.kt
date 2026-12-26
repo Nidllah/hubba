@@ -21,10 +21,11 @@ import java.util.UUID
 class Outgoing(private val context: Context) {
     private val folder = File(context.cacheDir, "outgoing")
 
-    fun copy(from: Uri): File? {
+    /** [batch]: files picked together, [number]: which of them. */
+    fun copy(from: Uri, batch: String, number: Int): File? {
         // Only what another app hands out itself, never a path (into hubba's own files).
         if (from.scheme != ContentResolver.SCHEME_CONTENT) return null
-        val place = File(folder, UUID.randomUUID().toString())
+        val place = File(File(folder, batch), number.toString())
         val file = File(place, name(from))
         return try {
             place.mkdirs()
@@ -39,6 +40,23 @@ class Outgoing(private val context: Context) {
             Log.w(HubbaService.TAG, "not allowed to read $from", e)
             place.deleteRecursively()
             null
+        }
+    }
+
+    /** What [picked] is called on the page: "Tickets.pdf", "3 pictures". */
+    fun describe(picked: List<Uri>): String {
+        val one = picked.singleOrNull()
+        if (one != null) return try {
+            name(one)
+        } catch (e: SecurityException) {
+            Log.w(HubbaService.TAG, "not allowed to look at $one", e)
+            "1 file"
+        }
+        val kinds = picked.map { context.contentResolver.getType(it)?.substringBefore('/') }.toSet()
+        return "${picked.size} " + when (kinds.singleOrNull()) {
+            "image" -> "pictures"
+            "video" -> "videos"
+            else -> "files"
         }
     }
 
@@ -62,13 +80,14 @@ class Received(private val context: Context) {
     val folder = File(context.filesDir, "arrivals")
 
     /** Files that came just before the app was closed. (Half ones start with a dot.) */
-    fun saveLeftovers() {
+    fun saveLeftovers(done: (History.Entry) -> Unit) {
         folder.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }
-            ?.forEach { save(it, it.name, null) }
+            ?.forEach { save(it, it.name, null, null)?.let(done) }
     }
 
-    fun save(file: File, name: String, from: String?) {
-        if (!file.exists()) return
+    /** Returns what to remember about it. */
+    fun save(file: File, name: String, from: String?, device: String?): History.Entry? {
+        if (!file.exists()) return null
         val type = MimeTypeMap.getSingleton()
             .getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
         val files = context.contentResolver
@@ -90,16 +109,25 @@ class Received(private val context: Context) {
             out.use { o -> file.inputStream().use { it.copyTo(o) } }
             files.update(place, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             file.delete()
-            val view = Intent(Intent.ACTION_VIEW).setDataAndType(place, type)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            tell(name, "From ${from ?: "your computer"}, in Download/hubba. Tap to open.", view)
+            tell(name, "From ${from ?: "your computer"}, in Download/hubba. Tap to open.", open(place, type))
+            return entry(name, from, device, History.How.DONE, place, type, "")
         } catch (e: IOException) {
             // The file stays: the next start tries again.
             Log.w(HubbaService.TAG, "can't save $name", e)
             place?.let { files.delete(it, null, null) }
-            tell(name, "It arrived but couldn't be put in Downloads. Is the phone full?", null)
+            val why = "It arrived but couldn't be put in Downloads. Is the phone full?"
+            tell(name, why, null)
+            return entry(name, from, device, History.How.FAILED, null, null, why)
         }
     }
+
+    private fun entry(
+        name: String, from: String?, device: String?, how: History.How, place: Uri?, type: String?, why: String,
+    ) = History.Entry(
+        id = UUID.randomUUID().toString(), incoming = true, what = name, device = device.orEmpty(),
+        deviceName = from ?: "your computer", at = System.currentTimeMillis(), how = how,
+        place = place, type = type, why = why,
+    )
 
     private fun tell(title: String, text: String, open: Intent?) {
         val id = title.hashCode()
@@ -116,5 +144,33 @@ class Received(private val context: Context) {
             )
         }
         context.getSystemService(NotificationManager::class.java).notify("file", id, note.build())
+    }
+}
+
+/** Shows a file that was received, in whatever app the person has for it. */
+fun open(place: Uri, type: String?): Intent = Intent(Intent.ACTION_VIEW).setDataAndType(place, type)
+    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+/** Pictures taken from inside hubba. They are the person's own, so they stay in the gallery. */
+object Camera {
+    fun place(context: Context): Uri? {
+        val now = java.time.LocalDateTime.now()
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss", java.util.Locale.ROOT))
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "Picture $now.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/hubba")
+        }
+        return try {
+            context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        } catch (e: IllegalArgumentException) {
+            Log.w(HubbaService.TAG, "no place for a picture", e)
+            null
+        }
+    }
+
+    /** No picture was taken. */
+    fun forget(context: Context, place: Uri) {
+        context.contentResolver.delete(place, null, null)
     }
 }
