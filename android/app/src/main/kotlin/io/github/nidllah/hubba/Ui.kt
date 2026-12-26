@@ -398,11 +398,7 @@ class Sheet(private val ui: Ui, private val over: FrameLayout) {
     val isOpen get() = place.parent != null
 
     init {
-        val shade = View(ui.context).apply {
-            setBackgroundColor(ui.color.page and 0xffffff or (0xcc shl 24))
-            setOnClickListener { back() }
-        }
-        place.addView(shade, FrameLayout.LayoutParams(FILL, FILL))
+        place.setOnClickListener { back() }
         val low = FrameLayout.LayoutParams(FILL, WRAP, Gravity.BOTTOM)
         low.setMargins(ui.dp(10), ui.dp(24), ui.dp(10), ui.dp(10))
         place.addView(panel, low)
@@ -414,16 +410,21 @@ class Sheet(private val ui: Ui, private val over: FrameLayout) {
         items.show(content)
         if (isOpen) return
         panel.scrollTo(0, 0)
+        // The shade is behind the phone's clock and buttons too, where nothing else may be.
+        if (over.childCount == 0) {
+            over.setBackgroundColor(ui.color.page and 0xffffff or (0xcc shl 24))
+            over.alpha = 0f
+            over.animate().alpha(1f).setDuration(160).start()
+        }
         over.addView(place, FrameLayout.LayoutParams(FILL, FILL))
-        place.alpha = 0f
         panel.translationY = ui.dp(60).toFloat()
-        place.animate().alpha(1f).setDuration(160).start()
         panel.animate().translationY(0f).setDuration(200).start()
     }
 
     fun close() {
         if (!isOpen) return
         over.removeView(place)
+        if (over.childCount == 0) over.background = null
         cancel = null
         items.show(emptyList())
     }
