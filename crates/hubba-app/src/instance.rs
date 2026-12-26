@@ -12,13 +12,25 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use hubba_core::window;
 
 use crate::tray::{Request, RequestSender};
 
 const HELLO: &str = "hubba show";
+
+/// The answer of a window that is on its way out. An older hubba takes it for "not hubba".
+const QUITTING: &str = "quitting";
+static IS_QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// This window is closing for good: later starts must not count on it any more. Closing can
+/// take a second or two, and one who opened hubba again meanwhile saw the old window blink
+/// and vanish (T-223).
+pub fn quitting() {
+    IS_QUITTING.store(true, Ordering::Relaxed);
+}
 
 pub enum Claim {
     /// This is the only window: keep the listener and pass it to [`listen`]. `None` if
@@ -31,8 +43,16 @@ pub enum Claim {
 pub fn claim(data_dir: &Path) -> Claim {
     let file = window::port_file(data_dir);
     if let Some(port) = window::port(data_dir) {
-        if ask(port, Request::Show) {
-            return Claim::Shown;
+        match ask(port, Request::Show).as_deref() {
+            Some("ok") => return Claim::Shown,
+            // Let it finish: it still has the data files and the network port.
+            Some(QUITTING) => {
+                let until = Instant::now() + Duration::from_secs(5);
+                while window::is_open(data_dir) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            _ => {}
         }
     }
     let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else {
@@ -50,7 +70,7 @@ pub fn claim(data_dir: &Path) -> Claim {
 
 /// Send a request to the running window. `false` if no hubba window is running.
 pub fn send(data_dir: &Path, r: Request) -> bool {
-    window::port(data_dir).is_some_and(|port| ask(port, r))
+    window::port(data_dir).is_some_and(|port| ask(port, r).as_deref() == Some("ok"))
 }
 
 fn line_for(r: Request) -> &'static str {
@@ -61,17 +81,15 @@ fn line_for(r: Request) -> &'static str {
     }
 }
 
-fn ask(port: u16, r: Request) -> bool {
+/// Its answer; `None` if nobody listens there.
+fn ask(port: u16, r: Request) -> Option<String> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
-        return false;
-    };
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-    if writeln!(s, "{}", line_for(r)).is_err() {
-        return false;
-    }
+    writeln!(s, "{}", line_for(r)).ok()?;
     let mut reply = String::new();
-    BufReader::new(s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+    BufReader::new(s).read_line(&mut reply).ok()?;
+    Some(reply.trim().to_owned())
 }
 
 /// Answer `hubba show` from later starts (and `hide` / `quit` from agents via `hubba mcp`),
@@ -94,6 +112,10 @@ pub fn listen(listener: TcpListener, requests: RequestSender) {
                     .find(|r| line.trim() == line_for(*r));
                 if let Some(r) = r {
                     let mut s = stream;
+                    if IS_QUITTING.load(Ordering::Relaxed) {
+                        let _ = writeln!(s, "{QUITTING}");
+                        continue;
+                    }
                     let _ = writeln!(s, "ok");
                     requests.send(r);
                 }
@@ -139,6 +161,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(got, Some(Request::Hide));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The new start waits until the old window is gone, then opens its own.
+    #[test]
+    fn a_closing_window_is_not_shown_again() {
+        let dir = std::env::temp_dir().join(format!("hubba-closing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = old.local_addr().unwrap().port();
+        std::fs::write(window::port_file(&dir), port.to_string()).unwrap();
+        let closes = std::thread::spawn(move || {
+            let (mut s, _) = old.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(s.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            writeln!(s, "{QUITTING}").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            Instant::now()
+        });
+        assert!(matches!(claim(&dir), Claim::Mine(Some(_))));
+        assert!(Instant::now() >= closes.join().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

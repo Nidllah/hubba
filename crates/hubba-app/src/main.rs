@@ -40,6 +40,8 @@ mod plugins;
 mod settings;
 mod shortcuts_ui;
 mod sidebar;
+#[cfg(target_os = "linux")]
+mod start_hidden;
 mod theme_preview;
 mod theme_ui;
 mod tray;
@@ -162,6 +164,7 @@ fn main() {
                 instance::Claim::Mine(listener) => listener,
             };
             uninstall::register_windows();
+            let in_tray = in_tray && autostart::first_since_login(&data_dir);
             if in_tray {
                 // Started at login: the panel (and its tray) may still be on its way.
                 tray::wait_for_tray(std::time::Duration::from_secs(20));
