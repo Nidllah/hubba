@@ -20,6 +20,21 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.36 (2026-12-26)
+
+### Improvements
+
+- **The bar between columns is as tall as they are.** Before, it ran down the whole page.
+  - The area you can grab follows along, also on an empty board.
+
+### Bug fixes
+
+- **The window stays open on Linux.** After a restart for an update, it could show up and hide again at once.
+  - This happened when hubba had been started at login. Now the window shows and stays.
+  - Updating to this version is still done by the old one, so the window may hide one last
+    time. Click hubba by the clock to bring it back.
+- **No blink at login on Linux.** hubba starts quietly by the clock, without showing its window first.
+
 ## 0.2.35 (2026-12-26)
 
 ### Bug fixes
