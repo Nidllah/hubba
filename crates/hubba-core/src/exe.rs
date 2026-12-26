@@ -29,6 +29,7 @@ mod tests {
     /// "…/hubba (deleted)": restart must start the new file at the real path.
     #[test]
     #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)] // starts a real program and looks it up in /proc
     fn restart_finds_the_new_binary_after_replace() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("hubba-restart-{}", std::process::id()));
