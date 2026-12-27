@@ -37,6 +37,12 @@ object Native {
     /** Returns `{"task": …}`, or `{"wrong": …}`. Not on the main thread either. */
     external fun askTasks(ask: String): String
 
+    /** The themes there are: `[{"id": …, "name": …, "dark": …}]`. */
+    external fun looks(): String
+
+    /** A made-up board in the colours of a theme (`example` in `plugins/tasks/src/phone.rs`). */
+    external fun lookExample(theme: String): String?
+
     /** A theme to draw with ([Look]), described in `android/native/src/look.rs`. */
     external fun look(theme: String): String?
 

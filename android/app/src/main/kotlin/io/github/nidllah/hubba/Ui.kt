@@ -215,6 +215,23 @@ class Ui(val context: Context, val look: Look = Look.now()) {
         layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
     }
 
+    /** Something that is on or off: the whole line can be pressed. */
+    fun toggle(what: String, on: Boolean, about: String? = null, does: () -> Unit) = row(
+        column(text(what), *listOfNotNull(about?.let { muted(it, size.caption) }).toTypedArray()).stretch(),
+        FrameLayout(context).apply {
+            background = box(if (on) color.accent else color.unfilled, 14)
+            val knob = View(context).apply { background = box(if (on) color.onAccent else color.muted, 10) }
+            val side = Gravity.CENTER_VERTICAL or if (on) Gravity.END else Gravity.START
+            addView(knob, FrameLayout.LayoutParams(dp(19), dp(19), side).apply { marginStart = dp(4); marginEnd = dp(4) })
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(27))
+        },
+        gap = 14,
+    ).apply {
+        minimumHeight = dp(52)
+        contentDescription = "$what: ${if (on) "on" else "off"}"
+        press(corner = look.corner.button, does = does)
+    }.wide()
+
     /** One line in a list to choose from. */
     fun choice(what: String, about: String? = null, chosen: Boolean = false, tone: Int = color.text, does: () -> Unit) =
         row(
@@ -226,6 +243,42 @@ class Ui(val context: Context, val look: Look = Look.now()) {
             isSelected = chosen
             press(corner = look.corner.button, does = does)
         }.pad(10, 7).wide()
+
+    // --- What is on every page ------------------------------------------------------------
+
+    /** "hubba", as the theme writes it. */
+    fun wordmark(): View {
+        val drawn = look.wordmark ?: return heading("hubba", size.page)
+        val high = dp(look.wordmarkHeight)
+        return FrameLayout(context).apply {
+            contentDescription = "hubba"
+            val picture = ImageView(context).apply { setImageBitmap(drawn) }
+            addView(picture, FrameLayout.LayoutParams(high * drawn.width / drawn.height, high))
+            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+        }
+    }
+
+    /** One of the tabs at the bottom. */
+    fun tab(icon: Icon, name: String, here: Boolean, does: () -> Unit): View {
+        val ink = if (here) color.accent else color.muted
+        return column(icon(icon, 24, ink), text(name, size.caption, ink, look.name)).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(64)
+            contentDescription = name
+            isSelected = here
+            press(does = does)
+            for (i in 0 until childCount) getChildAt(i).layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+            layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        }
+    }
+
+    /** The round button over the end of a page. */
+    fun plus(does: () -> Unit) = icon(Icon.ADD, 28, color.onAccent).apply {
+        scaleType = ImageView.ScaleType.CENTER
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        press(box(color.accent, look.corner.sheet), look.corner.sheet, color.onAccent and 0x33ffffff, does)
+        layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { gravity = Gravity.END }
+    }.margins(end = 18, bottom = 18)
 
     // --- Places --------------------------------------------------------------------------
 
@@ -299,7 +352,7 @@ class Bar(ui: Ui) : View(ui.context) {
     private val height = ui.dp(4)
 
     init {
-        background = ui.box(ui.color.line, 2)
+        background = ui.box(ui.color.unfilled, 2)
         minimumHeight = height
     }
 

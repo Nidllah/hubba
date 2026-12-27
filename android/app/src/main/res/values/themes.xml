@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Each theme's `bg`, for the moment before the app is drawn. A test in android/native/src/look.rs compares them. -->
+<resources>
+    <color name="fjord">#101922</color>
+    <color name="relay">#111210</color>
+    <color name="cabaret">#21191D</color>
+    <color name="folio">#F7F5EB</color>
+    <color name="sorbet">#F7F8FD</color>
+    <color name="offset">#F6F5F2</color>
+
+    <style name="Fjord" parent="App"><item name="android:windowBackground">@color/fjord</item></style>
+    <style name="Relay" parent="App"><item name="android:windowBackground">@color/relay</item></style>
+    <style name="Cabaret" parent="App"><item name="android:windowBackground">@color/cabaret</item></style>
+    <style name="Folio" parent="App"><item name="android:windowBackground">@color/folio</item></style>
+    <style name="Sorbet" parent="App"><item name="android:windowBackground">@color/sorbet</item></style>
+    <style name="Offset" parent="App"><item name="android:windowBackground">@color/offset</item></style>
+</resources>

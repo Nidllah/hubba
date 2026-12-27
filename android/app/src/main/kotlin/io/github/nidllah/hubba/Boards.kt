@@ -34,7 +34,7 @@ object Boards {
     }
 
     private fun read() {
-        val now = JSONObject(Native.tasks(Look.THEME) ?: return)
+        val now = JSONObject(Native.tasks(Look.theme) ?: return)
         main.post {
             state = now
             HubbaService.tell()

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::ai_notes::AiNote;
 use crate::links::To;
 use crate::model::{same_tag, Board, Kind, Note, Priority, Status, Task};
-use crate::{links, model, quick, sync, ui, PicturesOf, TasksPlugin};
+use crate::{example, links, model, quick, sync, ui, PicturesOf, TasksPlugin};
 
 /// What the person does on the phone.
 #[derive(Deserialize, Debug)]
@@ -491,6 +491,20 @@ fn tag(b: &Board, name: &str, p: &Palette) -> Value {
         look.under
     };
     json!({ "name": name, "fill": argb(look.fill), "text": argb(look.text), "line": argb(line) })
+}
+
+/// A made-up board in the colours of `p`, to show a theme with: its name, how many cards
+/// each column has, and those in To do.
+pub fn example(p: &Palette) -> String {
+    let b = example::garden();
+    let column = |s| b.column(s, crate::Sort::default_for(s), &[]);
+    let cards = column(Status::Todo).into_iter().map(|t| card(&b, t, p));
+    json!({
+        "board": example::BOARD,
+        "counts": Status::ALL.map(|s| column(s).len()),
+        "cards": cards.collect::<Vec<_>>(),
+    })
+    .to_string()
 }
 
 /// What a card on the board shows.

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Only what is there before the app draws anything. All looks come from hubba's themes (Look.kt). -->
 <resources>
-    <!-- Fjord's `bg`. -->
-    <color name="page">#101922</color>
+    <!-- The dark or the light theme the app starts with: see also values-night. -->
+    <color name="page">@color/folio</color>
 
     <style name="App" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@color/page</item>

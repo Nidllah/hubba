@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hubba_core::{serde_json::json, PluginContext};
 use hubba_devices::phone::{self, Phone};
-use hubba_tasks::phone::{PhoneTasks, Version};
+use hubba_tasks::phone::{example, PhoneTasks, Version};
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
@@ -200,6 +200,23 @@ extern "system" fn Java_io_github_nidllah_hubba_Native_askTasks<'l>(
         Err(wrong) => json!({ "wrong": wrong }),
     };
     give(&env, &answer.to_string())
+}
+
+/// The themes there are, as `[{"id": …, "name": …, "dark": …}]`.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_looks(env: JNIEnv, _: JObject) -> jstring {
+    give(&env, &look::all())
+}
+
+/// A made-up board in the colours of a theme (`hubba_tasks::phone::example`), or null.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_lookExample<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    theme: JString<'l>,
+) -> jstring {
+    let palette = text(&mut env, &theme).ok().and_then(|t| look::palette(&t));
+    palette.map_or(std::ptr::null_mut(), |p| give(&env, &example(&p)))
 }
 
 /// What to draw with (see [`look`]). Null if there is no such theme.
