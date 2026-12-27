@@ -2,18 +2,26 @@ package io.github.nidllah.hubba
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.text.SpannableStringBuilder
+import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONObject
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.sign
 
 /** The columns, as hubba calls them and as they are written. */
 private val COLUMNS = listOf("todo" to "To do", "in_progress" to "In progress", "done" to "Done")
@@ -42,6 +50,11 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
     private var most = MOST
     private var since = 0L
 
+    /** Holds the columns' names, above the cards. */
+    private var bar: FrameLayout? = null
+    private var names = emptyList<String>()
+    private var shown = 0
+
     /** What was written in the field for a new task, if it was left without adding it. */
     private var new = ""
 
@@ -57,21 +70,26 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
         val columns = boards.getJSONObject("columns")
         val counts = COLUMNS.map { (id, _) -> columns.getJSONArray(id).length() }
         val now = column ?: if (counts[1] > 0) "in_progress" else "todo"
-        val names = COLUMNS.mapIndexed { i, (id, name) -> if (id == "done" || counts[i] == 0) name else "$name ${counts[i]}" }
+        shown = COLUMNS.indexOfFirst { it.first == now }
+        names = COLUMNS.mapIndexed { i, (id, name) -> if (id == "done" || counts[i] == 0) name else "$name ${counts[i]}" }
         val cards = columns.list(now)
         return listOfNotNull(
             Item("board", board) { name(board) },
             unsaved(boards),
             Item("columns", listOf(names, now)) {
-                with(ui) {
-                    choices(names, COLUMNS.indexOfFirst { it.first == now }) {
-                        column = COLUMNS[it].first
-                        most = MOST
-                        doing.redraw()
-                    }.margins(bottom = 12)
+                FrameLayout(ui.context).also {
+                    bar = it
+                    drawBar(null)
+                    with(ui) { it.wide().margins(bottom = 12) }
                 }
             },
             away(),
+            Item("hint") {
+                with(ui) {
+                    muted("Swipe to change column. Hold a task and throw it to the side to move it.", size.caption)
+                        .pad(4, 0).margins(bottom = 12)
+                }
+            }.takeIf { cards.isNotEmpty() && !Thrown.known(ui.context).contains("known") },
         ) + cards.take(most).map { card(it, now) } + listOfNotNull(
             Item("more", cards.size) {
                 ui.button("Show ${cards.size - most} more", Ui.Tone.QUIET) {
@@ -90,6 +108,77 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
             // So the last card can be seen past the round button.
             Item("room") { ui.space(76) },
         )
+    }
+
+    // --- Between the columns -------------------------------------------------------------
+
+    /** [held]: a card is, and would go this way now. Then it shows where cards can go. */
+    private fun drawBar(held: Int?) {
+        val bar = bar ?: return
+        bar.removeAllViews()
+        with(ui) {
+            if (held == null) {
+                bar.addView(choices(names, shown) { change(it - shown) })
+                return
+            }
+            val places = names.mapIndexed { i, name ->
+                val by = i - shown
+                val lit = by != 0 && by == held
+                val (fill, ink) = when {
+                    lit -> tone(i) to color.onAccent
+                    abs(by) == 1 -> color.chosen to color.onChosen
+                    else -> null to color.muted
+                }
+                val says = when {
+                    lit -> "$name ✓"
+                    by == -1 -> "← $name"
+                    by == 1 -> "$name →"
+                    else -> name
+                }
+                text(says, size.small, ink, look.name).apply {
+                    gravity = Gravity.CENTER
+                    minHeight = dp(44)
+                    background = fill?.let { box(it, look.corner.button) }
+                }.stretch()
+            }
+            bar.addView(row(*places.toTypedArray()).apply { background = box(color.choices, look.corner.button) }.pad(4).wide())
+        }
+    }
+
+    private fun tone(column: Int) = if (COLUMNS[column].first == "done") ui.color.good else ui.color.accent
+
+    /** To another column: its cards come from the side they are on. */
+    private fun change(by: Int) {
+        if (by == 0) return
+        column = COLUMNS[shown + by].first
+        most = MOST
+        doing.redraw()
+        val bar = bar ?: return
+        // The names stay to be seen, however far down the other column was.
+        (bar.parent?.parent as? ScrollView)?.let { if (it.scrollY > bar.top) it.scrollTo(0, bar.top) }
+        for (v in bar.below()) {
+            v.animate().cancel()
+            v.translationX = bar.width * sign(by.toFloat())
+            v.animate().translationX(0f).setDuration(170).setInterpolator(DecelerateInterpolator()).start()
+        }
+    }
+
+    override val sideways get() = beside.takeIf { Boards.state?.board() != null }
+
+    private val beside = object : Sideways {
+        override fun has(by: Int) = shown + by in COLUMNS.indices
+
+        override fun moved(dx: Float) {
+            for (v in bar?.below().orEmpty()) {
+                v.animate().cancel()
+                v.translationX = dx
+            }
+        }
+
+        override fun go(by: Int) {
+            if (by != 0) return change(by)
+            for (v in bar?.below().orEmpty()) v.animate().translationX(0f).setDuration(170).start()
+        }
     }
 
     private fun name(board: String) = with(ui) {
@@ -171,52 +260,90 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
         }
     }
 
+    // --- A card --------------------------------------------------------------------------
+
     private fun card(t: JSONObject, column: String): Item {
         val uid = t.getString("uid")
         return Item("card $uid", t.toString() + column) {
-            with(ui) {
-                val title = t.getString("title")
-                val done = column == "done"
-                val facts = SpannableStringBuilder()
-                fun fact(what: String, tone: Int? = null) {
-                    if (facts.isNotEmpty()) facts.append(" · ")
-                    if (tone == null) facts.append(what) else facts.append(what, ForegroundColorSpan(tone), 0)
-                }
-                fact(t.getString("key"))
-                t.steps()?.let { fact(it) }
-                priority(t.getString("priority")).let { (name, tone) -> fact(name, tone) }
-                if (!t.isNull("days")) fact("${t.getInt("days")} days", color.warning.takeIf { t.getBoolean("long") })
-                if (t.getBoolean("conflict")) fact("Two versions", color.warning)
-                val words = column(
-                    text(title, color = if (done) color.muted else color.text).apply { maxLines = 4 },
-                    muted("", size.caption).apply { text = facts }.margins(top = 2),
-                )
-                t.optJSONObject("waiting")?.let {
-                    words.addView(
-                        text("${it.getString("who")} asks: ${it.getString("question")}", size.small, color.warning)
-                            .apply { maxLines = 3 }.margins(top = 4),
-                    )
-                }
-                row(
-                    tick(done, if (done) "Mark “$title” as not done" else "Mark “$title” as done") { move(t, column, done) },
-                    words.stretch(),
-                ).apply {
-                    // (The box is beside the title, however long that is.)
-                    gravity = Gravity.TOP
-                    words.pad(0, 12)
-                    setPadding(dp(2), 0, dp(14), 0)
-                    press(box(color.card, line = color.line)) { doing.openTask(t.getString("key"), uid) }
-                }.wide().margins(bottom = 9)
+            val at = COLUMNS.indexOfFirst { it.first == column }
+            val to = listOf(-1, 1).filter { at + it in COLUMNS.indices }.associateWith {
+                val name = COLUMNS[at + it].second
+                Thrown.To(name, "Move to $name", tone(at + it))
             }
+            Thrown(ui, face(t, column == "done"), to, throwing(t, at))
         }
     }
 
-    private fun move(t: JSONObject, from: String, done: Boolean) {
+    /** The same as on a computer: number and priority, title, tags. */
+    private fun face(t: JSONObject, done: Boolean): View = with(ui) {
+        val facts = SpannableStringBuilder(t.getString("key"))
+        fun fact(what: String, tone: Int? = null) {
+            facts.append(" · ")
+            if (tone == null) facts.append(what) else facts.append(what, ForegroundColorSpan(tone), 0)
+        }
+        t.steps()?.let { fact("$it steps") }
+        if (!t.isNull("days")) fact("${t.getInt("days")} days", color.warning.takeIf { t.getBoolean("long") })
+        if (t.getBoolean("conflict")) fact("Two versions", color.warning)
+        val (priority, tone) = priority(t.getString("priority"))
+        val title = text(t.getString("title"), color = if (done) color.muted else color.text, letters = look.bold).apply {
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+            if (done) paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+        }
+        val inside = listOfNotNull(
+            row(
+                muted("", size.caption).apply { text = facts }.stretch(),
+                text(priority, size.caption, tone?.takeIf { !done } ?: color.muted),
+                gap = 10,
+            ).wide(),
+            title.margins(top = 4),
+            t.list("tags").takeIf { it.isNotEmpty() }?.let { tags ->
+                Flow(this, tags.map { chip(it) }).apply { if (done) alpha = 0.6f }.wide().margins(top = 9)
+            },
+            t.optJSONObject("waiting")?.let {
+                text("${it.getString("who")} asks: ${it.getString("question")}", size.small, color.warning)
+                    .apply { maxLines = 3 }.margins(top = 8)
+            },
+        )
+        val box = box(color.card, line = color.line)
+        // (Follows the round corners.)
+        val edged = if (t.isNull("edge")) box else LayerDrawable(arrayOf(box, ColorDrawable(t.getInt("edge")))).apply {
+            setLayerWidth(1, dp(4))
+            setLayerGravity(1, Gravity.LEFT or Gravity.FILL_VERTICAL)
+        }
+        column(*inside.toTypedArray()).pad(16, 13).press(edged) { doing.openTask(t.getString("key"), t.getString("uid")) }.apply {
+            clipToOutline = true
+            elevation = dp(3).toFloat()
+        }
+    }
+
+    private fun Ui.chip(t: JSONObject) = text(t.getString("name"), size.caption, t.getInt("text"), look.name).apply {
+        background = box(t.getInt("fill"), 7, t.getInt("line"))
+        maxLines = 1
+    }.pad(9, 3)
+
+    private fun throwing(t: JSONObject, at: Int) = object : Thrown.Doing {
+        override fun held(card: View, by: Int?) {
+            drawBar(by)
+            for (v in bar?.below().orEmpty()) {
+                if (v !== card) v.animate().alpha(if (by == null) 1f else 0.35f).setDuration(120).start()
+            }
+        }
+
+        override fun thrown(card: Thrown, by: Int) = move(t, at, at + by) { card.back() }
+    }
+
+    private fun move(t: JSONObject, from: Int, to: Int, failed: () -> Unit) {
         val uid = t.getString("uid")
-        val to = if (done) "todo" else "done"
-        Boards.ask("move", uid, { put("to", to) }, doing::say) {
-            doing.undo("${t.getString("key")} is ${if (done) "back in To do" else "done"}") {
-                Boards.ask("move", uid, { put("to", from) }, doing::say)
+        val (id, name) = COLUMNS[to]
+        Thrown.known(ui.context).edit().putBoolean("known", true).apply()
+        fun wrong(why: String) {
+            doing.say(why)
+            failed()
+        }
+        Boards.ask("move", uid, { put("to", id) }, ::wrong) {
+            doing.undo("${t.getString("key")} is ${if (id == "todo") "in To do" else name.lowercase()}") {
+                Boards.ask("move", uid, { put("to", COLUMNS[from].first) }, doing::say)
             }
         }
     }

@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::ai_notes::AiNote;
 use crate::links::To;
-use crate::model::{same_tag, Board, Note, Priority, Status, Task};
+use crate::model::{same_tag, Board, Kind, Note, Priority, Status, Task};
 use crate::{links, model, quick, sync, ui, PicturesOf, TasksPlugin};
 
 /// What the person does on the phone.
@@ -503,6 +503,11 @@ fn card(b: &Board, t: &Task, p: &Palette) -> Value {
         json!({ "who": who, "question": w.question })
     });
     let days = t.days_in_progress(now_unix());
+    // The same as on a computer: only an issue has a coloured edge.
+    let edge = t.kind().filter(|k| *k == Kind::Issue).map(|k| {
+        let [_, r, g, blue] = b.tag_color(k.tag()).to_be_bytes();
+        argb(p.stripe(Color32::from_rgb(r, g, blue)))
+    });
     json!({
         "uid": t.uid,
         "key": t.key(),
@@ -510,6 +515,7 @@ fn card(b: &Board, t: &Task, p: &Palette) -> Value {
         "priority": t.priority,
         "steps_done": t.steps_done(),
         "tags": t.tags.iter().filter(|x| !b.is_board(x)).map(|x| tag(b, x, p)).collect::<Vec<_>>(),
+        "edge": edge,
         "waiting": waiting,
         "days": days.filter(|d| *d >= model::DAYS_SHOWN),
         "long": days.is_some_and(|d| d >= model::DAYS_LONG),
@@ -649,6 +655,12 @@ mod tests {
         assert_eq!(card["title"], "Water the tomatoes");
         assert_eq!(card["steps_done"], json!([0, 2]));
         assert_eq!(card["tags"].as_array().unwrap().len(), 1, "not the board");
+        assert!(card["edge"].is_i64(), "an issue has a coloured edge");
+        p.ask(&json!({"t": "new", "text": "Just a task"})).unwrap();
+        let s = p.state();
+        let todo = s["columns"]["todo"].as_array().unwrap();
+        let other = todo.iter().find(|t| t["title"] == "Just a task").unwrap();
+        assert!(other["edge"].is_null());
     }
 
     #[test]
