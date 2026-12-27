@@ -72,15 +72,20 @@ jobs:
           sudo python3 android/test/unknown_wifi.py android/native/target/release/examples/other_end
       - name: The app
         run: |
-          gradle -p android :app:lintRelease :app:assembleRelease "-Pbuild=$GITHUB_RUN_NUMBER"
           mkdir out
+          # An older one, that updates itself to the real one from the test's pretend GitHub.
+          gradle -p android :app:assembleRelease -PpretendGithub=http://10.0.2.2:8765
+          cp android/app/build/outputs/apk/release/app-release.apk out/older.apk
+          gradle -p android :app:lintRelease :app:assembleRelease "-Pbuild=$GITHUB_RUN_NUMBER"
           cp android/app/build/outputs/apk/release/app-release.apk out/hubba-android.apk
           cp android/native/target/release/examples/other_end out/
           # Signed the way a published one is, but with a key that is only for this try.
           android/new-key.sh "$RUNNER_TEMP/key"
-          KEY="$(base64 "$RUNNER_TEMP/key/hubba-android.p12")" \
-            KEY_PASSWORD="$(cat "$RUNNER_TEMP/key/password.txt")" \
-            android/sign.sh out/hubba-android.apk "$RUNNER_TEMP/key/signing-certificate.sha256"
+          for apk in out/*.apk; do
+            KEY="$(base64 "$RUNNER_TEMP/key/hubba-android.p12")" \
+              KEY_PASSWORD="$(cat "$RUNNER_TEMP/key/password.txt")" \
+              android/sign.sh "$apk" "$RUNNER_TEMP/key/signing-certificate.sha256"
+          done
           ls -l out android/app/src/main/jniLibs/*
       - uses: actions/upload-artifact@v7
         with:
@@ -117,7 +122,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: python3 -u android/test/on_emulator.py out/hubba-android.apk out/other_end
+          script: python3 -u android/test/on_emulator.py out/hubba-android.apk out/other_end out/older.apk
 
   publish:
     name: Publish the app

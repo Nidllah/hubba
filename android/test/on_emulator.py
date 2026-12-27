@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Tries the app in a running emulator, the way a person would: pairs it with hubba on
-this computer (`other_end`, the same code), sends files both ways, uses its task board,
+"""Tries the app in a running emulator, the way a person would: lets an older version update
+itself to it, pairs it with hubba on this computer (`other_end`, the same code), sends files both ways, uses its task board,
 sends while the app is left, looks that hubba rests after that, shares to it while it
 rests, and makes a task without wifi.
 
-    on_emulator.py APP.apk OTHER_END
+    on_emulator.py APP.apk OTHER_END OLDER.apk
+
+OLDER.apk is built with -PpretendGithub=http://10.0.2.2:8765 (what the phone calls this
+computer) and signed with the same key.
 """
 
 import atexit
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -22,7 +26,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 APP = "io.github.nidllah.hubba"
-apk, other_end = sys.argv[1:3]
+apk, other_end, older = sys.argv[1:4]
 tmp = Path(tempfile.mkdtemp())
 
 
@@ -190,6 +194,38 @@ def on_the_phones_wifi(port):
     return f"10.0.2.2:{port}"
 
 
+class Github(http.server.BaseHTTPRequestHandler):
+    """As much of GitHub as the app asks for its updates. The file doesn't come whole at once."""
+    app = Path(apk).read_bytes()
+    version = re.search(r'versionName = "(.*)"', (Path(__file__).parents[1] / "app/build.gradle.kts").read_text())[1]
+    sha256 = "0" * 64
+    ranges = []
+
+    def do_GET(self):
+        here = "/repos/Nidllah/hubba"
+        if self.path == f"{here}/git/matching-refs/tags/android-":
+            self.answer(json.dumps([{"ref": f"refs/tags/android-{v}"} for v in ("0.0.1", self.version, "0.0.2", "test-10")]))
+        elif self.path == f"{here}/releases/tags/android-{self.version}":
+            self.answer(json.dumps({"body": "**New**\n\n- The **pretend** news.\n", "assets": [{
+                "name": "hubba-android.apk", "size": len(self.app), "digest": f"sha256:{self.sha256}",
+                "browser_download_url": f"http://{self.headers['Host']}/app"}]}))
+        elif self.path == "/app":
+            start = int(re.search(r"\d+", self.headers.get("Range", "0"))[0])
+            self.ranges.append(start)
+            self.send_response(206 if start else 200)
+            self.send_header("Content-Length", str(len(self.app) - start))
+            self.end_headers()
+            self.wfile.write(self.app[start:] if start else self.app[: len(self.app) // 2])
+        else:
+            self.send_error(404)
+
+    def answer(self, text):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(text)))
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+
 def new_file(name, size):
     path = tmp / name
     path.write_bytes(os.urandom(size))
@@ -210,13 +246,55 @@ sh("settings put global hide_error_dialogs 1")
 sh("cmd uimode night yes")
 computer = Computer()
 address = on_the_phones_wifi(until("the computer is on its network", lambda: computer.state.get("port")))
-adb("install", "-r", apk)
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8765), Github).serve_forever, daemon=True).start()
+adb("install", "-r", older)
 sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 from_phone, from_phone_sha = new_file("from-phone.bin", 5_000_000)
 adb("push", str(from_phone), "/sdcard/Download/from-phone.bin")
 sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/from-phone.bin")
 sh("logcat -c", check=False)
 
+print("-- an older version updates itself")
+new = f"Update to {Github.version}"
+open_hubba()
+press(new)
+until("it says that Android wants a yes", lambda: find("Let hubba update itself"))
+picture("0-allow")
+press("Open Android's settings")
+press("Allow from this source")
+until("it is allowed", lambda: "allow" in sh(f"appops get {APP} REQUEST_INSTALL_PACKAGES"))
+open_hubba()
+
+
+def refused():
+    # (Some versions of Android close the app when that is allowed. Then it is pressed again.)
+    again = find(new)
+    if again:
+        tap(again)
+    return find("Update not installed")
+
+
+until("a file with another checksum is thrown away", refused)
+assert "versionName=0.0.1" in sh(f"dumpsys package {APP}")
+press("Update not installed")
+until("it says why", lambda: find("hubba threw it away"))
+picture("0-refused")
+Github.sha256 = hashlib.sha256(Github.app).hexdigest()
+press("Check for updates")
+until("it says what is new", lambda: find("The pretend news."))
+picture("0-news")
+press(new)
+press("Restart to update")
+until("the new version is there, without another question",
+      lambda: f"versionName={Github.version}" in sh(f"dumpsys package {APP}"))
+assert any(Github.ranges), "the download never went on where it stopped"
+until("it tells that it is", lambda: "hubba is updated" in sh("dumpsys notification --noredact"), 30)
+sh("cmd statusbar expand-notifications")
+time.sleep(2)
+picture("0-updated")
+sh("cmd statusbar collapse")
+
+print("-- the new version, for the first time")
 open_hubba()
 until("it says what it is for", lambda: find("Send things to your computer"))
 picture("1-first")
