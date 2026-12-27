@@ -2,18 +2,11 @@
 //! fonts and pictures (`hubba_core::theme`), under the names the app uses.
 //!
 //! The app never writes a colour, a corner or a text size of its own (`Look.kt`), so a
-//! theme that is added to [`THEMES`] works in all of it.
+//! theme that is added to the desktop's ([`theme::THEMES`]) works in all of it.
 
 use hubba_core::egui::Color32;
 use hubba_core::serde_json::{json, Map, Value};
-use hubba_core::theme::{Font, Palette, Strength, Theme, FJORD};
-
-/// The themes that are in the app. Each brings its fonts and pictures along.
-static THEMES: [&Theme; 1] = [&FJORD];
-
-fn find(id: &str) -> Option<&'static Theme> {
-    THEMES.iter().find(|t| t.id == id).copied()
-}
+use hubba_core::theme::{self, Font, Palette, Strength, Theme};
 
 /// As Android writes them: 0xAARRGGBB.
 fn color(c: Color32) -> Value {
@@ -33,13 +26,13 @@ fn fonts(t: &Theme) -> [(&'static str, Option<Font>); 4] {
 }
 
 pub fn palette(id: &str) -> Option<Palette> {
-    // (The accent is for hubba's own two themes, where the person picks it.)
-    Some(find(id)?.palette(Color32::from_rgb(0x4c, 0x8d, 0xff), Strength::Medium))
+    // (The accent is for hubba's own two themes: the first one to pick from on a computer.)
+    Some(theme::find(id)?.palette(theme::hex(0x5b_6cff), Strength::Medium))
 }
 
 /// The theme as JSON.
 pub fn describe(id: &str) -> Option<String> {
-    let (t, p) = (find(id)?, palette(id)?);
+    let (t, p) = (theme::find(id)?, palette(id)?);
     let fonts: Map<String, Value> = fonts(t)
         .into_iter()
         .filter_map(|(name, f)| {
@@ -57,6 +50,7 @@ pub fn describe(id: &str) -> Option<String> {
             "card": color(p.panel),
             "lifted": color(p.bg.lerp_to_gamma(p.panel, 0.5)),
             "line": color(p.line),
+            "unfilled": color(p.unfilled()),
             "text": color(p.text),
             "muted": color(p.muted),
             "button": color(p.button),
@@ -65,7 +59,8 @@ pub fn describe(id: &str) -> Option<String> {
             "on_accent": color(p.on_accent(true)),
             "good": color(p.success),
             "warning": color(p.warning),
-            "high": color(p.high),
+            // (Some themes write it on a label of that colour. The app has none.)
+            "high": color(if p.style.loud_high { p.high_fill } else { p.high }),
             "danger": color(p.danger),
             "on_danger": color(p.on_fill),
             "field": color(p.field_on_panel()),
@@ -97,7 +92,7 @@ pub fn describe(id: &str) -> Option<String> {
 
 /// `wordmark`, `logo`, `icon`, or `font/` and one of the names in the JSON.
 pub fn file(id: &str, name: &str) -> Option<&'static [u8]> {
-    let t = find(id)?;
+    let t = theme::find(id)?;
     match name {
         "wordmark" => t.pictures.wordmark.map(|w| w.png),
         "logo" => t.pictures.logo,
@@ -114,9 +109,57 @@ pub fn file(id: &str, name: &str) -> Option<&'static [u8]> {
 mod tests {
     use super::*;
 
+    /// How much two colours differ, from 1 to 21, as WCAG counts it.
+    fn contrast(look: &Value, a: &str, b: &str) -> f64 {
+        let light = |name: &str| {
+            let argb = look["color"][name].as_i64().unwrap();
+            let part = |shift: u32| {
+                let c = f64::from((argb >> shift & 0xff) as u8) / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn every_theme_can_be_read_on_the_phone() {
+        for t in theme::THEMES {
+            let look: Value = hubba_core::serde_json::from_str(&describe(t.id).unwrap()).unwrap();
+            let check = |ink, on, least| {
+                let c = contrast(&look, ink, on);
+                assert!(c >= least, "{}: {ink} on {on} is only {c:.1}", t.id);
+            };
+            for on in ["page", "card", "lifted"] {
+                check("text", on, 7.0);
+                for ink in ["muted", "accent", "good", "warning", "high"] {
+                    check(ink, on, 3.0);
+                }
+            }
+            for (ink, on) in [
+                ("text", "button"),
+                ("text", "field"),
+                ("on_accent", "accent"),
+                ("on_danger", "danger"),
+                ("on_chosen", "chosen"),
+                ("muted", "choices"),
+                ("accent", "bar"),
+                ("muted", "bar"),
+            ] {
+                check(ink, on, 3.0);
+            }
+            check("accent", "unfilled", 1.5);
+        }
+    }
+
     #[test]
     fn every_theme_has_what_the_app_draws_with() {
-        for t in THEMES {
+        for t in theme::THEMES {
             let look: Value = hubba_core::serde_json::from_str(&describe(t.id).unwrap()).unwrap();
             assert_eq!(look["id"], t.id);
             for font in look["font"].as_object().unwrap().keys() {

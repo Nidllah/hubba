@@ -35,7 +35,7 @@ test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger
 A page says what is on it now, as a list of `Item`s, every time something changes. An item
 is only built again when its `looks` change.
 
-**A new theme** is one line in `THEMES` in `look.rs`, once the desktop has it.
+**The themes** are the desktop's, all of them: a new one there is in the app too.
 
 What the phone does differently is in `plugins/devices/src/phone.rs`. Everything else, the
 protocol and the pairing with it, is the desktop's own code.

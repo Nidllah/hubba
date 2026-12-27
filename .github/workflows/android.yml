@@ -12,6 +12,7 @@ on:
   pull_request:
     paths:
       - "android/**"
+      - "crates/hubba-core/src/theme/**"
       - "plugins/devices/**"
       - "plugins/tasks/**"
       - ".github/workflows/android.yml"
@@ -59,6 +60,7 @@ jobs:
         run: |
           cargo fmt --check --manifest-path android/native/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path android/native/Cargo.toml -- -D warnings
+          cargo test --locked --lib --manifest-path android/native/Cargo.toml
       - name: The version other devices are told
         env:
           GH_TOKEN: ${{ github.token }}

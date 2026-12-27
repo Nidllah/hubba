@@ -22,6 +22,8 @@ class Look private constructor(private val id: String, look: JSONObject) {
         /** Something opened on top of the page: between it and a card. */
         val lifted = c.getInt("lifted")
         val line = c.getInt("line")
+        /** The part of a [Bar] that is still to come. */
+        val unfilled = c.getInt("unfilled")
         val text = c.getInt("text")
         val muted = c.getInt("muted")
         val button = c.getInt("button")
@@ -106,12 +108,13 @@ class Look private constructor(private val id: String, look: JSONObject) {
         Native.lookFile(id, name)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
 
     companion object {
-        /** The only one so far. Choosing another goes here. */
-        const val THEME = "fjord"
+        /** The theme in use. What is already drawn has to be built again after a change. */
+        @Volatile
+        var theme = "fjord"
 
         private var now: Look? = null
 
-        fun now(): Look = now
-            ?: Look(THEME, JSONObject(checkNotNull(Native.look(THEME)))).also { now = it }
+        fun now(): Look = now?.takeIf { it.id == theme }
+            ?: theme.let { Look(it, JSONObject(checkNotNull(Native.look(it)))) }.also { now = it }
     }
 }

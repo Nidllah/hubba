@@ -297,7 +297,7 @@ class Bar(ui: Ui) : View(ui.context) {
     private val height = ui.dp(4)
 
     init {
-        background = ui.box(ui.color.line, 2)
+        background = ui.box(ui.color.unfilled, 2)
         minimumHeight = height
     }
 

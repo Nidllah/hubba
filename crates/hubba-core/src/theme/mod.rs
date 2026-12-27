@@ -52,7 +52,7 @@ pub fn find(id: &str) -> Option<&'static Theme> {
 impl Palette {
     /// The empty part of a progress bar: clear on a card and on the page, and easy to read
     /// text on. (A light theme may have nearly black lines, a dark one chips like its cards.)
-    fn unfilled(&self) -> Color32 {
+    pub fn unfilled(&self) -> Color32 {
         if self.dark {
             self.line
         } else {
