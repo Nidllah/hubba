@@ -264,8 +264,10 @@ class Card(private val ui: Ui, private val layer: FrameLayout, private val close
     private fun begin(e: MotionEvent) {
         dragging = true
         stop()
-        fromY = e.rawY
+        // Counted from where the finger came down: a busy phone tells of a whole swipe at once.
+        fromY += if (e.rawY > fromY) slop else -slop
         fromDown = down
+        down = fromDown + e.rawY - fromY
     }
 
     @SuppressLint("ClickableViewAccessibility") // A press goes on to performClick; the rest is swipes.
