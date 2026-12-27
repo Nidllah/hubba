@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ext.SdkExtensions
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +22,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 
 /** hubba on the phone: two tabs, and the pages that are opened from them. */
@@ -31,6 +33,10 @@ class MainActivity : Activity(), Doing {
     private lateinit var scroll: ScrollView
     private lateinit var items: Items
     private lateinit var tabs: LinearLayout
+    /** At the top of both tabs, when there is a new version. */
+    private lateinit var update: TextView
+    /** Android's settings were opened to allow it. */
+    private var allowing = false
     /** Over the end of the page: the round button, and what can be taken back. */
     private lateinit var low: LinearLayout
     private lateinit var plus: View
@@ -69,6 +75,10 @@ class MainActivity : Activity(), Doing {
         page = if (saved?.getBoolean("tasks") == true) tasks else devices
         with(ui) {
             top = FrameLayout(context).pad(8, 6)
+            update = button("", Ui.Tone.MAIN, guarded = true) { update() }.apply {
+                textSize = size.small * look.name.scale
+                layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+            }
             val list = list()
             items = Items(list)
             scroll = ScrollView(context).apply {
@@ -115,6 +125,14 @@ class MainActivity : Activity(), Doing {
     override fun onStart() {
         super.onStart()
         HubbaService.open(this, changed)
+        Updates.opened(this)
+        if (allowing) {
+            allowing = false
+            if (packageManager.canRequestPackageInstalls()) {
+                question.close()
+                update()
+            }
+        }
         page.opened()
         Boards.refresh()
         // (None: what was written in a note field, when Android closed the app, is a note.)
@@ -205,12 +223,13 @@ class MainActivity : Activity(), Doing {
     /** What is around the page: its top, and the tabs. */
     private fun frame() = with(ui) {
         top.removeAllViews()
+        (update.parent as? ViewGroup)?.removeView(update)
         val title = page.title
         top.addView(
             if (title != null) {
                 row(iconButton(Icon.BACK, "Back") { back() }, heading(title).margins(start = 6))
             } else {
-                row(name().stretch().margins(start = 12), iconButton(Icon.SETTINGS, "Settings") { show(SettingsPage(ui, this@MainActivity)) })
+                row(name().stretch().margins(start = 12), update, iconButton(Icon.SETTINGS, "Settings") { show(SettingsPage(ui, this@MainActivity)) })
             },
             FrameLayout.LayoutParams(FILL, WRAP),
         )
@@ -268,10 +287,74 @@ class MainActivity : Activity(), Doing {
         }
         items.show(page.items(state))
         drawTask()
+        drawUpdate()
+        Updates.look(this)
         val can = page.plus
         plus.visibility = if (can != null) View.VISIBLE else View.GONE
         plus.contentDescription = can?.first
     }
+
+    // --- A new version of the app ----------------------------------------------------------
+
+    /** Says the same as the button in the desktop's sidebar. */
+    private fun drawUpdate() {
+        val now = Updates.state
+        val says = when (now) {
+            is Updates.State.Available -> "Update to ${now.version.name}"
+            is Updates.State.Downloading -> "Downloading… ${(now.part * 100).toInt()} %"
+            is Updates.State.Ready -> "Restart to update"
+            is Updates.State.Installing -> "Updating…"
+            is Updates.State.Refused -> "Update not installed"
+            else -> null
+        }
+        update.visibility = if (says == null) View.GONE else View.VISIBLE
+        update.isEnabled = now !is Updates.State.Downloading && now !is Updates.State.Installing
+        if (update.text.toString() != says.orEmpty()) update.text = says
+    }
+
+    override fun update() {
+        when (Updates.state) {
+            is Updates.State.Available -> if (packageManager.canRequestPackageInstalls()) Updates.download(this) else askToAllow()
+
+            is Updates.State.Ready -> {
+                // What is being written is saved.
+                currentFocus?.clearFocus()
+                say("hubba closes while it updates. Open it again in a moment.")
+                Updates.install(this)
+            }
+
+            is Updates.State.Refused -> show(SettingsPage(ui, this))
+
+            else -> {}
+        }
+    }
+
+    /** Android wants the person to allow it once, in its settings. */
+    private fun askToAllow() = ask(
+        cancel = ::closeQuestion,
+        listOf(
+            Item("allow") {
+                with(ui) {
+                    column(
+                        heading("Let hubba update itself"),
+                        muted("Android wants you to allow it, only this first time. Turn on “Allow from this source”, then go back here.")
+                            .margins(top = 6, bottom = 18),
+                        button("Open Android's settings", Ui.Tone.MAIN) {
+                            allowing = true
+                            val here = Uri.parse("package:$packageName")
+                            try {
+                                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, here))
+                            } catch (e: ActivityNotFoundException) {
+                                allowing = false
+                                say("This phone doesn't let apps update themselves")
+                            }
+                        }.wide(),
+                        button("Not now", Ui.Tone.QUIET, does = ::closeQuestion).wide().margins(top = 6),
+                    ).wide()
+                }
+            },
+        ),
+    )
 
     /** What hubba itself wants to say: "PC did not accept the pairing." */
     private fun tellNews() {

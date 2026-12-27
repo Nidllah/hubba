@@ -79,7 +79,7 @@ class HubbaService : Service() {
                     else -> false
                 }
             }
-            if (moving || copying.get() > 0) {
+            if (moving || copying.get() > 0 || Updates.downloading) {
                 main.postDelayed(this, 5_000)
             } else {
                 resting = true
@@ -403,6 +403,9 @@ class HubbaService : Service() {
 
         /** It has just started, and doesn't know yet whether there is a wifi. */
         val waking get() = problem == null && !settled
+
+        /** What everything hubba does goes over. */
+        val wifi: Network? get() = running?.networks?.keys?.lastOrNull()
 
         /** There is no wifi. Not said while [waking]: it would be wrong most of the time. */
         val noWifi get() = settled && state.length() > 0 && state.optJSONObject("network") == null

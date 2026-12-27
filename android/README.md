@@ -15,6 +15,7 @@ app/        The app (Kotlin, no libraries)
                     rests; tells it about the network and the battery
   Files.kt          Files out (copies) and in (to Download/hubba)
   History.kt        What was sent and received ("Latest")
+  Updates.kt        New versions of the app: finds, downloads, checks and installs them
   Boards.kt         The task boards as they are now, and what the person does with them
   Look.kt           The theme, from look.rs. Nothing else in the app knows a colour or a font
   Ui.kt, Icons.kt   What pages are built of, drawn in that theme
@@ -25,7 +26,7 @@ app/        The app (Kotlin, no libraries)
   MainActivity.kt   The two tabs, and what needs the phone: picking files, the camera…
   ShareActivity.kt  The sheet on top of another app when the person shares to hubba
 new-key.sh, sign.sh   The key every version is signed with (see Publishing)
-test/on_emulator.py   Pairs, sends files and uses the task board in an emulator, also after
+test/on_emulator.py   Updates an older version to this one from a pretend GitHub, pairs, sends files and uses the task board in an emulator, also after
                       the app is left and without wifi, and shares to it while it rests
 test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger who claims to
                       be the computer, and one who passes everything on to it
@@ -47,6 +48,9 @@ protocol and the pairing with it, is the desktop's own code.
 - **To look for new computers it asks whether the wifi is the person's own.** Android doesn't
   tell apps the router's hardware address, so the answer only counts until the phone leaves
   the wifi (`PhoneNetwork::connection`).
+- **It looks for its own new versions on GitHub** while it is open, at most every six hours,
+  as the desktop does (it can be turned off in Settings). That goes over the wifi's internet
+  and shows nothing to the others on the wifi.
 - **Pairing is the person's to accept**, with the same code on both screens.
 - It never uses the mobile network, shares none of the phone's files by itself, and can't be
   controlled.
@@ -70,6 +74,10 @@ The app has its own version, apart from the desktop's. Raise `versionName` in
 `app/build.gradle.kts`, rewrite `RELEASE-NOTES.md`, merge, and start the workflow *Android*
 by hand on main, once the maintainer has said yes. It tries the app and publishes it as
 `android-<version>`, always as a pre-release: "latest" on GitHub is the desktop's.
+
+The app finds it by its tag, `android-` and three numbers, and shows the points (`- `) in
+the release notes as what is new. It compares the file with GitHub's checksum. Someone who
+took over the GitHub account could change both, but not the key: Android refuses the file.
 
 Every version is signed with the same key, or Android refuses the update. The key is in
 GitHub's environment `android-release` (`ANDROID_SIGNING_KEY`: a PKCS12 file in base64, and

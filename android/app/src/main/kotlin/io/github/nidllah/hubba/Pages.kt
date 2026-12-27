@@ -25,6 +25,8 @@ interface Doing {
     fun sendClipboard(to: Device)
     fun open(file: History.Entry)
     fun openLink(address: String)
+    /** Whatever the update button does now. */
+    fun update()
     /** A question on top of the page. [cancel]: see [Sheet.show]. */
     fun ask(cancel: () -> Unit, content: List<Item>)
     fun closeQuestion()
@@ -491,17 +493,52 @@ class SettingsPage(ui: Ui, doing: Doing) : Page(ui, doing, "Settings") {
                     )
                 }
             },
-            group("version", "hubba for Android", Unit) {
-                with(ui) {
-                    val app = context.packageManager.getPackageInfo(context.packageName, 0)
-                    addView(text("Version ${app.versionName}"))
-                    addView(
-                        button("See all versions", Ui.Tone.QUIET) { doing.openLink(VERSIONS) }
-                            .inCard(),
-                    )
-                }
-            },
+            version(),
         )
+    }
+
+    private fun version(): Item {
+        val now = Updates.state
+        val automatic = Updates.automatic(ui.context)
+        // (Not how far a download has come: the button at the top of the tabs says that.)
+        val looks = listOf(now::class, (now as? Updates.State.Available)?.version?.name, (now as? Updates.State.Failed)?.why, automatic)
+        return group("version", "hubba for Android", looks) {
+            with(ui) {
+                addView(text("Version ${Updates.version(context)}"))
+                val says = when (now) {
+                    Updates.State.Unknown -> null
+                    Updates.State.Checking -> "Looking for a new version…"
+                    Updates.State.Newest -> "It is the newest one."
+                    is Updates.State.Available -> "Version ${now.version.name} is here."
+                    is Updates.State.Downloading -> "Downloading ${now.version.name}…"
+                    is Updates.State.Ready -> "Version ${now.version.name} is downloaded. hubba closes while it updates."
+                    is Updates.State.Installing -> "Updating to ${now.version.name}…"
+                    is Updates.State.Refused -> "Version ${now.version.name} was not installed. ${now.why} You still have the one that works."
+                    is Updates.State.Failed -> now.why
+                }
+                val wrong = now is Updates.State.Refused || now is Updates.State.Failed
+                says?.let { addView(text(it, size.small, if (wrong) color.warning else color.muted).margins(top = 4)) }
+                (now as? Updates.State.Available)?.version?.new?.forEach { addView(muted("• $it").margins(top = 6)) }
+                val does = when (now) {
+                    is Updates.State.Available -> "Update to ${now.version.name}"
+                    is Updates.State.Ready -> "Restart to update"
+                    else -> null
+                }
+                if (does != null) {
+                    addView(button(does, Ui.Tone.MAIN, guarded = true) { doing.update() }.wide().margins(top = 14))
+                } else if (now !is Updates.State.Checking && now !is Updates.State.Downloading && now !is Updates.State.Installing) {
+                    addView(button("Check for updates") { Updates.check(context) }.wide().margins(top = 14))
+                }
+                val turn = { Updates.setAutomatic(context, !automatic) }
+                addView(
+                    row(
+                        text("Check for updates automatically").stretch(),
+                        tick(automatic, "Check for updates automatically", turn),
+                    ).press(corner = look.corner.button, does = turn).wide().margins(top = 8),
+                )
+                addView(button("See all versions", Ui.Tone.QUIET) { doing.openLink(VERSIONS) }.inCard())
+            }
+        }
     }
 
     /** In line with the text above it. */

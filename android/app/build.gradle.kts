@@ -13,7 +13,17 @@ android {
         targetSdk = 36
         versionCode = (findProperty("build") as String?)?.toInt() ?: 1
         // The app's own, not the desktop's. Raised by hand before it is published.
-        versionName = "0.2.0"
+        versionName = "0.3.0"
+
+        // Only for the test (android/test/on_emulator.py): an older version, that finds its
+        // update at a pretend GitHub on the computer it is tried from.
+        val pretend = findProperty("pretendGithub") as String?
+        pretend?.let { versionName = "0.0.1" }
+        buildConfigField("String", "GITHUB", "\"${pretend ?: "https://api.github.com"}\"")
+        manifestPlaceholders["cleartext"] = pretend != null
+    }
+    buildFeatures {
+        buildConfig = true
     }
     buildTypes {
         release {
