@@ -2,6 +2,7 @@ package io.github.nidllah.hubba
 
 import android.app.Activity
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.View
 import android.view.WindowInsets
@@ -37,6 +38,7 @@ class Screen(activity: Activity, ui: Ui, clear: Boolean = false) {
 
     init {
         val window = activity.window
+        if (!clear) window.setBackgroundDrawable(ColorDrawable(ui.color.page))
         @Suppress("DEPRECATION") // From Android 15 it is always like this.
         window.apply {
             statusBarColor = Color.TRANSPARENT

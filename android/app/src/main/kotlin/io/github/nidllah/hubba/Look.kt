@@ -13,7 +13,7 @@ import java.nio.ByteBuffer
  * the desktop's own themes (`crates/hubba-core/src/theme`), so there is one place to
  * change them. Nothing else in the app may write a colour, a corner or a text size.
  */
-class Look private constructor(private val id: String, look: JSONObject) {
+class Look private constructor(val id: String, look: JSONObject) {
     class Colors(c: JSONObject) {
         val page = c.getInt("page")
         /** The tabs at the bottom. */
@@ -71,26 +71,19 @@ class Look private constructor(private val id: String, look: JSONObject) {
     val corner = Corners(look.getJSONObject("corner"))
     val size = Sizes(look.getJSONObject("size"))
 
-    val body: Letters
+    private val fonts = look.getJSONObject("font")
+    val body by lazy { letters("body", 400) }
     /** The name of something on a card or a button. */
-    val name: Letters
-    val bold: Letters
-    val heading: Letters
+    val name by lazy { letters("card", 500) }
+    val bold by lazy { letters("bold", 600) }
+    val heading by lazy { letters("heading", 700) }
 
     val wordmark: Bitmap? by lazy { picture("wordmark") }
     /** In dp. */
     val wordmarkHeight = look.optDouble("wordmark_height", 0.0).toFloat()
     val icon: Bitmap? by lazy { picture("icon") }
 
-    init {
-        val fonts = look.getJSONObject("font")
-        body = letters(fonts, "body", 400)
-        name = letters(fonts, "card", 500)
-        bold = letters(fonts, "bold", 600)
-        heading = letters(fonts, "heading", 700)
-    }
-
-    private fun letters(fonts: JSONObject, name: String, usual: Int): Letters {
+    private fun letters(name: String, usual: Int): Letters {
         val f = fonts.optJSONObject(name)
         val file = f?.let { Native.lookFile(id, "font/$name") }
             ?: return Letters(Typeface.create(Typeface.DEFAULT, usual, false), 1f)
@@ -108,13 +101,15 @@ class Look private constructor(private val id: String, look: JSONObject) {
         Native.lookFile(id, name)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
 
     companion object {
-        /** The theme in use. What is already drawn has to be built again after a change. */
+        /** The theme in use ([Themes]). What is already drawn has to be built again after a change. */
         @Volatile
-        var theme = "fjord"
+        var theme = Themes.DARK
 
         private var now: Look? = null
 
-        fun now(): Look = now?.takeIf { it.id == theme }
-            ?: theme.let { Look(it, JSONObject(checkNotNull(Native.look(it)))) }.also { now = it }
+        fun now(): Look = now?.takeIf { it.id == theme } ?: of(theme).also { now = it }
+
+        /** Another theme than the one in use, to show it. */
+        fun of(id: String) = Look(id, JSONObject(checkNotNull(Native.look(id))))
     }
 }

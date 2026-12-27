@@ -19,7 +19,9 @@ app/        The app (Kotlin, no libraries)
   Boards.kt         The task boards as they are now, and what the person does with them
   Look.kt           The theme, from look.rs. Nothing else in the app knows a colour or a font
   Ui.kt, Icons.kt   What pages are built of, drawn in that theme
-  Pages.kt          The pages: Devices, Add a computer, Settings, the pairing question
+  Pages.kt          The pages: Devices, Add a computer, the pairing question
+  Settings.kt       Settings: a menu, and a page for each part
+  Themes.kt         Which theme is in use, and choosing one
   Tasks.kt          The Tasks tab, and an open task
   Swipe.kt          Swipes to the side: to the next column, and cards that are held and thrown
   Card.kt           What an open task is on: half the screen, or swiped up to all of it
@@ -36,7 +38,9 @@ test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger
 A page says what is on it now, as a list of `Item`s, every time something changes. An item
 is only built again when its `looks` change.
 
-**The themes** are the desktop's, all of them: a new one there is in the app too.
+**The themes** are the desktop's, except hubba's own two: a new one there is in the app too.
+It only needs a style in `res/values/themes.xml`, for the moment before the app is drawn (a
+test says so).
 
 What the phone does differently is in `plugins/devices/src/phone.rs`. Everything else, the
 protocol and the pairing with it, is the desktop's own code.

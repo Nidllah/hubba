@@ -40,6 +40,7 @@ class ShareActivity : Activity() {
         chosen = saved?.getString("chosen")
         handedOver = saved?.getBoolean("handed over") ?: false
         if (files.isEmpty() && text.isNullOrEmpty() || handedOver && sent == null) return finish()
+        Themes.use(this)
         ui = Ui(this)
         val screen = Screen(this, ui, clear = true)
         sheet = Sheet(ui, screen.over)

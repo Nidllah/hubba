@@ -274,8 +274,8 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
         }
     }
 
-    /** The same as on a computer: number and priority, title, tags. */
-    private fun face(t: JSONObject, done: Boolean): View = with(ui) {
+    /** The same as on a computer: number and priority, title, tags. (Also in the picture of a theme.) */
+    fun face(t: JSONObject, done: Boolean): View = with(ui) {
         val facts = SpannableStringBuilder(t.getString("key"))
         fun fact(what: String, tone: Int? = null) {
             facts.append(" · ")

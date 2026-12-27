@@ -94,6 +94,27 @@ enum class Icon(val draw: Path.() -> Unit) {
         line(19f, 12f, 5f, 12f)
         line(11f, 6f, 5f, 12f, 11f, 18f)
     }),
+    /** A painter's palette. */
+    APPEARANCE({
+        moveTo(12f, 3f)
+        cubicTo(7f, 3f, 3f, 7f, 3f, 12f)
+        cubicTo(3f, 17f, 7f, 21f, 12f, 21f)
+        cubicTo(13.6f, 21f, 14f, 19.8f, 13.4f, 18.7f)
+        cubicTo(12.6f, 17.2f, 13.6f, 15.8f, 15.2f, 15.8f)
+        lineTo(18f, 15.8f)
+        cubicTo(19.7f, 15.8f, 21f, 14.5f, 21f, 12.8f)
+        cubicTo(21f, 7f, 17f, 3f, 12f, 3f)
+        close()
+        addCircle(7.8f, 11f, 0.6f, Path.Direction.CW)
+        addCircle(11f, 7.4f, 0.6f, Path.Direction.CW)
+        addCircle(15.8f, 8.6f, 0.6f, Path.Direction.CW)
+    }),
+    /** Opens a page. */
+    GO({ line(9f, 5.5f, 15.5f, 12f, 9f, 18.5f) }),
+    PHONE({
+        box(6.5f, 2.5f, 17.5f, 21.5f, 2.5f)
+        line(11f, 18.5f, 13f, 18.5f)
+    }),
     /** There is more to choose from below. */
     OPENS({ line(7f, 10f, 12f, 15f, 17f, 10f) }),
     MORE({

@@ -1,5 +1,5 @@
 //! A made-up board, drawn exactly like the real one: Settings shows what a theme looks like
-//! with it (T-192). It is only in memory and nothing in it can be clicked.
+//! with it (T-192), and so does the phone (`phone::example`). It is only in memory and nothing in it can be clicked.
 
 use hubba_core::egui::{self, Rect};
 use hubba_core::theme::Palette;
@@ -8,7 +8,7 @@ use crate::model::{Board, Note, Priority, Status};
 use crate::view::View;
 use crate::TasksPlugin;
 
-const BOARD: &str = "Garden app";
+pub(crate) const BOARD: &str = "Garden app";
 
 /// Title, column, priority, tags.
 const TASKS: [(&str, Status, Priority, &[&str]); 8] = [
@@ -108,7 +108,7 @@ impl ExampleBoard {
     }
 }
 
-fn garden() -> Board {
+pub(crate) fn garden() -> Board {
     let mut b = Board::default();
     let tags = ["bug", "feature"].map(str::to_owned);
     b.create_board_with(BOARD, &tags, false, Some("GA"))

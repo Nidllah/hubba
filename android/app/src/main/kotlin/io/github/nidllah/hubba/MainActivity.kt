@@ -19,7 +19,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -68,11 +67,16 @@ class MainActivity : Activity(), Doing {
         super.onCreate(saved)
         saved?.getString("to")?.let { sendingTo = it to saved.getString("name").orEmpty() }
         picture = saved?.getString("picture")?.let(Uri::parse)
+        Themes.use(this)
         ui = Ui(this)
         screen = Screen(this, ui)
         devices = DevicesPage(ui, this)
         tasks = TasksPage(ui, this)
         page = if (saved?.getBoolean("tasks") == true) tasks else devices
+        for (key in saved?.getStringArrayList("pages").orEmpty()) {
+            val before = page
+            page = SettingsPage.named(key, ui, this)?.apply { from = before } ?: break
+        }
         with(ui) {
             top = FrameLayout(context).pad(8, 6)
             update = button("", Ui.Tone.MAIN, guarded = true) { update() }.apply {
@@ -89,14 +93,7 @@ class MainActivity : Activity(), Doing {
             }
             tabs = LinearLayout(context).apply { setBackgroundColor(color.bar) }.lineAbove()
             screen.page.addView(top, LinearLayout.LayoutParams(FILL, WRAP))
-            plus = icon(Icon.ADD, 28, color.onAccent).apply {
-                scaleType = ImageView.ScaleType.CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                press(box(color.accent, look.corner.sheet), look.corner.sheet, color.onAccent and 0x33ffffff) {
-                    page.plus?.second?.invoke()
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { gravity = Gravity.END }
-            }.margins(end = 18, bottom = 18)
+            plus = plus { page.plus?.second?.invoke() }
             low = column(plus)
             val middle = FrameLayout(context)
             middle.addView(scroll, FrameLayout.LayoutParams(FILL, FILL))
@@ -118,7 +115,9 @@ class MainActivity : Activity(), Doing {
         out.putString("to", sendingTo?.first)
         out.putString("name", sendingTo?.second)
         out.putString("picture", picture?.toString())
-        out.putBoolean("tasks", page === tasks)
+        val pages = generateSequence(page) { it.from }.toList().asReversed()
+        out.putBoolean("tasks", pages.first() === tasks)
+        out.putStringArrayList("pages", pages.drop(1).mapTo(ArrayList()) { it.key.orEmpty() })
         out.putString("task", open.lastOrNull()?.uid)
         out.putString("called", open.lastOrNull()?.key)
     }
@@ -153,6 +152,8 @@ class MainActivity : Activity(), Doing {
     // --- Going between the pages ---------------------------------------------------------
 
     override fun show(page: Page) {
+        // (Not when it is gone back to.)
+        if (page.title != null && page !== this.page.from) page.from = this.page
         card.close()
         this.page.left()
         this.page.scrolled = scroll.scrollY
@@ -210,7 +211,7 @@ class MainActivity : Activity(), Doing {
             return true
         }
         if (page === devices) return false
-        show(devices)
+        show(page.from ?: devices)
         return true
     }
 
@@ -230,7 +231,7 @@ class MainActivity : Activity(), Doing {
             if (title != null) {
                 row(iconButton(Icon.BACK, "Back") { back() }, heading(title).margins(start = 6))
             } else {
-                row(name().stretch().margins(start = 12), update, iconButton(Icon.SETTINGS, "Settings") { show(SettingsPage(ui, this@MainActivity)) })
+                row(wordmark().stretch().margins(start = 12), update, iconButton(Icon.SETTINGS, "Settings") { show(SettingsPage(ui, this@MainActivity)) })
             },
             FrameLayout.LayoutParams(FILL, WRAP),
         )
@@ -238,35 +239,17 @@ class MainActivity : Activity(), Doing {
         screen.under = tabs.takeIf { title == null }
         tabs.removeAllViews()
         for ((icon, name, to) in listOf(Triple(Icon.DEVICES, "Devices", devices), Triple(Icon.TASKS, "Tasks", tasks))) {
-            val here = to === page
-            val ink = if (here) color.accent else color.muted
-            val tab = column(icon(icon, 24, ink), text(name, size.caption, ink, look.name)).apply {
-                gravity = Gravity.CENTER
-                minimumHeight = dp(64)
-                contentDescription = name
-                isSelected = here
-                press { if (!here) show(to) }
-                for (i in 0 until childCount) getChildAt(i).layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
-            }
-            tabs.addView(tab, LinearLayout.LayoutParams(0, WRAP, 1f))
-        }
-    }
-
-    /** "hubba", as the theme writes it. */
-    private fun name(): View = with(ui) {
-        val drawn = look.wordmark ?: return heading("hubba", size.page)
-        val high = dp(look.wordmarkHeight)
-        FrameLayout(context).apply {
-            contentDescription = "hubba"
-            val picture = ImageView(context).apply { setImageBitmap(drawn) }
-            addView(picture, FrameLayout.LayoutParams(high * drawn.width / drawn.height, high))
-            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+            tabs.addView(tab(icon, name, to === page) { if (to !== page) show(to) })
         }
     }
 
     // --- Drawing -------------------------------------------------------------------------
 
     override fun redraw() = draw()
+
+    override fun dress() {
+        if (Look.theme != Themes.now(this)) recreate()
+    }
 
     override fun soon(inMs: Long) {
         main.removeCallbacks(redraw)
@@ -323,7 +306,7 @@ class MainActivity : Activity(), Doing {
                 Updates.install(this)
             }
 
-            is Updates.State.Refused -> show(SettingsPage(ui, this))
+            is Updates.State.Refused -> show(UpdatesPage(ui, this))
 
             else -> {}
         }

@@ -2,11 +2,26 @@
 //! fonts and pictures (`hubba_core::theme`), under the names the app uses.
 //!
 //! The app never writes a colour, a corner or a text size of its own (`Look.kt`), so a
-//! theme that is added to the desktop's ([`theme::THEMES`]) works in all of it.
+//! theme that is added to the desktop's ([`theme::THEMES`]) is in the app as well.
 
 use hubba_core::egui::Color32;
 use hubba_core::serde_json::{json, Map, Value};
 use hubba_core::theme::{self, Font, Palette, Strength, Theme};
+
+/// The desktop's themes, without hubba's own two: those are too plain for a phone.
+fn themes() -> impl Iterator<Item = &'static Theme> {
+    theme::THEMES.iter().copied().filter(|t| !t.is_hubbas_own())
+}
+
+fn find(id: &str) -> Option<&'static Theme> {
+    themes().find(|t| t.id == id)
+}
+
+/// The themes to choose from, as JSON.
+pub fn all() -> String {
+    let all = themes().map(|t| json!({ "id": t.id, "name": t.name, "dark": t.dark }));
+    Value::from_iter(all).to_string()
+}
 
 /// As Android writes them: 0xAARRGGBB.
 fn color(c: Color32) -> Value {
@@ -26,13 +41,13 @@ fn fonts(t: &Theme) -> [(&'static str, Option<Font>); 4] {
 }
 
 pub fn palette(id: &str) -> Option<Palette> {
-    // (The accent is for hubba's own two themes: the first one to pick from on a computer.)
-    Some(theme::find(id)?.palette(theme::hex(0x5b_6cff), Strength::Medium))
+    // (The accent is only for hubba's own two themes.)
+    Some(find(id)?.palette(Color32::WHITE, Strength::Medium))
 }
 
 /// The theme as JSON.
 pub fn describe(id: &str) -> Option<String> {
-    let (t, p) = (theme::find(id)?, palette(id)?);
+    let (t, p) = (find(id)?, palette(id)?);
     let fonts: Map<String, Value> = fonts(t)
         .into_iter()
         .filter_map(|(name, f)| {
@@ -92,7 +107,7 @@ pub fn describe(id: &str) -> Option<String> {
 
 /// `wordmark`, `logo`, `icon`, or `font/` and one of the names in the JSON.
 pub fn file(id: &str, name: &str) -> Option<&'static [u8]> {
-    let t = theme::find(id)?;
+    let t = find(id)?;
     match name {
         "wordmark" => t.pictures.wordmark.map(|w| w.png),
         "logo" => t.pictures.logo,
@@ -129,7 +144,7 @@ mod tests {
 
     #[test]
     fn every_theme_can_be_read_on_the_phone() {
-        for t in theme::THEMES {
+        for t in themes() {
             let look: Value = hubba_core::serde_json::from_str(&describe(t.id).unwrap()).unwrap();
             let check = |ink, on, least| {
                 let c = contrast(&look, ink, on);
@@ -157,9 +172,35 @@ mod tests {
         }
     }
 
+    /// What Android shows before the app is drawn can't come from here.
+    #[test]
+    fn android_knows_every_theme() {
+        let xml = include_str!("../../app/src/main/res/values/themes.xml");
+        let kotlin = include_str!("../../app/src/main/kotlin/io/github/nidllah/hubba/Themes.kt");
+        for t in themes() {
+            let [r, g, b, _] = palette(t.id).unwrap().bg.to_array();
+            let (id, name) = (t.id, t.name);
+            for (text, part) in [
+                (
+                    xml,
+                    format!(r##"<color name="{id}">#{r:02X}{g:02X}{b:02X}</color>"##),
+                ),
+                (
+                    xml,
+                    format!(
+                        r#"<style name="{name}" parent="App"><item name="android:windowBackground">@color/{id}</item></style>"#
+                    ),
+                ),
+                (kotlin, format!(r#""{id}" -> R.style.{name}"#)),
+            ] {
+                assert!(text.contains(&part), "missing: {part}");
+            }
+        }
+    }
+
     #[test]
     fn every_theme_has_what_the_app_draws_with() {
-        for t in theme::THEMES {
+        for t in themes() {
             let look: Value = hubba_core::serde_json::from_str(&describe(t.id).unwrap()).unwrap();
             assert_eq!(look["id"], t.id);
             for font in look["font"].as_object().unwrap().keys() {

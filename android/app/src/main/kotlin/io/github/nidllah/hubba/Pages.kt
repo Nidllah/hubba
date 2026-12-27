@@ -36,6 +36,8 @@ interface Doing {
     /** Draw again in a moment, though nothing happened. */
     fun soon(inMs: Long)
     fun redraw()
+    /** Another theme may be in use now: build it all again if so. */
+    fun dress()
 }
 
 /** [title]: over a page that is opened from another one. None: a tab. */
@@ -54,6 +56,12 @@ abstract class Page(protected val ui: Ui, protected val doing: Doing, val title:
 
     /** How far down the person was, for when they come back. */
     var scrolled = 0
+
+    /** To open it again when Android closed the app, or the theme changed. None: that isn't done. */
+    open val key: String? = null
+
+    /** Where it was opened from, and back goes. None: a tab. */
+    var from: Page? = null
 
     protected fun ask(what: String, more: JSONObject.() -> Unit = {}) =
         HubbaService.ask(JSONObject().put("t", what).apply(more))
@@ -457,164 +465,6 @@ class AddPage(ui: Ui, doing: Doing) : Page(ui, doing, "Add a computer") {
             ),
         )
         ui.write(field)
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-
-class SettingsPage(ui: Ui, doing: Doing) : Page(ui, doing, "Settings") {
-    override fun items(state: JSONObject): List<Item> {
-        val paired = HubbaService.devices().filter { it.paired }
-        return listOf(
-            group("computers", "Computers", paired.map { it.name to it.connected }) {
-                with(ui) {
-                    paired.forEach { d ->
-                        addView(
-                            row(
-                                computer(d), text(d.name).stretch(),
-                                button("Unpair", Ui.Tone.QUIET) { askUnpair(d) },
-                                gap = 14,
-                            ).wide(),
-                        )
-                    }
-                    addView(
-                        row(icon(Icon.ADD, 24, color.accent), text("Add a computer", color = color.accent).stretch(), gap = 16)
-                            .pad(2, 13).press(corner = look.corner.button) { doing.show(AddPage(ui, doing)) }.wide(),
-                    )
-                }
-            },
-            wifi(state.optJSONObject("network")),
-            group("phone", "This phone", state.optString("name")) {
-                with(ui) {
-                    addView(text(state.optString("name").ifEmpty { "Unknown" }))
-                    addView(
-                        muted("What your computers call it. It is the phone's own name, from Android's settings.")
-                            .margins(top = 4),
-                    )
-                    addView(
-                        muted("hubba rests when you leave it, so it uses no battery then.").margins(top = 10),
-                    )
-                }
-            },
-            version(),
-        )
-    }
-
-    private fun version(): Item {
-        val now = Updates.state
-        val automatic = Updates.automatic(ui.context)
-        // (Not how far a download has come: the button at the top of the tabs says that.)
-        val looks = listOf(now::class, (now as? Updates.State.Available)?.version?.name, (now as? Updates.State.Failed)?.why, automatic)
-        return group("version", "hubba for Android", looks) {
-            with(ui) {
-                addView(text("Version ${Updates.version(context)}"))
-                val says = when (now) {
-                    Updates.State.Unknown -> null
-                    Updates.State.Checking -> "Looking for a new version…"
-                    Updates.State.Newest -> "It is the newest one."
-                    is Updates.State.Available -> "Version ${now.version.name} is here."
-                    is Updates.State.Downloading -> "Downloading ${now.version.name}…"
-                    is Updates.State.Ready -> "Version ${now.version.name} is downloaded. hubba closes while it updates."
-                    is Updates.State.Installing -> "Updating to ${now.version.name}…"
-                    is Updates.State.Refused -> "Version ${now.version.name} was not installed. ${now.why} You still have the one that works."
-                    is Updates.State.Failed -> now.why
-                }
-                val wrong = now is Updates.State.Refused || now is Updates.State.Failed
-                says?.let { addView(text(it, size.small, if (wrong) color.warning else color.muted).margins(top = 4)) }
-                (now as? Updates.State.Available)?.version?.new?.forEach { addView(muted("• $it").margins(top = 6)) }
-                val does = when (now) {
-                    is Updates.State.Available -> "Update to ${now.version.name}"
-                    is Updates.State.Ready -> "Restart to update"
-                    else -> null
-                }
-                if (does != null) {
-                    addView(button(does, Ui.Tone.MAIN, guarded = true) { doing.update() }.wide().margins(top = 14))
-                } else if (now !is Updates.State.Checking && now !is Updates.State.Downloading && now !is Updates.State.Installing) {
-                    addView(button("Check for updates") { Updates.check(context) }.wide().margins(top = 14))
-                }
-                val turn = { Updates.setAutomatic(context, !automatic) }
-                addView(
-                    row(
-                        text("Check for updates automatically").stretch(),
-                        tick(automatic, "Check for updates automatically", turn),
-                    ).press(corner = look.corner.button, does = turn).wide().margins(top = 8),
-                )
-                addView(button("See all versions", Ui.Tone.QUIET) { doing.openLink(VERSIONS) }.inCard())
-            }
-        }
-    }
-
-    /** In line with the text above it. */
-    private fun TextView.inCard() = apply {
-        gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        setPadding(0, ui.dp(10), ui.dp(14), ui.dp(4))
-    }
-
-    private fun wifi(network: JSONObject?): Item {
-        val how = network?.optString("state")
-        return group("wifi", "This wifi", network?.optString("id") + how + HubbaService.waking) {
-            with(ui) {
-                addView(
-                    text(
-                        when (how) {
-                            null -> if (HubbaService.waking) "One moment…" else "Not on wifi"
-                            "trusted" -> "You said it is yours"
-                            else -> "Only your own computers can see the phone"
-                        },
-                    ),
-                )
-                addView(
-                    muted(
-                        when (how) {
-                            null -> "hubba never uses the mobile network."
-
-                            "trusted" -> "Until the phone leaves it, everyone on it can see the phone's name. " +
-                                "Only computers you paired can do anything."
-
-                            else -> "Nobody else on this wifi can tell that hubba is here. " +
-                                "It asks you first when you add a computer."
-                        },
-                    ).margins(top = 4),
-                )
-                if (how == "trusted") {
-                    addView(
-                        button("Hide from the others", Ui.Tone.QUIET) {
-                            ask("trust_network") { put("network", network.getString("id")).put("yes", false) }
-                        }.inCard(),
-                    )
-                }
-            }
-        }
-    }
-
-    private fun group(key: String, title: String, looks: Any?, fill: LinearLayout.() -> Unit) = Item(key, looks) {
-        with(ui) {
-            column(label(title).margins(start = 4, bottom = 8), card().apply(fill)).wide().margins(bottom = 20)
-        }
-    }
-
-    private fun askUnpair(d: Device) = doing.ask(
-        cancel = doing::closeQuestion,
-        listOf(
-            Item("unpair") {
-                with(ui) {
-                    column(
-                        heading("Unpair ${d.name}?"),
-                        muted("They can't send anything to each other until you pair them again.")
-                            .margins(top = 6, bottom = 18),
-                        button("Unpair", Ui.Tone.DANGER) {
-                            ask("unpair") { put("device", d.id) }
-                            doing.closeQuestion()
-                        }.wide(),
-                        button("Cancel", Ui.Tone.QUIET, does = doing::closeQuestion).wide().margins(top = 6),
-                    ).wide()
-                }
-            },
-        ),
-    )
-
-    private companion object {
-        const val VERSIONS = "https://github.com/Nidllah/hubba/releases?q=hubba+for+Android&expanded=true"
     }
 }
 
