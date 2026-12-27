@@ -18,6 +18,9 @@ ignore = [
     # ttf-parser: comes in through winit's Linux window decorations, and the font test
     # in hubba-core. No fix upstream yet.
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; via winit + a test" },
+    # zbus 5: another program on the same Linux desktop can cut hubba off from D-Bus (tray,
+    # notifications). Fixed in 6.9, but accesskit_unix and atspi (through egui) still need 5.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5, local denial of service; no zbus 6 in accesskit yet" },
 ]
 
 [licenses]
