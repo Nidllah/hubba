@@ -288,7 +288,6 @@ class MainActivity : Activity(), Doing {
         items.show(page.items(state))
         drawTask()
         drawUpdate()
-        Updates.look(this)
         val can = page.plus
         plus.visibility = if (can != null) View.VISIBLE else View.GONE
         plus.contentDescription = can?.first

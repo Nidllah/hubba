@@ -89,6 +89,7 @@ def until(what, look, seconds=60):
         time.sleep(0.5)
     picture("failed")
     print(sh("ip -4 addr", check=False))
+    print(sh("logcat -d -s hubba", check=False))
     print(sh("logcat -d -t 300", check=False))
     raise SystemExit(f"FAILED: {what}")
 
@@ -257,12 +258,24 @@ sh("logcat -c", check=False)
 print("-- an older version updates itself")
 new = f"Update to {Github.version}"
 open_hubba()
-press(new)
+# (The phone has just started, and its wifi may not be quite there yet.)
+press(new, 150)
 until("it says that Android wants a yes", lambda: find("Let hubba update itself"))
 picture("0-allow")
 press("Open Android's settings")
-press("Allow from this source")
-until("it is allowed", lambda: "allow" in sh(f"appops get {APP} REQUEST_INSTALL_PACKAGES"))
+
+
+def allowed():
+    if "allow" in sh(f"appops get {APP} REQUEST_INSTALL_PACKAGES"):
+        return True
+    # (A press while the page still slides in does nothing.)
+    switch = find("Allow from this source")
+    if switch:
+        tap(switch)
+        time.sleep(2)
+
+
+until("it is allowed", allowed)
 open_hubba()
 
 
