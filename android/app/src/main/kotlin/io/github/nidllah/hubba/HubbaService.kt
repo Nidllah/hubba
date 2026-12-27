@@ -461,10 +461,12 @@ class HubbaService : Service() {
 
         /**
          * While the person looks and a computer isn't here yet, or they want a new one:
-         * more often than the network service looks for it by itself.
+         * more often than the network service looks for it by itself. And for a new version of
+         * the app, now and then.
          */
         private val search = object : Runnable {
             override fun run() {
+                running?.let(Updates::look)
                 if (searchForNew || devices().any { it.paired && !it.connected }) searchNow()
                 main.postDelayed(this, 5_000)
             }

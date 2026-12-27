@@ -87,7 +87,6 @@ object Updates {
 
     fun check(context: Context) {
         if (state is State.Checking || state is State.Downloading || state is State.Installing) return
-        // (Before the state changes: that draws the page, which calls [look].)
         lookAgain = SystemClock.elapsedRealtime() + AGAIN_AFTER_FAILING
         val wifi = HubbaService.wifi ?: return run { state = State.Failed(NO_WIFI) }
         val mine = version(context)
@@ -276,7 +275,22 @@ object Updates {
         )
     }
 
+    /** A wifi that was connected a moment ago often fails the first time. */
     private fun read(wifi: Network, what: String): String {
+        for (wait in listOf(1_000L, 3_000L)) {
+            try {
+                return readOnce(wifi, what)
+            } catch (e: FileNotFoundException) {
+                throw e
+            } catch (e: IOException) {
+                Log.w(HubbaService.TAG, "asking GitHub again in a moment", e)
+                Thread.sleep(wait)
+            }
+        }
+        return readOnce(wifi, what)
+    }
+
+    private fun readOnce(wifi: Network, what: String): String {
         val c = connect(wifi, "${BuildConfig.GITHUB}/repos/Nidllah/hubba/$what")
         try {
             return c.inputStream.use { it.readBytes().decodeToString() }
@@ -383,7 +397,7 @@ object Updates {
     private const val NO_WIFI = "hubba only looks for updates on wifi. Connect to one and try again."
     /** As often as on the computers, in milliseconds. */
     private const val AGAIN = 6 * 60 * 60_000L
-    private const val AGAIN_AFTER_FAILING = 10 * 60_000L
+    private const val AGAIN_AFTER_FAILING = 60_000L
 }
 
 /** Hears from Android how the update went, and in the new version that it is there. */
