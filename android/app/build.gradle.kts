@@ -18,7 +18,9 @@ android {
         // Only for the test (android/test/on_emulator.py): an older version, that finds its
         // update at a pretend GitHub on the computer it is tried from.
         val pretend = providers.gradleProperty("pretendGithub").orNull
-        pretend?.let { versionName = "0.0.1" }
+        // (Written like this so that the workflow, which looks for the line above, finds only that.)
+        val older = "0.0.1"
+        if (pretend != null) versionName = older
         buildConfigField("String", "GITHUB", "\"${pretend ?: "https://api.github.com"}\"")
         manifestPlaceholders["cleartext"] = pretend != null
     }

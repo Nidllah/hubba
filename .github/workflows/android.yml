@@ -31,13 +31,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Not a version that is out already
-        if: github.event_name == 'workflow_dispatch'
+      - name: A version that can be published, and isn't out already
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)"
-          if gh release view "android-$version" > /dev/null; then
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::This isn't one version: $version"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && gh release view "android-$version" > /dev/null; then
             echo "::error::android-$version is out. Raise versionName first."
             exit 1
           fi
