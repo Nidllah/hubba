@@ -250,6 +250,8 @@ class Ui(val context: Context, val look: Look = Look.now()) {
         isFocusableInTouchMode = true
         // (A field that is being written in reaches a bit further out than its text.)
         clipToPadding = false
+        // (And a card that is thrown leaves its place.)
+        clipChildren = false
         defaultFocusHighlightEnabled = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }

@@ -141,12 +141,24 @@ def write(text):
     until(f"“{text}” is written", lambda: find(text))
 
 
+def card(title):
+    """A task on the board (not the field where its title was written)."""
+    return next((n for n in screen() if n["text"] == title and "EditText" not in n["class"]), None)
+
+
+def throw(title, way):
+    """Holds the card and throws it: 1 is to the right."""
+    x1, y1, _, y2 = map(int, re.findall(r"\d+", until(f"“{title}” is there", lambda: card(title))["bounds"]))
+    x, y = (x1 + 60 if way > 0 else 900), (y1 + y2) // 2
+    sh(f"input draganddrop {x} {y} {x + way * 600} {y} 500")
+
+
 def new_task(title):
     press("New task")
     until("it can be written", lambda: find("gives it a tag"))
     write(title)
     press("Add")
-    until("it is on the board", lambda: find(f"Mark “{title}” as done"))
+    until("it is on the board", lambda: card(title))
 
 
 def picture(name):
@@ -371,15 +383,25 @@ print("-- the task board")
 computer.ask(tool="create_board", args={"name": "Garden"})
 computer.ask(tool="create_task", args={"board": "Garden", "title": "Water the tomatoes", "steps": ["Fill the can", "Pour"]})
 press("Tasks")
-until("the computer's task is on the phone", lambda: find("Mark “Water the tomatoes” as done"))
+until("the computer's task is on the phone", lambda: card("Water the tomatoes"))
 key = until("the computer has it", lambda: computer.task("Water the tomatoes").get("key"))
 new_task("From the phone")
 until("the computer has the phone's", lambda: computer.task("From the phone"))
 picture("8-board")
-press("Mark “From the phone” as done")
-until("done on the computer", lambda: computer.task("From the phone")["status"] == "done")
+throw("From the phone", 1)
+until("thrown to the next column, on the computer too", lambda: computer.task("From the phone")["status"] == "in_progress")
+picture("8-thrown")
 press("Undo")
-until("not done after all", lambda: computer.task("From the phone")["status"] == "todo")
+until("not moved after all", lambda: computer.task("From the phone")["status"] == "todo")
+throw("From the phone", 1)
+until("thrown again", lambda: computer.task("From the phone")["status"] == "in_progress")
+sh("input swipe 900 1300 200 1300 200")
+until("a swipe goes to the next column", lambda: card("From the phone") and not card("Water the tomatoes"))
+assert computer.task("From the phone")["status"] == "in_progress", "a swipe moves no task"
+throw("From the phone", 1)
+until("thrown to Done", lambda: computer.task("From the phone")["status"] == "done")
+sh("input swipe 200 1300 900 1300 200")
+until("and back to To do", lambda: card("Water the tomatoes"))
 press(f"{key} · ")
 hint = "Swipe up for the whole task"
 until("the task comes up over the board", lambda: find(hint))
@@ -472,7 +494,7 @@ open_hubba()
 until("connected again without a question", lambda: find("Connected"), 120)
 until("the task made without wifi came along", lambda: computer.task("Without wifi"))
 press("Tasks")
-until("and the other way", lambda: find("Mark “At home meanwhile” as done"))
+until("and the other way", lambda: card("At home meanwhile"))
 press("Settings")
 until("and nobody else can see the phone", lambda: find("Only your own computers can see the phone"))
 
