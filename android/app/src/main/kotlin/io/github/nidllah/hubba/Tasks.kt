@@ -1,5 +1,6 @@
 package io.github.nidllah.hubba
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
@@ -264,7 +265,7 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
 
     private fun card(t: JSONObject, column: String): Item {
         val uid = t.getString("uid")
-        return Item("card $uid", t.toString() + column) {
+        return Item("card $uid", t.toString() + column + CardNotes.on(ui.context)) {
             val at = COLUMNS.indexOfFirst { it.first == column }
             val to = listOf(-1, 1).filter { at + it in COLUMNS.indices }.associateWith {
                 val name = COLUMNS[at + it].second
@@ -274,7 +275,7 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
         }
     }
 
-    /** The same as on a computer: number and priority, title, tags. (Also in the picture of a theme.) */
+    /** The same as on a computer: number and priority, title, the latest note, tags. (Also in the picture of a theme.) */
     fun face(t: JSONObject, done: Boolean): View = with(ui) {
         val facts = SpannableStringBuilder(t.getString("key"))
         fun fact(what: String, tone: Int? = null) {
@@ -297,6 +298,12 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
                 gap = 10,
             ).wide(),
             title.margins(top = 4),
+            t.words("news")?.takeIf { CardNotes.on(context) }?.let {
+                muted(it).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }.margins(top = 4)
+            },
             t.list("tags").takeIf { it.isNotEmpty() }?.let { tags ->
                 Flow(this, tags.map { chip(it) }).apply { if (done) alpha = 0.6f }.wide().margins(top = 9)
             },
@@ -420,6 +427,15 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
 }
 
 // ---------------------------------------------------------------------------------------
+
+/** Whether a card shows the first sentence of its task's latest note. */
+object CardNotes {
+    private fun kept(context: Context) = context.getSharedPreferences("tasks", Context.MODE_PRIVATE)
+
+    fun on(context: Context) = kept(context).getBoolean("card notes", true)
+
+    fun set(context: Context, on: Boolean) = kept(context).edit().putBoolean("card notes", on).apply()
+}
 
 /** What an open task shows, from its title to its notes. */
 class OpenTask(
@@ -666,24 +682,65 @@ class OpenTask(
 
     // --- Notes ---------------------------------------------------------------------------
 
+    /** The tab with what an AI needs to know is the one that shows. */
+    private var forAi = false
+
     private fun notes(t: JSONObject): List<Item> {
-        val notes = t.list("notes").mapIndexed { i, n ->
-            val who = n.getString("author").let { if (it == "me") "You" else it }
-            Item("note $i", n.toString()) {
-                with(ui) {
-                    val words = Linked(this, ::link)
-                    words.show(n.getString("text"), n.list("links"))
-                    if (n.list("links").isNotEmpty()) words.setOnClickListener { words.openPressed() }
-                    card(muted("$who · ${time(n.getLong("at") * 1000)}", size.caption).margins(bottom = 3), words)
-                        .margins(bottom = 9)
-                }
+        val (notes, aiNotes) = t.list("notes") to t.list("ai_notes")
+        fun counted(what: String, n: Int) = if (n == 0) what else "$what ($n)"
+        val names = listOf(counted("Notes", notes.size), counted("AI notes", aiNotes.size))
+        val tabs = Item("notes", names to forAi) {
+            with(ui) {
+                row(
+                    choices(names, if (forAi) 1 else 0) {
+                        forAi = it == 1
+                        doing.redraw()
+                    }.stretch(),
+                    iconButton(Icon.HELP, "What are AI notes?") { explainNotes(t) },
+                    gap = 4,
+                ).wide().margins(top = 8, bottom = 10)
             }
         }
+        if (forAi) {
+            val none = Item("no ai notes") {
+                with(ui) { muted("Nothing here yet. Your AI writes here what it needs to carry on.").pad(4, 8) }
+            }
+            return listOf(tabs) + aiNotes.mapIndexed { i, n -> note("ai note $i", n) }.ifEmpty { listOf(none) }
+        }
         val asked = !t.isNull("waiting")
-        return listOf(label("notes", "Notes")) + notes + Item(
+        return listOf(tabs) + notes.mapIndexed { i, n -> note("note $i", n) } + Item(
             "write note",
             update = { it.findViewWithTag<EditText>("note").hint = if (asked) "Write your answer…" else "Write a note…" },
         ) { writeNote(t.words("draft").orEmpty()) }
+    }
+
+    /** One of either kind: those for an AI have a title. */
+    private fun note(key: String, n: JSONObject) = Item(key, n.toString()) {
+        with(ui) {
+            val mine = n.getString("author") == "me"
+            val tone = if (mine) color.noteMine else color.noteAi
+            val words = Linked(this, ::link)
+            words.show(n.getString("text"), n.list("links"))
+            if (n.list("links").isNotEmpty()) words.setOnClickListener { words.openPressed() }
+            val by = row(
+                text(if (mine) "You" else n.getString("author"), size.caption, tone, look.name),
+                muted(" · ${time(n.getLong("at") * 1000)}", size.caption),
+            ).margins(bottom = 3)
+            val title = n.words("title")?.let { text(it, size.body, letters = look.bold).margins(bottom = 2) }
+            card(*listOfNotNull(title, by, words).toTypedArray()).margins(bottom = 9).apply { edge(tone) }
+        }
+    }
+
+    private fun explainNotes(t: JSONObject) {
+        val texts = t.getJSONArray("help")
+        doing.ask(
+            cancel = doing::closeQuestion,
+            listOf("Notes", "AI notes").mapIndexed { i, name ->
+                Item(name) {
+                    with(ui) { column(heading(name), text(texts.getString(i)).margins(top = 4)).wide().margins(bottom = 16) }
+                }
+            } + Item("ok") { with(ui) { button("OK", does = doing::closeQuestion).wide() } },
+        )
     }
 
     /** What is in it is kept if the app is left, and is a note once the task is. */

@@ -83,6 +83,9 @@ pub fn describe(id: &str) -> Option<String> {
             "choices": color(p.column),
             "chosen": color(p.nav_on),
             "on_chosen": color(p.nav_on_text),
+            // The edge and the name of a note: written by an AI, or by the person.
+            "note_ai": color(p.note.edge[0]),
+            "note_mine": color(p.note.edge[1]),
         },
         "corner": {
             // As big as a dialog on a computer: a card is as wide as the whole phone.

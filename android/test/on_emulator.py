@@ -424,6 +424,20 @@ for _ in range(3):
         break
     sh("input keyevent KEYCODE_BACK")
 until("a note that nobody sent is a note", lambda: computer.task("Water the tomatoes")["notes"] == ["Dry today"])
+about = {"board": "Garden", "id": key, "author": "Claude"}
+computer.ask(tool="add_note", args={**about, "text": "Dry again. The can is empty."})
+until("the latest note's first sentence is on the card", lambda: find("Dry again.") and not find("The can is empty"))
+computer.ask(tool="save_ai_note", args={**about, "title": "Decided", "text": "Rain water only"})
+press(f"{key} · ")
+until("the task is open again", lambda: find("Make it bigger or smaller") or find(hint))
+sh("input swipe 500 1700 500 900 200")
+press("AI notes (1)")
+until("what the AI needs to know has its own tab", lambda: find("Rain water only"))
+picture("9-ai-notes")
+for _ in range(3):
+    if not find("Make it bigger or smaller"):
+        break
+    sh("input keyevent KEYCODE_BACK")
 press("Devices")
 press("Settings")
 until("the settings", lambda: find("Name and wifi"))

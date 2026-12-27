@@ -343,6 +343,15 @@ class Ui(val context: Context, val look: Look = Look.now()) {
         wide()
     }
 
+    /** With a coloured edge at the start. */
+    fun View.edge(color: Int) {
+        clipToOutline = true
+        foreground = LayerDrawable(arrayOf(ColorDrawable(color))).apply {
+            setLayerWidth(0, dp(3))
+            setLayerGravity(0, Gravity.START or Gravity.FILL_VERTICAL)
+        }
+    }
+
     fun bar() = Bar(this)
 }
 

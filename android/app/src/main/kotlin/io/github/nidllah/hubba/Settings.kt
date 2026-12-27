@@ -17,6 +17,7 @@ class SettingsPage(ui: Ui, doing: Doing) : Page(ui, doing, "Settings") {
         val computers = HubbaService.devices().filter { it.paired }.joinToString { it.name }
         val lines = listOf(
             Line(Icon.APPEARANCE, "Appearance", appearance(), ::AppearancePage),
+            Line(Icon.TASKS, "Tasks", "What a card shows", ::TasksSettingsPage),
             Line(Icon.COMPUTER, "Computers", computers.ifEmpty { "None yet" }, ::ComputersPage),
             Line(Icon.PHONE, "This phone", "Name and wifi", ::PhonePage),
             Line(Icon.FROM, "Updates", version(), ::UpdatesPage),
@@ -67,6 +68,7 @@ class SettingsPage(ui: Ui, doing: Doing) : Page(ui, doing, "Settings") {
             "appearance" -> AppearancePage(ui, doing)
             "dark theme" -> ThemePage(ui, doing, dark = true)
             "light theme" -> ThemePage(ui, doing, dark = false)
+            "tasks settings" -> TasksSettingsPage(ui, doing)
             "computers" -> ComputersPage(ui, doing)
             "phone" -> PhonePage(ui, doing)
             "updates" -> UpdatesPage(ui, doing)
@@ -89,6 +91,26 @@ abstract class SettingsPart(ui: Ui, doing: Doing, title: String) : Page(ui, doin
     protected fun TextView.inCard() = apply {
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         setPadding(0, ui.dp(10), ui.dp(14), ui.dp(4))
+    }
+}
+
+class TasksSettingsPage(ui: Ui, doing: Doing) : SettingsPart(ui, doing, "Tasks") {
+    override val key = "tasks settings"
+
+    override fun items(state: JSONObject): List<Item> {
+        val on = CardNotes.on(ui.context)
+        return listOf(
+            group("cards", null, on) {
+                with(ui) {
+                    addView(
+                        toggle("Latest note on the cards", on, "The first sentence of a task's newest note.") {
+                            CardNotes.set(context, !on)
+                            doing.redraw()
+                        },
+                    )
+                }
+            },
+        )
     }
 }
 
