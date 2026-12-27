@@ -961,7 +961,7 @@ mod tests {
             "{guide}"
         );
         assert!(guide.contains("## Tasks (tasks_* tools)\n"), "{guide}");
-        assert!(guide.contains("### Good notes"), "{guide}");
+        assert!(guide.contains("### Two kinds of notes"), "{guide}");
         assert!(!guide.contains("## Switched off"), "{guide}");
 
         // A switched-off plugin is only named, and new connections aren't told about it.

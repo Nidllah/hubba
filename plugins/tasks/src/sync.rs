@@ -14,7 +14,7 @@
 //! - Archived or not: the newest choice wins (no conflict), but a task whose status was
 //!   changed by someone who hadn't seen it archived comes back to the board.
 //! - Notes are only ever added, so they are simply combined.
-//! - Steps are combined, and each one is merged on its own (see `steps.rs`).
+//! - Steps and AI notes are combined, and each one is merged on its own (see `entries.rs`).
 //! - Pictures are combined too; for each picture the newest add/remove wins.
 //! - Tag colours: the newest choice wins (no conflict; it's only a colour).
 //! - Boards (create, rename, remove, their own tags and settings): the newest change
@@ -300,13 +300,13 @@ fn stamp_at(b: &mut Board, me: &Me, now: i64) -> bool {
 }
 
 /// Text in a board that just arrived from `device`: every note is marked with where it
-/// came from (T-154), and every step. Fields need no mark, their [`Clock`] says it.
+/// came from (T-154), and every step and AI note. Fields need no mark, their [`Clock`] says it.
 pub fn mark_arrived(b: &mut Board, device: &str) {
     for t in b.tasks.iter_mut().chain(&mut b.deleted) {
         for n in &mut t.notes {
             n.from_device = Some(device.to_owned());
         }
-        for s in &mut t.clocks.steps {
+        for s in t.clocks.entries_mut() {
             s.from_device = Some(device.to_owned());
         }
     }
@@ -317,7 +317,7 @@ pub fn mark_arrived(b: &mut Board, device: &str) {
 pub fn to_share(b: &Board) -> serde_json::Result<String> {
     let marked = |t: &Task| {
         t.notes.iter().any(|n| n.from_device.is_some())
-            || t.clocks.steps.iter().any(|s| s.from_device.is_some())
+            || t.clocks.entries().any(|s| s.from_device.is_some())
     };
     if !b.tasks.iter().chain(&b.deleted).any(marked) {
         return serde_json::to_string(b);
@@ -327,7 +327,7 @@ pub fn to_share(b: &Board) -> serde_json::Result<String> {
         for n in &mut t.notes {
             n.from_device = None;
         }
-        for s in &mut t.clocks.steps {
+        for s in t.clocks.entries_mut() {
             s.from_device = None;
         }
     }
@@ -518,7 +518,7 @@ fn merge_task(
         }
     }
 
-    changed |= crate::steps::merge(&mut lt.clocks.steps, &rt.clocks.steps);
+    changed |= lt.clocks.merge_lists(&rt.clocks);
 
     // Pictures: per picture, the newest add or remove wins (a removal wins a tie).
     for r in &rt.pictures {

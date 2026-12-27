@@ -87,8 +87,9 @@ fn palette(_: Color32) -> Palette {
         high_fill: hex(0x3C3030),
         note: NoteColors {
             fill: [panel; 2],
-            name: [accent, hex(0xD9BDFA)],
+            name: [accent, success],
             line: hex(0x2A3B4B),
+            edge: [accent, success],
         },
         board: BoardColors {
             columns: [hex(0x14202C); 3],

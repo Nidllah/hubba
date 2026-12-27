@@ -110,6 +110,22 @@ fn question(note: &str) -> Option<&str> {
     })
 }
 
+/// The first sentence of a text, on one line. A dot ends one only before a space and a new
+/// beginning, so "0.3.0", "e.g. this" and "T-12." in the middle don't.
+fn first_sentence(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    // Bold marks and headings say nothing here.
+    let line = line.unwrap_or_default().replace("**", "");
+    let line = line.trim_start_matches(['#', '-', ' ']);
+    let end = line.char_indices().find_map(|(i, c)| {
+        let after = &line[i + c.len_utf8()..];
+        let next = after.trim_start().chars().next()?;
+        let ends = matches!(c, '.' | '!' | '?') && after.starts_with(char::is_whitespace);
+        (ends && !next.is_lowercase()).then_some(i + c.len_utf8())
+    });
+    line[..end.unwrap_or(line.len())].to_owned()
+}
+
 /// An AI that can't go on before the person answers (see [`Task::waiting`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Waiting<'a> {
@@ -170,7 +186,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
     /// When and where each field was last changed (see `sync.rs`), and the task's steps
-    /// (see `steps.rs`; read them with [`Task::steps`]).
+    /// and AI notes (see `steps.rs`; read them with [`Task::steps`] and
+    /// [`Task::ai_notes`]).
     #[serde(default, skip_serializing_if = "Clocks::nothing")]
     pub clocks: Clocks,
     /// The task's key on its board (T-158), e.g. "T-12" on hubba or "TFM-3": every
@@ -335,9 +352,19 @@ impl Task {
             .then(|| (now - self.status_changed_at()).max(0) / 86_400)
     }
 
+    /// The newest note's first sentence, for the card (T-232). `None`: there is no note, or
+    /// it is a question to the person, which a card shows in its own way ([`Task::waiting`]).
+    pub fn news(&self) -> Option<String> {
+        let note = self.notes.last()?;
+        if note.author != "me" && question(&note.text).is_some() {
+            return None;
+        }
+        Some(first_sentence(&note.text)).filter(|s| !s.is_empty())
+    }
+
     /// Has an AI written a note since the task last changed column? Before sync has
     /// stamped it nobody knows when that was, and any note counts.
-    pub fn ai_note_since_move(&self) -> bool {
+    pub fn told_since_move(&self) -> bool {
         let moved = self.clocks.get("status").map_or(0, |c| c.at);
         self.notes.iter().any(|n| n.author != "me" && n.at >= moved)
     }
@@ -1994,9 +2021,16 @@ pub fn parse_tags(s: &str) -> Vec<String> {
     v
 }
 
+/// What the two kinds of notes are for (T-232), also said where the person switches between
+/// them.
+pub const NOTES_HELP: &str = "A quick overview for you: short notes on what happened, with who \
+     and when. You and your AI both write here.";
+pub const AI_NOTES_HELP: &str = "The full context for your AI: goals, decisions and instructions \
+     it needs to carry on with the work. You never have to read them, but you can.";
+
 /// What the "?" in the task panel explains, as (heading, text). Also given to agents by
 /// the `help` tool, so keep it short and true.
-pub const TASK_HELP: [(&str, &str); 7] = [
+pub const TASK_HELP: [(&str, &str); 8] = [
     (
         "Description",
         "What needs to be done. Included when you copy the task for Claude. Web links and task \
@@ -2007,10 +2041,8 @@ pub const TASK_HELP: [(&str, &str); 7] = [
         "The parts of a bigger task. You and your AI tick them off, and the card shows how far \
          it has come.",
     ),
-    (
-        "Notes",
-        "A log of what happened, with who and when. You and your AI add to it while working.",
-    ),
+    ("Notes", NOTES_HELP),
+    ("AI notes", AI_NOTES_HELP),
     (
         "Tags",
         "Write #tag or !high in a new task's title to set it right away. Click a tag on the board to show only those tasks, Ctrl+click to add more, \
@@ -2054,12 +2086,26 @@ fn steps_list(t: &Task) -> Option<String> {
     Some(s)
 }
 
+/// "(This task has 2 AI notes …)": tells Claude that there is more to read.
+fn ai_notes_line(t: &Task) -> Option<String> {
+    let what = match t.ai_notes().count() {
+        0 => return None,
+        1 => "1 AI note".to_owned(),
+        n => format!("{n} AI notes"),
+    };
+    Some(format!(
+        "(This task has {what} with context from earlier work: read it all with the hubba tool \
+         tasks_get_task first.)"
+    ))
+}
+
 /// How Claude keeps the board up to date while it works: the same loop as the
 /// AI guide (plugins/tasks/AGENT_GUIDE.md), in short. `it` is "it" or "each task".
 fn working_loop(it: &str) -> String {
     format!(
-        "Move {it} to In progress when you start. At each meaningful step, add a short note \
-         with tasks_add_note: what you did, what you found and what is left. If you need my input or are unsure, \
+        "Move {it} to In progress when you start. At each meaningful step, add a note for me \
+         with tasks_add_note: one or two plain sentences on what you did, what you found and what is left. \
+         Save the details an AI needs to carry on with tasks_save_ai_note. If you need my input or are unsure, \
          add a note that starts with \"Waiting for you:\" and ask me. When {it} is finished, \
          add a last note and move {it} to Done."
     )
@@ -2079,8 +2125,8 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
             if let Some(steps) = steps_list(t) {
                 let _ = write!(s, "\n{steps}\n");
             }
-            if let Some(b) = pictures_line(t) {
-                let _ = write!(s, "\n{b}\n");
+            for line in [pictures_line(t), ai_notes_line(t)].into_iter().flatten() {
+                let _ = write!(s, "\n{line}\n");
             }
             let _ = write!(s, "\n{}", working_loop("it"));
             s
@@ -2095,8 +2141,8 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
                 for line in steps_list(t).unwrap_or_default().lines() {
                     let _ = writeln!(s, "  {line}");
                 }
-                if let Some(b) = pictures_line(t) {
-                    let _ = writeln!(s, "  {b}");
+                for line in [pictures_line(t), ai_notes_line(t)].into_iter().flatten() {
+                    let _ = writeln!(s, "  {line}");
                 }
             }
             let _ = write!(s, "\n{}", working_loop("each task"));
@@ -2108,6 +2154,38 @@ pub fn claude_prompt(tasks: &[&Task]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_shows_the_first_sentence_of_the_newest_note() {
+        for (text, first) in [
+            ("Done: login works. Left: tests.", "Done: login works."),
+            (
+                "Released in 0.3.0 today, e.g. for you",
+                "Released in 0.3.0 today, e.g. for you",
+            ),
+            ("\n\n**Klart!** Allt fungerar", "Klart!"),
+            ("- Är det bra? Ja.", "Är det bra?"),
+            ("One line\nand another.", "One line"),
+            (" \n", ""),
+        ] {
+            assert_eq!(first_sentence(text), first, "{text}");
+        }
+        let mut b = Board::default();
+        let t = b.create("x");
+        assert_eq!(t.news(), None);
+        let mut say = |author: &str, text: &str| {
+            t.notes.push(Note {
+                at: 1,
+                author: author.into(),
+                text: text.into(),
+                from_device: None,
+            });
+            t.news()
+        };
+        assert_eq!(say("Claude", "Found it.").as_deref(), Some("Found it."));
+        assert_eq!(say("Claude", "Waiting for you: A or B?"), None);
+        assert_eq!(say("me", "B. Go on.").as_deref(), Some("B."));
+    }
 
     #[test]
     fn a_task_waits_until_someone_answers() {

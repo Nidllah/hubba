@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 
 use hubba_core::edit::{self, Left};
 use hubba_core::egui::{
-    self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, ScrollArea, Sense,
-    Stroke, TextEdit,
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
+    TextEdit,
 };
 use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{
-    self, soft, Author, BoardColors, ColumnHead, Count, FilledButton, OpenCard, OpenNumber,
-    Palette, SideEdge, Statuses, Tag, ThemedText,
+    self, soft, BoardColors, ColumnHead, Count, FilledButton, OpenCard, OpenNumber, Palette,
+    SideEdge, Statuses, Tag, ThemedText,
 };
 use hubba_core::time::{now_unix, relative};
 
@@ -22,10 +22,10 @@ use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
     Version, DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
 };
-use crate::steps_ui;
 use crate::sync;
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
 use crate::TasksPlugin;
+use crate::{notes_ui, steps_ui};
 
 pub const ADD_NOTE: Shortcut = Shortcut {
     id: "tasks.add_note",
@@ -50,7 +50,8 @@ pub struct UiState {
     conflict: Option<u64>,
     pictures: crate::pictures_ui::Pictures,
     /// The task panel's "?" box is open.
-    help_open: bool,
+    /// The "?" whose box is open: its name in [`View::help_seen`].
+    help: Option<&'static str>,
     /// The open board's archive is shown instead of its columns (T-159), with the text
     /// in its search field and the only column whose tasks are shown (T-186).
     pub archive_open: bool,
@@ -85,6 +86,11 @@ pub struct UiState {
 }
 
 impl UiState {
+    #[cfg(test)]
+    pub(crate) fn show_ai_notes(&mut self) {
+        self.draft.notes.ai = true;
+    }
+
     /// Sync gave tasks new numbers (two devices had made one with the same number), old
     /// to new: keep pointing at the same tasks. Otherwise what is typed in the open task
     /// would go on in another one.
@@ -131,6 +137,7 @@ struct Draft {
     /// The "new tag" field in the tag picker's "+ Add" list.
     new_tag: String,
     steps: steps_ui::Typing,
+    notes: notes_ui::Shown,
     new_note: String,
 }
 
@@ -212,15 +219,17 @@ impl Draft {
     /// Show task `t`. `saved_note` is its unfinished note from [`View::note_drafts`],
     /// used when another task was shown before; the same task keeps what is typed.
     fn load(&mut self, t: &Task, saved_note: Option<&String>) {
-        let (keep_note, steps) = if self.id == Some(t.id) {
+        let (keep_note, steps, notes) = if self.id == Some(t.id) {
             (
                 std::mem::take(&mut self.new_note),
                 std::mem::take(&mut self.steps),
+                std::mem::take(&mut self.notes),
             )
         } else {
             (
                 saved_note.cloned().unwrap_or_default(),
                 steps_ui::Typing::default(),
+                notes_ui::Shown::default(),
             )
         };
         *self = Draft {
@@ -234,6 +243,7 @@ impl Draft {
             typed: None,
             new_tag: String::new(),
             steps,
+            notes,
             new_note: keep_note,
         };
     }
@@ -373,7 +383,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
 
     // Esc closes what is on top of the board, like everywhere else (T-172).
-    if !plugin.ui.help_open && edit::esc_closes(ui.ctx()) {
+    if plugin.ui.help.is_none() && edit::esc_closes(ui.ctx()) {
         if plugin.ui.selected.is_some() {
             plugin.ui.selected = None;
         } else {
@@ -2068,78 +2078,6 @@ const COPY_HINT: &str = "Copy for Claude: the task number, title and description
 /// Name of the task panel's help in [`View::help_seen`].
 const HELP_TASK: &str = "task";
 
-/// The round "?" at the bottom right of the task panel: blue (with a soft ring) until it
-/// has been opened once on this computer, then faint so it fades into the background.
-fn help_button(ui: &mut egui::Ui, p: &Palette, seen: bool, open: bool) -> egui::Response {
-    let size = egui::vec2(22.0, 22.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("What is what in this panel");
-    let c = rect.center();
-    let painter = ui.painter();
-    let (fill, stroke, text) = if !seen || open {
-        (p.accent, p.accent, p.on_fill)
-    } else if resp.hovered() {
-        (Color32::TRANSPARENT, p.muted, p.text)
-    } else {
-        (Color32::TRANSPARENT, p.line, p.muted.gamma_multiply(0.7))
-    };
-    if !seen {
-        painter.circle_filled(c, 13.5, p.accent.gamma_multiply(0.2));
-    }
-    painter.circle(c, 10.5, fill, Stroke::new(1.0, stroke));
-    painter.text(
-        c,
-        egui::Align2::CENTER_CENTER,
-        "?",
-        egui::FontId::proportional(p.size.note),
-        text,
-    );
-    resp
-}
-
-/// The "?" box: short explanations of the task panel, above the button. Returns true
-/// when it should close (Esc, ✕ or a click outside it).
-fn help_box(ui: &egui::Ui, p: &Palette, button: &egui::Response) -> bool {
-    let mut close = false;
-    let area = egui::Area::new(egui::Id::unique("tasks-help-box"))
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::RIGHT_BOTTOM)
-        .fixed_pos(button.rect.right_top() + egui::vec2(0.0, -6.0))
-        .show(ui.ctx(), |ui| {
-            Frame::popup(ui.style())
-                .corner_radius(p.corner.dialog)
-                .inner_margin(Margin::symmetric(16, 12))
-                .show(ui, |ui| {
-                    ui.set_width(300.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("About this task").bold(p));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if theme::text_button(ui, "✕", p.size.item, theme::Tone::Remove)
-                                .on_hover_text("Close")
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                        });
-                    });
-                    for (head, text) in crate::model::TASK_HELP {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(head).bold(p).size(p.size.note));
-                        ui.add(
-                            egui::Label::new(RichText::new(text).size(p.size.small).color(p.muted))
-                                .wrap(),
-                        );
-                    }
-                });
-        });
-    let outside = ui.input(|i| i.pointer.any_pressed())
-        && !area.response.contains_pointer()
-        && !button.contains_pointer();
-    close || outside || ui.input(|i| i.key_pressed(Key::Escape))
-}
-
 /// A small text button for column headers: plain until the mouse is over it, then a
 /// soft background, brighter text and a hand cursor, so it's clear it can be pressed.
 fn small_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
@@ -2535,6 +2473,19 @@ fn card_body(
         if let Some(n) = steps_ui::on_card(t) {
             ui.add_space(2.0);
             steps_ui::bar(ui, p, n, c.selected);
+        }
+        if let Some(news) = t.news().filter(|_| !view.hide_card_notes) {
+            /// A longer sentence ends with "…"; the whole note is in the task.
+            const ROWS: usize = 2;
+            let color = if c.selected {
+                p.board.open_text.gamma_multiply(0.8)
+            } else {
+                p.muted
+            };
+            let font = egui::FontId::proportional(p.size.note);
+            let mut job = egui::text::LayoutJob::simple(news, font, color, ui.available_width());
+            job.wrap.max_rows = ROWS;
+            ui.add(egui::Label::new(job).wrap());
         }
     });
     // Not the open board's own tag: every card here has it (T-172).
@@ -3191,6 +3142,27 @@ pub(crate) fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32)
     resp
 }
 
+/// Settings → Plugins → Tasks.
+pub(crate) fn settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
+    let p = theme::palette(ui.ctx());
+    let mut on = !plugin.view.get().hide_card_notes;
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let r = theme::toggle(ui, &mut on).on_hover_text(if on { "On" } else { "Off" });
+            if r.changed() {
+                plugin.view.update(|v| v.hide_card_notes = !on);
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new("Latest note on the cards").bold(&p));
+                let help = "The first sentence of a task's newest note, right on its card.";
+                ui.add(
+                    egui::Label::new(RichText::new(help).size(p.size.note).color(p.muted)).wrap(),
+                );
+            });
+        });
+    });
+}
+
 fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let Some(id) = plugin.ui.selected else { return };
     let Some(task) = plugin.board().get(id).cloned() else {
@@ -3284,6 +3256,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     // A task key that was clicked in the description or a note (T-203).
     let mut follow: Option<u64> = None;
     let mut removed_step: Option<String> = None;
+    let mut removed_ai_note: Option<String> = None;
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -3437,44 +3410,53 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
 
             ui.add_space(12.0);
-            theme::section_heading(ui, p, &format!("Notes ({})", task.notes.len()));
-            for (i, n) in task.notes.iter().enumerate().rev() {
-                let link = note_view(ui, p, store.get(), &task, i, n);
+            let on = &mut draft.notes.ai;
+            notes_ui::tabs(ui, p, &task, on, &mut plugin.ui.help, &mut plugin.view);
+            if draft.notes.ai {
+                let (did, link) = notes_ui::ai_notes(ui, p, store.get(), &task, &mut draft.notes);
                 follow = follow.or(link);
-            }
-            // Asked before the field is drawn, so the keys never edit the note itself.
-            let note_id = ui.scope_id().with(("new_note", id));
-            let add_keys =
-                ui.memory(|m| m.has_focus(note_id)) && shortcuts::pressed(ui.ctx(), &ADD_NOTE);
-            let hint = match shortcuts::hint(ui.ctx(), &ADD_NOTE) {
-                Some(keys) => format!("Write a note… ({keys} to add)"),
-                None => "Write a note…".to_owned(),
-            };
-            let note = ui.add(
-                TextEdit::multiline(&mut draft.new_note)
-                    .id(note_id)
-                    .hint_text(hint)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-            // Saved as you type (T-92): a note never needs "Add note" to be kept.
-            if note.changed() {
-                let text = draft.new_note.clone();
-                plugin.view.update(|v| {
-                    if text.trim().is_empty() {
-                        v.note_drafts.remove(&id);
-                    } else {
-                        v.note_drafts.insert(id, text);
-                    }
+                if let Some(did) = did {
+                    removed_ai_note = store.update(|b| did.apply(b.get_mut(id)?));
+                }
+            } else {
+                for (i, n) in task.notes.iter().enumerate().rev() {
+                    let link = notes_ui::note(ui, p, store.get(), &task, i, n);
+                    follow = follow.or(link);
+                }
+                // Asked before the field is drawn, so the keys never edit the note itself.
+                let note_id = ui.scope_id().with(("new_note", id));
+                let add_keys =
+                    ui.memory(|m| m.has_focus(note_id)) && shortcuts::pressed(ui.ctx(), &ADD_NOTE);
+                let hint = match shortcuts::hint(ui.ctx(), &ADD_NOTE) {
+                    Some(keys) => format!("Write a note… ({keys} to add)"),
+                    None => "Write a note…".to_owned(),
+                };
+                let note = ui.add(
+                    TextEdit::multiline(&mut draft.new_note)
+                        .id(note_id)
+                        .hint_text(hint)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                // Saved as you type (T-92): a note never needs "Add note" to be kept.
+                if note.changed() {
+                    let text = draft.new_note.clone();
+                    plugin.view.update(|v| {
+                        if text.trim().is_empty() {
+                            v.note_drafts.remove(&id);
+                        } else {
+                            v.note_drafts.insert(id, text);
+                        }
+                    });
+                }
+                let add = theme::quiet(ui, p.detail.panel, |ui| {
+                    ui.button(RichText::new("Add note").button(p))
                 });
-            }
-            let add = theme::quiet(ui, p.detail.panel, |ui| {
-                ui.button(RichText::new("Add note").button(p))
-            });
-            if (add.clicked() || add_keys) && !draft.new_note.trim().is_empty() {
-                let text = std::mem::take(&mut draft.new_note);
-                store.update(|b| b.add_my_note(id, &text, now_unix()));
-                plugin.view.update(|v| v.note_drafts.remove(&id));
+                if (add.clicked() || add_keys) && !draft.new_note.trim().is_empty() {
+                    let text = std::mem::take(&mut draft.new_note);
+                    store.update(|b| b.add_my_note(id, &text, now_unix()));
+                    plugin.view.update(|v| v.note_drafts.remove(&id));
+                }
             }
 
             ui.add_space(16.0);
@@ -3489,19 +3471,14 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .color(soft(p.muted, p.detail.panel)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let seen = plugin.view.get().help_seen.iter().any(|s| s == HELP_TASK);
-                    let r = help_button(ui, p, seen, plugin.ui.help_open);
-                    if r.clicked() {
-                        plugin.ui.help_open = !plugin.ui.help_open;
-                        if !seen {
-                            plugin
-                                .view
-                                .update(|v| v.help_seen.push(HELP_TASK.to_owned()));
-                        }
-                    }
-                    if plugin.ui.help_open && help_box(ui, p, &r) {
-                        plugin.ui.help_open = false;
-                    }
+                    notes_ui::help(
+                        ui,
+                        p,
+                        (HELP_TASK, "What is what in this panel", "About this task"),
+                        &crate::model::TASK_HELP,
+                        &mut plugin.ui.help,
+                        &mut plugin.view,
+                    );
                 });
             });
             ui.add_space(8.0);
@@ -3521,6 +3498,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     if let Some(step) = removed_step {
         crate::safety_ui::step_removed(plugin, ui.ctx(), id, step);
+    }
+    if let Some(note) = removed_ai_note {
+        crate::safety_ui::ai_note_removed(plugin, ui.ctx(), id, note);
     }
     if follow.is_some() {
         plugin.ui.selected = follow;
@@ -3605,63 +3585,6 @@ fn description_field(
     let id = resp.id.with("links");
     let open = links::follow(ui, p, board, id, text, &links, drawn, edited);
     (resp, open)
-}
-
-/// One note, with links that can be clicked. Returns the task whose key was clicked.
-fn note_view(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    board: &Board,
-    task: &Task,
-    index: usize,
-    n: &Note,
-) -> Option<u64> {
-    let mut open = None;
-    let mine = n.author == "me";
-    let who = if mine { "You" } else { &n.author };
-    let i = usize::from(mine);
-    let note = theme::note_frame(p, mine).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let small = |t: String| RichText::new(t).size(p.size.small);
-        let when = relative(n.at);
-        let name = small(who.to_owned()).color(p.note.name[i]);
-        let name = match p.style.author {
-            Author::Plain => {
-                ui.label(small(format!("{who} · {when}")).color(p.muted));
-                None
-            }
-            Author::Bold => Some(name.bold(p)),
-            Author::Italic => Some(name.size(p.size.pane).italic(p)),
-            Author::Marked(color) => Some(name.bold(p).background_color(color)),
-        };
-        if let Some(name) = name {
-            let when = small(format!(" · {when}")).color(p.muted);
-            ui.label(theme::texts(ui, [name, when]));
-        }
-        let links = links::in_task(board, task.id, &n.text);
-        if links.is_empty() {
-            ui.add(egui::Label::new(&n.text).wrap());
-            return;
-        }
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let job = links::job(&n.text, &links, &font, ui.visuals().text_color(), p);
-        let (at, galley, label) = egui::Label::new(job).wrap().layout_in_ui(ui);
-        // As a label does it, so the text can still be selected.
-        egui::text_selection::LabelSelectionState::label_text_selection(
-            ui,
-            &label,
-            at,
-            galley.clone(),
-            ui.visuals().text_color(),
-            Stroke::NONE,
-        );
-        let id = egui::Id::unique(("task-note-links", task.id, index));
-        let drawn = (&*galley, at);
-        open = links::follow(ui, p, board, id, &n.text, &links, drawn, false);
-    });
-    theme::note_edge(ui.painter(), p, note.response.rect);
-    ui.add_space(4.0);
-    open
 }
 
 #[cfg(test)]
