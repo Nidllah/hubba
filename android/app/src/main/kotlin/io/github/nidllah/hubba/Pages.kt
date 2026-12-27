@@ -49,6 +49,9 @@ abstract class Page(protected val ui: Ui, protected val doing: Doing, val title:
     /** What the round + button makes, and that it can now. */
     open val plus: Pair<String, () -> Unit>? = null
 
+    /** What a swipe to the side goes to. None: it does nothing. */
+    open val sideways: Sideways? = null
+
     /** How far down the person was, for when they come back. */
     var scrolled = 0
 

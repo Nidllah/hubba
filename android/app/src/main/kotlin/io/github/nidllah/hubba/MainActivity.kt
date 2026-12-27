@@ -81,7 +81,8 @@ class MainActivity : Activity(), Doing {
             }
             val list = list()
             items = Items(list)
-            scroll = ScrollView(context).apply {
+            scroll = Rolling(ui).apply {
+                sideways = { page.sideways }
                 isFillViewport = true
                 isVerticalScrollBarEnabled = false
                 addView(list)
