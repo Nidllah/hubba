@@ -1,5 +1,6 @@
 package io.github.nidllah.hubba
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
@@ -264,7 +265,7 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
 
     private fun card(t: JSONObject, column: String): Item {
         val uid = t.getString("uid")
-        return Item("card $uid", t.toString() + column) {
+        return Item("card $uid", t.toString() + column + CardNotes.on(ui.context)) {
             val at = COLUMNS.indexOfFirst { it.first == column }
             val to = listOf(-1, 1).filter { at + it in COLUMNS.indices }.associateWith {
                 val name = COLUMNS[at + it].second
@@ -274,7 +275,7 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
         }
     }
 
-    /** The same as on a computer: number and priority, title, tags. (Also in the picture of a theme.) */
+    /** The same as on a computer: number and priority, title, the latest note, tags. (Also in the picture of a theme.) */
     fun face(t: JSONObject, done: Boolean): View = with(ui) {
         val facts = SpannableStringBuilder(t.getString("key"))
         fun fact(what: String, tone: Int? = null) {
@@ -297,6 +298,12 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
                 gap = 10,
             ).wide(),
             title.margins(top = 4),
+            t.words("news")?.takeIf { CardNotes.on(context) }?.let {
+                muted(it).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }.margins(top = 4)
+            },
             t.list("tags").takeIf { it.isNotEmpty() }?.let { tags ->
                 Flow(this, tags.map { chip(it) }).apply { if (done) alpha = 0.6f }.wide().margins(top = 9)
             },
@@ -420,6 +427,15 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
 }
 
 // ---------------------------------------------------------------------------------------
+
+/** Whether a card shows the first sentence of its task's latest note. */
+object CardNotes {
+    private fun kept(context: Context) = context.getSharedPreferences("tasks", Context.MODE_PRIVATE)
+
+    fun on(context: Context) = kept(context).getBoolean("card notes", true)
+
+    fun set(context: Context, on: Boolean) = kept(context).edit().putBoolean("card notes", on).apply()
+}
 
 /** What an open task shows, from its title to its notes. */
 class OpenTask(
