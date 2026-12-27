@@ -595,8 +595,8 @@ impl Board {
         (1..=last).map(|n| format!("{p}-{n}")).find(|k| fits(k))
     }
 
-    /// Mentions of a task's old keys in the descriptions, steps and notes of its board are
-    /// changed to its key ("see T-115" → "see TFM-4"). Notes that became the same
+    /// Mentions of a task's old keys in the descriptions, steps and (AI) notes of its board
+    /// are changed to its key ("see T-115" → "see TFM-4"). Notes that became the same
     /// (the old text came back from a device that hadn't changed it yet) are kept once.
     fn follow_old_keys(&mut self) -> bool {
         let mut changed = false;
@@ -624,6 +624,7 @@ impl Board {
                         changed = true;
                     }
                     changed |= t.rewrite_steps(|text| replace_key(text, old, new));
+                    changed |= t.rewrite_ai_notes(|text| replace_key(text, old, new));
                     for n in &mut t.notes {
                         if let Some(x) = replace_key(&n.text, old, new) {
                             n.text = x;

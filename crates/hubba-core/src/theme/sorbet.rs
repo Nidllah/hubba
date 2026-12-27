@@ -95,6 +95,7 @@ fn palette(_: Color32) -> Palette {
             fill: [soft, hex(0xFFF3EA)],
             name: [accent, hex(0xAB5021)],
             line: Color32::TRANSPARENT,
+            edge: [accent, hex(0xAB5021)],
         },
         shadow: Color32::from_black_alpha(36),
         board: BoardColors {

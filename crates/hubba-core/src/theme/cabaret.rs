@@ -98,6 +98,7 @@ fn palette(_: Color32) -> Palette {
             fill: [hex(0x39282E); 2],
             name: [accent; 2],
             line,
+            edge: [accent, success],
         },
         board: BoardColors {
             columns: [column; 3],

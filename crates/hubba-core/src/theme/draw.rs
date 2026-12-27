@@ -211,18 +211,18 @@ pub fn note_frame(p: &Palette, mine: bool) -> egui::Frame {
     }
 }
 
-pub fn note_edge(painter: &Painter, p: &Palette, note: Rect) {
-    match p.style.note {
-        Note::Box => {}
-        Note::Edge => {
-            let edge = Rect::from_min_size(note.min, vec2(3.0, note.height()));
-            painter.rect_filled(edge, 0, p.note.line);
-        }
-        Note::Rule => {
-            let line = Stroke::new(1.0, p.note.line);
-            painter.hline(note.x_range(), note.top() + 0.5, line);
-        }
+/// The coloured edge that says who wrote a note: on the left, or above a note that has no box.
+pub fn note_edge(painter: &Painter, p: &Palette, mine: bool, note: Rect) {
+    let color = p.note.edge[usize::from(mine)];
+    if p.style.note == Note::Rule {
+        painter.hline(note.x_range(), note.top() + 1.0, Stroke::new(2.0, color));
+        return;
     }
+    // It follows the note's round corners.
+    let edge = Rect::from_min_size(note.min, vec2(3.0, note.height()));
+    painter
+        .with_clip_rect(edge.intersect(painter.clip_rect()))
+        .rect_filled(note, p.corner.note, color);
 }
 
 /// The thick line under a tag, in the themes that have one ([`super::TagLook::under`]).
@@ -336,6 +336,21 @@ pub fn section_heading(ui: &mut Ui, p: &Palette, text: &str) {
 /// as there is room for, with the same air around every word; `fill` is behind the chosen
 /// one.
 pub fn switch(ui: &mut Ui, p: &Palette, names: &[&str], on: usize, fill: Color32) -> Option<usize> {
+    one_of(ui, p, names, on, (fill, p.on_fill))
+}
+
+/// Like [`switch`], for what is shown below it: quieter, since nothing is changed by it.
+pub fn tabs(ui: &mut Ui, p: &Palette, names: &[&str], on: usize) -> Option<usize> {
+    one_of(ui, p, names, on, (p.nav_on, p.nav_on_text))
+}
+
+fn one_of(
+    ui: &mut Ui,
+    p: &Palette,
+    names: &[&str],
+    on: usize,
+    chosen: (Color32, Color32),
+) -> Option<usize> {
     const HEIGHT: f32 = 30.0;
     let (pad, gap, apart) = match p.style.statuses {
         Statuses::Row(gap) => (0.0, f32::from(gap), true),
@@ -382,7 +397,7 @@ pub fn switch(ui: &mut Ui, p: &Palette, names: &[&str], on: usize, fill: Color32
         });
         let hot = r.hovered() || r.has_focus();
         let (behind, text) = if i == on {
-            (fill, p.on_fill)
+            chosen
         } else if hot {
             (p.hover, p.text)
         } else if apart {

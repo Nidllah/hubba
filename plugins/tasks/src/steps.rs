@@ -1,201 +1,26 @@
 //! Steps in a task (T-199): a short checklist that a person and an AI tick off together.
+//! How they are merged is in `entries.rs`.
 //!
-//! Every step is its own thing, so two devices can change the same list at once and
-//! nothing is lost ([`merge`]):
-//!
-//! - Steps are combined. One device never sending a step means nothing (it may be too
-//!   old to know steps); a removed step stays in the list, marked as removed.
-//! - Ticked or not: the newest choice wins.
-//! - The text: a newer text replaces the ones it was made from. Changed on two devices at
-//!   once, both texts are kept, as two steps.
-//! - Removed on one device while its text was changed on another: it stays.
-//!
-//! Steps are saved inside the task's clocks (see [`Clocks`]): the one place where a hubba
-//! from before steps keeps what it doesn't know.
+//! Steps and AI notes are saved inside the task's clocks (see [`Clocks`]): the one place
+//! where a hubba from before them keeps what it doesn't know.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
 use hubba_core::serde_json;
-use hubba_core::sync::{hash64, new_uid, Clock};
+use hubba_core::sync::{new_uid, Clock};
 use hubba_core::time::now_unix;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub use crate::entries::Entry as Step;
+use crate::entries::{differ, merge, next_at, restore, rewrite, Entry};
 use crate::model::Task;
 
 /// More steps than this is a project, not a task.
 pub const MAX_STEPS: usize = 100;
 /// The longest text of a step, in characters.
 pub const MAX_TEXT: usize = 500;
-
-/// One step of a task. Changed only through [`Task`]'s functions below.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct Step {
-    /// The same on every device.
-    pub id: String,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub done: bool,
-    /// Where it comes in the list: when it was added, in milliseconds. Never changes.
-    pub at: i64,
-    /// Unix seconds when the text, the tick and "removed" were last changed; always
-    /// later than what they replaced, also with a clock that is behind.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub text_at: i64,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub done_at: i64,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub removed_at: i64,
-    /// Removed while it had this text ([`text_hash`]). With another text it is back:
-    /// someone who hadn't seen the removal changed it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removed: Option<u64>,
-    /// Texts it had before ([`text_hash`]). Tells a newer text from one that was written
-    /// on another device at the same time.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub was: BTreeSet<u64>,
-    /// The device the text arrived from, like [`crate::model::Note::from_device`]: set by
-    /// the receiver, never shared.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_device: Option<String>,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde calls it with a reference"
-)]
-fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-
-fn text_hash(text: &str) -> u64 {
-    hash64(text.as_bytes())
-}
-
-/// Now, but always later than `before`.
-fn after(before: i64) -> i64 {
-    now_unix().max(before + 1)
-}
-
-impl Step {
-    pub fn is_removed(&self) -> bool {
-        self.removed.is_some_and(|h| h == text_hash(&self.text))
-    }
-
-    fn set_done(&mut self, done: bool) -> bool {
-        if self.done == done {
-            return false;
-        }
-        self.done = done;
-        self.done_at = after(self.done_at);
-        true
-    }
-
-    fn set_text(&mut self, text: &str) -> bool {
-        if self.text == text {
-            return false;
-        }
-        self.was.insert(text_hash(&self.text));
-        self.was.remove(&text_hash(text));
-        text.clone_into(&mut self.text);
-        self.text_at = after(self.text_at);
-        self.from_device = None;
-        true
-    }
-
-    fn set_removed(&mut self, removed: bool) -> bool {
-        if self.is_removed() == removed {
-            return false;
-        }
-        self.removed = removed.then(|| text_hash(&self.text));
-        self.removed_at = after(self.removed_at);
-        true
-    }
-
-    /// Take in the same step from another device. Returns the text that was written at
-    /// the same time as the one it has now, as a step of its own.
-    fn merge(&mut self, other: &Step) -> Option<Step> {
-        let mut lost = None;
-        if self.text == other.text {
-            self.text_at = self.text_at.max(other.text_at);
-        } else {
-            let (mine, theirs) = (text_hash(&self.text), text_hash(&other.text));
-            let (newer, older) = (self.was.contains(&theirs), other.was.contains(&mine));
-            let take = if newer == older {
-                (other.text_at, &other.text) > (self.text_at, &self.text)
-            } else {
-                older
-            };
-            if !newer && !older {
-                let loser = if take { &*self } else { other };
-                lost = (!loser.is_removed()).then(|| Step {
-                    // The same on every device, so it is only added once.
-                    id: format!(
-                        "{:016x}",
-                        hash64(format!("{}/{}", loser.id, loser.text).as_bytes())
-                    ),
-                    text: loser.text.clone(),
-                    done: loser.done,
-                    at: loser.at + 1,
-                    text_at: loser.text_at,
-                    done_at: loser.done_at,
-                    from_device: loser.from_device.clone(),
-                    ..Step::default()
-                });
-            }
-            self.was.extend([mine, theirs]);
-            if take {
-                self.text.clone_from(&other.text);
-                self.text_at = other.text_at;
-                self.from_device.clone_from(&other.from_device);
-            }
-        }
-        self.was.extend(&other.was);
-        self.was.remove(&text_hash(&self.text));
-        if (other.done_at, other.done) > (self.done_at, self.done) {
-            (self.done_at, self.done) = (other.done_at, other.done);
-        }
-        if (other.removed_at, other.removed) > (self.removed_at, self.removed) {
-            (self.removed_at, self.removed) = (other.removed_at, other.removed);
-        }
-        lost
-    }
-}
-
-/// Take in another device's steps of the same task. Returns whether `mine` changed.
-pub fn merge(mine: &mut Vec<Step>, theirs: &[Step]) -> bool {
-    let mut changed = false;
-    let mut lost = Vec::new();
-    for other in theirs {
-        if let Some(step) = mine.iter_mut().find(|s| s.id == other.id) {
-            if step == other {
-                continue;
-            }
-            let before = step.clone();
-            lost.extend(step.merge(other));
-            changed |= *step != before;
-        } else {
-            mine.push(other.clone());
-            changed = true;
-        }
-    }
-    for step in lost {
-        // There already: it may have been changed or removed since.
-        if !mine.iter().any(|s| s.id == step.id) {
-            mine.push(step);
-            changed = true;
-        }
-    }
-    if changed {
-        sort(mine);
-    }
-    changed
-}
-
-fn sort(steps: &mut [Step]) {
-    steps.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
-}
 
 /// A step's text as it is saved: one line. An error if there is none, or too much.
 pub fn clean(text: &str) -> Result<String, String> {
@@ -242,12 +67,11 @@ impl Task {
         }
         let now = now_unix();
         for text in texts {
-            // Some room between them, for a text that was changed on two devices.
-            let last = self.clocks.steps.last().map_or(0, |s| s.at + 10);
+            let at = next_at(&self.clocks.steps);
             self.clocks.steps.push(Step {
                 id: new_uid(),
                 text,
-                at: last.max(now * 1000),
+                at,
                 text_at: now,
                 ..Step::default()
             });
@@ -284,67 +108,61 @@ impl Task {
     /// Change the texts of all steps, where `new` has something else. Not an edit of the
     /// task.
     pub fn rewrite_steps(&mut self, new: impl Fn(&str) -> Option<String>) -> bool {
-        let mut changed = false;
-        for s in &mut self.clocks.steps {
-            if let Some(text) = new(&s.text) {
-                let from = s.from_device.take();
-                // A removed step stays removed.
-                let removed = s.is_removed();
-                changed |= s.set_text(&text);
-                if removed {
-                    s.removed = Some(text_hash(&s.text));
-                }
-                s.from_device = from;
-            }
-        }
-        changed
+        rewrite(&mut self.clocks.steps, new)
     }
 
     /// The steps `then` (the same task at an earlier time) had and that are gone or not the
     /// same now.
     pub fn steps_differ(&self, then: &Task) -> bool {
-        then.steps().any(|old| {
-            !self
-                .steps()
-                .any(|s| s.id == old.id && s.text == old.text && s.done == old.done)
-        })
+        differ(&self.clocks.steps, &then.clocks.steps)
     }
 
     /// Bring back the steps `then` had, as they were. Newer ones stay.
     pub fn restore_steps(&mut self, then: &Task) {
-        for old in then.steps() {
-            if let Some(s) = self.clocks.steps.iter_mut().find(|s| s.id == old.id) {
-                s.set_text(&old.text);
-                s.set_done(old.done);
-                s.set_removed(false);
-            } else {
-                self.clocks.steps.push(old.clone());
-            }
-        }
-        sort(&mut self.clocks.steps);
+        restore(&mut self.clocks.steps, &then.clocks.steps);
     }
 }
 
-/// When each field of a task was last changed, and its steps.
+/// When each field of a task was last changed, and its steps and AI notes.
 ///
-/// The steps are here because of older versions of hubba. One that is still running (an
+/// The lists are here because of older versions of hubba. One that is still running (an
 /// AI app keeps `hubba mcp` open for days after an update) reads the file and writes it
 /// back without the fields it doesn't know. But it does keep every clock, whatever it is
-/// called. So in the file the steps are a clock named [`STEPS`], whose `name` holds them
-/// as JSON.
+/// called. So in the file each list is a clock ([`STEPS`], [`AI_NOTES`]), whose `name`
+/// holds it as JSON.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Clocks {
     fields: BTreeMap<String, Clock>,
-    pub(crate) steps: Vec<Step>,
+    pub(crate) steps: Vec<Entry>,
+    pub(crate) ai_notes: Vec<Entry>,
 }
 
 const STEPS: &str = "steps";
-const UNREADABLE: &str = "steps-unreadable";
+const AI_NOTES: &str = "ai_notes";
 
 impl Clocks {
-    /// Neither clocks nor steps.
+    /// Neither clocks nor lists.
     pub fn nothing(&self) -> bool {
-        self.fields.is_empty() && self.steps.is_empty()
+        self.fields.is_empty() && self.lists().all(|(_, list)| list.is_empty())
+    }
+
+    fn lists(&self) -> impl Iterator<Item = (&'static str, &Vec<Entry>)> {
+        [(STEPS, &self.steps), (AI_NOTES, &self.ai_notes)].into_iter()
+    }
+
+    /// Every step and AI note, also the removed ones.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.steps.iter().chain(&self.ai_notes)
+    }
+
+    pub fn entries_mut(&mut self) -> impl Iterator<Item = &mut Entry> {
+        self.steps.iter_mut().chain(&mut self.ai_notes)
+    }
+
+    /// Take in another device's lists of the same task. Returns whether anything changed.
+    pub fn merge_lists(&mut self, theirs: &Clocks) -> bool {
+        let steps = merge(&mut self.steps, &theirs.steps);
+        merge(&mut self.ai_notes, &theirs.ai_notes) || steps
     }
 }
 
@@ -368,13 +186,13 @@ impl Serialize for Clocks {
         for (field, clock) in &self.fields {
             map.serialize_entry(field, clock)?;
         }
-        if !self.steps.is_empty() {
-            let name = serde_json::to_string(&self.steps).map_err(serde::ser::Error::custom)?;
+        for (called, list) in self.lists().filter(|(_, list)| !list.is_empty()) {
+            let name = serde_json::to_string(list).map_err(serde::ser::Error::custom)?;
             let clock = Clock {
                 name,
                 ..Clock::default()
             };
-            map.serialize_entry(STEPS, &clock)?;
+            map.serialize_entry(called, &clock)?;
         }
         map.end()
     }
@@ -383,20 +201,28 @@ impl Serialize for Clocks {
 impl<'de> Deserialize<'de> for Clocks {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut fields = BTreeMap::<String, Clock>::deserialize(d)?;
-        let steps = fields.remove(STEPS).map_or_default(|c| {
-            serde_json::from_str(&c.name).unwrap_or_else(|_| {
-                // Broken: the rest of the board is fine, and what is here is kept.
-                fields.insert(UNREADABLE.to_owned(), c);
-                Vec::new()
+        let mut list = |called: &str| {
+            fields.remove(called).map_or_default(|c| {
+                serde_json::from_str(&c.name).unwrap_or_else(|_| {
+                    // Broken: the rest of the board is fine, and what is here is kept.
+                    fields.insert(format!("{called}-unreadable"), c);
+                    Vec::new()
+                })
             })
-        });
-        Ok(Self { fields, steps })
+        };
+        let (steps, ai_notes) = (list(STEPS), list(AI_NOTES));
+        Ok(Self {
+            fields,
+            steps,
+            ai_notes,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entries::text_hash;
     use crate::model::Board;
     use crate::sync::{mark_arrived, merge as merge_boards, stamp, to_share, Me};
 

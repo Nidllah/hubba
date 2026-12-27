@@ -82,6 +82,8 @@ enum Undo {
     Card(Move),
     /// A step removed from a task (T-199).
     Step(u64, String),
+    /// An AI note removed from a task (T-232).
+    AiNote(u64, String),
 }
 
 struct Toast {
@@ -124,7 +126,8 @@ impl Safety {
                 | Undo::Picture(id, _)
                 | Undo::Moved(id, ..)
                 | Undo::Note(id, _)
-                | Undo::Step(id, _),
+                | Undo::Step(id, _)
+                | Undo::AiNote(id, _),
             ) => to_new(id),
             Some(Undo::Tag { tasks: ids, .. } | Undo::Archive(ids)) => {
                 ids.iter_mut().for_each(to_new);
@@ -337,6 +340,16 @@ pub fn step_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, step
     );
 }
 
+/// An AI note was removed from a task: say so, with "Undo" (T-232).
+pub fn ai_note_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, note: String) {
+    show_toast(
+        plugin,
+        ctx,
+        "AI note removed".into(),
+        Some(Undo::AiNote(id, note)),
+    );
+}
+
 /// A board was taken back to an older version: say so, with "Undo" (T-178).
 pub fn restored(
     plugin: &mut TasksPlugin,
@@ -416,6 +429,11 @@ fn undo(plugin: &mut TasksPlugin, ctx: &egui::Context, u: Undo) {
             plugin
                 .store
                 .update(|b| b.get_mut(id).map(|t| t.remove_step(&step, false)));
+        }
+        Undo::AiNote(id, note) => {
+            plugin
+                .store
+                .update(|b| b.get_mut(id).map(|t| t.remove_ai_note(&note, false)));
         }
         Undo::Restore(before) => {
             plugin.store.update(|b| crate::restore::undo(b, &before));
