@@ -1,11 +1,14 @@
-**The first real hubba for Android: send things to your computer.**
+**Your task boards, on the phone.**
 
-- Pictures, camera, files and copied text, with one tap.
-- Share to hubba from any other app, without opening hubba.
-- What your computer sends lands in Download/hubba.
-- It rests when you leave it, so it uses no battery then.
+- See your boards, add tasks, tick off steps, move them along and write notes.
+- A task comes up as a sheet. Swipe up and it takes the whole screen.
+- What you change on the phone comes to the computer, and the other way round. It works
+  without wifi too: the changes go across the next time the two meet.
+- If a task was changed in both places, both versions are kept.
+- The dark behind a question now reaches the edges of the screen.
+- It no longer says "Not on wifi" for a moment when it starts.
 
-Needs Android 10 or newer, and hubba 0.2.25 or newer on the computer. Your task board comes
-to the phone next. **This is not a version of hubba for computers.**
+Needs Android 10 or newer. The boards were tried with hubba 0.2.36 on the computer, so update
+that one first if it is older. **This is not a version of hubba for computers.**
 
-If you had "hubba test": uninstall it, and pair the phone once more.
+Install it on top of 0.1.0: the phone stays paired.

@@ -13,7 +13,7 @@ android {
         targetSdk = 36
         versionCode = (findProperty("build") as String?)?.toInt() ?: 1
         // The app's own, not the desktop's. Raised by hand before it is published.
-        versionName = "0.1.0"
+        versionName = "0.2.0"
     }
     buildTypes {
         release {
