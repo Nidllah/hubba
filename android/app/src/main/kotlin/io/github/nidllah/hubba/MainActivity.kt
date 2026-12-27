@@ -16,6 +16,7 @@ import android.os.ext.SdkExtensions
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -27,8 +28,6 @@ class MainActivity : Activity(), Doing {
     private lateinit var ui: Ui
     private lateinit var screen: Screen
     private lateinit var top: FrameLayout
-    /** What [top] was made for. */
-    private var titled: String? = null
     private lateinit var scroll: ScrollView
     private lateinit var items: Items
     private lateinit var tabs: LinearLayout
@@ -36,6 +35,9 @@ class MainActivity : Activity(), Doing {
     private lateinit var low: LinearLayout
     private lateinit var plus: View
     private var undo: View? = null
+    /** The open task is on it, and those it was opened from by a link. */
+    private lateinit var card: Card
+    private val open = ArrayDeque<OpenTask>()
     private lateinit var question: Sheet
     private lateinit var pairing: Sheet
     private lateinit var devices: Page
@@ -63,18 +65,11 @@ class MainActivity : Activity(), Doing {
         ui = Ui(this)
         screen = Screen(this, ui)
         devices = DevicesPage(ui, this)
-        tasks = TasksPage(ui, this) { key, uid -> show(TaskPage(ui, this, key, uid, tasks)) }
+        tasks = TasksPage(ui, this)
         page = if (saved?.getBoolean("tasks") == true) tasks else devices
         with(ui) {
             top = FrameLayout(context).pad(8, 6)
-            val list = column().pad(16, 8).apply {
-                // Where the focus goes when a field is left. Otherwise Android gives it to the next one.
-                isFocusableInTouchMode = true
-                // (A field that is being written in reaches a bit further out than its text.)
-                clipToPadding = false
-                defaultFocusHighlightEnabled = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
+            val list = list()
             items = Items(list)
             scroll = ScrollView(context).apply {
                 isFillViewport = true
@@ -98,11 +93,13 @@ class MainActivity : Activity(), Doing {
             screen.page.addView(middle, LinearLayout.LayoutParams(FILL, 0, 1f))
             screen.page.addView(tabs, LinearLayout.LayoutParams(FILL, WRAP))
         }
+        card = Card(ui, screen.card, ::taskClosed)
         question = Sheet(ui, screen.over)
         pairing = Sheet(ui, screen.over)
         setContentView(screen.root)
         screen.onBack(this, ::back)
         frame()
+        saved?.getString("task")?.let { open += OpenTask(ui, this, saved.getString("called").orEmpty(), it) }
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -110,7 +107,9 @@ class MainActivity : Activity(), Doing {
         out.putString("to", sendingTo?.first)
         out.putString("name", sendingTo?.second)
         out.putString("picture", picture?.toString())
-        out.putBoolean("tasks", page === tasks || page.behind != null)
+        out.putBoolean("tasks", page === tasks)
+        out.putString("task", open.lastOrNull()?.uid)
+        out.putString("called", open.lastOrNull()?.key)
     }
 
     override fun onStart() {
@@ -118,6 +117,8 @@ class MainActivity : Activity(), Doing {
         HubbaService.open(this, changed)
         page.opened()
         Boards.refresh()
+        // (None: what was written in a note field, when Android closed the app, is a note.)
+        open.lastOrNull()?.opened() ?: Boards.ask("open")
         draw()
     }
 
@@ -133,10 +134,7 @@ class MainActivity : Activity(), Doing {
     // --- Going between the pages ---------------------------------------------------------
 
     override fun show(page: Page) {
-        currentFocus?.let {
-            it.clearFocus()
-            it.hideKeyboard()
-        }
+        card.close()
         this.page.left()
         this.page.scrolled = scroll.scrollY
         this.page = if (page is DevicesPage) devices else page
@@ -147,11 +145,53 @@ class MainActivity : Activity(), Doing {
         scroll.post { scroll.scrollTo(0, this.page.scrolled) }
     }
 
+    override fun openTask(called: String, uid: String) {
+        // What was being written is saved.
+        currentFocus?.let {
+            it.clearFocus()
+            it.hideKeyboard()
+        }
+        open.removeAll { it.uid == uid }
+        open += OpenTask(ui, this, called, uid).also { it.opened() }
+        card.toTop()
+        drawTask()
+    }
+
+    override fun closeTask() = card.close()
+
+    private fun taskClosed() {
+        open.clear()
+        screen.page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        // (What was written in the note field becomes a note.)
+        Boards.ask("open")
+        undo?.let {
+            card.removeView(it)
+            low.addView(it)
+        }
+    }
+
+    private fun drawTask() {
+        val task = open.lastOrNull() ?: return
+        card.show(task.key, task.items(), task::askMore)
+        // Those who hear the screen shouldn't end up under it.
+        screen.page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
     /** Returns whether there was somewhere to go. */
     private fun back(): Boolean {
         if (pairing.back() || question.back()) return true
+        if (open.size > 1) {
+            open.removeLast()
+            val before = open.removeLast()
+            openTask(before.key, before.uid)
+            return true
+        }
+        if (card.isOpen) {
+            card.close()
+            return true
+        }
         if (page === devices) return false
-        show(page.behind ?: devices)
+        show(devices)
         return true
     }
 
@@ -166,15 +206,9 @@ class MainActivity : Activity(), Doing {
     private fun frame() = with(ui) {
         top.removeAllViews()
         val title = page.title
-        titled = title
         top.addView(
             if (title != null) {
-                val more = page.more?.let { iconButton(Icon.MORE, "More", does = it) }
-                row(
-                    iconButton(Icon.BACK, "Back") { back() },
-                    heading(title).stretch().margins(start = 6),
-                    *listOfNotNull(more).toTypedArray(),
-                )
+                row(iconButton(Icon.BACK, "Back") { back() }, heading(title).margins(start = 6))
             } else {
                 row(name().stretch().margins(start = 12), iconButton(Icon.SETTINGS, "Settings") { show(SettingsPage(ui, this@MainActivity)) })
             },
@@ -233,7 +267,7 @@ class MainActivity : Activity(), Doing {
             return
         }
         items.show(page.items(state))
-        if (page.title != titled) frame()
+        drawTask()
         val can = page.plus
         plus.visibility = if (can != null) View.VISIBLE else View.GONE
         plus.contentDescription = can?.first
@@ -270,13 +304,18 @@ class MainActivity : Activity(), Doing {
         }.wide().margins(start = 12, end = 12, bottom = 12)
         removeUndo()
         undo = bar
-        low.addView(bar)
+        // On top of an open task, not under it.
+        if (card.isOpen) {
+            card.addView(bar, FrameLayout.LayoutParams(FILL, WRAP, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(12)) })
+        } else {
+            low.addView(bar)
+        }
         bar.postDelayed({ if (undo === bar) removeUndo() }, 7_000)
         Unit
     }
 
     private fun removeUndo() {
-        undo?.let(low::removeView)
+        undo?.let { (it.parent as? ViewGroup)?.removeView(it) }
         undo = null
     }
 

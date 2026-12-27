@@ -16,6 +16,9 @@ import kotlin.math.roundToInt
 /** What the person can do on a page that needs the phone: pick files, open another app… */
 interface Doing {
     fun show(page: Page)
+    /** On top of the page. [called]: what it says until hubba has looked for it. */
+    fun openTask(called: String, uid: String)
+    fun closeTask()
     fun pickPictures(to: Device)
     fun takePicture(to: Device)
     fun pickFiles(to: Device)
@@ -34,23 +37,15 @@ interface Doing {
 }
 
 /** [title]: over a page that is opened from another one. None: a tab. */
-abstract class Page(protected val ui: Ui, protected val doing: Doing, title: String? = null) {
-    open val title: String? = title
-
+abstract class Page(protected val ui: Ui, protected val doing: Doing, val title: String? = null) {
     /** What is on it now. */
     abstract fun items(state: JSONObject): List<Item>
 
     open fun opened() {}
     open fun left() {}
 
-    /** Where "back" goes. None: the first tab. */
-    open val behind: Page? = null
-
     /** What the round + button makes, and that it can now. */
     open val plus: Pair<String, () -> Unit>? = null
-
-    /** What the three dots in the corner show. */
-    open val more: (() -> Unit)? = null
 
     /** How far down the person was, for when they come back. */
     var scrolled = 0

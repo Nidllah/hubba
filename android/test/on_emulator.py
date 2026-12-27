@@ -290,6 +290,13 @@ until("done on the computer", lambda: computer.task("From the phone")["status"] 
 press("Undo")
 until("not done after all", lambda: computer.task("From the phone")["status"] == "todo")
 press(f"{key} · ")
+hint = "Swipe up for the whole task"
+until("the task comes up over the board", lambda: find(hint))
+picture("9-task")
+sh("input swipe 500 1700 500 900 200")
+until("swiped up, it takes the whole screen", lambda: find("Write a note") and not find(hint))
+sh("input swipe 500 900 500 1700 200")
+until("and down again", lambda: find(hint))
 press("Mark step “Fill the can” as done")
 until("the step is done on the computer", lambda: computer.task("Water the tomatoes")["steps_done"] == [1, 2])
 press("Describe it")
@@ -297,10 +304,10 @@ write("Every morning")
 until("saved without a button", lambda: computer.task("Water the tomatoes")["description"] == "Every morning")
 press("Write a note")
 write("Dry today")
-picture("9-task")
+picture("9-task-whole")
 # (One closes the keyboard, if there is one.)
 for _ in range(3):
-    if find("Devices"):
+    if not find("Make it bigger or smaller"):
         break
     sh("input keyevent KEYCODE_BACK")
 until("a note that nobody sent is a note", lambda: computer.task("Water the tomatoes")["notes"] == ["Dry today"])
