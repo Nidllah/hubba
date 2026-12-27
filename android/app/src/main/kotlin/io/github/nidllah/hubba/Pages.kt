@@ -59,7 +59,7 @@ abstract class Page(protected val ui: Ui, protected val doing: Doing, title: Str
         HubbaService.ask(JSONObject().put("t", what).apply(more))
 
     /** Says what is missing before anything can work, or null. */
-    protected fun trouble(state: JSONObject): Item? {
+    protected fun trouble(): Item? {
         val problem = HubbaService.problem
         return when {
             problem != null -> notice("problem", Icon.CLOSE, "hubba can't start", problem)
@@ -74,7 +74,7 @@ abstract class Page(protected val ui: Ui, protected val doing: Doing, title: Str
                 }
             }
 
-            state.length() > 0 && state.optJSONObject("network") == null -> notice(
+            HubbaService.noWifi -> notice(
                 "no wifi", Icon.WIFI, "Not on wifi", "Connect the phone to the same wifi as your computer.",
             )
 
@@ -139,7 +139,7 @@ class DevicesPage(ui: Ui, doing: Doing) : Page(ui, doing) {
     }
 
     override fun items(state: JSONObject): List<Item> {
-        val trouble = trouble(state)
+        val trouble = trouble()
         val paired = HubbaService.devices().filter { it.paired }.sortedByDescending { it.connected }
         if (paired.isEmpty()) return listOfNotNull(trouble ?: welcome().takeIf { state.length() > 0 })
         val to = paired.firstOrNull { it.id == chosen && it.connected } ?: paired.first()
@@ -354,7 +354,7 @@ class AddPage(ui: Ui, doing: Doing) : Page(ui, doing, "Add a computer") {
     fun added(): Device? = HubbaService.devices().firstOrNull { it.paired && it.id !in before }
 
     override fun items(state: JSONObject): List<Item> {
-        trouble(state)?.let { return listOf(it) }
+        trouble()?.let { return listOf(it) }
         val network = state.optJSONObject("network") ?: return emptyList()
         if (network.getString("state") != "trusted") return listOf(question(network.getString("id")))
         val found = HubbaService.devices().filter { !it.paired }
@@ -517,12 +517,12 @@ class SettingsPage(ui: Ui, doing: Doing) : Page(ui, doing, "Settings") {
 
     private fun wifi(network: JSONObject?): Item {
         val how = network?.optString("state")
-        return group("wifi", "This wifi", network?.optString("id") + how) {
+        return group("wifi", "This wifi", network?.optString("id") + how + HubbaService.waking) {
             with(ui) {
                 addView(
                     text(
                         when (how) {
-                            null -> "Not on wifi"
+                            null -> if (HubbaService.waking) "One moment…" else "Not on wifi"
                             "trusted" -> "You said it is yours"
                             else -> "Only your own computers can see the phone"
                         },

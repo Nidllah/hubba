@@ -378,7 +378,10 @@ until("and the other way", lambda: find("Mark “At home meanwhile” as done"))
 press("Settings")
 until("and nobody else can see the phone", lambda: find("Only your own computers can see the phone"))
 
-log = sh("logcat -d", check=False)
-assert "FATAL EXCEPTION" not in log and "Fatal signal" not in log, log[-20000:]
-assert f"ANR in {APP}" not in log, "hubba hung for a while"
+# Android's own apps crash now and then as well: shown, so nobody has to guess whose it was.
+crashes = sh("logcat -d -b crash", check=False)
+if crashes.count("\n") > 1:
+    print("crashed on the phone:", crashes, sep="\n")
+assert f"Process: {APP}," not in crashes and f">>> {APP} <<<" not in crashes, "hubba crashed"
+assert f"ANR in {APP}" not in sh("logcat -d", check=False), "hubba hung for a while"
 print("ALL OK")

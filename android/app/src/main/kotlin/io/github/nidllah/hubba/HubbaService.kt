@@ -100,7 +100,7 @@ class HubbaService : Service() {
             NotificationChannel(ARRIVED, "Received", NotificationManager.IMPORTANCE_DEFAULT),
         )
         try {
-            startForeground(1, running("Starting"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            startForeground(1, running(STARTING), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } catch (e: IllegalStateException) {
             // Android restarted us at a moment when it doesn't allow this.
             Log.w(TAG, "can't run in the background now", e)
@@ -135,6 +135,7 @@ class HubbaService : Service() {
         watchNetworks()
         registerReceiver(this.power, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         running = this
+        main.postDelayed(settle, SETTLING)
         thread(name = "hubba-changes") { follow() }
     }
 
@@ -149,8 +150,10 @@ class HubbaService : Service() {
     override fun onDestroy() {
         stopping = true
         main.removeCallbacks(rest)
+        main.removeCallbacks(settle)
         if (running === this) {
             running = null
+            settled = false
             unregisterReceiver(power)
             val connectivity = getSystemService(ConnectivityManager::class.java)
             connectivity.unregisterNetworkCallback(networkCallback)
@@ -226,6 +229,7 @@ class HubbaService : Service() {
             main.post {
                 if (stopping) return@post
                 state = now
+                if (now.optJSONObject("network") != null) settled = true
                 history(this).follow(now.list("transfers"))
                 val moving = now.list("transfers").filter { it.getString("state") == "running" }
                 stayAwake(moving.isNotEmpty())
@@ -233,14 +237,19 @@ class HubbaService : Service() {
                     .any { !it.getBoolean("incoming") && it.getString("state") in History.UNFINISHED }
                 if (wasSending && !sending && !stopping) inFiles(outgoing::clearOld)
                 wasSending = sending
-                val text = summary(now)
-                if (text != shown) {
-                    shown = text
-                    getSystemService(NotificationManager::class.java).notify(1, running(text))
-                }
-                tell()
+                changed()
             }
         }
+    }
+
+    /** The notification and the screens show what is so now. */
+    private fun changed() {
+        val text = summary(state)
+        if (text != shown) {
+            shown = text
+            getSystemService(NotificationManager::class.java).notify(1, running(text))
+        }
+        tell()
     }
 
     private var shown = ""
@@ -269,7 +278,7 @@ class HubbaService : Service() {
     }
 
     private fun summary(s: JSONObject): String {
-        s.optJSONObject("network") ?: return "Not on wifi"
+        s.optJSONObject("network") ?: return if (waking) STARTING else "Not on wifi"
         val connected = s.list("devices").filter { it.getBoolean("paired") && it.getBoolean("connected") }
         return when {
             connected.isEmpty() -> "No computer connected"
@@ -330,6 +339,12 @@ class HubbaService : Service() {
         }
     }
 
+    /** No wifi has turned up since hubba started, so there is none. */
+    private val settle = Runnable {
+        settled = true
+        changed()
+    }
+
     private fun watchNetworks() {
         val local = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -370,6 +385,9 @@ class HubbaService : Service() {
         const val ARRIVED = "arrived"
         private const val RUNNING = "running"
         private const val STOP = "stop"
+        private const val STARTING = "Starting"
+        /** Finding out which wifi the phone is on takes a moment, in milliseconds. */
+        private const val SETTLING = 2_000L
         private val main = Handler(Looper.getMainLooper())
 
         /** Set and read on the main thread, like everything below. */
@@ -379,6 +397,15 @@ class HubbaService : Service() {
             private set
         var problem: String? = null
             private set
+
+        /** hubba has had the time to find the wifi, if there is one. */
+        private var settled = false
+
+        /** It has just started, and doesn't know yet whether there is a wifi. */
+        val waking get() = problem == null && !settled
+
+        /** There is no wifi. Not said while [waking]: it would be wrong most of the time. */
+        val noWifi get() = settled && state.length() > 0 && state.optJSONObject("network") == null
 
         private var history: History? = null
 
