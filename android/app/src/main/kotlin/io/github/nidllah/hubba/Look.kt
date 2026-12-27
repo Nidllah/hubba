@@ -43,6 +43,9 @@ class Look private constructor(val id: String, look: JSONObject) {
         val choices = c.getInt("choices")
         val chosen = c.getInt("chosen")
         val onChosen = c.getInt("on_chosen")
+        /** Who wrote a note: an AI or the person. */
+        val noteAi = c.getInt("note_ai")
+        val noteMine = c.getInt("note_mine")
     }
 
     /** In dp. */

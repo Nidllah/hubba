@@ -534,6 +534,7 @@ fn card(b: &Board, t: &Task, p: &Palette) -> Value {
         "days": days.filter(|d| *d >= model::DAYS_SHOWN),
         "long": days.is_some_and(|d| d >= model::DAYS_LONG),
         "conflict": b.has_conflict(t),
+        "news": t.news(),
     })
 }
 
@@ -697,6 +698,7 @@ mod tests {
         ] {
             p.ask(&ask).unwrap();
         }
+        assert_eq!(p.state()["columns"]["in_progress"][0]["news"], "Dry today");
         // Meanwhile at home, with the same number.
         p.computer.1.store.update(|b| {
             let id = b.create("Mow the lawn").id;

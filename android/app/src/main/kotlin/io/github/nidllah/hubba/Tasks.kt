@@ -666,24 +666,65 @@ class OpenTask(
 
     // --- Notes ---------------------------------------------------------------------------
 
+    /** The tab with what an AI needs to know is the one that shows. */
+    private var forAi = false
+
     private fun notes(t: JSONObject): List<Item> {
-        val notes = t.list("notes").mapIndexed { i, n ->
-            val who = n.getString("author").let { if (it == "me") "You" else it }
-            Item("note $i", n.toString()) {
-                with(ui) {
-                    val words = Linked(this, ::link)
-                    words.show(n.getString("text"), n.list("links"))
-                    if (n.list("links").isNotEmpty()) words.setOnClickListener { words.openPressed() }
-                    card(muted("$who · ${time(n.getLong("at") * 1000)}", size.caption).margins(bottom = 3), words)
-                        .margins(bottom = 9)
-                }
+        val (notes, aiNotes) = t.list("notes") to t.list("ai_notes")
+        fun counted(what: String, n: Int) = if (n == 0) what else "$what ($n)"
+        val names = listOf(counted("Notes", notes.size), counted("AI notes", aiNotes.size))
+        val tabs = Item("notes", names to forAi) {
+            with(ui) {
+                row(
+                    choices(names, if (forAi) 1 else 0) {
+                        forAi = it == 1
+                        doing.redraw()
+                    }.stretch(),
+                    iconButton(Icon.HELP, "What are AI notes?") { explainNotes(t) },
+                    gap = 4,
+                ).wide().margins(top = 8, bottom = 10)
             }
         }
+        if (forAi) {
+            val none = Item("no ai notes") {
+                with(ui) { muted("Nothing here yet. Your AI writes here what it needs to carry on.").pad(4, 8) }
+            }
+            return listOf(tabs) + aiNotes.mapIndexed { i, n -> note("ai note $i", n) }.ifEmpty { listOf(none) }
+        }
         val asked = !t.isNull("waiting")
-        return listOf(label("notes", "Notes")) + notes + Item(
+        return listOf(tabs) + notes.mapIndexed { i, n -> note("note $i", n) } + Item(
             "write note",
             update = { it.findViewWithTag<EditText>("note").hint = if (asked) "Write your answer…" else "Write a note…" },
         ) { writeNote(t.words("draft").orEmpty()) }
+    }
+
+    /** One of either kind: those for an AI have a title. */
+    private fun note(key: String, n: JSONObject) = Item(key, n.toString()) {
+        with(ui) {
+            val mine = n.getString("author") == "me"
+            val tone = if (mine) color.noteMine else color.noteAi
+            val words = Linked(this, ::link)
+            words.show(n.getString("text"), n.list("links"))
+            if (n.list("links").isNotEmpty()) words.setOnClickListener { words.openPressed() }
+            val by = row(
+                text(if (mine) "You" else n.getString("author"), size.caption, tone, look.name),
+                muted(" · ${time(n.getLong("at") * 1000)}", size.caption),
+            ).margins(bottom = 3)
+            val title = n.words("title")?.let { text(it, size.body, letters = look.bold).margins(bottom = 2) }
+            card(*listOfNotNull(title, by, words).toTypedArray()).margins(bottom = 9).apply { edge(tone) }
+        }
+    }
+
+    private fun explainNotes(t: JSONObject) {
+        val texts = t.getJSONArray("help")
+        doing.ask(
+            cancel = doing::closeQuestion,
+            listOf("Notes", "AI notes").mapIndexed { i, name ->
+                Item(name) {
+                    with(ui) { column(heading(name), text(texts.getString(i)).margins(top = 4)).wide().margins(bottom = 16) }
+                }
+            } + Item("ok") { with(ui) { button("OK", does = doing::closeQuestion).wide() } },
+        )
     }
 
     /** What is in it is kept if the app is left, and is a note once the task is. */

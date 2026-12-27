@@ -130,6 +130,13 @@ enum class Icon(val draw: Path.() -> Unit) {
         addCircle(10.5f, 10.5f, 6f, Path.Direction.CW)
         line(15f, 15f, 20f, 20f)
     }),
+    HELP({
+        addCircle(12f, 12f, 9f, Path.Direction.CW)
+        moveTo(9.3f, 9.8f)
+        cubicTo(9.3f, 6.2f, 14.9f, 6.4f, 14.7f, 9.8f)
+        cubicTo(14.6f, 11.6f, 12f, 11.8f, 12f, 13.8f)
+        addCircle(12f, 16.7f, 0.4f, Path.Direction.CW)
+    }),
     DONE({ line(5f, 12.5f, 10f, 17.5f, 19f, 7.5f) }),
     WIFI({
         moveTo(3f, 9.5f)
