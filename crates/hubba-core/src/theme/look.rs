@@ -250,8 +250,10 @@ pub struct TagLook {
 pub struct NoteColors {
     pub fill: [Color32; 2],
     pub name: [Color32; 2],
-    /// The line around (or beside) a note.
+    /// The line around a note.
     pub line: Color32,
+    /// The edge that says at a glance who wrote it (T-232).
+    pub edge: [Color32; 2],
 }
 
 /// The task board: columns and the cards on them.
@@ -524,6 +526,7 @@ impl Palette {
                 fill: [hex(0x151920); 2],
                 name: [muted; 2],
                 line: Color32::TRANSPARENT,
+                edge: [accent, success],
             },
             shadow: Color32::from_black_alpha(90),
             board: BoardColors {
@@ -584,6 +587,7 @@ impl Palette {
                 fill: [hex(0xeef0f4); 2],
                 name: [muted; 2],
                 line: Color32::TRANSPARENT,
+                edge: [accent, success],
             },
             board: BoardColors {
                 columns: [hex(0xe8ebf0); 3],

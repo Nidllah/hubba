@@ -20,6 +20,27 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.37 (2026-12-27)
+
+### Features
+
+- **Notes and AI notes.** Short notes for you, the full context for your AI in a tab of its own.
+  - Open a task to see the two tabs. The question mark beside them explains the difference.
+  - You can read, change and remove the AI's notes. They are found by the search too.
+  - Your AI learns to keep the notes for you short and put the details in AI notes.
+- **The latest note on every card.** You see what happened last without opening the task.
+  - Turn it off in Settings, under Plugins.
+
+### Improvements
+
+- **Notes show who wrote them with a colour.** Yours and the AI's have different edges, in every theme.
+
+### Bug fixes
+
+- **A stranger can't learn your computer's name.** The other device now has to prove who it is first.
+  - Before, someone who had taken over a paired device's old address on the network could see
+    the name when hubba tried to connect. hubba hung up before anything else was sent.
+
 ## 0.2.36 (2026-12-26)
 
 ### Improvements

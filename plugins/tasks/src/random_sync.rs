@@ -144,6 +144,8 @@ fn change(d: &mut Device, r: &mut Random, n: usize, log: &mut Vec<String>) {
         (17, Some(id)) => {
             let t = b.get_mut(id).unwrap();
             let _ = t.add_steps(&[format!("step {n}")]);
+            let title = ["Decided", "Setup"][r.below(2)];
+            let _ = t.save_ai_note(title, &format!("text {n}"), "Claude");
         }
         (18, Some(id)) => {
             let keys: Vec<String> = b.tasks.iter().map(Task::key).collect();
@@ -236,10 +238,11 @@ fn picture(b: &Board) -> BTreeMap<String, String> {
             .map(|i| (i.id.as_str(), i.removed))
             .collect();
         let steps: Vec<&str> = t.steps().map(|s| s.text.as_str()).collect();
+        let ai: Vec<_> = t.ai_notes().map(|n| (&n.title, &n.text)).collect();
         m.insert(
             t.uid.clone(),
             format!(
-                "{} {} {:?} {:?} {:?} {:?} {} {:?} {gone} {} {notes:?} {pics:?} {steps:?}",
+                "{} {} {:?} {:?} {:?} {:?} {} {:?} {gone} {} {notes:?} {pics:?} {steps:?} {ai:?}",
                 t.id,
                 t.key(),
                 t.title,

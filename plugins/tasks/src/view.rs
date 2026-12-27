@@ -42,6 +42,9 @@ pub struct View {
     /// [`FOLD_HEIGHT`].
     #[serde(default, skip_serializing_if = "all_default")]
     pub fold_heights: [Option<f32>; 3],
+    /// Leave out the sentence from the newest note on every card (T-232).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_card_notes: bool,
     /// Notes being written but not added yet, by task id (T-92). Saved as you type so
     /// nothing is lost; added to the task when you leave it (or at the next start).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

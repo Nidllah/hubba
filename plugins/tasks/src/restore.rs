@@ -24,7 +24,8 @@ pub struct Changed {
     pub id: u64,
     /// The task as it was, with today's number and key.
     pub then: Task,
-    /// What differs: names as in [`crate::sync::FIELDS`], "images" and "steps".
+    /// What differs: names as in [`crate::sync::FIELDS`], "images", "steps" and
+    /// "ai_notes".
     pub fields: Vec<&'static str>,
 }
 
@@ -177,6 +178,9 @@ fn differs(then: &Task, now: &Task) -> Vec<&'static str> {
     if now.steps_differ(then) {
         v.push("steps");
     }
+    if now.ai_notes_differ(then) {
+        v.push("ai_notes");
+    }
     v
 }
 
@@ -210,7 +214,7 @@ pub fn compare(now: &Board, then: &Board, board: &str) -> Comparison {
     c
 }
 
-/// Give `t` the contents it had. Steps, notes and pictures are only added.
+/// Give `t` the contents it had. Steps, (AI) notes and pictures are only added.
 fn put_back(t: &mut Task, then: &Task) {
     t.title.clone_from(&then.title);
     t.description.clone_from(&then.description);
@@ -228,6 +232,7 @@ fn put_back(t: &mut Task, then: &Task) {
         }
     }
     t.restore_steps(then);
+    t.restore_ai_notes(then);
     for n in &then.notes {
         let h = note_hash(n);
         if !t.taken_back.contains(&h) && !t.notes.iter().any(|x| note_hash(x) == h) {
@@ -308,6 +313,16 @@ pub fn undo(now: &mut Board, before: &Before) {
             .collect();
         for id in brought {
             t.remove_step(&id, true);
+        }
+        let brought: Vec<String> = old
+            .clocks
+            .ai_notes
+            .iter()
+            .filter(|n| n.is_removed())
+            .map(|n| n.id.clone())
+            .collect();
+        for id in brought {
+            t.remove_ai_note(&id, true);
         }
         put_back(t, old);
     }

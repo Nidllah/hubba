@@ -13,6 +13,7 @@ use hubba_core::time::now_unix;
 use hubba_core::PluginContext;
 use serde::Deserialize;
 
+use crate::ai_notes::AiNote;
 use crate::links::To;
 use crate::model::{same_tag, Board, Kind, Note, Priority, Status, Task};
 use crate::{example, links, model, quick, sync, ui, PicturesOf, TasksPlugin};
@@ -449,6 +450,8 @@ impl PhoneTasks {
             .map(|s| json!({ "id": s.id, "text": s.text, "done": s.done }))
             .collect();
         v["notes"] = t.notes.iter().map(|n| note(b, t, n)).collect();
+        v["ai_notes"] = t.ai_notes().map(|n| ai_note(b, t, n)).collect();
+        v["help"] = json!([model::NOTES_HELP, model::AI_NOTES_HELP]);
         v["pictures"] = pictures.collect();
         v["draft"] = json!(self.plugin.view.get().note_drafts.get(&t.id));
         v
@@ -544,6 +547,16 @@ fn note(b: &Board, t: &Task, n: &Note) -> Value {
     })
 }
 
+fn ai_note(b: &Board, t: &Task, n: &AiNote) -> Value {
+    json!({
+        "title": n.title,
+        "links": links(b, t, &n.text),
+        "at": n.text_at,
+        "author": n.author,
+        "text": n.text,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,6 +604,7 @@ mod tests {
                 let t = b.create("Water the tomatoes");
                 t.tags = vec!["Garden".into(), "bug".into()];
                 t.add_steps(&["Fill the can", "Pour"]).unwrap();
+                t.save_ai_note("Decided", "Daily", "Claude").unwrap();
             });
             let phone = context(&format!("Phone-{name}"));
             let tasks = PhoneTasks::new(&phone);

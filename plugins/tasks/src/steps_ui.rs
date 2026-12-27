@@ -45,7 +45,7 @@ const GAP: f32 = 10.0;
 /// Around a row.
 const PAD: egui::Vec2 = vec2(6.0, 6.0);
 /// Room for ✎ and ✕ at the end of a row.
-const ICON: f32 = 22.0;
+pub(crate) const ICON: f32 = 22.0;
 
 /// The steps in the open task. Returns what was done, and the task whose key was clicked.
 pub(crate) fn section(
@@ -215,7 +215,7 @@ fn row(
 }
 
 /// ✎ or ✕ on the row under the mouse: grey, `hot` when the mouse is on it.
-fn small_icon(
+pub(crate) fn small_icon(
     ui: &egui::Ui,
     p: &Palette,
     r: Rect,

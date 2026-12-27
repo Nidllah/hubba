@@ -110,6 +110,7 @@ fn palette(_: Color32) -> Palette {
             fill: [note; 2],
             name: [accent; 2],
             line: hex(0x8FB09A),
+            edge: [accent, hex(0xB8862B)],
         },
         shadow: Color32::from_black_alpha(40),
         board: BoardColors {
