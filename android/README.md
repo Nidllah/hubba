@@ -21,6 +21,7 @@ app/        The app (Kotlin, no libraries)
   Ui.kt, Icons.kt   What pages are built of, drawn in that theme
   Pages.kt          The pages: Devices, Add a computer, Settings, the pairing question
   Tasks.kt          The Tasks tab, and an open task
+  Swipe.kt          Swipes to the side: to the next column, and cards that are held and thrown
   Card.kt           What an open task is on: half the screen, or swiped up to all of it
   Written.kt        A text that becomes a field when it is pressed, and saves itself
   MainActivity.kt   The two tabs, and what needs the phone: picking files, the camera…
