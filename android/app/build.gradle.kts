@@ -11,13 +11,13 @@ android {
         minSdk = 29
         // 37 needs the person's permission for the local network (ACCESS_LOCAL_NETWORK).
         targetSdk = 36
-        versionCode = (findProperty("build") as String?)?.toInt() ?: 1
+        versionCode = providers.gradleProperty("build").orNull?.toInt() ?: 1
         // The app's own, not the desktop's. Raised by hand before it is published.
         versionName = "0.3.0"
 
         // Only for the test (android/test/on_emulator.py): an older version, that finds its
         // update at a pretend GitHub on the computer it is tried from.
-        val pretend = findProperty("pretendGithub") as String?
+        val pretend = providers.gradleProperty("pretendGithub").orNull
         pretend?.let { versionName = "0.0.1" }
         buildConfigField("String", "GITHUB", "\"${pretend ?: "https://api.github.com"}\"")
         manifestPlaceholders["cleartext"] = pretend != null
