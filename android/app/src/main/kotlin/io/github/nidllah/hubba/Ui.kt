@@ -244,6 +244,16 @@ class Ui(val context: Context, val look: Look = Look.now()) {
         }
     }
 
+    /** What a page's [Items] are in. */
+    fun list() = column().pad(16, 8).apply {
+        // Where the focus goes when a field is left. Otherwise Android gives it to the next one.
+        isFocusableInTouchMode = true
+        // (A field that is being written in reaches a bit further out than its text.)
+        clipToPadding = false
+        defaultFocusHighlightEnabled = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
     fun space(high: Int) = Space(context).apply {
         layoutParams = LinearLayout.LayoutParams(FILL, dp(high))
     }

@@ -36,7 +36,7 @@ private fun picture(icon: Icon, ui: Ui, title: String, text: String, vararg more
 }
 
 /** The second tab: one board at a time, one column at a time. */
-class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: String) -> Unit) : Page(ui, doing) {
+class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
     /** The column the person chose. Before that: where the work is. */
     private var column: String? = null
     private var most = MOST
@@ -47,8 +47,6 @@ class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: Strin
 
     override fun opened() {
         since = System.currentTimeMillis()
-        // No task is open any more. (What was written in its note field becomes a note.)
-        Boards.ask("open")
     }
 
     override val plus get() = if (Boards.state?.board() != null) "New task" to ::askNew else null
@@ -207,7 +205,7 @@ class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: Strin
                     gravity = Gravity.TOP
                     words.pad(0, 12)
                     setPadding(dp(2), 0, dp(14), 0)
-                    press(box(color.card, line = color.line)) { open(t.getString("key"), uid) }
+                    press(box(color.card, line = color.line)) { doing.openTask(t.getString("key"), uid) }
                 }.wide().margins(bottom = 9)
             }
         }
@@ -300,18 +298,15 @@ class TasksPage(ui: Ui, doing: Doing, private val open: (key: String, uid: Strin
 class OpenTask(
     private val ui: Ui,
     private val doing: Doing,
-    private val uid: String,
-    /** Another task, that a text links to. */
-    private val open: (key: String, uid: String) -> Unit,
-    /** It was put away: back to the board. */
-    private val leave: () -> Unit,
+    private val called: String,
+    val uid: String,
 ) {
     /** hubba has looked for it. */
     private var looked = false
 
     private val task: JSONObject? get() = Boards.state?.optJSONObject("task")?.takeIf { it.getString("uid") == uid }
 
-    val key: String? get() = task?.getString("key")
+    val key: String get() = task?.getString("key") ?: called
 
     fun opened() = Boards.ask("open", uid, wrong = doing::say) {
         looked = true
@@ -322,12 +317,15 @@ class OpenTask(
 
     /** Puts it away, with a way back. */
     private fun away(what: String, said: String, back: () -> Unit, more: JSONObject.() -> Unit = {}) {
-        val key = key ?: "The task"
+        val key = key
         Boards.ask(what, uid, more, doing::say) { doing.undo("$key $said", back) }
-        leave()
+        doing.closeTask()
     }
 
-    fun items(): List<Item> {
+    /** (Named after the task: nothing on it may be used for the next one that opens.) */
+    fun items(): List<Item> = parts().map { Item("$uid ${it.key}", it.looks, it.update, it.build) }
+
+    private fun parts(): List<Item> {
         val t = task ?: return listOfNotNull(
             Item("gone") { with(ui) { muted("This task isn't there any more.").pad(4, 20) } }.takeIf { looked },
         )
@@ -337,7 +335,7 @@ class OpenTask(
 
     private fun link(l: JSONObject) {
         l.words("url")?.let { return doing.openLink(it) }
-        l.words("task")?.let { open("", it) }
+        l.words("task")?.let { doing.openTask("", it) }
     }
 
     private fun write(field: String): (String, String) -> Unit =
@@ -649,28 +647,4 @@ class OpenTask(
                 }
             },
     )
-}
-
-/** An open task, on a page of its own. */
-class TaskPage(
-    ui: Ui,
-    doing: Doing,
-    /** What it is called until hubba has looked for it. */
-    private val called: String,
-    private val uid: String,
-    override val behind: Page,
-) : Page(ui, doing) {
-    private val task = OpenTask(
-        ui, doing, uid,
-        open = { key, other -> doing.show(TaskPage(ui, doing, key, other, this)) },
-        leave = { doing.show(behind) },
-    )
-
-    override val title get() = task.key ?: called
-
-    override val more = task::askMore
-
-    override fun opened() = task.opened()
-
-    override fun items(state: JSONObject) = task.items()
 }

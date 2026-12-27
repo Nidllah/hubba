@@ -55,6 +55,7 @@ pub fn describe(id: &str) -> Option<String> {
             "page": color(p.bg),
             "bar": color(p.sidebar),
             "card": color(p.panel),
+            "lifted": color(p.bg.lerp_to_gamma(p.panel, 0.5)),
             "line": color(p.line),
             "text": color(p.text),
             "muted": color(p.muted),

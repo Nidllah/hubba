@@ -17,10 +17,13 @@ import android.window.OnBackInvokedDispatcher
  */
 class Screen(activity: Activity, ui: Ui, clear: Boolean = false) {
     val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    /** For a [Card], between the page and what is on top of both. */
+    val card = FrameLayout(activity).apply { clipToPadding = false }
     val over = FrameLayout(activity)
     val root = FrameLayout(activity).apply {
         if (!clear) setBackgroundColor(ui.color.page)
         addView(page, FrameLayout.LayoutParams(FILL, FILL))
+        addView(card, FrameLayout.LayoutParams(FILL, FILL))
         addView(over, FrameLayout.LayoutParams(FILL, FILL))
     }
 
@@ -44,11 +47,11 @@ class Screen(activity: Activity, ui: Ui, clear: Boolean = false) {
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 val keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom
-                // (Only when the person writes on the page itself, not in a question on top of it.)
-                val writing = keyboard > bars.bottom && page.findFocus() is EditText
-                val low = if (writing) keyboard else bars.bottom
-                page.setPadding(bars.left, bars.top, bars.right, if (under == null || writing) low else 0)
-                under?.setPadding(0, 0, 0, if (writing) 0 else bars.bottom)
+                page.setPadding(bars.left, bars.top, bars.right, if (under == null) bars.bottom else 0)
+                under?.setPadding(0, 0, 0, bars.bottom)
+                // (Only when the person writes on the card itself, not in a question on top of it.)
+                val writing = keyboard > bars.bottom && card.findFocus() is EditText
+                card.setPadding(bars.left, bars.top, bars.right, if (writing) keyboard else bars.bottom)
                 over.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard))
                 WindowInsets.CONSUMED
             }

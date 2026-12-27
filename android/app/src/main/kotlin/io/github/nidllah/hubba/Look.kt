@@ -19,6 +19,8 @@ class Look private constructor(private val id: String, look: JSONObject) {
         /** The tabs at the bottom. */
         val bar = c.getInt("bar")
         val card = c.getInt("card")
+        /** Something opened on top of the page: between it and a card. */
+        val lifted = c.getInt("lifted")
         val line = c.getInt("line")
         val text = c.getInt("text")
         val muted = c.getInt("muted")
