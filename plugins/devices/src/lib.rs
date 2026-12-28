@@ -2507,7 +2507,7 @@ mod end_to_end {
     /// Both people click Pair at the same moment: one pairing, one code.
     #[test]
     fn both_click_pair_at_once() {
-        let (da, db) = (temp("both-a"), temp("both-b"));
+        let (da, db) = (temp("click-a"), temp("click-b"));
         let a = Service::start(&PluginContext::new(da.join("data"))).unwrap();
         let b = Service::start(&PluginContext::new(db.join("data"))).unwrap();
         wait_for(&a, &b, "start", |sa, sb| sa.port != 0 && sb.port != 0);

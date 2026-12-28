@@ -3142,7 +3142,7 @@ pub(crate) fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32)
     resp
 }
 
-/// Settings → Plugins → Tasks.
+/// Settings → Tasks.
 pub(crate) fn settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
     let mut on = !plugin.view.get().hide_card_notes;

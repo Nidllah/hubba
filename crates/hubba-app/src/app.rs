@@ -28,6 +28,8 @@ use crate::updater::{Note, Refusal, State};
 enum SettingsSection {
     General,
     Appearance,
+    /// A plugin's own page there (its id), see [`Plugin::settings_page`].
+    Plugin(&'static str),
     Shortcuts,
     Ai,
     Plugins,
@@ -35,19 +37,29 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 6] = [
-        Self::General,
-        Self::Appearance,
-        Self::Shortcuts,
-        Self::Ai,
-        Self::Plugins,
-        Self::About,
-    ];
+    /// The whole menu, with the pages of the `plugins` that are switched on.
+    fn all<'a>(
+        plugins: &'a [Box<dyn Plugin>],
+        settings: &'a crate::settings::Settings,
+    ) -> impl Iterator<Item = Self> + 'a {
+        let pages = plugins
+            .iter()
+            .filter(|p| p.has_settings() && p.settings_page() && settings.is_enabled(p.id()))
+            .map(|p| Self::Plugin(p.id()));
+        [Self::General, Self::Appearance]
+            .into_iter()
+            .chain(pages)
+            .chain([Self::Shortcuts, Self::Ai, Self::Plugins, Self::About])
+    }
 
-    fn name(self) -> &'static str {
+    fn name(self, plugins: &[Box<dyn Plugin>]) -> &'static str {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Plugin(id) => plugins
+                .iter()
+                .find(|p| p.id() == id)
+                .map_or("", |p| p.settings_title()),
             Self::Shortcuts => "Shortcuts",
             Self::Ai => "AI",
             Self::Plugins => "Plugins",
@@ -1042,6 +1054,11 @@ impl HubApp {
     /// section on the right (scrolls on its own).
     fn settings_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
         crate::theme_preview::prepare();
+        let menu: Vec<_> = SettingsSection::all(&self.plugins, self.settings.get()).collect();
+        if !menu.contains(&self.settings_section) {
+            // The page of a plugin that was switched off since.
+            self.settings_section = SettingsSection::Plugins;
+        }
         Frame::new()
             .inner_margin(Margin::symmetric(24, 20))
             .show(ui, |ui| {
@@ -1050,8 +1067,9 @@ impl HubApp {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(150.0);
-                        for s in SettingsSection::ALL {
-                            if settings_menu_item(ui, p, s.name(), self.settings_section == s) {
+                        for s in menu {
+                            let name = s.name(&self.plugins);
+                            if settings_menu_item(ui, p, name, self.settings_section == s) {
                                 if self.settings_section != s {
                                     self.fold_plugin_settings = true;
                                 }
@@ -1061,7 +1079,10 @@ impl HubApp {
                     });
                     ui.add_space(20.0);
                     egui::ScrollArea::vertical()
-                        .id_salt(("settings_section", self.settings_section.name()))
+                        .id_salt((
+                            "settings_section",
+                            self.settings_section.name(&self.plugins),
+                        ))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             use crate::theme_ui::{beside, previews, BESIDE_GAP, SETTINGS_W};
@@ -1120,6 +1141,12 @@ impl HubApp {
                     crate::theme_ui::previews(ui, p, settings, shown, false);
                 }
             }
+            SettingsSection::Plugin(id) => {
+                if let Some(plugin) = self.plugins.iter_mut().find(|p| p.id() == id) {
+                    let (icon, title) = (plugin.icon(), plugin.settings_title());
+                    group(ui, p, icon, title, "", |ui| plugin.settings_ui(ui));
+                }
+            }
             SettingsSection::Shortcuts => {
                 group(
                     ui,
@@ -1165,7 +1192,8 @@ impl HubApp {
         }
     }
 
-    /// What each plugin lets you set, and what it may reach: a card each.
+    /// What each plugin lets you set, and what it may reach: a card each. Not those with a
+    /// page of their own.
     fn plugin_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
         use hubba_core::theme::{fade_fold, group};
         // Plugin sections start folded every time the section is
@@ -1173,7 +1201,10 @@ impl HubApp {
         let fold = std::mem::take(&mut self.fold_plugin_settings);
         let unfold = self.unfold_plugin_settings.take();
         for plugin in &mut self.plugins {
-            if plugin.has_settings() && self.settings.get().is_enabled(plugin.id()) {
+            if plugin.has_settings()
+                && !plugin.settings_page()
+                && self.settings.get().is_enabled(plugin.id())
+            {
                 // Partly shown, bottom fading out; ▾ shows it all (T-73).
                 let set_open = if unfold.as_deref() == Some(plugin.id()) {
                     Some(true)
@@ -1663,7 +1694,12 @@ impl eframe::App for HubApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(id) = hubba_core::plugin::take_settings_request(ctx) {
             self.show_settings = true;
-            self.settings_section = SettingsSection::Plugins;
+            let page = self.plugins.iter().find(|p| p.id() == id);
+            self.settings_section = page
+                .filter(|p| p.settings_page())
+                .map_or(SettingsSection::Plugins, |p| {
+                    SettingsSection::Plugin(p.id())
+                });
             self.fold_plugin_settings = false;
             self.unfold_plugin_settings = Some(id);
         }
