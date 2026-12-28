@@ -986,6 +986,8 @@ pub(crate) enum Action {
     ResetFold(Status),
     /// Put these tasks in the archive (T-159).
     Archive(Vec<u64>),
+    /// The person has answered what an AI asks on this task (T-241).
+    Answered(u64),
     /// Move this task to another board (T-184).
     ToBoard(u64, String),
     /// Show the open board's archive.
@@ -1636,6 +1638,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 plugin.ui.archive_only = None;
             }
             Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
+            Action::Answered(id) => crate::safety_ui::answered(plugin, ui.ctx(), id),
             Action::ToBoard(id, to) => crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
         }
@@ -2199,6 +2202,8 @@ pub(crate) struct CardParts {
     key: egui::Rect,
     /// Each tag chip.
     chips: Vec<(egui::Rect, String)>,
+    /// "Answered", under an AI's question (T-241).
+    answered: Option<egui::Rect>,
 }
 
 /// The number of the open task, on its card and in the panel, as the theme shows it.
@@ -2366,32 +2371,31 @@ fn why_no_cards(
 }
 
 /// Under a card's tags: what an AI asks the person (T-196), and how long the task has been
-/// In progress once that is long (T-202).
-fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) {
+/// In progress once that is long (T-202). Returns where "Answered" is.
+fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) -> Option<egui::Rect> {
     /// Longer questions end with "…"; the whole one is in the task's notes.
     const ROWS: usize = 3;
     let bold = |text: String, color| {
         let text = RichText::new(text).size(p.size.small).bold(p).color(color);
         egui::Label::new(text).wrap()
     };
+    let mut answered = None;
     if let Some(w) = t.waiting() {
-        let who = match w.note.author.trim() {
-            "" | "agent" => "An AI",
-            name => name,
-        };
         ui.add_space(2.0);
-        ui.add(bold(format!("{who} is waiting for you"), p.warning));
+        ui.add(bold(who_waits(&w), p.warning));
         if !w.question.is_empty() {
             let font = egui::FontId::proportional(p.size.note);
-            let mut text = w.question.split_whitespace().collect::<Vec<_>>().join(" ");
-            // It followed a colon in the note; here it starts a line.
-            if let Some(first) = text.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
+            let text = w.question.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = capital(text);
             let mut job = egui::text::LayoutJob::simple(text, font, p.text, ui.available_width());
             job.wrap.max_rows = ROWS;
             ui.add(egui::Label::new(job).wrap());
         }
+        let hover = card_id(t).with("answered-hover");
+        let hover = ui.data(|d| d.get_temp::<bool>(hover)).unwrap_or(false);
+        ui.add_space(3.0);
+        answered = Some(answered_button(ui, p, hover));
+        ui.add_space(2.0);
     }
     let days = t.days_in_progress(now_unix()).unwrap_or(0);
     if days >= DAYS_SHOWN {
@@ -2403,6 +2407,73 @@ fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) {
         ui.add_space(2.0);
         ui.add(bold(format!("{days} days in progress"), color));
     }
+    answered
+}
+
+/// A question followed a colon in its note; here it starts a line.
+fn capital(mut text: String) -> String {
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+fn who_waits(w: &crate::model::Waiting<'_>) -> String {
+    let who = match w.note.author.trim() {
+        "" | "agent" => "An AI",
+        name => name,
+    };
+    format!("{who} is waiting for you")
+}
+
+const ANSWERED_HINT: &str = "Takes this mark away. Your AI sees that you have answered, and looks \
+     for the answer in the notes and in your chat";
+
+/// Draws "✓ Answered" (T-241) and returns where. A card isn't made of widgets, so whoever
+/// draws it takes the click.
+fn answered_button(ui: &mut egui::Ui, p: &Palette, hover: bool) -> egui::Rect {
+    Frame::new()
+        .fill(p.warning.gamma_multiply(if hover { 0.3 } else { 0.1 }))
+        .stroke(Stroke::new(
+            1.0,
+            p.warning.gamma_multiply(if hover { 1.0 } else { 0.6 }),
+        ))
+        .corner_radius(p.corner.button)
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            let text = RichText::new("✓ Answered").size(p.size.small).bold(p);
+            ui.add(egui::Label::new(text.color(p.text)).extend());
+        })
+        .response
+        .rect
+}
+
+/// On top of the open task: what an AI asks, all of it, and "Answered". Returns whether that
+/// was clicked.
+fn question_box(ui: &mut egui::Ui, p: &Palette, t: &Task) -> bool {
+    let Some(w) = t.waiting() else {
+        return false;
+    };
+    let frame = Frame::new()
+        .stroke(Stroke::new(1.0, p.warning))
+        .corner_radius(p.corner.card)
+        .inner_margin(Margin::symmetric(12, 10));
+    let button = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(who_waits(&w)).color(p.warning).bold(p));
+        if !w.question.is_empty() {
+            ui.label(capital(w.question.to_owned()));
+        }
+        ui.add_space(4.0);
+        let id = ui.scope_id().with("answered");
+        let hover = ui.read_response(id).is_some_and(|r| r.hovered());
+        let rect = answered_button(ui, p, hover);
+        ui.interact(rect, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(ANSWERED_HINT)
+    });
+    ui.add_space(8.0);
+    button.inner.clicked()
 }
 
 /// A card's priority. "High" may have a label of its own colour behind it.
@@ -2589,10 +2660,14 @@ fn card_body(
             }
         });
     }
-    if !c.old {
-        ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t));
+    let answered = (!c.old)
+        .then(|| ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t)))
+        .and_then(|state| state.inner);
+    CardParts {
+        key,
+        chips,
+        answered,
     }
-    CardParts { key, chips }
 }
 
 /// "‹  In progress 7  ›" above the board when it shows one column at a time: the
@@ -2875,8 +2950,14 @@ fn card(
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     // The task number sits on top of the card: click copies the task for Claude.
     let kr = ui.interact(parts.key, id.with("key"), Sense::click());
+    let ar = (parts.answered).map(|r| ui.interact(r, id.with("answered"), Sense::click()));
+    let on_answered = ar.as_ref().is_some_and(egui::Response::hovered);
     ui.ctx().data_mut(|d| {
-        d.insert_temp(id.with("hover"), resp.hovered() || kr.hovered());
+        d.insert_temp(
+            id.with("hover"),
+            resp.hovered() || kr.hovered() || on_answered,
+        );
+        d.insert_temp(id.with("answered-hover"), on_answered);
         d.insert_temp(id.with("key-hover"), kr.hovered());
     });
     if kr.hovered() {
@@ -2884,6 +2965,12 @@ fn card(
     }
     if kr.on_hover_text(COPY_HINT).clicked() {
         copy(ui, copy_key(t), claude_prompt(&[t]));
+    }
+    if let Some(ar) = ar {
+        let ar = ar.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if ar.on_hover_text(ANSWERED_HINT).clicked() {
+            actions.push(Action::Answered(t.id));
+        }
     }
     resp.dnd_set_drag_payload(t.id);
     if resp.drag_started() {
@@ -3320,6 +3407,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut follow: Option<u64> = None;
     let mut removed_step: Option<String> = None;
     let mut removed_ai_note: Option<String> = None;
+    let mut answered = false;
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -3346,6 +3434,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     });
                 ui.add_space(8.0);
             }
+
+            answered = question_box(ui, p, &task);
 
             if let Some(to) = status_row(ui, p, task.status) {
                 store.update(|b| {
@@ -3566,6 +3656,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if let Some(step) = removed_step {
         crate::safety_ui::step_removed(plugin, ui.ctx(), id, step);
     }
+    if answered {
+        crate::safety_ui::answered(plugin, ui.ctx(), id);
+    }
     if let Some(note) = removed_ai_note {
         crate::safety_ui::ai_note_removed(plugin, ui.ctx(), id, note);
     }
@@ -3756,6 +3849,44 @@ mod tests {
         drag(&mut p, &ctx, 1000.0, 450.0, 600.0);
         assert_eq!(frame_of(&mut p, &ctx, 1000.0, vec![]), 400.0);
         assert_eq!(p.view.get().panel_width, Some(400.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// "Answered" (T-241): one click ends the mark, in the open task and on the card, and
+    /// doesn't open the task. "Undo" brings the question back.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn one_click_says_that_a_question_is_answered() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("answered");
+        let ctx = egui::Context::default();
+        let ask = serde_json::json!({"id": 1, "question": "2 or 3 days?"});
+        let waits = |p: &TasksPlugin| p.board().get(1).unwrap().waiting().is_some();
+        // (Whether the task is open, and where to look for the button.)
+        for (open, x) in [(None, 60.0), (Some(1), 950.0)] {
+            p.call_tool("ask_person", ask.clone()).unwrap();
+            assert!(waits(&p));
+            p.ui.selected = open;
+            frame(&mut p, &ctx, vec![]);
+            let mut y = 60.0;
+            while waits(&p) && y < 500.0 {
+                // Elsewhere on the card a click opens the task, or closes it.
+                p.ui.selected = open;
+                click(&mut p, &ctx, egui::pos2(x, y));
+                y += 8.0;
+            }
+            assert!(!waits(&p), "no button with {open:?} open");
+            assert_eq!(p.ui.selected, open);
+            let undo = egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            frame(&mut p, &ctx, vec![undo]);
+            assert!(waits(&p), "undone");
+            assert_eq!(p.board().get(1).unwrap().notes.len(), 1);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
