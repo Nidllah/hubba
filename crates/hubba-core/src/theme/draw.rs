@@ -336,12 +336,13 @@ pub fn section_heading(ui: &mut Ui, p: &Palette, text: &str) {
 /// as there is room for, with the same air around every word; `fill` is behind the chosen
 /// one.
 pub fn switch(ui: &mut Ui, p: &Palette, names: &[&str], on: usize, fill: Color32) -> Option<usize> {
-    one_of(ui, p, names, on, (fill, p.on_fill))
+    one_of(ui, p, names, on, (fill, p.on_fill), false)
 }
 
 /// Like [`switch`], for what is shown below it: quieter, since nothing is changed by it.
+/// The first one is the standard, and the others are greyer.
 pub fn tabs(ui: &mut Ui, p: &Palette, names: &[&str], on: usize) -> Option<usize> {
-    one_of(ui, p, names, on, (p.nav_on, p.nav_on_text))
+    one_of(ui, p, names, on, (p.nav_on, p.nav_on_text), true)
 }
 
 fn one_of(
@@ -350,6 +351,7 @@ fn one_of(
     names: &[&str],
     on: usize,
     chosen: (Color32, Color32),
+    first_is_standard: bool,
 ) -> Option<usize> {
     const HEIGHT: f32 = 30.0;
     let (pad, gap, apart) = match p.style.statuses {
@@ -379,6 +381,7 @@ fn one_of(
     let words: f32 = galleys.iter().map(|g| g.size().x).sum();
     let room = rect.width() - 2.0 * pad - gap * (names.len() as f32 - 1.0) - words;
     let air = (room / names.len() as f32).max(0.0);
+    let side = p.side_tab(if apart { p.button } else { p.field });
     let mut clicked = None;
     let mut x = rect.left() + pad;
     for (i, galley) in galleys.into_iter().enumerate() {
@@ -396,14 +399,19 @@ fn one_of(
             egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), i == on, names[i])
         });
         let hot = r.hovered() || r.has_focus();
-        let (behind, text) = if i == on {
-            chosen
-        } else if hot {
-            (p.hover, p.text)
-        } else if apart {
-            (p.button, soft(p.muted, p.detail.nav.max(0.8)))
+        let behind = if apart {
+            p.button
         } else {
-            (Color32::TRANSPARENT, soft(p.muted, p.detail.nav))
+            Color32::TRANSPARENT
+        };
+        let (behind, text) = match (first_is_standard, i) {
+            (true, 1..) if i == on => (side.chosen, side.on_chosen),
+            _ if i == on => chosen,
+            _ if hot => (p.hover, p.text),
+            (true, 0) => (behind, p.text),
+            (true, _) => (behind, side.text),
+            _ if apart => (behind, soft(p.muted, p.detail.nav.max(0.8))),
+            _ => (behind, soft(p.muted, p.detail.nav)),
         };
         let edge = match (i == on, p.style.hard_shadow) {
             (true, Some(line)) => {

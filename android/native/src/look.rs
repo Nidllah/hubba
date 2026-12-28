@@ -55,6 +55,7 @@ pub fn describe(id: &str) -> Option<String> {
             Some((name.into(), json!({"weight": f.weight, "scale": f.scale})))
         })
         .collect();
+    let side = p.side_tab(p.column);
     let look = json!({
         "id": t.id,
         "name": t.name,
@@ -83,6 +84,10 @@ pub fn describe(id: &str) -> Option<String> {
             "choices": color(p.column),
             "chosen": color(p.nav_on),
             "on_chosen": color(p.nav_on_text),
+            // A greyer one beside the usual one.
+            "side": color(side.text),
+            "side_chosen": color(side.chosen),
+            "on_side_chosen": color(side.on_chosen),
             // The edge and the name of a note: written by an AI, or by the person.
             "note_ai": color(p.note.edge[0]),
             "note_mine": color(p.note.edge[1]),
@@ -166,6 +171,9 @@ mod tests {
                 ("on_danger", "danger"),
                 ("on_chosen", "chosen"),
                 ("muted", "choices"),
+                ("text", "choices"),
+                ("side", "choices"),
+                ("on_side_chosen", "side_chosen"),
                 ("accent", "bar"),
                 ("muted", "bar"),
             ] {
