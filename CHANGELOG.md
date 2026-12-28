@@ -20,6 +20,13 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.38 (2026-12-28)
+
+### Improvements
+
+- **Notes is clearly the main tab.** AI notes beside it is greyer, so you see at once which one is for you.
+  - It stays greyer while it is open too, in every theme.
+
 ## 0.2.37 (2026-12-27)
 
 ### Features
