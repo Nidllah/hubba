@@ -253,7 +253,7 @@ impl Server {
         self.enabled().iter().map(|p| p.id()).collect()
     }
 
-    fn tool_list(&mut self) -> Vec<Value> {
+    pub fn tool_list(&mut self) -> Vec<Value> {
         let mut tools = hub_tools();
         for p in self.enabled() {
             tools.extend(plugin_tools(p.as_ref()));
@@ -261,7 +261,7 @@ impl Server {
         tools
     }
 
-    fn call_tool(&mut self, name: &str, args: Value) -> Result<Value, String> {
+    pub fn call_tool(&mut self, name: &str, args: Value) -> Result<Value, String> {
         self.settings.reload_if_changed();
         match name {
             "hubba_search" => {

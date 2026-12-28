@@ -6,6 +6,7 @@
 //! hubba mcp             run the MCP server on stdin/stdout (for AI agents)
 //! hubba tools           print every agent tool as JSON
 //! hubba guide           print what an AI is told about using hubba
+//! hubba chat            talk to hubba's own assistant (a model in Ollama on this computer)
 //! hubba connect-claude  add hubba to Claude Desktop and Claude Code
 //! hubba connect-ai APP  add hubba to another AI app (without APP: list them)
 //! hubba disconnect-ai APP  take it out again
@@ -23,6 +24,7 @@ mod ai_ui;
 mod ai_yaml;
 mod app;
 mod app_icon;
+mod assistant;
 mod autostart;
 mod claude;
 mod commands;
@@ -64,6 +66,8 @@ USAGE:
     hubba mcp [--data-dir DIR]      run the MCP server (stdio) for AI agents
     hubba tools [--data-dir DIR]    list all agent tools as JSON
     hubba guide [--data-dir DIR]    print the guide an AI reads when it uses hubba
+    hubba chat [--data-dir DIR]     talk to hubba's own assistant, which runs on this
+                                    computer (needs Ollama)
     hubba connect-claude            add hubba to Claude Desktop and Claude Code
     hubba connect-ai [APP]          add hubba to another AI app (Codex, Cursor, VS Code…);
                                     without APP: list them and whether they have hubba
@@ -187,6 +191,7 @@ fn main() {
             );
         }
         Some("guide") => print!("{}", mcp::Server::new(&ctx).guide()),
+        Some("chat") => assistant::terminal::run(&data_dir),
         Some("connect-claude") => {
             let launch = match claude::Launch::current(&data_dir, &standard_data_dir()) {
                 Ok(l) => l,
