@@ -2365,7 +2365,20 @@ mod end_to_end {
     fn never_a_new_identity_because_the_old_one_cant_be_read() {
         let dir = temp("identity");
         let ctx = PluginContext::new(dir.join("data"));
-        let first = Service::start(&ctx).unwrap().status().my_id;
+        // The status is filled in by the service's own thread, a moment after the start.
+        let my_id = || {
+            let service = Service::start(&ctx).unwrap();
+            let start = Instant::now();
+            loop {
+                let id = service.status().my_id;
+                if !id.is_empty() {
+                    return id;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "no status");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let first = my_id();
         let file = ctx.plugin_dir(crate::ID).join("identity.json");
         let away = dir.join("away");
         std::fs::rename(&file, &away).unwrap();
@@ -2373,7 +2386,7 @@ mod end_to_end {
         assert!(Service::start(&ctx).is_err());
         std::fs::remove_dir(&file).unwrap();
         std::fs::rename(&away, &file).unwrap();
-        assert_eq!(Service::start(&ctx).unwrap().status().my_id, first);
+        assert_eq!(my_id(), first);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
