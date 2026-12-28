@@ -104,6 +104,10 @@ pub struct Settings {
     pub back_button: MouseButton,
     /// Which mouse button goes forward again.
     pub forward_button: MouseButton,
+    /// hubba's own assistant, the bubble in the corner (T-32). `None` while it is being
+    /// built: it isn't shown, and Settings doesn't mention it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<bool>,
     /// Keyboard shortcuts the user changed (T-101).
     pub shortcuts: shortcuts::Saved,
 }
@@ -160,6 +164,7 @@ impl Default for Settings {
             close_to_tray: true,
             back_button: MouseButton::SideBack,
             forward_button: MouseButton::SideForward,
+            assistant: None,
             shortcuts: shortcuts::Saved::new(),
         }
     }

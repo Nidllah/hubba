@@ -154,6 +154,7 @@ pub struct HubApp {
     /// [`Backend`]); otherwise closing it quits instead of doing nothing.
     can_hide: bool,
     ai: crate::ai_ui::AiPanel,
+    assistant: crate::assistant::bubble::Bubble,
     /// Fold the plugins' settings the next time Plugins in Settings is shown.
     fold_plugin_settings: bool,
     /// Unfold this plugin's settings section once (a plugin asked for it, T-46).
@@ -276,6 +277,7 @@ impl HubApp {
             quitting: false,
             can_hide: true,
             ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
+            assistant: crate::assistant::bubble::Bubble::default(),
             settings_section: SettingsSection::General,
             theme_previews: crate::theme_ui::Previews::default(),
             fold_plugin_settings: true,
@@ -540,6 +542,22 @@ impl HubApp {
             }
         }
         false
+    }
+
+    /// The assistant's bubble, if it is on.
+    fn show_assistant(&mut self, ctx: &egui::Context, p: &Palette) {
+        if self.settings.get().assistant != Some(true) {
+            self.assistant.close();
+            return;
+        }
+        let Some(key) = self.assistant.show(ctx, p, &self.ctx) else {
+            return;
+        };
+        let tasks = self.plugins.iter().position(|p| p.id() == hubba_tasks::ID);
+        if let Some(tasks) = tasks.filter(|i| self.enabled(*i)) {
+            self.select(tasks);
+            self.plugins[tasks].open_item(&key);
+        }
     }
 
     /// Empty the search bar and close its list.
@@ -1166,6 +1184,16 @@ impl HubApp {
                 );
             }
             SettingsSection::Ai => {
+                if let Some(mut on) = self.settings.get().assistant {
+                    let about = "Answers questions and changes tasks for you. It runs on this \
+                                 computer, only while its chat is open.";
+                    group(ui, p, "◆", "hubba's own assistant", about, |ui| {
+                        let text = "Show the assistant's bubble in the corner";
+                        if theme::checkbox(ui, &mut on, text).changed() {
+                            self.settings.update(|s| s.assistant = Some(on));
+                        }
+                    });
+                }
                 self.ai.ui(ui, p);
             }
             SettingsSection::Plugins => {
@@ -1680,6 +1708,10 @@ const REFRESH_EVERY: Duration = Duration::from_secs(1);
 const SAFETY_NET: Duration = Duration::from_secs(60);
 
 impl eframe::App for HubApp {
+    fn on_exit(&mut self) {
+        self.assistant.quit();
+    }
+
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         input.events.append(&mut self.web.take_keys());
     }
@@ -1736,6 +1768,10 @@ impl eframe::App for HubApp {
         self.update_icons(ctx, frame);
         if self.hidden || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.web.away(ctx);
+        }
+        if self.hidden {
+            // Nobody sees the chat, so the graphics card is free for something else.
+            self.assistant.close();
         }
         self.update_tray_note();
         // The user's own plugins are promised a `refresh` a second (ABI.md), also in a window
@@ -1809,6 +1845,7 @@ impl eframe::App for HubApp {
         self.page_shortcuts(ui.ctx());
 
         self.plugin_files(ui.ctx(), &p);
+        self.assistant.esc(ui.ctx());
 
         let saved = {
             let s = self.settings.get();
@@ -1888,6 +1925,7 @@ impl eframe::App for HubApp {
             }
             sidebar::Edge::Still => self.sidebar_moving = None,
         }
+        self.show_assistant(ui.ctx(), &p);
         self.plugin_dialogs(ui);
         hubba_core::focus::ring(ui.ctx(), &p);
         let unseen = self.hidden || ui.input(|i| i.viewport().minimized == Some(true));

@@ -1,0 +1,897 @@
+//! The chat bubble: a round button in the window's corner, and the chat it opens on top of
+//! the page. It only shows what [`Assistant`] says and sends what the person does.
+
+use std::time::Duration;
+
+use eframe::egui::{
+    self, pos2, vec2, Align, Align2, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin,
+    Modifiers, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit,
+};
+use hubba_core::theme::{self, FilledButton as _, Palette, ThemedText as _};
+use hubba_core::PluginContext;
+
+use super::{Assistant, Change, Command, Event, Question};
+
+/// The round button, and the space around it and the chat.
+const BUTTON: f32 = 48.0;
+const SPACE: f32 = 20.0;
+const GAP: f32 = 12.0;
+const SIZE: egui::Vec2 = vec2(370.0, 510.0);
+
+/// How long the model normally takes to start. Only for how fast the bar moves.
+const WAKES_IN: f32 = 5.0;
+
+/// How it is doing, as the word beside its name says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mood {
+    Waking,
+    /// Waits for a yes to start on a busy graphics card.
+    Asleep,
+    Ready,
+    Thinking,
+    /// Waits for the answer to a question of its own.
+    Asking,
+    /// It couldn't start. The reason is the last thing in the chat.
+    Off,
+}
+
+/// One thing in the chat, oldest first.
+#[derive(Debug)]
+enum Said {
+    Person(String),
+    Assistant(String),
+    Changed {
+        number: usize,
+        change: Change,
+        undone: bool,
+    },
+    Asked {
+        question: Question,
+        answer: Option<bool>,
+    },
+    Failed(String),
+}
+
+/// What the person did in the chat this frame.
+enum Did {
+    Send(Command),
+    TryAgain,
+    Close,
+    /// Show this task on its board.
+    Open(String),
+}
+
+struct Talk {
+    assistant: Assistant,
+    mood: Mood,
+    said: Vec<Said>,
+    draft: String,
+    /// Something was sent while the model was still starting.
+    early: bool,
+    /// Seconds (egui's clock) when the bar began to move.
+    since: Option<f64>,
+    /// Height of what is in the chat, to keep a short one at the bottom.
+    height: f32,
+    /// Put the cursor in the text field.
+    focus: bool,
+}
+
+impl Talk {
+    fn new(assistant: Assistant) -> Self {
+        Self {
+            assistant,
+            mood: Mood::Waking,
+            said: Vec::new(),
+            draft: String::new(),
+            early: false,
+            since: None,
+            height: 0.0,
+            focus: true,
+        }
+    }
+
+    /// Take in everything the assistant said since the last frame.
+    fn listen(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        loop {
+            match self.assistant.events.try_recv() {
+                Ok(event) => self.heard(event),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.mood = Mood::Off;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn heard(&mut self, event: Event) {
+        match event {
+            Event::Waking => {
+                self.mood = Mood::Waking;
+                self.since = None;
+            }
+            Event::Busy { .. } => self.mood = Mood::Asleep,
+            Event::Ready if self.early => {
+                self.early = false;
+                self.mood = Mood::Thinking;
+            }
+            Event::Ready => self.mood = Mood::Ready,
+            Event::Text(text) => match self.said.last_mut() {
+                Some(Said::Assistant(all)) => all.push_str(&text),
+                _ => self.said.push(Said::Assistant(text)),
+            },
+            Event::Changed(number, change) => self.said.push(Said::Changed {
+                number,
+                change,
+                undone: false,
+            }),
+            Event::Undone(which) => {
+                for said in &mut self.said {
+                    if let Said::Changed { number, undone, .. } = said {
+                        *undone |= *number == which;
+                    }
+                }
+            }
+            Event::Ask(question) => {
+                self.mood = Mood::Asking;
+                self.said.push(Said::Asked {
+                    question,
+                    answer: None,
+                });
+            }
+            Event::Failed(why) => self.said.push(Said::Failed(why)),
+        }
+    }
+
+    /// Can something be sent now? One thing at a time.
+    fn can_send(&self) -> bool {
+        self.mood == Mood::Ready || (self.mood == Mood::Waking && !self.early)
+    }
+
+    fn send(&mut self, command: Command) {
+        match &command {
+            Command::StartAnyway => self.mood = Mood::Waking,
+            Command::Say(text) => {
+                self.said.push(Said::Person(text.clone()));
+                if self.mood == Mood::Waking {
+                    self.early = true;
+                } else {
+                    self.mood = Mood::Thinking;
+                }
+            }
+            Command::Answer(yes) => {
+                if let Some(Said::Asked { answer, .. }) = self.said.last_mut() {
+                    *answer = Some(*yes);
+                }
+                self.mood = Mood::Thinking;
+            }
+            Command::Undo(_) => self.mood = Mood::Thinking,
+        }
+        self.assistant.send(command);
+    }
+}
+
+#[derive(Default)]
+pub struct Bubble {
+    talk: Option<Talk>,
+}
+
+impl Bubble {
+    /// Close the chat, which takes the model off the graphics card.
+    pub fn close(&mut self) {
+        self.talk = None;
+    }
+
+    /// hubba quits: wait a moment for the graphics card to be freed.
+    pub fn quit(&mut self) {
+        if let Some(talk) = self.talk.take() {
+            talk.assistant.close(Duration::from_secs(2));
+        }
+    }
+
+    /// Esc closes the chat. Call it before the page is drawn, which may close something too.
+    pub fn esc(&mut self, ctx: &egui::Context) {
+        if self.talk.is_some() && hubba_core::edit::esc_closes(ctx) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            self.close();
+        }
+    }
+
+    /// Draw the button, and the chat if it is open. Returns the key of a task to show.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        data: &PluginContext,
+    ) -> Option<String> {
+        let mut open_task = None;
+        // Beside a panel on the right, not on top of it, as long as there is room.
+        let room = ctx.content_rect().width() - SIZE.x - 2.0 * SPACE;
+        let aside = hubba_core::plugin::take_side_panel(ctx).min(room).max(0.0);
+        if let Some(talk) = &mut self.talk {
+            talk.listen();
+            match window(ctx, p, talk, aside) {
+                Some(Did::Send(command)) => talk.send(command),
+                Some(Did::TryAgain) => self.talk = Some(start(ctx, data)),
+                Some(Did::Close) => self.talk = None,
+                Some(Did::Open(key)) => open_task = Some(key),
+                None => {}
+            }
+        }
+        if button(ctx, p, self.talk.is_some(), aside) {
+            self.talk = match self.talk {
+                Some(_) => None,
+                None => Some(start(ctx, data)),
+            };
+        }
+        open_task
+    }
+}
+
+fn start(ctx: &egui::Context, data: &PluginContext) -> Talk {
+    let window = ctx.clone();
+    let assistant = Assistant::open(data.data_dir(), move || window.request_repaint());
+    Talk::new(assistant)
+}
+
+/// The round button. Returns whether it was clicked.
+fn button(ctx: &egui::Context, p: &Palette, open: bool, aside: f32) -> bool {
+    let name = if open {
+        "Close the assistant"
+    } else {
+        "Open the assistant"
+    };
+    Area::new(Id::unique("hubba-assistant-button"))
+        .order(Order::Middle)
+        .anchor(Align2::RIGHT_BOTTOM, [-SPACE - aside, -SPACE])
+        .show(ctx, |ui| {
+            let (rect, r) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+            let hot = r.hovered() || r.has_focus();
+            let (fill, line, sign) = match (open, hot) {
+                (true, _) => (p.accent, p.accent, p.on_accent(true)),
+                (false, true) => (p.hover, p.accent, p.accent),
+                (false, false) => (p.panel, p.line, p.accent),
+            };
+            let shadow = egui::Shadow {
+                offset: [0, 4],
+                blur: 14,
+                spread: 0,
+                color: p.shadow,
+            };
+            let round = CornerRadius::same((BUTTON / 2.0) as u8);
+            ui.painter().add(shadow.as_shape(rect, round));
+            let radius = BUTTON / 2.0;
+            ui.painter()
+                .circle(rect.center(), radius, fill, Stroke::new(1.0, line));
+            if open {
+                cross(ui.painter(), rect.center(), sign);
+            } else {
+                speech(ui.painter(), rect.center(), 1.25, sign);
+            }
+            r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(name)
+                .clicked()
+        })
+        .inner
+}
+
+/// A speech bubble, drawn: no font has one that looks the same everywhere.
+fn speech(painter: &egui::Painter, center: Pos2, scale: f32, color: Color32) {
+    let at = |x: f32, y: f32| center + vec2(x, y) * scale;
+    let outline = vec![
+        at(-7.0, -6.5),
+        at(7.0, -6.5),
+        at(7.0, 3.5),
+        at(-2.5, 3.5),
+        at(-7.0, 7.5),
+    ];
+    painter.add(Shape::closed_line(outline, Stroke::new(1.6, color)));
+}
+
+fn cross(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    let a = vec2(5.5, 5.5);
+    let b = vec2(5.5, -5.5);
+    painter.line_segment([center - a, center + a], stroke);
+    painter.line_segment([center - b, center + b], stroke);
+}
+
+/// The chat. It never covers more than hubba's window has.
+fn window(ctx: &egui::Context, p: &Palette, talk: &mut Talk, aside: f32) -> Option<Did> {
+    let above = SPACE + BUTTON + GAP;
+    let room = ctx.content_rect().size() - vec2(2.0 * SPACE, above + SPACE);
+    let size = SIZE.min(room);
+    Area::new(Id::unique("hubba-assistant"))
+        .order(Order::Middle)
+        .anchor(Align2::RIGHT_BOTTOM, [-SPACE - aside, -above])
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(p.side)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(p.corner.dialog)
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: p.shadow,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    header(ui, p, talk.mood);
+                    let field = 62.0;
+                    let middle = vec2(size.x, ui.available_height() - field);
+                    let did = ui
+                        .allocate_ui_with_layout(middle, Layout::top_down(Align::Min), |ui| {
+                            ui.set_min_size(middle);
+                            talked(ui, p, talk)
+                        })
+                        .inner;
+                    did.or(write(ui, p, talk))
+                })
+                .inner
+        })
+        .inner
+}
+
+fn header(ui: &mut egui::Ui, p: &Palette, mood: Mood) {
+    let (word, color) = match mood {
+        Mood::Waking => ("Waking up…", p.muted),
+        Mood::Asleep => ("Asleep", p.muted),
+        Mood::Ready => ("Ready", p.success),
+        Mood::Thinking => ("Thinking…", p.muted),
+        Mood::Asking => ("Waiting for you", p.warning),
+        Mood::Off => ("Off", p.warning),
+    };
+    let row = Frame::new().inner_margin(Margin::symmetric(16, 12));
+    let row = row.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (sign, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            speech(ui.painter(), sign.center(), 1.0, p.accent);
+            let name = RichText::new("Assistant").size(p.size.group).title(p);
+            ui.label(name.color(p.text));
+            ui.label(RichText::new(word).size(p.size.note).color(color));
+        });
+    });
+    line_below(ui, p, row.response.rect);
+}
+
+fn line_below(ui: &egui::Ui, p: &Palette, rect: Rect) {
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
+}
+
+/// Everything said, with the newest at the bottom.
+fn talked(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
+    let mut did = None;
+    let room = ui.available_height();
+    ScrollArea::vertical()
+        .id_salt("hubba-assistant-said")
+        .auto_shrink(false)
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.add_space((room - talk.height).max(0.0));
+            let content = Frame::new()
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    let can_undo = talk.mood == Mood::Ready;
+                    for said in &talk.said {
+                        did = one(ui, p, said, can_undo).or(did.take());
+                    }
+                    did = below(ui, p, talk).or(did.take());
+                });
+            talk.height = content.response.rect.height();
+            hubba_core::focus::follow(ui);
+        });
+    did
+}
+
+/// What comes after everything said: how it is doing, when that needs more than a word.
+fn below(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
+    match talk.mood {
+        Mood::Waking => {
+            ui.label("Loading the model on your computer.");
+            let now = ui.input(|i| i.time);
+            let passed = (now - *talk.since.get_or_insert(now)) as f32;
+            // Slower and slower, so it never says it is done before it is.
+            let part = 1.0 - (-2.0 * passed / WAKES_IN).exp();
+            let bar = egui::ProgressBar::new(part).desired_height(6.0);
+            theme::progress(ui, p, bar);
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+            None
+        }
+        Mood::Asleep => {
+            title(ui, p, "Your graphics card is busy");
+            quiet(
+                ui,
+                p,
+                "Something is using most of it, maybe a game. Start the assistant anyway?",
+            );
+            let [start, not_now] = two_buttons(ui, p, ("Start anyway", None), "Not now");
+            if start {
+                Some(Did::Send(Command::StartAnyway))
+            } else {
+                not_now.then_some(Did::Close)
+            }
+        }
+        Mood::Ready if talk.said.is_empty() => {
+            quiet(
+                ui,
+                p,
+                "Ask about your tasks, or say what to add or change. Write in the language you like.",
+            );
+            None
+        }
+        Mood::Off => {
+            let width = ui.available_width();
+            wide_button(ui, "Try again", None, p, width).then_some(Did::TryAgain)
+        }
+        Mood::Ready | Mood::Thinking | Mood::Asking => None,
+    }
+}
+
+fn one(ui: &mut egui::Ui, p: &Palette, said: &Said, can_undo: bool) -> Option<Did> {
+    match said {
+        Said::Person(text) => {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let widest = ui.available_width() * 0.85;
+                Frame::new()
+                    .fill(p.nav_on)
+                    .corner_radius(p.corner.card)
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(widest);
+                        let text = egui::Label::new(RichText::new(text).color(p.text));
+                        ui.add(text.wrap().halign(Align::LEFT));
+                    });
+            });
+            None
+        }
+        Said::Assistant(text) => with_links(ui, p, text.trim()).map(Did::Open),
+        Said::Changed {
+            number,
+            change,
+            undone,
+        } => changed(ui, p, *number, change, *undone, can_undo),
+        Said::Asked { question, answer } => asked(ui, p, question, *answer),
+        Said::Failed(why) => {
+            ui.add(egui::Label::new(RichText::new(why).color(p.warning)).wrap());
+            None
+        }
+    }
+}
+
+/// A card for something it changed: what, and Undo.
+fn changed(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    number: usize,
+    change: &Change,
+    undone: bool,
+    can_undo: bool,
+) -> Option<Did> {
+    let mut did = None;
+    theme::card(p, false).show(ui, |ui| {
+        let lowest = std::mem::take(&mut ui.spacing_mut().interact_size.y);
+        ui.horizontal(|ui| {
+            let undo = change.can_undo() && !undone;
+            let beside = if undo { 72.0 } else { 0.0 };
+            let words = vec2(ui.available_width() - beside, 0.0);
+            ui.allocate_ui_with_layout(words, Layout::top_down(Align::Min), |ui| {
+                ui.set_width(words.x);
+                ui.spacing_mut().item_spacing.y = 3.0;
+                let (what, about) = match change.text.split_once(" · ") {
+                    Some((what, about)) => (what, Some(about)),
+                    None => (change.text.as_str(), None),
+                };
+                let (what, color) = if undone {
+                    (format!("Taken back: {what}"), p.muted)
+                } else {
+                    (what.to_owned(), p.success)
+                };
+                ui.label(RichText::new(what).size(p.size.note).color(color));
+                let Some(about) = about else { return };
+                let about = RichText::new(about).bold(p).color(p.text);
+                match &change.task {
+                    Some(key) if !undone => {
+                        let title = egui::Label::new(about).wrap().sense(Sense::click());
+                        let title = ui
+                            .add(title)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Open the task");
+                        if title.clicked() {
+                            did = Some(Did::Open(key.clone()));
+                        }
+                    }
+                    _ => {
+                        ui.add(egui::Label::new(about).wrap());
+                    }
+                }
+            });
+            if undo {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().interact_size.y = lowest;
+                    let undo = ui.add_enabled(can_undo, egui::Button::new("Undo"));
+                    let undo = undo.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if undo.clicked() {
+                        did = Some(Did::Send(Command::Undo(number)));
+                    }
+                });
+            }
+        });
+    });
+    did
+}
+
+/// A question of its own, with its two answers until one is given.
+fn asked(ui: &mut egui::Ui, p: &Palette, q: &Question, answer: Option<bool>) -> Option<Did> {
+    title(ui, p, &q.title);
+    theme::card(p, false).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(egui::Label::new(RichText::new(&q.about).color(p.text)).wrap());
+    });
+    if let Some(yes) = answer {
+        quiet(
+            ui,
+            p,
+            &format!("You said: {}", if yes { &q.yes } else { &q.no }),
+        );
+        return None;
+    }
+    let fill = if q.danger { p.danger } else { p.accent };
+    let [yes, no] = two_buttons(ui, p, (&q.yes, Some(fill)), &q.no);
+    (yes || no).then_some(Did::Send(Command::Answer(yes)))
+}
+
+fn title(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    let text = RichText::new(text).size(p.size.question).title(p);
+    ui.add(egui::Label::new(text.color(p.text)).wrap());
+}
+
+fn quiet(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).color(p.muted)).wrap());
+}
+
+fn two_buttons(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    (first, fill): (&str, Option<Color32>),
+    second: &str,
+) -> [bool; 2] {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let width = (ui.available_width() - 8.0) / 2.0;
+        [
+            wide_button(ui, first, fill, p, width),
+            wide_button(ui, second, None, p, width),
+        ]
+    })
+    .inner
+}
+
+fn wide_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: Option<Color32>,
+    p: &Palette,
+    width: f32,
+) -> bool {
+    let size = vec2(width, 34.0);
+    let button = match fill {
+        Some(fill) => {
+            egui::Button::new(RichText::new(text).bold(p).color(p.on_fill)).filled(p, fill)
+        }
+        None => egui::Button::new(RichText::new(text).bold(p)),
+    };
+    ui.add(button.min_size(size))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// The text field and its button.
+fn write(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
+    line_below(
+        ui,
+        p,
+        Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 0.0)),
+    );
+    let id = Id::unique("hubba-assistant-field");
+    let shut = matches!(talk.mood, Mood::Asleep | Mood::Off | Mood::Asking);
+    let mut send = false;
+    Frame::new()
+        .inner_margin(Margin::symmetric(12, 12))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let field = TextEdit::singleline(&mut talk.draft)
+                    .id(id)
+                    .hint_text("Ask or tell hubba…")
+                    .char_limit(4_000)
+                    .margin(Margin::symmetric(12, 9))
+                    .desired_width(ui.available_width() - 38.0 - 8.0);
+                let field = ui.add_enabled(!shut, field);
+                if std::mem::take(&mut talk.focus) {
+                    field.request_focus();
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if enter {
+                    // Ready for the next thing, also when this one has to wait.
+                    field.request_focus();
+                }
+                let ready = talk.can_send() && !talk.draft.trim().is_empty();
+                let (rect, r) = ui.allocate_exact_size(
+                    vec2(38.0, field.rect.height()),
+                    if ready {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, "Send"));
+                let fill = if ready { p.accent } else { p.button };
+                ui.painter().rect_filled(rect, p.corner.button, fill);
+                arrow(
+                    ui.painter(),
+                    rect.center(),
+                    if ready { p.on_accent(true) } else { p.muted },
+                );
+                if ready {
+                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    send = enter || r.on_hover_text("Send").clicked();
+                }
+            });
+        });
+    send.then(|| {
+        talk.focus = true;
+        Did::Send(Command::Say(
+            std::mem::take(&mut talk.draft).trim().to_owned(),
+        ))
+    })
+}
+
+fn arrow(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    let top = pos2(center.x, center.y - 6.0);
+    painter.line_segment([pos2(center.x, center.y + 6.0), top], stroke);
+    painter.line_segment([top, top + vec2(-4.5, 4.5)], stroke);
+    painter.line_segment([top, top + vec2(4.5, 4.5)], stroke);
+}
+
+/// Text where each task's key can be clicked. Returns the key that was.
+fn with_links(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<String> {
+    let mut clicked = None;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+        // Lines as close as in any other text.
+        ui.spacing_mut().interact_size.y = 0.0;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            // Small models like to write Markdown.
+            let line = line.replace("**", "");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (part, is_key) in parts(&line) {
+                    if !is_key {
+                        ui.label(RichText::new(part).color(p.text));
+                    } else if ui.link(RichText::new(part).color(p.accent)).clicked() {
+                        clicked = Some(part.to_owned());
+                    }
+                }
+            });
+        }
+    });
+    clicked
+}
+
+/// Split a line at the task keys in it ("HEMS-5"). `true` for a key.
+fn parts(line: &str) -> Vec<(&str, bool)> {
+    let mut parts = Vec::new();
+    let mut plain = 0;
+    let mut at = 0;
+    let inside = |c: char| c.is_alphanumeric() || c == '-';
+    while let Some(start) = line[at..].find(inside).map(|n| at + n) {
+        let end = line[start..]
+            .find(|c| !inside(c))
+            .map_or(line.len(), |n| start + n);
+        if is_key(&line[start..end]) {
+            if plain < start {
+                parts.push((&line[plain..start], false));
+            }
+            parts.push((&line[start..end], true));
+            plain = end;
+        }
+        at = end;
+    }
+    if plain < line.len() {
+        parts.push((&line[plain..], false));
+    }
+    parts
+}
+
+fn is_key(word: &str) -> bool {
+    let Some((prefix, number)) = word.split_once('-') else {
+        return false;
+    };
+    (1..=8).contains(&prefix.len())
+        && prefix.starts_with(|c: char| c.is_ascii_uppercase())
+        && (prefix.chars()).all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{mpsc, Arc};
+
+    use super::*;
+
+    #[test]
+    fn finds_task_keys() {
+        assert_eq!(
+            parts("Se HEMS-5, sen T-1."),
+            [
+                ("Se ", false),
+                ("HEMS-5", true),
+                (", sen ", false),
+                ("T-1", true),
+                (".", false)
+            ]
+        );
+        assert_eq!(parts("e-post åäö 3-4"), [("e-post åäö 3-4", false)]);
+        assert_eq!(parts(""), []);
+    }
+
+    /// A chat with nobody behind it: what the test says it says, and what was sent to it.
+    struct Pretend {
+        ctx: egui::Context,
+        bubble: Bubble,
+        says: mpsc::Sender<Event>,
+        sent: mpsc::Receiver<Command>,
+    }
+
+    impl Pretend {
+        fn new() -> Self {
+            let (commands, sent) = mpsc::channel();
+            let (says, events) = mpsc::channel();
+            let assistant = Assistant {
+                commands: Some(commands),
+                events,
+                stop: Arc::default(),
+                gone: mpsc::channel().1,
+            };
+            let ctx = egui::Context::default();
+            hubba_core::edit::install(&ctx);
+            Self {
+                ctx,
+                bubble: Bubble {
+                    talk: Some(Talk::new(assistant)),
+                },
+                says,
+                sent,
+            }
+        }
+
+        fn mood(&self) -> Mood {
+            self.bubble.talk.as_ref().unwrap().mood
+        }
+
+        fn frame(&mut self, size: egui::Vec2, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let data = PluginContext::new(std::env::temp_dir().join("hubba-no-such-folder"));
+            let bubble = &mut self.bubble;
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let p = theme::palette(ui.ctx());
+                bubble.esc(ui.ctx());
+                bubble.show(ui.ctx(), &p, &data);
+                hubba_core::edit::end_frame(ui.ctx());
+            });
+            out.textures_delta.clear();
+        }
+
+        fn hears(&mut self, events: impl IntoIterator<Item = Event>) {
+            for event in events {
+                self.says.send(event).unwrap();
+            }
+            self.frame(BIG, vec![]);
+        }
+
+        fn write(&mut self, text: &str) {
+            self.frame(BIG, vec![egui::Event::Text(text.into())]);
+            self.frame(BIG, vec![key(Key::Enter)]);
+        }
+    }
+
+    const BIG: egui::Vec2 = vec2(1280.0, 800.0);
+
+    fn key(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn question() -> Question {
+        Question {
+            title: "Delete this task?".into(),
+            about: "HEMS-9 · Rätta stavfel".into(),
+            yes: "Delete".into(),
+            no: "Keep it".into(),
+            danger: true,
+        }
+    }
+
+    #[test]
+    fn what_is_written_early_is_sent_and_only_one_thing_at_a_time() {
+        let mut chat = Pretend::new();
+        chat.hears([Event::Waking]);
+        chat.write("hej");
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Say(t)) if t == "hej"));
+        chat.write("en sak till");
+        assert!(
+            chat.sent.try_recv().is_err(),
+            "the first isn't answered yet"
+        );
+        chat.hears([Event::Ready]);
+        assert_eq!(chat.mood(), Mood::Thinking, "it answers what came early");
+        chat.hears([Event::Text("Hej!".into()), Event::Ready]);
+        assert_eq!(chat.mood(), Mood::Ready);
+        chat.frame(BIG, vec![key(Key::Enter)]);
+        assert!(
+            matches!(chat.sent.try_recv(), Ok(Command::Say(t)) if t == "en sak till"),
+            "it was kept in the field"
+        );
+    }
+
+    #[test]
+    fn a_question_waits_and_esc_closes() {
+        let mut chat = Pretend::new();
+        chat.hears([Event::Ready, Event::Ask(question())]);
+        assert_eq!(chat.mood(), Mood::Asking);
+        chat.write("ja");
+        assert!(chat.sent.try_recv().is_err(), "only its buttons answer");
+        chat.frame(BIG, vec![key(Key::Escape)]);
+        chat.frame(BIG, vec![key(Key::Escape)]);
+        assert!(chat.bubble.talk.is_none());
+        assert_eq!(
+            chat.sent.try_recv().unwrap_err(),
+            mpsc::TryRecvError::Disconnected,
+            "the model leaves the graphics card"
+        );
+    }
+
+    #[test]
+    fn fits_in_the_smallest_window() {
+        let mut chat = Pretend::new();
+        let long = "Ett ganska långt svar om HEMS-5. ".repeat(40);
+        chat.hears([Event::Ready, Event::Text(long), Event::Ask(question())]);
+        let small = vec2(640.0, 480.0);
+        for _ in 0..3 {
+            chat.frame(small, vec![]);
+        }
+        let area = egui::AreaState::load(&chat.ctx, Id::unique("hubba-assistant")).unwrap();
+        let window = Rect::from_min_size(Pos2::ZERO, small);
+        assert!(window.contains_rect(area.rect()), "{:?}", area.rect());
+    }
+
+    #[test]
+    fn the_end_of_the_assistant_can_be_tried_again() {
+        let mut chat = Pretend::new();
+        chat.hears([Event::Waking, Event::Failed("No model".into())]);
+        chat.says = mpsc::channel().0;
+        chat.frame(BIG, vec![]);
+        assert_eq!(chat.mood(), Mood::Off);
+    }
+}

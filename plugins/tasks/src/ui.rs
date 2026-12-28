@@ -448,6 +448,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .show_separator_line(p.style.side == SideEdge::Line)
             .show(ui, |ui| {
                 theme::side_edge(ui.painter(), &p, ui.max_rect().expand(20.0));
+                hubba_core::plugin::side_panel(ui.ctx(), ui.max_rect().width() + 40.0);
                 detail_panel(plugin, ui, &p);
             });
     }
@@ -476,6 +477,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     if overlay && shown > 0.0 && plugin.ui.selected.is_some() {
         let w = (page.width() * 0.9).clamp(280.0, 420.0);
         let x = page.right() - w * shown;
+        hubba_core::plugin::side_panel(ui.ctx(), w * shown);
         let rect =
             egui::Rect::from_min_size(egui::pos2(x, page.top()), egui::vec2(w, page.height()));
         egui::Area::new(egui::Id::unique("tasks-detail-overlay"))
