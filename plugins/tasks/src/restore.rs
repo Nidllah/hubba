@@ -24,8 +24,8 @@ pub struct Changed {
     pub id: u64,
     /// The task as it was, with today's number and key.
     pub then: Task,
-    /// What differs: names as in [`crate::sync::FIELDS`], "images", "steps" and
-    /// "ai_notes".
+    /// What differs: names as in [`crate::sync::FIELDS`], "images", "steps",
+    /// "ai_notes" and "notes" (shown shorter, or in full).
     pub fields: Vec<&'static str>,
 }
 
@@ -181,6 +181,9 @@ fn differs(then: &Task, now: &Task) -> Vec<&'static str> {
     if now.ai_notes_differ(then) {
         v.push("ai_notes");
     }
+    if now.notes_differ(then) {
+        v.push("notes");
+    }
     v
 }
 
@@ -233,6 +236,7 @@ fn put_back(t: &mut Task, then: &Task) {
     }
     t.restore_steps(then);
     t.restore_ai_notes(then);
+    t.restore_short_notes(then);
     for n in &then.notes {
         let h = note_hash(n);
         if !t.taken_back.contains(&h) && !t.notes.iter().any(|x| note_hash(x) == h) {

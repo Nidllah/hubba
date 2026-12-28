@@ -540,10 +540,10 @@ fn card(b: &Board, t: &Task, p: &Palette) -> Value {
 
 fn note(b: &Board, t: &Task, n: &Note) -> Value {
     json!({
-        "links": links(b, t, &n.text),
+        "links": links(b, t, t.note_text(n)),
         "at": n.at,
         "author": n.author,
-        "text": n.text,
+        "text": t.note_text(n),
         "from": n.from_device,
     })
 }

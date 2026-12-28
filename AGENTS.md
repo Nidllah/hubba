@@ -105,6 +105,7 @@ plugins/tasks/         The first plugin: a task board
   src/phone.rs           The boards inside the Android app: what a page shows, what a press does
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
   src/steps.rs           Steps in a task: each one merged on its own, kept by older hubbas
+  src/short_notes.rs     Long notes an AI made shorter: only an AI's, the whole note is kept
   src/steps_ui.rs        The checklist in the open task, "3 of 5" and the bar on its card
   src/example.rs         The made-up board Settings > Appearance shows the themes with
   src/keys.rs            Task keys: every board numbers its own tasks (T-12, WEB-3)

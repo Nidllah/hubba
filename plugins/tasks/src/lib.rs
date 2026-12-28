@@ -29,6 +29,7 @@ mod quick_ui;
 mod random_sync;
 mod restore;
 mod safety_ui;
+mod short_notes;
 mod steps;
 mod steps_ui;
 mod sync;
@@ -54,6 +55,7 @@ use hubba_core::{
 };
 
 pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
+use short_notes::LONG_NOTE;
 pub use sync::Keep;
 pub use ui::ONE_COLUMN_BELOW;
 pub use view::View;
@@ -731,6 +733,9 @@ fn task_json(t: &Task, me: &str) -> Value {
             o.insert("old_keys".into(), was);
         }
     }
+    if !t.notes.is_empty() {
+        v["notes"] = notes_json(t);
+    }
     let pics: Vec<Value> = t
         .images()
         .map(|i| json!({"image": i.id, "width": i.w, "height": i.h, "added_at": i.at}))
@@ -747,6 +752,46 @@ fn task_json(t: &Task, me: &str) -> Value {
     }
     add_state(t, &mut v);
     v
+}
+
+/// The person's log for an agent, numbered as [`note_index`] counts. A note that was
+/// shortened has the text the person sees (T-237).
+fn notes_json(t: &Task) -> Value {
+    t.notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let mut v = json!({"note": i + 1, "at": n.at, "author": n.author,
+                "text": t.note_text(n)});
+            let short = t.short_note(n);
+            if short.is_some() {
+                v["shortened"] = json!(true);
+            }
+            let from = n.from_device.as_ref();
+            if let Some(from) = from.or(short.and_then(|s| s.from_device.as_ref())) {
+                v["from_device"] = json!(from);
+            }
+            v
+        })
+        .collect()
+}
+
+/// Which note in the log an agent means: its number in [`notes_json`]. Returns its place.
+fn note_index(t: &Task, a: &Value) -> Result<usize, String> {
+    let n = match a.get("note") {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.trim().trim_start_matches('#').parse().ok(),
+        _ => None,
+    };
+    let n = n.ok_or("`note` must be the note's number in get_task's `notes`, e.g. 1")?;
+    let index = usize::try_from(n).ok().and_then(|n| n.checked_sub(1));
+    index.filter(|i| *i < t.notes.len()).ok_or_else(|| {
+        format!(
+            "{} has no note {n}: it has {} (see get_task)",
+            t.key(),
+            t.notes.len()
+        )
+    })
 }
 
 /// A task's steps for an agent, numbered as they are shown (T-199).
@@ -963,9 +1008,6 @@ fn remind(reminded: &mut HashSet<(u64, Forgot)>, tool: &str, t: &Task, was: Stat
     }
 }
 
-/// A note longer than this (in characters) is more than the person wants to read in the log.
-const LONG_NOTE: usize = 300;
-
 /// How long a task may be In progress before an AI is reminded to write a note.
 const FIRST_NOTE_WITHIN: i64 = 15 * 60;
 
@@ -1007,7 +1049,7 @@ impl Forgot {
             Self::Note => "is In progress but has no note about it yet. Are you working on it? Add one (add_note): what is done and what is left.",
             Self::LastNote => "is Done without a note about how it went. Add one (add_note): what was done, and anything the person should check.",
             Self::Steps => "is Done, but not all of its steps are ticked. Tick the ones you did (update_step), and say in a note why the others were left.",
-            Self::Short => "got a long note. It is saved, but notes are a quick overview for the person: write the next ones as one or two plain sentences, and save details, decisions and instructions with save_ai_note.",
+            Self::Short => "got a long note. It is saved, but notes are a quick overview for the person: make it one or two plain sentences with shorten_note (the whole text is kept among the AI notes). Write the next ones short from the start, with the details in save_ai_note.",
             Self::Answer => "is Done, but its newest note is still a question to the person. Add a last note (add_note): the answer, and what was done.",
         };
         format!("{key} {what}")
@@ -1442,7 +1484,7 @@ impl Plugin for TasksPlugin {
                             t.description,
                             t.steps()
                                 .map(|s| s.text.as_str())
-                                .chain(t.notes.iter().map(|n| n.text.as_str()))
+                                .chain(t.notes.iter().map(|n| t.note_text(n)))
                                 .chain(t.ai_notes().flat_map(|n| [&*n.title, &*n.text]))
                                 .collect::<Vec<_>>()
                                 .join(" ")
@@ -1570,11 +1612,22 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "add_note",
-                "Add a short note to a task's log, a quick overview for the person: what you did, what you found, what is left. One or two plain sentences, like patch notes: details, decisions and instructions for the next AI go in save_ai_note instead. Write one at each meaningful step, not for every small change. If you need the person, start it with \"Waiting for you:\" and your question: the card then stands out with it until someone adds a newer note. Got the answer? Add a note with it, or the card keeps asking. Notes are shown with author and time and can't be edited later.",
+                "Add a short note to a task's log, a quick overview for the person: what you did, what you found, what is left. One or two plain sentences, like patch notes: details, decisions and instructions for the next AI go in save_ai_note instead. Write one at each meaningful step, not for every small change. If you need the person, start it with \"Waiting for you:\" and your question: the card then stands out with it until someone adds a newer note. Got the answer? Add a note with it, or the card keeps asking. Notes are shown with author and time. One you wrote too long can be made shorter (shorten_note).",
                 json!({"type": "object", "properties": {
                     "id": id, "board": scope, "text": {"type": "string", "description": "One or two short sentences, e.g. \"Done: login works. Left: tests.\""},
                     "author": author
                 }, "required": ["id", "text"]}),
+            ),
+            ToolSpec::new(
+                "shorten_note",
+                "Make a long note in a task's log shorter for the person: one or two plain sentences on what happened, instead of the text an AI wrote there earlier. Only notes signed by an AI; what the person wrote, or may have written, is refused. First read it (get_task). Keep it true to the old text: same facts, nothing new. The whole old text is put among the task's AI notes by itself, as \"Original note\", next to those already there. The answer has it in `replaced`: check that it was the right note. `undo` shows the whole note again.",
+                json!({"type": "object", "properties": {
+                    "id": id, "board": scope,
+                    "note": {"type": ["integer", "string"], "description": "Which one: its `note` number in get_task's `notes` (1 is the oldest)"},
+                    "text": {"type": "string", "description": "The short text, at most 300 characters, e.g. \"Login now remembers you. Left: logging out.\" Needed unless `undo` is true"},
+                    "undo": {"type": "boolean", "description": "true shows the whole note again instead, and takes its copy away from the AI notes"},
+                    "author": author
+                }, "required": ["id", "note"]}),
             ),
             ToolSpec::new(
                 "save_ai_note",
@@ -2268,6 +2321,29 @@ impl TasksPlugin {
                     Ok(v)
                 })
             }
+            "shorten_note" => {
+                let task = task_arg(self.board(), &a, "id", false)?;
+                let (id, i) = (task.id, note_index(task, &a)?);
+                let back = a.get("undo").and_then(Value::as_bool) == Some(true);
+                let text = args::str(&a, "text").unwrap_or_default();
+                let author = args::str(&a, "author").unwrap_or("agent");
+                // Counted again in the data as it is now: a note may have come in since.
+                let meant = task.notes[i].clone();
+                self.store.update(|b| {
+                    let t = b.get_mut(id).ok_or("the task is gone")?;
+                    let i = (t.notes.iter().position(|n| *n == meant)).ok_or("the note is gone")?;
+                    let mut v = json!({"key": t.key()});
+                    if back {
+                        if !t.unshorten_note(i) {
+                            return Err("that note isn't shortened: it is shown in full".into());
+                        }
+                    } else {
+                        v["replaced"] = json!(t.shorten_note(i, text, author)?);
+                    }
+                    v["note"] = notes_json(t)[i].take();
+                    Ok(v)
+                })
+            }
             "save_ai_note" => {
                 let id = task_arg(self.board(), &a, "id", false)?.id;
                 let title = args::required_str(&a, "title")?;
@@ -2672,6 +2748,9 @@ let (n, archived) = b.board_counts(&d.name);
                                 "ai_notes" => json!({
                                     "then": ai_notes_json(&ch.then), "now": ai_notes_json(t)
                                 }),
+                                "notes" => {
+                                    json!({"then": notes_json(&ch.then), "now": notes_json(t)})
+                                }
                                 _ => {
                                     json!({"then": sync::get(&ch.then, f), "now": sync::get(t, f)})
                                 }
@@ -2914,6 +2993,56 @@ mod tests {
         p.banner_clicked();
         assert_eq!(p.banner(), None);
         assert_eq!(TasksPlugin::new(&ctx).banner(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-237: an AI makes its old long notes short; the person's stay as they are.
+    #[test]
+    fn an_agent_shortens_what_an_ai_wrote() {
+        let dir = std::env::temp_dir().join(format!("hubba-shorten-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        p.call_tool("create_task", json!({"title": "Water"}))
+            .unwrap();
+        let long = format!("Login works. {}", "More and more. ".repeat(30));
+        let long = long.trim();
+        p.store
+            .update(|b| b.add_my_note(1, long, 5).map(drop))
+            .unwrap();
+        let mut call = |tool: &str, mut a: Value| {
+            a["id"] = json!(1);
+            p.call_tool(tool, a)
+        };
+        let r = call("add_note", json!({"text": long, "author": "Claude"})).unwrap();
+        assert!(r["reminder"].as_str().unwrap().contains("shorten_note"));
+        assert_eq!(r["notes"][1]["note"], 2);
+
+        let short = |note: Value| json!({"note": note, "text": "Login works.", "author": "Claude"});
+        let e = call("shorten_note", short(json!(1))).unwrap_err();
+        assert!(e.contains("the person wrote this note"), "{e}");
+        assert!(call("shorten_note", short(json!(0))).is_err());
+        let e = call("shorten_note", short(json!(3))).unwrap_err();
+        assert!(e.contains("has no note 3"), "{e}");
+        assert!(call("shorten_note", json!({"note": 2})).is_err());
+        let r = call("shorten_note", short(json!("2"))).unwrap();
+        assert_eq!(r["replaced"], long);
+        assert_eq!(
+            (&r["note"]["text"], &r["note"]["shortened"]),
+            (&json!("Login works."), &json!(true))
+        );
+
+        let t = call("get_task", json!({})).unwrap();
+        assert_eq!(t["notes"][0]["text"], long, "the person's");
+        assert_eq!(t["notes"][1]["text"], "Login works.");
+        assert_eq!(t["ai_notes"][0]["title"], "Original note");
+        assert_eq!(t["ai_notes"][0]["text"], long);
+
+        let r = call("shorten_note", json!({"note": 2, "undo": true})).unwrap();
+        assert_eq!(
+            (&r["note"]["text"], r["note"].get("shortened")),
+            (&json!(long), None)
+        );
+        assert!(call("shorten_note", json!({"note": 2, "undo": true})).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

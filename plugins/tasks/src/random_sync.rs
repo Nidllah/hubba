@@ -46,6 +46,9 @@ impl Device {
     }
 }
 
+/// How an AI's notes start here. The task key in them changes when that task moves.
+const AI_NOTE: &str = "a longer note by an AI";
+
 const NAMES: [&str; 4] = ["hubba", "Web", "TFM Leaderboard", "Garden"];
 
 fn change(d: &mut Device, r: &mut Random, n: usize, log: &mut Vec<String>) {
@@ -53,7 +56,7 @@ fn change(d: &mut Device, r: &mut Random, n: usize, log: &mut Vec<String>) {
     let ids: Vec<u64> = b.tasks.iter().map(|t| t.id).collect();
     let boards: Vec<String> = b.board_list().iter().map(|x| x.name.clone()).collect();
     let id = r.pick(&ids).copied();
-    let kind = r.below(27);
+    let kind = r.below(30);
     log.push(format!("{} op {kind} id {id:?}", d.me.id));
     match (kind, id) {
         (0..=2, _) => {
@@ -85,6 +88,25 @@ fn change(d: &mut Device, r: &mut Random, n: usize, log: &mut Vec<String>) {
                 from_device: None,
             });
             t.touch();
+        }
+        (27, Some(id)) => {
+            let keys: Vec<String> = b.tasks.iter().map(Task::key).collect();
+            let see = r.pick(&keys).cloned().unwrap_or_default();
+            b.get_mut(id).unwrap().notes.push(Note {
+                at: hubba_core::time::now_unix(),
+                author: "Claude".into(),
+                text: format!("{AI_NOTE} {n} {}, see {see}", d.me.id),
+                from_device: None,
+            });
+        }
+        (28 | 29, Some(id)) => {
+            let t = b.get_mut(id).unwrap();
+            let i = r.below(t.notes.len().max(1));
+            if r.below(3) > 0 {
+                let _ = t.shorten_note(i, &format!("short {n}"), "Claude");
+            } else {
+                t.unshorten_note(i);
+            }
         }
         (7, Some(id)) => drop(b.remove(id)),
         (8, _) => {
@@ -216,7 +238,8 @@ fn everything(b: &Board) -> (BTreeSet<String>, BTreeSet<String>) {
     (
         all().map(|t| t.uid.clone()).collect(),
         all()
-            .flat_map(|t| t.notes.iter().map(|n| n.text.clone()))
+            .flat_map(|t| t.notes.iter())
+            .map(|n| n.text.split(", see ").next().unwrap_or_default().to_owned())
             .collect(),
     )
 }
@@ -230,7 +253,7 @@ fn picture(b: &Board) -> BTreeMap<String, String> {
         .map(|t| (t, false))
         .chain(b.deleted.iter().map(|t| (t, true)))
     {
-        let mut notes: Vec<&str> = t.notes.iter().map(|n| n.text.as_str()).collect();
+        let mut notes: Vec<&str> = t.notes.iter().map(|n| t.note_text(n)).collect();
         notes.sort_unstable();
         let pics: BTreeMap<&str, bool> = t
             .pictures

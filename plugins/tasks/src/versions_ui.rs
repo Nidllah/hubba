@@ -135,6 +135,7 @@ fn details(b: &Board, now: &Task, ch: &Changed) -> String {
         }
         "steps" => "Steps go back to how they were".into(),
         "ai_notes" => "AI notes go back to how they were".into(),
+        "notes" => "Notes are shown as they were then, in full or shortened".into(),
         _ => "A removed picture comes back".into(),
     };
     ch.fields.iter().map(line).collect::<Vec<_>>().join("\n")

@@ -13,7 +13,8 @@
 //! - Deleted on one device but changed on another: the task is kept, with a conflict.
 //! - Archived or not: the newest choice wins (no conflict), but a task whose status was
 //!   changed by someone who hadn't seen it archived comes back to the board.
-//! - Notes are only ever added, so they are simply combined.
+//! - Notes are only ever added, so they are simply combined. A shorter text for one is kept
+//!   beside it (`short_notes.rs`), and the newest wins.
 //! - Steps and AI notes are combined, and each one is merged on its own (see `entries.rs`).
 //! - Pictures are combined too; for each picture the newest add/remove wins.
 //! - Tag colours: the newest choice wins (no conflict; it's only a colour).
