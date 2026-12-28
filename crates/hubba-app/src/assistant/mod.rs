@@ -557,7 +557,7 @@ the tool call for what the person asked. You choose what they left open.)";
 /// and then, and the person would believe it. Only its start and its end
 /// count. Taking an honest answer for one costs a second try, nothing more.
 fn only_promises(answer: &str) -> bool {
-    const STARTS: [&str; 60] = [
+    const STARTS: [&str; 81] = [
         "i'll ",
         "i will ",
         "i'm add",
@@ -618,6 +618,27 @@ fn only_promises(answer: &str) -> bool {
         "sparar jag",
         "uppdaterar jag",
         "ändrar jag",
+        "jag tittar",
+        "jag låste",
+        "jag öppnade",
+        "jag skickade",
+        "jag flyttade",
+        "jag ändrade",
+        "jag tog bort",
+        "jag raderar",
+        "jag raderade",
+        "jag kör",
+        "jag skapade",
+        "jag uppdaterade",
+        "jag markerade",
+        "i locked",
+        "i sent",
+        "i opened",
+        "i moved",
+        "i changed",
+        "i deleted",
+        "i updated",
+        "i marked",
     ];
     // "Okay, " and "Got it. " say nothing yet.
     const FIRST: [&str; 13] = [
