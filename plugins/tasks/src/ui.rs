@@ -3482,10 +3482,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     removed_ai_note = store.update(|b| did.apply(b.get_mut(id)?));
                 }
             } else {
-                for (i, n) in task.notes.iter().enumerate().rev() {
-                    let link = notes_ui::note(ui, p, store.get(), &task, i, n);
-                    follow = follow.or(link);
-                }
+                // On top, right above the newest note (T-240): a new one shows under it.
                 // Asked before the field is drawn, so the keys never edit the note itself.
                 let note_id = ui.scope_id().with(("new_note", id));
                 let add_keys =
@@ -3519,6 +3516,13 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let text = std::mem::take(&mut draft.new_note);
                     store.update(|b| b.add_my_note(id, &text, now_unix()));
                     plugin.view.update(|v| v.note_drafts.remove(&id));
+                }
+                if !task.notes.is_empty() {
+                    ui.add_space(8.0);
+                }
+                for (i, n) in task.notes.iter().enumerate().rev() {
+                    let link = notes_ui::note(ui, p, store.get(), &task, i, n);
+                    follow = follow.or(link);
                 }
             }
 
