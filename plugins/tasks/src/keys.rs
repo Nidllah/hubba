@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use hubba_core::serde_json::json;
 
 use crate::model::{tag_key, Board, Task, DEFAULT_BOARD};
+use crate::sync::note_hash;
 
 /// The prefix of hubba's first board: its tasks were "T-1", "T-2"… before boards had
 /// their own numbers, and they keep them.
@@ -625,9 +626,14 @@ impl Board {
                     }
                     changed |= t.rewrite_steps(|text| replace_key(text, old, new));
                     changed |= t.rewrite_ai_notes(|text| replace_key(text, old, new));
-                    for n in &mut t.notes {
+                    changed |= t.rewrite_short_notes(|text| replace_key(text, old, new));
+                    for i in 0..t.notes.len() {
+                        let n = &mut t.notes[i];
                         if let Some(x) = replace_key(&n.text, old, new) {
+                            let before = note_hash(n);
                             n.text = x;
+                            let after = note_hash(n);
+                            t.note_hash_changed(before, after);
                             changed = true;
                         }
                     }

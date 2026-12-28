@@ -1,5 +1,5 @@
-//! Lists in a task that several devices change at once: its steps (`steps.rs`) and its AI
-//! notes (`ai_notes.rs`).
+//! Lists in a task that several devices change at once: its steps (`steps.rs`), its AI notes
+//! (`ai_notes.rs`) and the short texts of notes (`short_notes.rs`).
 //!
 //! Every entry is its own thing, so two devices can change the same list and nothing is lost
 //! ([`merge`]):
@@ -10,6 +10,9 @@
 //! - The text: a newer text replaces the ones it was made from. Changed on two devices at
 //!   once, both texts are kept, as two entries.
 //! - Removed on one device while its text was changed on another: it stays.
+//!
+//! Of two short texts for the same note only the newest is kept ([`merge_newest`]): the
+//! whole note is still there.
 
 use std::collections::BTreeSet;
 
@@ -17,11 +20,11 @@ use hubba_core::sync::hash64;
 use hubba_core::time::now_unix;
 use serde::{Deserialize, Serialize};
 
-/// One entry of a list: a step, or an AI note. Changed only through [`Task`]'s functions in
-/// `steps.rs` and `ai_notes.rs`.
+/// One entry of a list: a step, an AI note, or the short text of a note. Changed only
+/// through [`Task`]'s functions in `steps.rs`, `ai_notes.rs` and `short_notes.rs`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Entry {
-    /// The same on every device.
+    /// The same on every device. A short text has the hash of its note.
     pub id: String,
     /// What an AI note is about. Never changes. Steps have none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -164,8 +167,33 @@ impl Entry {
 
 /// Take in another device's list of the same task. Returns whether `mine` changed.
 pub fn merge(mine: &mut Vec<Entry>, theirs: &[Entry]) -> bool {
-    let mut changed = false;
     let mut lost = Vec::new();
+    let mut changed = take_in(mine, theirs, &mut lost);
+    for e in lost {
+        // There already: it may have been changed or removed since.
+        if !mine.iter().any(|x| x.id == e.id) {
+            mine.push(e);
+            changed = true;
+        }
+    }
+    if changed {
+        sort(mine);
+    }
+    changed
+}
+
+/// Like [`merge`], but of two texts written at the same time only the newest is kept.
+pub fn merge_newest(mine: &mut Vec<Entry>, theirs: &[Entry]) -> bool {
+    let changed = take_in(mine, theirs, &mut Vec::new());
+    if changed {
+        sort(mine);
+    }
+    changed
+}
+
+/// `lost`: gets the texts that had to give way ([`Entry::merge`]).
+fn take_in(mine: &mut Vec<Entry>, theirs: &[Entry], lost: &mut Vec<Entry>) -> bool {
+    let mut changed = false;
     for other in theirs {
         if let Some(e) = mine.iter_mut().find(|e| e.id == other.id) {
             if e == other {
@@ -179,17 +207,23 @@ pub fn merge(mine: &mut Vec<Entry>, theirs: &[Entry]) -> bool {
             changed = true;
         }
     }
-    for e in lost {
-        // There already: it may have been changed or removed since.
-        if !mine.iter().any(|x| x.id == e.id) {
-            mine.push(e);
-            changed = true;
-        }
-    }
-    if changed {
-        sort(mine);
-    }
     changed
+}
+
+/// The entry `from` is called `to` from now on. Is there one with that name already
+/// (another device was first), they become one, as `merge` does it.
+pub(crate) fn follow(
+    list: &mut Vec<Entry>,
+    from: &str,
+    to: &str,
+    merge: fn(&mut Vec<Entry>, &[Entry]) -> bool,
+) {
+    let Some(i) = list.iter().position(|e| e.id == from) else {
+        return;
+    };
+    let mut e = list.remove(i);
+    to.clone_into(&mut e.id);
+    merge(list, &[e]);
 }
 
 /// Oldest first, the same on every device.

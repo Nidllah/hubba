@@ -52,7 +52,9 @@ fn check(name: &str, budget: &Budget, run: impl FnOnce()) {
 // 2026-12-24, T-196 + T-204: a note on a task still in To do is answered with a reminder
 // (5 allocations each), and every save takes the file lock (1 each), fill -> 28 970.
 // 2026-12-24, T-199 steps: every task has room for a list of steps (24 bytes), fill peak
-// 0.50 -> 0.52 MB.)
+// 0.50 -> 0.52 MB.
+// 2026-12-28, T-237 short notes: room for one more list (24 bytes a task), and the notes in
+// an answer are numbered (4 allocations each), fill -> 30 166, peak 0.535 -> 0.548 MB.)
 #[test]
 fn heap_budget() {
     let dir = common::temp_dir("heap");
@@ -60,9 +62,9 @@ fn heap_budget() {
     check(
         "fill",
         &Budget {
-            blocks: 30_400,
+            blocks: 31_700,
             bytes: 73_600_000,
-            peak: 548_000,
+            peak: 575_000,
         },
         || common::fill(&mut p),
     );

@@ -97,7 +97,7 @@ pub(crate) fn note(
     framed(ui, p, mine, |ui| {
         author(ui, p, &n.author, n.at);
         let id = egui::Id::unique(("task-note-links", task.id, index));
-        words(ui, p, board, task, id, &n.text)
+        words(ui, p, board, task, id, task.note_text(n))
     })
 }
 

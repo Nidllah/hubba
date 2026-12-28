@@ -15,7 +15,7 @@ The task boards are where the person keeps track of work. hubba's developer reco
 - Priority: "low", "medium" (the default) or "high". High comes first in its column.
 - Tags: short words for the kind of work, e.g. "bug" or "ui", besides the board's name. Every task has at least one, so the person can sort and find things (see "Tags" below). "issue" and "bug" show red, also as a red edge on the card; "feature" is blue.
 - Steps: the parts of the work, as a list the person can tick too (see "Steps" below).
-- Notes: the task's log for the person, short, oldest first, with author and time. Notes can't be edited later.
+- Notes: the task's log for the person, short, oldest first, with author and time. The person's own notes never change; one an AI wrote too long can be made shorter (tasks_shorten_note).
 - AI notes: what an AI needs to carry on, each with a title (see "Two kinds of notes" below).
 - Links: in a description or note the person can click a task's key (it opens the task) and a full web address (http or https). So write "Same cause as WEB-3" and paste the whole address of a pull request.
 - Pictures: screenshots the person pasted or dropped in. See them with tasks_get_image.
@@ -78,6 +78,13 @@ Good AI notes:
 - Never put passwords or keys in either kind.
 
 Pass your name as `author` (e.g. "Claude"), so the person sees who wrote it.
+
+Old notes that are too long:
+- An AI's long note in the person's log can be made shorter: tasks_shorten_note with the note's number and one or two plain sentences. Do it for a long note you just wrote, or when the person asks you to tidy up. Don't go through old tasks without being asked.
+- Write what the note said, only shorter: the same facts, nothing new. A question that starts with "Waiting for you:" stays a question.
+- Nothing is lost: the whole text is put among the AI notes by itself, as "Original note". Leave it there, the person may look for it. AI notes are never shortened: they are as long as you need.
+- Notes the person wrote are never changed. A note signed with a name that isn't an AI's may hold the person's words, so the tool refuses that too. Leave it as it is, and don't write a new note in its place.
+- Wrong note, or something important missing? tasks_shorten_note with `undo` shows the whole note again.
 
 ### When you wait for the person
 

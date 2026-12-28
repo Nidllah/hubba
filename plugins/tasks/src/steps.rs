@@ -1,8 +1,8 @@
 //! Steps in a task (T-199): a short checklist that a person and an AI tick off together.
 //! How they are merged is in `entries.rs`.
 //!
-//! Steps and AI notes are saved inside the task's clocks (see [`Clocks`]): the one place
-//! where a hubba from before them keeps what it doesn't know.
+//! Steps, AI notes and the short texts of notes are saved inside the task's clocks (see
+//! [`Clocks`]): the one place where a hubba from before them keeps what it doesn't know.
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -14,7 +14,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use crate::entries::Entry as Step;
-use crate::entries::{differ, merge, next_at, restore, rewrite, Entry};
+use crate::entries::{differ, merge, merge_newest, next_at, restore, rewrite, Entry};
 use crate::model::Task;
 
 /// More steps than this is a project, not a task.
@@ -123,22 +123,24 @@ impl Task {
     }
 }
 
-/// When each field of a task was last changed, and its steps and AI notes.
+/// When each field of a task was last changed, and its steps, AI notes and short notes.
 ///
 /// The lists are here because of older versions of hubba. One that is still running (an
 /// AI app keeps `hubba mcp` open for days after an update) reads the file and writes it
 /// back without the fields it doesn't know. But it does keep every clock, whatever it is
-/// called. So in the file each list is a clock ([`STEPS`], [`AI_NOTES`]), whose `name`
-/// holds it as JSON.
+/// called. So in the file each list is a clock ([`STEPS`], [`AI_NOTES`], [`SHORT_NOTES`]),
+/// whose `name` holds it as JSON.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Clocks {
     fields: BTreeMap<String, Clock>,
     pub(crate) steps: Vec<Entry>,
     pub(crate) ai_notes: Vec<Entry>,
+    pub(crate) short_notes: Vec<Entry>,
 }
 
 const STEPS: &str = "steps";
 const AI_NOTES: &str = "ai_notes";
+const SHORT_NOTES: &str = "short_notes";
 
 impl Clocks {
     /// Neither clocks nor lists.
@@ -147,22 +149,32 @@ impl Clocks {
     }
 
     fn lists(&self) -> impl Iterator<Item = (&'static str, &Vec<Entry>)> {
-        [(STEPS, &self.steps), (AI_NOTES, &self.ai_notes)].into_iter()
+        [
+            (STEPS, &self.steps),
+            (AI_NOTES, &self.ai_notes),
+            (SHORT_NOTES, &self.short_notes),
+        ]
+        .into_iter()
     }
 
-    /// Every step and AI note, also the removed ones.
+    /// Every step, AI note and short note, also the removed ones.
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.steps.iter().chain(&self.ai_notes)
+        (self.steps.iter())
+            .chain(&self.ai_notes)
+            .chain(&self.short_notes)
     }
 
     pub fn entries_mut(&mut self) -> impl Iterator<Item = &mut Entry> {
-        self.steps.iter_mut().chain(&mut self.ai_notes)
+        (self.steps.iter_mut())
+            .chain(&mut self.ai_notes)
+            .chain(&mut self.short_notes)
     }
 
     /// Take in another device's lists of the same task. Returns whether anything changed.
     pub fn merge_lists(&mut self, theirs: &Clocks) -> bool {
         let steps = merge(&mut self.steps, &theirs.steps);
-        merge(&mut self.ai_notes, &theirs.ai_notes) || steps
+        let ai_notes = merge(&mut self.ai_notes, &theirs.ai_notes);
+        merge_newest(&mut self.short_notes, &theirs.short_notes) || ai_notes || steps
     }
 }
 
@@ -210,11 +222,12 @@ impl<'de> Deserialize<'de> for Clocks {
                 })
             })
         };
-        let (steps, ai_notes) = (list(STEPS), list(AI_NOTES));
+        let (steps, ai_notes, short_notes) = (list(STEPS), list(AI_NOTES), list(SHORT_NOTES));
         Ok(Self {
             fields,
             steps,
             ai_notes,
+            short_notes,
         })
     }
 }

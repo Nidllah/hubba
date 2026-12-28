@@ -95,7 +95,7 @@ const WAITING: &str = "waiting for you";
 
 /// What a note that starts with "Waiting for you:" asks. Forgiving about capitals, bold
 /// marks and a missing colon, since any AI may have written it.
-fn question(note: &str) -> Option<&str> {
+pub(crate) fn question(note: &str) -> Option<&str> {
     let note = note.trim_start_matches(|c: char| c.is_whitespace() || "*_#>".contains(c));
     let (start, rest) = note.split_at_checked(WAITING.len())?;
     if !start.eq_ignore_ascii_case(WAITING) || rest.starts_with(char::is_alphanumeric) {
@@ -174,6 +174,7 @@ pub struct Task {
     pub priority: Priority,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// The log. Show one with [`Task::note_text`]: it may have a shorter text.
     #[serde(default)]
     pub notes: Vec<Note>,
     /// Pictures, oldest first. Use [`Task::images`] for the ones not removed.
@@ -185,9 +186,9 @@ pub struct Task {
     /// devices both made a "T-5"). Filled in by sync; empty for brand-new tasks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
-    /// When and where each field was last changed (see `sync.rs`), and the task's steps
-    /// and AI notes (see `steps.rs`; read them with [`Task::steps`] and
-    /// [`Task::ai_notes`]).
+    /// When and where each field was last changed (see `sync.rs`), and the task's steps,
+    /// AI notes and short notes (see `steps.rs`; read them with [`Task::steps`],
+    /// [`Task::ai_notes`] and [`Task::note_text`]).
     #[serde(default, skip_serializing_if = "Clocks::nothing")]
     pub clocks: Clocks,
     /// The task's key on its board (T-158), e.g. "T-12" on hubba or "TFM-3": every
@@ -342,7 +343,7 @@ impl Task {
     /// The question of [`Task::waiting`], also when the task is done.
     pub fn last_question(&self) -> Option<Waiting<'_>> {
         let note = self.notes.last().filter(|n| n.author != "me")?;
-        let question = question(&note.text)?;
+        let question = question(self.note_text(note))?;
         Some(Waiting { note, question })
     }
 
@@ -356,10 +357,11 @@ impl Task {
     /// it is a question to the person, which a card shows in its own way ([`Task::waiting`]).
     pub fn news(&self) -> Option<String> {
         let note = self.notes.last()?;
-        if note.author != "me" && question(&note.text).is_some() {
+        let text = self.note_text(note);
+        if note.author != "me" && question(text).is_some() {
             return None;
         }
-        Some(first_sentence(&note.text)).filter(|s| !s.is_empty())
+        Some(first_sentence(text)).filter(|s| !s.is_empty())
     }
 
     /// Has an AI written a note since the task last changed column? Before sync has
