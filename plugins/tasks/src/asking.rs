@@ -23,7 +23,7 @@ once: that takes the question off the card.";
 
 /// What an AI is told when the person pressed "Answered".
 const LOOK: &str = "The person says that your question is answered, not what the answer is. Look \
-in the notes above and in your chat. Found nothing? Ask again (ask_person), don't guess.";
+in the task, its notes and your chat. Found nothing? Ask again (ask_person), don't guess.";
 
 const NO_QUESTION: &str = "`question` must be one clear question that the person can answer from \
 the card alone, ending with \"?\", e.g. \"Should old accounts be moved too?\" or \"Can you \

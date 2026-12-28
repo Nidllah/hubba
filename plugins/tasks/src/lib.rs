@@ -1632,7 +1632,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "ask_person",
-                "Ask the person something on a task, when you can't go on without the answer. Only for three things: it is their choice or taste, it can't be undone, or only they can do it. Anything else: decide it yourself, go on, and say in a note what you chose. The card stands out with your question until they answer. While you wait, don't guess the answer: leave that part and do something else. Got it in the chat? Write it in a note (add_note) at once. `person_answered` on a task means they pressed Answered: look for the answer in the notes and the chat.",
+                "Ask the person something on a task, when you can't go on without the answer. Only for three things: it is their choice or taste, it can't be undone, or only they can do it. Anything else: decide it yourself, go on, and say in a note what you chose. The card stands out with your question until they answer. While you wait, don't guess the answer: leave that part and do something else. Got it in the chat? Write it in a note (add_note) at once. `person_answered` on a task means they pressed Answered: look for the answer in the task, its notes and the chat.",
                 json!({"type": "object", "properties": {
                     "id": id, "board": scope,
                     "question": {"type": "string", "description": "One short, clear question that makes sense on its own, ending with \"?\", e.g. \"Should old accounts be moved too?\""},
