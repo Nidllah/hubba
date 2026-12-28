@@ -404,18 +404,95 @@ fn a_promise_is_not_enough() {
         says("Klart."),
         promise(),
         promise(),
+        promise(),
     ]);
     let chat = open(&dir, &ollama);
     let events = say(&chat, "ny tavla: trips", true);
     let made = |e: &Event| matches!(e, Event::Changed(..));
     assert!(events.iter().any(made), "{events:?}");
-    // Reminded once, not for ever.
-    say(&chat, "en till", true);
-    assert_eq!(ollama.asked("/api/chat").len(), 5);
+    // Reminded twice, not for ever.
+    let events = say(&chat, "en till", true);
+    assert!(
+        events.contains(&Event::Failed(NOTHING_CHANGED.into())),
+        "{events:?}"
+    );
+    assert_eq!(ollama.asked("/api/chat").len(), 6);
 
     assert!(only_promises("I’ll add it now."));
     assert!(!only_promises("Jag skapar gärna en. Vad ska den heta?"));
     assert!(!only_promises("You have four tasks."));
+    assert!(only_promises(
+        "Okej, jag lägger till det. Vilka fält ska formuläret ha?"
+    ));
+    assert!(only_promises("Skapade tasken på hemma."));
+    assert!(only_promises("Förstår. Jag lägger till text och en knapp."));
+    assert!(only_promises(
+        "Okej, då lägger jag till en uppgift på hemsida."
+    ));
+    assert!(only_promises(
+        "Jag behöver hitta den först. Låt mig söka efter den."
+    ));
+    assert!(!only_promises("Okej, vilken av dem?"));
+}
+
+#[test]
+fn writes_a_long_answer_again() {
+    let dir = boards("long", &["Paint the fence"]);
+    let long = "There is a lot to say about this fence. ".repeat(9);
+    let ollama = Pretend::new(vec![says(&long), says("Paint it."), says(&long), says("")]);
+    let chat = open(&dir, &ollama);
+    let events = say(&chat, "what now", true);
+    assert_eq!(events, [Event::Text("Paint it.".into())]);
+    // Nothing came back: the long one is better than none.
+    let events = say(&chat, "and then", true);
+    assert_eq!(events, [Event::Text(long.trim().into())]);
+    let said = ollama.asked("/api/chat")[2]["messages"].to_string();
+    assert!(
+        said.contains("Paint it.") && !said.contains("a lot to say"),
+        "{said}"
+    );
+}
+
+#[test]
+fn asks_one_thing_at_a_time() {
+    let dir = boards("one", &["Paint the fence", "Buy paint?"]);
+    let look = uses(&[("tasks_get_task", json!({"id": "HOME-1"}))]);
+    let two = || says("Which color? How big?");
+    let title = || says("HOME-2 Buy paint? Ok?");
+    // Each of them is written again, and the model doesn't always manage.
+    let script = vec![
+        says("I wonder: how? why?"),
+        two(),
+        look,
+        two(),
+        two(),
+        title(),
+        title(),
+    ];
+    let ollama = Pretend::new(script);
+    let chat = open(&dir, &ollama);
+    let text = |events: Vec<Event>| -> String {
+        let texts = events.into_iter().filter_map(|e| match e {
+            Event::Text(t) => Some(t),
+            _ => None,
+        });
+        texts.collect()
+    };
+    assert_eq!(text(say(&chat, "ask me", true)), "Which color?");
+    // What stands in a task is shown whole, and the model knows what it has asked.
+    assert_eq!(
+        text(say(&chat, "what does HOME-1 ask?", true)),
+        "Which color? How big?"
+    );
+    let said = ollama.asked("/api/chat")[2]["messages"].to_string();
+    assert!(
+        said.contains("Which color?") && !said.contains("How big?"),
+        "{said}"
+    );
+    assert_eq!(
+        text(say(&chat, "and HOME-2?", true)),
+        "HOME-2 Buy paint? Ok?"
+    );
 }
 
 #[test]

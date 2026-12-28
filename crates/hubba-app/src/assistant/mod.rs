@@ -7,6 +7,8 @@
 //!
 //! - `ollama.rs`: the connection to Ollama, which runs the model
 //! - `prompt.rs`, `RULES.md`: what the model is told
+//! - `short.rs`, `STYLE.md`: makes a long answer short
+//! - `one_question.rs`: keeps it from asking several things at once
 //! - `tools.rs`: what it may do, what the person is asked first, how a change is undone
 //! - `bubble.rs`: the button and the chat in the window
 //! - `host.rs`: chats from the person's other devices
@@ -16,7 +18,9 @@ pub mod bubble;
 mod errand;
 pub mod host;
 mod ollama;
+mod one_question;
 mod prompt;
+mod short;
 pub mod terminal;
 #[cfg(test)]
 mod tests;
@@ -34,6 +38,7 @@ use serde_json::{json, Value};
 use crate::mcp::Server;
 pub use hubba_core::chat::{Change, Command, Event, Question};
 use ollama::{Ollama, Trouble};
+use one_question::one_question;
 
 /// The model, as Ollama calls it. Best of three in the test on everyday requests, in Swedish
 /// and English (T-32): 214 of 224 right, and it fits beside a normal desktop on 12 GB.
@@ -348,7 +353,9 @@ impl Worker {
     /// Answer the person, using tools on the way.
     fn answer(&mut self, server: &mut Server, room: u32, text: String) -> Result<(), Trouble> {
         self.said.push(json!({"role": "user", "content": text}));
-        let rules = json!({"role": "system", "content": prompt::write(server)});
+        let rules = prompt::write(server);
+        let tasks = prompt::tasks_in(&rules);
+        let rules = json!({"role": "system", "content": rules});
         let mut tools = tools::list(server);
         if self.idle.is_some() {
             tools.retain(|t| {
@@ -361,33 +368,38 @@ impl Worker {
             rules.to_string().len() + tools.iter().map(|t| t.to_string().len()).sum::<usize>();
         let mut done = 0;
         let mut many_allowed = false;
-        let (mut used_tools, mut reminded) = (false, false);
+        let (mut used_tools, mut read) = (false, false);
+        let mut reminders = [NOTHING_DONE, ONLY_THE_CALL].into_iter();
         for _ in 0..ROUNDS {
             forget_oldest(&mut self.said, room, taken);
             let messages: Vec<Value> = std::iter::once(&rules).chain(&self.said).cloned().collect();
-            let answer = self.model.chat(&messages, &tools, room, &self.stop, |t| {
-                self.tell(Event::Text(t.to_owned()));
-            })?;
+            let ask = || (self.model).chat(&messages, &tools, room, &self.stop, |_| {});
+            let answer = match ask() {
+                // It writes a tool call that can't be read now and then. The next one is fine.
+                Err(Trouble::Other(_)) => ask()?,
+                answer => answer?,
+            };
             let calls: Vec<Value> = (answer.calls.iter())
                 .map(|(name, args)| json!({"function": {"name": name, "arguments": args}}))
                 .collect();
             let mut message = json!({"role": "assistant", "content": answer.text});
             if calls.is_empty() {
-                self.said.push(message);
-                if used_tools || reminded || !only_promises(&answer.text) {
-                    return Ok(());
+                let empty = !used_tools && only_promises(&answer.text);
+                if let Some(text) = reminders.next().filter(|_| empty) {
+                    let text = text.replace("{text}", answer.text.trim());
+                    self.said.push(json!({"role": "user", "content": text}));
+                    continue;
                 }
-                reminded = true;
-                self.said
-                    .push(json!({"role": "user", "content": NOTHING_DONE}));
-                self.tell(Event::Text("\n".into()));
-                continue;
+                let shown = self.show(&answer.text, room, &tasks, read)?;
+                message["content"] = shown.into();
+                self.said.push(message);
+                if empty {
+                    self.tell(Event::Failed(NOTHING_CHANGED.into()));
+                }
+                return Ok(());
             }
+            // What it says before it has done anything isn't shown: the change itself is.
             used_tools = true;
-            if !answer.text.trim().is_empty() {
-                // What it says next is a text of its own.
-                self.tell(Event::Text("\n".into()));
-            }
             message["tool_calls"] = calls.into();
             self.said.push(message);
 
@@ -398,6 +410,7 @@ impl Worker {
                 refused = !many_allowed;
             }
             for (name, args) in answer.calls {
+                read |= tools::reads_text(&name);
                 let result = if refused && tools::changes(&name) {
                     Err(NO.to_owned())
                 } else {
@@ -409,6 +422,42 @@ impl Worker {
             }
         }
         Err(Trouble::Other("it went round in circles".into()))
+    }
+
+    /// Show the person the answer in `draft`, short and with one question. Returns what was
+    /// shown. `read`: it may tell what stands in the tasks, where every question counts.
+    fn show(
+        &self,
+        draft: &str,
+        room: u32,
+        tasks: &[(String, String)],
+        read: bool,
+    ) -> Result<String, Trouble> {
+        let mut text = draft.trim().to_owned();
+        if let Some(list) = short::task_list(&text, tasks) {
+            text = list;
+        } else if !short::is_short(&text) {
+            // Only the draft: with all the tasks in front of it, it adds some of them.
+            let messages = [
+                json!({"role": "system", "content": short::STYLE}),
+                json!({"role": "user", "content": draft}),
+            ];
+            match self.model.chat(&messages, &[], room, &self.stop, |_| {}) {
+                Ok(again) if short::is_faithful(&again.text, draft) => {
+                    again.text.trim().clone_into(&mut text);
+                }
+                Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                _ => {} // the long one is better than none
+            }
+        }
+        if !read {
+            let titles = tasks.iter().filter_map(|(_, t)| Some(&t[..=t.rfind('?')?]));
+            text = one_question(&text, &titles.collect::<Vec<_>>());
+        }
+        if !text.is_empty() {
+            self.tell(Event::Text(text.clone()));
+        }
+        Ok(text)
     }
 
     fn call(
@@ -493,19 +542,51 @@ const FORGOTTEN: &str = "Nothing was written for a while, so the model has left 
 const NOT_FROM_THERE: &str = "that can only be done in the chat on the computer the assistant \
 runs on. Tell the person that.";
 
-const NOTHING_DONE: &str = "(hubba: you wrote that you do it, but called no tool, so nothing \
-was done. Call the tool now. If there is nothing to do, say so.)";
+/// For the person, when it says that it does something and still doesn't.
+const NOTHING_CHANGED: &str = "Nothing was done. Try to say it in another way.";
 
-/// "I'm creating the board…", and then nothing: a small model does that now and then, and
-/// the person would believe it. Only the start counts, where such an answer says it.
-/// Taking an honest answer for one costs a second try, nothing more.
+const NOTHING_DONE: &str = "(hubba: you wrote “{text}”, but those are only words: no tool was \
+called, so nothing has happened. Do it now, with the tools. A question about tasks? Answer it \
+from the list of tasks you have.)";
+
+/// The second time.
+const ONLY_THE_CALL: &str = "(hubba: still no tool was called. Write no text at all now, only \
+the tool call for what the person asked. You choose what they left open.)";
+
+/// "I'm creating the board…" or "Created it", and nothing was: a small model does that now
+/// and then, and the person would believe it. Only its start and its end
+/// count. Taking an honest answer for one costs a second try, nothing more.
 fn only_promises(answer: &str) -> bool {
-    const STARTS: [&str; 24] = [
+    const STARTS: [&str; 60] = [
         "i'll ",
         "i will ",
-        "i'm ",
-        "i am ",
+        "i'm add",
+        "i'm creat",
+        "i'm mov",
+        "i'm sett",
+        "i'm updat",
+        "i am add",
+        "i am creat",
+        "i've ",
+        "i have ",
+        "i added",
+        "i created",
         "let me ",
+        "added ",
+        "adding ",
+        "created ",
+        "creating ",
+        "saved ",
+        "updated ",
+        "skapar ",
+        "skapade ",
+        "sparar ",
+        "sparade ",
+        "lägger ",
+        "uppdaterar ",
+        "uppdaterade ",
+        "jag har lagt",
+        "jag har skapat",
         "jag skapar",
         "jag lägger",
         "jag sätter",
@@ -517,17 +598,61 @@ fn only_promises(answer: &str) -> bool {
         "jag ändrar",
         "jag uppdaterar",
         "jag arkiverar",
-        "jag börjar",
+        "jag sparar",
         "jag startar",
         "jag skickar",
         "jag öppnar",
-        "jag låser",
-        "jag skriver",
         "jag ska ",
+        "jag låser",
+        "jag börjar",
+        "jag skriver",
         "jag gör",
+        "låt mig ",
+        "jag listar",
+        "jag söker",
+        "jag letar",
+        "jag kollar",
+        "lägger jag",
+        "skapar jag",
+        "sätter jag",
+        "sparar jag",
+        "uppdaterar jag",
+        "ändrar jag",
     ];
-    let start = answer.trim_start().to_lowercase().replace('’', "'");
-    !answer.contains('?') && STARTS.iter().any(|s| start.starts_with(s))
+    // "Okay, " and "Got it. " say nothing yet.
+    const FIRST: [&str; 13] = [
+        "okej",
+        "okay",
+        "ok",
+        "bra",
+        "tack",
+        "great",
+        "got it",
+        "thanks",
+        "då",
+        "förstår",
+        "jag förstår",
+        "understood",
+        "klart",
+    ];
+    let promises = |sentence: &str| {
+        let mut start = sentence.trim_start();
+        while let Some(rest) = (FIRST.iter())
+            .filter_map(|word| start.strip_prefix(word))
+            .find(|rest| rest.starts_with([',', '!', '.', ' ']))
+        {
+            start = rest.trim_start_matches([',', '!', '.', ' ']);
+        }
+        // "I'd be glad to. What should it be called?" is honest.
+        !start.trim_end().ends_with('?')
+            && !start.contains("gärna")
+            && STARTS.iter().any(|s| start.starts_with(s))
+    };
+    let answer = answer.trim().to_lowercase().replace('’', "'");
+    // "Got it. I'll add that. What color?" and "I need to find it. Let me search."
+    let mut sentences = (answer.split_inclusive(['.', '?', '!', '\n'])).filter(|s| s.len() > 3);
+    let mut first = sentences.by_ref().take(2);
+    first.any(promises) || sentences.next_back().is_some_and(promises)
 }
 
 /// Drop the oldest requests, with all that belongs to them, when the conversation has grown

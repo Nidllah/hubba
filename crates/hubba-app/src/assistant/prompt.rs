@@ -85,6 +85,15 @@ pub fn write(server: &mut Server) -> String {
         .replace("{tasks}", tasks.trim_end())
 }
 
+/// The key and title of every task in [`write`]'s list.
+pub fn tasks_in(rules: &str) -> Vec<(String, String)> {
+    let (_, list) = (rules.split_once("Every task right now")).unwrap_or_default();
+    (list.lines().skip(1))
+        .filter_map(|line| line.split_once(" | "))
+        .filter_map(|(key, rest)| Some((key.to_owned(), rest.rsplitn(4, " | ").nth(3)?.to_owned())))
+        .collect()
+}
+
 /// How much the model must keep in mind to have this in front of it and still talk.
 pub fn room_for(rules: &str) -> u32 {
     if rules.len() > LIST {
