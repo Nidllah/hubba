@@ -15,8 +15,8 @@ use crate::ai_config;
 /// What the AI is asked to do. Shown to the person before it is added.
 pub const TEXT: &str = "When you work for me, use hubba. Find the task on the project's board, \
 move it to In progress, add short notes for me as you go, keep the details another AI needs in \
-its AI notes, and write \"Waiting for you:\" there when \
-you need my answer. Move it to Done when it is finished.";
+its AI notes. When you can't go on without my answer, ask me with hubba's ask_person tool \
+instead of guessing. Move it to Done when it is finished.";
 
 /// The marks are lines of their own that Markdown doesn't show. Found by how they begin, so
 /// the words after that can change.
