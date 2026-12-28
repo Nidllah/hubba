@@ -155,6 +155,8 @@ pub struct HubApp {
     can_hide: bool,
     ai: crate::ai_ui::AiPanel,
     assistant: crate::assistant::bubble::Bubble,
+    /// Lets the person's other devices chat with the assistant here.
+    assistant_host: std::sync::Arc<crate::assistant::host::Host>,
     /// Fold the plugins' settings the next time Plugins in Settings is shown.
     fold_plugin_settings: bool,
     /// Unfold this plugin's settings section once (a plugin asked for it, T-46).
@@ -278,6 +280,10 @@ impl HubApp {
             can_hide: true,
             ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
             assistant: crate::assistant::bubble::Bubble::default(),
+            assistant_host: crate::assistant::host::Host::new(
+                ctx.chats(),
+                ctx.data_dir().to_path_buf(),
+            ),
             settings_section: SettingsSection::General,
             theme_previews: crate::theme_ui::Previews::default(),
             fold_plugin_settings: true,
@@ -550,7 +556,17 @@ impl HubApp {
             self.assistant.close();
             return;
         }
-        let Some(key) = self.assistant.show(ctx, p, &self.ctx) else {
+        let known = self.settings.get().assistant_host.clone();
+        let open = (self.assistant).show(ctx, p, &self.ctx, known.as_deref());
+        if let Some(host) = self
+            .assistant
+            .host()
+            .filter(|h| known.as_deref() != Some(*h))
+        {
+            let host = host.to_owned();
+            self.settings.update(|s| s.assistant_host = Some(host));
+        }
+        let Some(key) = open else {
             return;
         };
         let tasks = self.plugins.iter().position(|p| p.id() == hubba_tasks::ID);
@@ -1710,6 +1726,7 @@ const SAFETY_NET: Duration = Duration::from_secs(60);
 impl eframe::App for HubApp {
     fn on_exit(&mut self) {
         self.assistant.quit();
+        self.assistant_host.quit();
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
@@ -1769,6 +1786,9 @@ impl eframe::App for HubApp {
         if self.hidden || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.web.away(ctx);
         }
+        // Also while the window is hidden.
+        let on = self.settings.get().assistant == Some(true);
+        self.assistant_host.set(on);
         if self.hidden {
             // Nobody sees the chat, so the graphics card is free for something else.
             self.assistant.close();

@@ -27,6 +27,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use hubba_core::chat::{Ask, ChatHub, Post, ALL};
 use hubba_core::sync::{hash64, SyncHub};
 use hubba_core::time::now_unix;
 use hubba_core::{egui, JsonStore, PluginContext};
@@ -429,6 +430,8 @@ pub enum Event {
     Cmd(Command),
     /// A plugin published new data to sync ([`hubba_core::sync::SyncHub::on_publish`]).
     SyncChanged,
+    /// A chat with the assistant has something for another device ([`ChatHub::carry`]).
+    Chat(Post),
     /// This computer's network addresses changed (wifi back on, another network): links
     /// may be dead without knowing it, and devices that were out of reach may be back.
     NetworkChanged {
@@ -576,10 +579,12 @@ pub struct DeviceView {
     pub files_browsable: Option<bool>,
     /// It lets us add files to its folders.
     pub files_addable: bool,
-    /// We let it control our mouse and keyboard / run commands / open links here.
+    /// We let it control our mouse and keyboard / run commands / open links / use the
+    /// assistant here.
     pub controls_mine: bool,
     pub runs_mine: bool,
     pub opens_mine: bool,
+    pub chats_mine: bool,
     /// It can send its mouse to other devices (None: it hasn't said, e.g. an older
     /// version). `Some(false)`: a Steam Deck or Wayland, receive only.
     pub sends_input: Option<bool>,
@@ -752,6 +757,8 @@ pub struct Status {
     /// Where all the devices' screens sit (the same on every paired device).
     pub desk: Desk,
     pub scripts: Vec<Script>,
+    /// This computer has an assistant that other devices may be let use.
+    pub assistant: bool,
     /// This computer's battery (None: it has none).
     pub battery: Option<Battery>,
     /// The folder listing shown on the Files page, per device.
@@ -918,6 +925,11 @@ impl Service {
         hub.on_publish(move || {
             let _ = wake.send(Event::SyncChanged);
         });
+        let chats = ctx.chats();
+        let post = events.clone();
+        chats.carry(move |p| {
+            let _ = post.send(Event::Chat(p));
+        });
         let waiter = || Waiter::new().map_err(|e| format!("Can't wait for the network: {e}"));
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
@@ -1008,6 +1020,7 @@ impl Service {
             notices: Vec::new(),
             last_clipboard_from: None,
             hub,
+            chats,
             sync_sent: HashMap::new(),
             sync_recv: HashMap::new(),
             remote_commands: HashMap::new(),
@@ -1674,6 +1687,7 @@ struct Core {
     last_clipboard_from: Option<(String, i64)>,
     /// Plugins' data to keep the same on all paired devices.
     hub: Arc<SyncHub>,
+    chats: Arc<ChatHub>,
     /// Per device: hash of each document we last sent / received on the current link.
     sync_sent: HashMap<String, HashMap<String, u64>>,
     sync_recv: HashMap<String, HashMap<String, u64>>,
@@ -1904,7 +1918,8 @@ impl Core {
         }
         self.shared.stop();
         self.save_queue();
-        for l in self.links.values() {
+        for (id, l) in &self.links {
+            self.chats.gone(id);
             let _ = l.tx.send(LinkCmd::Close);
         }
         self.snapshot.update(|s| {
@@ -2442,6 +2457,7 @@ impl Core {
     /// A link is gone (closed, failed, or dropped by us): forget what it knew.
     fn forget_link(&mut self, peer: &str) {
         self.links.remove(peer);
+        self.chats.gone(peer);
         self.remote_commands.remove(peer);
         self.remote_links.remove(peer);
         self.remote_sends_input.remove(peer);
@@ -2489,6 +2505,10 @@ impl Core {
                 self.push_sync();
                 false
             }
+            Event::Chat(post) => {
+                self.on_chat(post);
+                false
+            }
             Event::Seen(a, ip) => self.on_seen(a, ip),
             Event::Look => {
                 self.look = true;
@@ -2532,6 +2552,7 @@ impl Core {
                 self.update_clipboard_active();
             }
             Event::SyncChanged => self.push_sync(),
+            Event::Chat(post) => self.on_chat(post),
             Event::NetworkChanged { lost } => {
                 // An address we had is gone: a link over it is dead even if it doesn't
                 // know yet (it would wait up to 45 s, then TCP's own retry timer). The
@@ -2763,6 +2784,7 @@ impl Core {
         let pair_now = (self.pair_when_up.remove(&peer) || repair) && !paired;
         let peer2 = peer.clone();
         // A new link starts from scratch: send everything again.
+        self.chats.gone(&peer);
         self.sync_sent.remove(&peer);
         self.sync_recv.remove(&peer);
         self.links.insert(
@@ -2876,6 +2898,13 @@ impl Core {
                 self.last_clipboard_from = Some((from, now_unix()));
             }
             Msg::RunCommand { id, action } if paired => self.run_for(peer, id, &action),
+            Msg::AssistantAsk { chat, ask } if self.may_chat(&peer) => {
+                self.chats.asked(&peer, chat, ask);
+            }
+            Msg::AssistantAsk { chat, .. } => {
+                self.send_to(&peer, Msg::AssistantSay { chat, event: None });
+            }
+            Msg::AssistantSay { chat, event } if paired => self.chats.said(&peer, chat, event),
             Msg::OpenLink { id, url } if paired => self.open_for(peer, id, &url),
             Msg::CommandResult { id, ok, message } => {
                 if self.sent_commands.get(&id).is_some_and(|c| c.0 == peer) {
@@ -2890,7 +2919,13 @@ impl Core {
                 links,
                 screen,
                 sends_input,
+                assistant,
             } if paired => {
+                if assistant == Some(true) {
+                    self.chats.set_host(&peer, Some(&self.name_of(&peer)));
+                } else {
+                    self.chats.set_host(&peer, None);
+                }
                 match sends_input {
                     Some(on) => self.remote_sends_input.insert(peer.clone(), on),
                     None => self.remote_sends_input.remove(&peer),
@@ -3818,6 +3853,35 @@ impl Core {
                 })
                 .collect(),
             sends_input: Some(input::send_blocked().is_none()),
+            assistant: (self.chats.hosting()).then(|| s.may(peer, Access::Assistant)),
+        }
+    }
+
+    /// May this device chat with the assistant here?
+    fn may_chat(&self, peer: &str) -> bool {
+        self.chats.hosting() && self.settings.get().may(peer, Access::Assistant)
+    }
+
+    /// The assistant here, or a chat open here, has something for another device.
+    fn on_chat(&mut self, post: Post) {
+        match post {
+            Post::Hosting => {
+                self.broadcast_commands();
+                self.publish();
+            }
+            Post::Ask { device, chat, ask } => {
+                self.send_to(&device, Msg::AssistantAsk { chat, ask });
+            }
+            Post::Say {
+                device,
+                chat,
+                event,
+            } => {
+                // One that may not anymore only hears that it is over.
+                if event.is_none() || self.may_chat(&device) {
+                    self.send_to(&device, Msg::AssistantSay { chat, event });
+                }
+            }
         }
     }
 
@@ -3900,6 +3964,9 @@ impl Core {
                 d.set(what, on);
             }
         });
+        if what == Access::Assistant && !on {
+            self.chats.asked(id, ALL, Ask::Close);
+        }
         self.broadcast_commands();
         self.publish();
     }
@@ -4104,6 +4171,7 @@ impl Core {
                     control: false,
                     run_commands: false,
                     open_links: false,
+                    use_assistant: false,
                 });
             }
         });
@@ -4152,6 +4220,7 @@ impl Core {
         if let Ok(mut p) = self.shared.paired.write() {
             p.remove(id);
         }
+        self.chats.gone(id);
         self.update_known_ips();
         self.queued.remove(id);
         self.save_queue();
@@ -4454,6 +4523,7 @@ impl Core {
                 controls_mine: p.is_some_and(|d| d.control),
                 runs_mine: p.is_some_and(|d| d.run_commands),
                 opens_mine: p.is_some_and(|d| d.open_links),
+                chats_mine: p.is_some_and(|d| d.use_assistant),
                 sends_input: self.remote_sends_input.get(&id).copied(),
                 browses_mine: p.is_some_and(|d| d.browse_files),
                 adds_mine: p.is_some_and(|d| d.add_files),
@@ -4539,6 +4609,7 @@ impl Core {
             networks,
             desk: self.settings.get().desk.clone(),
             scripts: self.settings.get().scripts.clone(),
+            assistant: self.chats.hosting(),
             battery: self.battery,
             listings: self.listings.clone(),
             here: self.here.clone(),

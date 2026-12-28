@@ -69,7 +69,11 @@ crates/hubba-app/      The binary `hubba`
   src/assistant/         hubba's own assistant: a small model in Ollama on this computer that uses
                            some of the tools in mcp.rs. RULES.md = what it is told, tools.rs =
                            what it may do, asks first, and how a change is undone. Runs only
-                           while a chat is open. bubble.rs = the button and chat in the window,
+                           while a chat is open. host.rs = chats from paired devices (they
+                           travel through hubba-core/src/chat.rs and the devices plugin).
+                           errand.rs = the other side: what such a chat does on devices is done
+                           by the device it is on, with its own permissions, never by the host.
+                           bubble.rs = the button and chat in the window,
                            shown only with `"assistant": true` in settings.json for now
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged

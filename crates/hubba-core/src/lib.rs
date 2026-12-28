@@ -19,6 +19,7 @@
 //! Plugins depend only on this crate. `egui` and `serde_json` are re-exported so plugins
 //! always use the same versions as the app.
 
+pub mod chat;
 pub mod edit;
 pub mod exe;
 pub mod focus;

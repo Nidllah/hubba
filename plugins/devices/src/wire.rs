@@ -255,6 +255,22 @@ pub enum Msg {
         /// Missing: older versions, which don't say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sends_input: Option<bool>,
+        /// The receiver may use the sender's assistant ([`Msg::AssistantAsk`]). Missing:
+        /// it has none, or an older version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assistant: Option<bool>,
+    },
+    /// A chat on the sender with the receiver's assistant (see [`hubba_core::chat`]).
+    /// `chat` is the sender's number for it. Only accepted from devices that may.
+    AssistantAsk {
+        chat: u64,
+        ask: hubba_core::chat::Ask,
+    },
+    /// What the sender's assistant says in a chat on the receiver. No `event`: it stopped.
+    AssistantSay {
+        chat: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event: Option<hubba_core::chat::Event>,
     },
     /// Mouse and keyboard events to replay here, from a paired device whose mouse just
     /// crossed onto our screen. Only accepted from devices we let control us (and only

@@ -20,6 +20,7 @@ use std::sync::{Arc, OnceLock};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
+use crate::chat::ChatHub;
 use crate::storage::JsonStore;
 use crate::sync::SyncHub;
 
@@ -29,6 +30,7 @@ pub struct PluginContext {
     data_dir: PathBuf,
     background_services: bool,
     sync: Arc<SyncHub>,
+    chats: Arc<ChatHub>,
     /// The window's egui context, once the window is open (shared by all clones).
     window: Arc<OnceLock<egui::Context>>,
 }
@@ -39,6 +41,7 @@ impl PluginContext {
         let data_dir = data_dir.into();
         Self {
             sync: Arc::new(SyncHub::new(&data_dir)),
+            chats: Arc::default(),
             data_dir,
             background_services: false,
             window: Arc::default(),
@@ -76,6 +79,12 @@ impl PluginContext {
     /// shared by every plugin made from this context and its clones.
     pub fn sync_hub(&self) -> Arc<SyncHub> {
         self.sync.clone()
+    }
+
+    /// Chats with the assistant, also between devices (see [`crate::chat`]). Shared like
+    /// [`Self::sync_hub`].
+    pub fn chats(&self) -> Arc<ChatHub> {
+        self.chats.clone()
     }
 
     /// The app's data folder (shared by all plugins). Prefer [`Self::plugin_dir`].

@@ -108,6 +108,9 @@ pub struct Settings {
     /// built: it isn't shown, and Settings doesn't mention it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant: Option<bool>,
+    /// The other computer whose assistant was used last from here, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant_host: Option<String>,
     /// Keyboard shortcuts the user changed (T-101).
     pub shortcuts: shortcuts::Saved,
 }
@@ -165,6 +168,7 @@ impl Default for Settings {
             back_button: MouseButton::SideBack,
             forward_button: MouseButton::SideForward,
             assistant: None,
+            assistant_host: None,
             shortcuts: shortcuts::Saved::new(),
         }
     }

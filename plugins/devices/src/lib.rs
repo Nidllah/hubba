@@ -1161,6 +1161,7 @@ mod agent_tools {
                 control: false,
                 run_commands: false,
                 open_links: false,
+                use_assistant: false,
             });
         });
         p.call_tool("set_task_sync", json!({"device": "desk", "on": false}))
@@ -1313,6 +1314,7 @@ mod agent_tools {
                 control: false,
                 run_commands: false,
                 open_links: false,
+                use_assistant: false,
             });
         });
         let file = d.join("photo.jpg");
@@ -1346,6 +1348,7 @@ mod agent_tools {
                 control: false,
                 run_commands: false,
                 open_links: false,
+                use_assistant: false,
             });
         });
         // Only the person turns browsing on or picks folders: an AI can only stop it.
@@ -1438,6 +1441,7 @@ mod agent_tools {
                 control: false,
                 run_commands: false,
                 open_links: false,
+                use_assistant: false,
             });
         });
         // Window closed: can't reach devices; settings are saved directly.
@@ -1496,7 +1500,13 @@ mod agent_tools {
             .call_tool("run_command", json!({"device": "lap", "command": "dance"}))
             .is_err());
         // What other devices may do here is only for the person to choose.
-        for tool in ["set_allow_commands", "set_allow_links", "set_allow_input"] {
+        for tool in [
+            "set_allow_commands",
+            "set_allow_links",
+            "set_allow_input",
+            "set_allow_assistant",
+            "set_access",
+        ] {
             assert!(p.call_tool(tool, json!({"allow": true})).is_err(), "{tool}");
         }
         let sent = p
@@ -1702,6 +1712,118 @@ mod end_to_end {
         let (a_id, b_id) = (a.status().my_id, b.status().my_id);
         pair(&a, &b, &a_id, &b_id);
         [(ctx_a, a, a_id), (ctx_b, b, b_id)]
+    }
+
+    /// A chat on the laptop with the assistant of the desktop, once that one says yes.
+    #[test]
+    fn chats_with_the_assistant_of_another_device() {
+        use hubba_core::chat::{Ask, ChatHub, Command as Do, Event, RemoteChat, ALL};
+        let [desk, laptop] = two("chat", false);
+        let hosts = laptop.0.chats();
+        let (tell, asked) = std::sync::mpsc::channel();
+        let hub = desk.0.chats();
+        let answers = std::sync::Arc::downgrade(&hub);
+        hub.host(Some(std::sync::Arc::new(
+            move |device: &str, chat, ask: Ask| {
+                let hub: std::sync::Arc<ChatHub> = answers.upgrade().unwrap();
+                if let Ask::Do(Do::Say(text)) = &ask {
+                    hub.say(device, chat, Some(Event::Text(text.to_uppercase())));
+                }
+                tell.send((chat, ask)).unwrap();
+            },
+        )));
+        let soon = Duration::from_secs(20);
+
+        // Not without being let. Even one that asks anyway only hears that it is over.
+        wait_for(&desk.1, &laptop.1, "an assistant", |sa, _| sa.assistant);
+        assert!(hosts.hosts().is_empty());
+        hosts.set_host(&desk.2, Some("Desk"));
+        let sneaky = RemoteChat::open(&hosts, &desk.2, || {});
+        assert!(sneaky.events.recv_timeout(soon).is_err());
+        assert!(asked.try_recv().is_err());
+        drop(sneaky);
+
+        let let_it = |on| {
+            let c = Command::SetAccess(laptop.2.clone(), Access::Assistant, on);
+            desk.1.send(c);
+        };
+        hosts.set_host(&desk.2, None);
+        let_it(true);
+        wait_for(&desk.1, &laptop.1, "being let", |_, _| {
+            hosts
+                .hosts()
+                .iter()
+                .any(|h| h.id == desk.2 && h.name == "Desk")
+        });
+        let chat = RemoteChat::open(&hosts, &desk.2, || {});
+        chat.send(Do::Say("hej å".into()));
+        assert_eq!(
+            chat.events.recv_timeout(soon),
+            Ok(Event::Text("HEJ Å".into()))
+        );
+        let mut first = asked.recv_timeout(soon).unwrap().1;
+        if first == Ask::Close {
+            // Of the sneaky one, when it arrives after the yes.
+            first = asked.recv_timeout(soon).unwrap().1;
+        }
+        assert_eq!(first, Ask::Open);
+        assert_eq!(
+            asked.recv_timeout(soon).unwrap().1,
+            Ask::Do(Do::Say("hej å".into()))
+        );
+
+        // Closed there when it is closed here, and when it may not anymore.
+        drop(chat);
+        assert_eq!(asked.recv_timeout(soon).unwrap().1, Ask::Close);
+        let chat = RemoteChat::open(&hosts, &desk.2, || {});
+        assert_eq!(asked.recv_timeout(soon).unwrap().1, Ask::Open);
+        let_it(false);
+        assert_eq!(asked.recv_timeout(soon).unwrap(), (ALL, Ask::Close));
+        wait_for(&desk.1, &laptop.1, "not being let", |_, _| {
+            hosts.hosts().is_empty()
+        });
+        chat.send(Do::Say("still there?".into()));
+        assert!(chat.events.recv_timeout(soon).is_err());
+        assert!(asked.try_recv().is_err());
+        drop(chat);
+
+        // On a network the person hasn't said yes to: over at once too.
+        let_it(true);
+        wait_for(&desk.1, &laptop.1, "being let again", |_, _| {
+            !hosts.hosts().is_empty()
+        });
+        let chat = RemoteChat::open(&hosts, &desk.2, || {});
+        while asked.recv_timeout(soon).unwrap().1 != Ask::Open {}
+        let net = crate::net::Network {
+            id: "cafe".into(),
+            name: "Cafe".into(),
+            kind: None,
+            router: Some("127.0.0.2".parse().unwrap()),
+            ip: "127.0.0.1".parse().unwrap(),
+            mask: "255.0.0.0".parse().unwrap(),
+        };
+        desk.1.inject(crate::service::Event::Networks(vec![net]));
+        assert_eq!(asked.recv_timeout(soon).unwrap(), (ALL, Ask::Close));
+        assert!(chat.events.recv_timeout(soon).is_err());
+        drop(chat);
+        desk.1.send(Command::TrustNetwork("cafe".into(), true));
+
+        // Lost: over at once, on both sides, and it can't be opened again.
+        wait_for(&desk.1, &laptop.1, "being let again", |_, _| {
+            !hosts.hosts().is_empty()
+        });
+        let chat = RemoteChat::open(&hosts, &desk.2, || {});
+        while asked.recv_timeout(soon).unwrap().1 != Ask::Open {}
+        desk.1.send(Command::ForgetLost(laptop.2.clone()));
+        assert_eq!(asked.recv_timeout(soon).unwrap(), (ALL, Ask::Close));
+        assert!(chat.events.recv_timeout(soon).is_err());
+        let again = RemoteChat::open(&hosts, &desk.2, || {});
+        assert!(again.events.recv_timeout(soon).is_err());
+        drop(again);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(asked.try_iter().all(|(_, ask)| ask == Ask::Close));
+        drop((desk, laptop));
+        tidy("chat");
     }
 
     fn tidy(name: &str) {

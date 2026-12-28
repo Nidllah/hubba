@@ -41,7 +41,7 @@ fn talk(assistant: &Assistant) {
                 let _ = io::stdout().flush();
             }
             Event::Changed(number, change) => {
-                let how = if change.can_undo() { " (/undo)" } else { "" };
+                let how = if change.can_undo { " (/undo)" } else { "" };
                 let task = change.task.map_or_default(|t| format!(" [{t}]"));
                 println!("* {}{task}{how}", change.text);
                 last = Some(number);
@@ -51,6 +51,7 @@ fn talk(assistant: &Assistant) {
                 let question = format!("{} {}  y = {}, n = {}", q.title, q.about, q.yes, q.no);
                 assistant.send(Command::Answer(yes(&question)));
             }
+            Event::Use { .. } => {} // only in chats on other devices
             Event::Failed(why) => println!("! {why}"),
             Event::Ready => {
                 let Some(text) = read("> ") else {
