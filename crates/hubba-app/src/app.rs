@@ -22,6 +22,7 @@ use crate::settings::{
 use crate::sidebar;
 use crate::tray::{Request, Requests, Tray};
 use crate::updater::{Note, Refusal, State};
+use crate::window_place::WindowPlace;
 
 /// The sections in the Settings page's menu, top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,6 +179,8 @@ pub struct HubApp {
     /// The window has not been shown since hubba started in the tray ([`crate::start_hidden`]).
     #[cfg(target_os = "linux")]
     never_shown: bool,
+    /// Where the window is and how big, for the next time.
+    window_place: WindowPlace,
     /// Whether hubba starts at login, read from the system when Settings opens (T-78).
     autostart: Option<bool>,
     /// Why turning "start at login" on or off failed, if it did.
@@ -195,11 +198,10 @@ pub fn run(
         .with_title("hubba")
         .with_app_id("hubba")
         .with_icon(crate::app_icon::for_new_window(theme));
+    let window_place = WindowPlace::load(ctx.data_dir());
     let backend = Backend::detect();
     let options = eframe::NativeOptions {
-        viewport: viewport
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 480.0]),
+        viewport: window_place.builder(viewport),
         event_loop_builder: backend.hook(),
         wgpu_options: crate::gpu::options(),
         ..Default::default()
@@ -209,7 +211,10 @@ pub fn run(
         options,
         Box::new(move |cc| {
             hubba_core::edit::install(&cc.egui_ctx);
-            let mut app = HubApp::new(ctx, cc.egui_ctx.clone());
+            if let Some(window) = cc.winit_window() {
+                window_place.restore(&cc.egui_ctx, window);
+            }
+            let mut app = HubApp::new(ctx, cc.egui_ctx.clone(), window_place);
             hubba_core::fonts::install(&cc.egui_ctx, &app.settings.get().theme().fonts);
             app.can_hide = backend.can_hide();
             // eframe shows the window after its first frame whatever the builder says,
@@ -231,7 +236,7 @@ pub fn run(
 }
 
 impl HubApp {
-    fn new(ctx: PluginContext, egui_ctx: egui::Context) -> Self {
+    fn new(ctx: PluginContext, egui_ctx: egui::Context, window_place: WindowPlace) -> Self {
         ctx.set_window(egui_ctx.clone());
         crate::watch::start(ctx.data_dir().to_path_buf(), egui_ctx.clone());
         let (plugins, own) = crate::plugins::all(&ctx);
@@ -297,6 +302,7 @@ impl HubApp {
             hide_frames: 0,
             #[cfg(target_os = "linux")]
             never_shown: false,
+            window_place,
             autostart: None,
             autostart_error: None,
         }
@@ -343,6 +349,7 @@ impl HubApp {
         for plugin in &mut self.plugins {
             let _ = crate::guard::guard(|| plugin.refresh());
         }
+        self.window_place.save();
         if let Err(e) = crate::updater::restart() {
             self.updater.fail(e);
         }
@@ -1725,6 +1732,7 @@ const SAFETY_NET: Duration = Duration::from_secs(60);
 
 impl eframe::App for HubApp {
     fn on_exit(&mut self) {
+        self.window_place.save();
         self.assistant.quit();
         self.assistant_host.quit();
     }
@@ -1808,6 +1816,10 @@ impl eframe::App for HubApp {
             self.updater.check();
         }
 
+        if !self.hidden && self.hide_frames == 0 {
+            self.window_place.follow(ctx);
+        }
+
         if self.hide_frames > 0 {
             self.hide_frames -= 1;
             self.requests.sender().send(Request::Hide);
@@ -1815,17 +1827,21 @@ impl eframe::App for HubApp {
         while let Some(r) = self.requests.poll() {
             match r {
                 Request::Show => {
-                    self.hidden = false;
+                    let was_hidden = std::mem::take(&mut self.hidden);
                     #[cfg(target_os = "linux")]
                     if std::mem::take(&mut self.never_shown) {
                         crate::start_hidden::undo(frame);
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    if was_hidden {
+                        self.window_place.show_again(ctx);
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 Request::Hide if self.tray.is_some() && self.can_hide => {
                     self.hidden = true;
+                    self.window_place.save();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
                 Request::Hide => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
@@ -1850,6 +1866,7 @@ impl eframe::App for HubApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hidden = true;
+            self.window_place.save();
         } else if close && !self.quitting {
             self.quitting = true;
             crate::instance::quitting();

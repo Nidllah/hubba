@@ -1163,6 +1163,7 @@ fn view_json(v: &View) -> Value {
         "collapsed": {"done": v.collapsed(Status::Done)},
         "width": sizes(&|s| v.width(s)),
         "folded_height": {"done": v.fold_height(Status::Done).round() as i64},
+        "panel_width": v.panel_width().round() as i64,
         "card_notes": !v.hide_card_notes,
     })
 }
@@ -1753,12 +1754,12 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "get_board_view",
-                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown) each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points.",
+                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown) each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points. panel_width: how wide the open task's panel to the right is, in points (a small window shows it narrower).",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). panel_width: how wide the open task's panel to the right is, in points (380 is normal). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. Only what you pass changes.",
                 json!({"type": "object", "properties": {
                     "board": {"type": "string", "description": "The board to open (a name from list_boards)"},
                     "filter": {"type": "array", "items": {"type": "string"}, "description": "Tags a card must all have to be shown; [] shows everything"},
@@ -1774,6 +1775,7 @@ impl Plugin for TasksPlugin {
                     "width": {"type": "object", "description": "Per column: its width compared to the others, 10 to 1000, e.g. {\"todo\": 150}; 100 is normal, 0 resets", "properties": {
                         "todo": {"type": "number"}, "in_progress": {"type": "number"}, "done": {"type": "number"}
                     }},
+                    "panel_width": {"type": "number", "description": "How wide the open task's panel is, 300 to 600 points, e.g. 500; 380 is normal, 0 resets"},
                     "card_notes": {"type": "boolean", "description": "Show the first sentence of the newest note on every card"},
                     "folded_height": {"type": "object", "description": "How much of done shows while it is folded, 80 to 5000 points, e.g. {\"done\": 400}; 0 resets", "properties": {
                         "done": {"type": "number"}
@@ -2850,7 +2852,25 @@ let (n, archived) = b.board_counts(&d.name);
                     Some(Value::Bool(on)) => Some(*on),
                     Some(_) => return Err("`card_notes` must be true or false".into()),
                 };
+                let panel = match a.get("panel_width") {
+                    None | Some(Value::Null) => None,
+                    Some(w) => match w.as_f64().map(|w| w as f32) {
+                        Some(0.0) => Some(None),
+                        Some(w) if view::PANEL_RANGE.contains(&w) => Some(Some(w)),
+                        _ => {
+                            return Err(format!(
+                                "`panel_width` must be a number from {} to {}, or 0 for the \
+                                 usual width",
+                                view::PANEL_RANGE.start(),
+                                view::PANEL_RANGE.end()
+                            ))
+                        }
+                    },
+                };
                 let v = self.view.update(|v| {
+                    if let Some(w) = panel {
+                        v.set_panel_width(w);
+                    }
                     if let Some(on) = card_notes {
                         v.hide_card_notes = !on;
                     }
@@ -4243,7 +4263,13 @@ mod tests {
             .unwrap();
         assert_eq!(v["width"]["todo"], 100);
         assert_eq!(v["folded_height"]["done"], 400);
+        for (width, now) in [(520, 520), (0, 380)] {
+            let v = p.call_tool("set_board_view", json!({"panel_width": width}));
+            assert_eq!(v.unwrap()["panel_width"], now);
+        }
         for bad in [
+            json!({"panel_width": 5000}),
+            json!({"panel_width": "wide"}),
             json!({"width": {"todo": 5}}),
             json!({"width": {"todo": "wide"}}),
             json!({"width": 150}),
