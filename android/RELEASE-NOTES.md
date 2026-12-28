@@ -1,5 +1,5 @@
-**Notes is clearly the main tab.**
+**Old, long notes can be short.**
 
-- In an open task, Notes stands out and AI notes beside it is greyer, so you see at once which one is for you.
+- When your AI shortens one of its old notes on the computer, you see the short one here too. The whole original is under AI notes.
 
 Needs Android 10 or newer. **This is not a version of hubba for computers.**

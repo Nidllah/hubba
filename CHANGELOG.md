@@ -20,6 +20,20 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.39 (2026-12-28)
+
+### Features
+
+- **Your AI can shorten its old notes.** Ask it to, and the Notes tab is quick to read again.
+  - The whole original moves to AI notes, so nothing is lost. The AI can also undo it.
+  - Notes you wrote yourself can't be shortened by an AI.
+  - Update hubba on your other devices too: an older version still shows the long notes.
+
+### Improvements
+
+- **Tasks has its own page in Settings.** The switch for the latest note on the cards is there now.
+  - It was under Plugins before. What you had chosen stays.
+
 ## 0.2.38 (2026-12-28)
 
 ### Improvements
