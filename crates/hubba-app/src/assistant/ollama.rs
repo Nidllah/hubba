@@ -38,7 +38,11 @@ impl std::fmt::Display for Trouble {
             Self::NoOllama => f.write_str(
                 "Ollama isn't running on this computer. Install or start it, then try again.",
             ),
-            Self::NoModel => f.write_str("The assistant's model isn't downloaded in Ollama."),
+            Self::NoModel => write!(
+                f,
+                "The assistant's model isn't downloaded. Run this in a terminal: ollama pull {}",
+                super::MODEL
+            ),
             Self::Stopped => f.write_str("Stopped."),
             Self::Other(why) => write!(f, "The assistant's model didn't answer: {why}"),
         }

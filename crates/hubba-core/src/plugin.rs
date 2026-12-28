@@ -463,3 +463,19 @@ pub fn open_settings(ctx: &egui::Context, plugin_id: &str) {
 pub fn take_settings_request(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp::<String>(settings_request_id()))
 }
+
+fn side_panel_id() -> egui::Id {
+    egui::Id::unique("hubba-side-panel")
+}
+
+/// Tell the app how wide a panel at the right edge of the page is, in every frame it is
+/// shown: what floats in the window's corner then stays beside it.
+pub fn side_panel(ctx: &egui::Context, width: f32) {
+    ctx.data_mut(|d| d.insert_temp(side_panel_id(), width));
+}
+
+/// For the app: what [`side_panel`] said in this frame, 0 without a panel.
+pub fn take_side_panel(ctx: &egui::Context) -> f32 {
+    ctx.data_mut(|d| d.remove_temp::<f32>(side_panel_id()))
+        .unwrap_or(0.0)
+}

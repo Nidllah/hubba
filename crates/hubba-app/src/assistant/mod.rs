@@ -8,8 +8,10 @@
 //! - `ollama.rs`: the connection to Ollama, which runs the model
 //! - `prompt.rs`, `RULES.md`: what the model is told
 //! - `tools.rs`: what it may do, what the person is asked first, how a change is undone
+//! - `bubble.rs`: the button and the chat in the window
 //! - `terminal.rs`: `hubba chat`
 
+pub mod bubble;
 mod ollama;
 mod prompt;
 pub mod terminal;
@@ -348,6 +350,10 @@ impl Worker {
                 continue;
             }
             used_tools = true;
+            if !answer.text.trim().is_empty() {
+                // What it says next is a text of its own.
+                self.tell(Event::Text("\n".into()));
+            }
             message["tool_calls"] = calls.into();
             self.said.push(message);
 

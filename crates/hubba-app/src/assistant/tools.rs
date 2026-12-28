@@ -146,12 +146,11 @@ pub fn question(
             let task = task(server, args)?;
             *args = json!({"id": task["key"]});
             let title = "Delete this task?";
-            return Ok(Some(Question::new(
-                title,
-                &label(&task),
-                "Delete",
-                "Keep it",
-            )));
+            let question = Question::new(title, &label(&task), "Delete", "Keep it");
+            return Ok(Some(Question {
+                danger: true,
+                ..question
+            }));
         }
         "tasks_archive_done" => {
             let mut of = args.clone();
@@ -202,6 +201,8 @@ pub struct Question {
     pub about: String,
     pub yes: String,
     pub no: String,
+    /// Yes takes something away.
+    pub danger: bool,
 }
 
 impl Question {
@@ -211,6 +212,7 @@ impl Question {
             about: about.to_owned(),
             yes: yes.to_owned(),
             no: no.to_owned(),
+            danger: false,
         }
     }
 
