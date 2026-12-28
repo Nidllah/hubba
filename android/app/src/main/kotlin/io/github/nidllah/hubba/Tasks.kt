@@ -708,10 +708,12 @@ class OpenTask(
             return listOf(tabs) + aiNotes.mapIndexed { i, n -> note("ai note $i", n) }.ifEmpty { listOf(none) }
         }
         val asked = !t.isNull("waiting")
-        return listOf(tabs) + notes.mapIndexed { i, n -> note("note $i", n) } + Item(
+        // On top, right above the newest note, as on the computer.
+        val write = Item(
             "write note",
             update = { it.findViewWithTag<EditText>("note").hint = if (asked) "Write your answer…" else "Write a note…" },
         ) { writeNote(t.words("draft").orEmpty()) }
+        return listOf(tabs, write) + notes.mapIndexed { i, n -> note("note $i", n) }
     }
 
     /** One of either kind: those for an AI have a title. */
@@ -785,7 +787,7 @@ class OpenTask(
                 keep()
             }
         }
-        column(field, add).wide().margins(bottom = 24)
+        column(field, add).wide().margins(bottom = 14)
     }
 
     // --- The menu ------------------------------------------------------------------------
