@@ -1500,7 +1500,13 @@ mod agent_tools {
             .call_tool("run_command", json!({"device": "lap", "command": "dance"}))
             .is_err());
         // What other devices may do here is only for the person to choose.
-        for tool in ["set_allow_commands", "set_allow_links", "set_allow_input"] {
+        for tool in [
+            "set_allow_commands",
+            "set_allow_links",
+            "set_allow_input",
+            "set_allow_assistant",
+            "set_access",
+        ] {
             assert!(p.call_tool(tool, json!({"allow": true})).is_err(), "{tool}");
         }
         let sent = p
@@ -1779,6 +1785,43 @@ mod end_to_end {
         chat.send(Do::Say("still there?".into()));
         assert!(chat.events.recv_timeout(soon).is_err());
         assert!(asked.try_recv().is_err());
+        drop(chat);
+
+        // On a network the person hasn't said yes to: over at once too.
+        let_it(true);
+        wait_for(&desk.1, &laptop.1, "being let again", |_, _| {
+            !hosts.hosts().is_empty()
+        });
+        let chat = RemoteChat::open(&hosts, &desk.2, || {});
+        while asked.recv_timeout(soon).unwrap().1 != Ask::Open {}
+        let net = crate::net::Network {
+            id: "cafe".into(),
+            name: "Cafe".into(),
+            kind: None,
+            router: Some("127.0.0.2".parse().unwrap()),
+            ip: "127.0.0.1".parse().unwrap(),
+            mask: "255.0.0.0".parse().unwrap(),
+        };
+        desk.1.inject(crate::service::Event::Networks(vec![net]));
+        assert_eq!(asked.recv_timeout(soon).unwrap(), (ALL, Ask::Close));
+        assert!(chat.events.recv_timeout(soon).is_err());
+        drop(chat);
+        desk.1.send(Command::TrustNetwork("cafe".into(), true));
+
+        // Lost: over at once, on both sides, and it can't be opened again.
+        wait_for(&desk.1, &laptop.1, "being let again", |_, _| {
+            !hosts.hosts().is_empty()
+        });
+        let chat = RemoteChat::open(&hosts, &desk.2, || {});
+        while asked.recv_timeout(soon).unwrap().1 != Ask::Open {}
+        desk.1.send(Command::ForgetLost(laptop.2.clone()));
+        assert_eq!(asked.recv_timeout(soon).unwrap(), (ALL, Ask::Close));
+        assert!(chat.events.recv_timeout(soon).is_err());
+        let again = RemoteChat::open(&hosts, &desk.2, || {});
+        assert!(again.events.recv_timeout(soon).is_err());
+        drop(again);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(asked.try_iter().all(|(_, ask)| ask == Ask::Close));
         drop((desk, laptop));
         tidy("chat");
     }

@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hubba_core::chat::{Ask, ChatHub, Command, ALL, LONGEST};
 
-use super::{Assistant, Event};
+use super::{tools, Assistant, Event};
 
 /// How a chat is started: where its events go. Tests pretend.
 type Start = Box<dyn Fn(Box<dyn Fn(Event) + Send>) -> Assistant + Send + Sync>;
@@ -32,11 +32,18 @@ impl Drop for Line {
     }
 }
 
+/// One device may open chats and write this many times within [`PERIOD`]: more than a person
+/// does, and too little to keep the graphics card busy with.
+const MOST: usize = 40;
+const PERIOD: Duration = Duration::from_mins(10);
+
 /// The chats open now: one per device, the newest.
 pub struct Host {
     hub: Arc<ChatHub>,
     start: Start,
     chats: Mutex<HashMap<String, (u64, Assistant)>>,
+    /// When each device opened a chat or wrote, within [`PERIOD`].
+    used: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
 impl Host {
@@ -52,6 +59,7 @@ impl Host {
             hub,
             start,
             chats: Mutex::default(),
+            used: Mutex::default(),
         })
     }
 
@@ -84,7 +92,29 @@ impl Host {
         self.chats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Has this device asked for too much lately? Counts this time too.
+    fn too_much(&self, device: &str) -> bool {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        let times = used.entry(device.to_owned()).or_default();
+        times.retain(|t| t.elapsed() < PERIOD);
+        let much = times.len() >= MOST;
+        if !much {
+            times.push(Instant::now());
+        }
+        much
+    }
+
     fn asked(&self, device: &str, chat: u64, ask: Ask) {
+        let costs = matches!(ask, Ask::Open | Ask::Do(Command::Say(_)));
+        if costs && self.too_much(device) {
+            let why = "That was a lot in a short time. Wait a few minutes and try again.";
+            (self.hub).say(device, chat, Some(Event::Failed(why.into())));
+            // Not opened, or ready for the next try.
+            let then = (ask != Ask::Open).then_some(Event::Ready);
+            self.hub.say(device, chat, then);
+            return;
+        }
+        let cut = |text: String, most| text.chars().take(most).collect::<String>();
         let mut chats = self.lock();
         match ask {
             Ask::Open => {
@@ -99,7 +129,11 @@ impl Host {
             Ask::Do(command) => {
                 if let Some((_, assistant)) = chats.get(device).filter(|(n, _)| *n == chat) {
                     assistant.send(match command {
-                        Command::Say(text) => Command::Say(text.chars().take(LONGEST).collect()),
+                        Command::Say(text) => Command::Say(cut(text, LONGEST)),
+                        Command::Used(result) => {
+                            let cut = |text| cut(text, tools::LONGEST_ANSWER);
+                            Command::Used(result.map(cut).map_err(cut))
+                        }
                         other => other,
                     });
                 }

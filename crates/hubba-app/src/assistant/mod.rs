@@ -24,7 +24,7 @@ mod tools;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -42,6 +42,13 @@ const MODEL: &str = "qwen3.5:9b";
 /// How many times the model may use tools for one request.
 const ROUNDS: usize = 12;
 
+/// How many things a chat can have waiting. Ours sends one at a time.
+const WAITING: usize = 8;
+
+/// A chat on another device ends after this long without a word: forgotten there, it would
+/// keep the graphics card here.
+const IDLE: Duration = Duration::from_mins(10);
+
 /// What the assistant asks of the computer (tests pretend).
 struct Computer {
     /// Free graphics memory in MiB, if that can be told.
@@ -49,6 +56,8 @@ struct Computer {
     start_ollama: Box<dyn Fn() + Send>,
     /// How many chats use the model now: the last one takes it off the graphics card.
     chats: Arc<AtomicUsize>,
+    /// See [`IDLE`].
+    idle: Duration,
 }
 
 impl Computer {
@@ -58,6 +67,7 @@ impl Computer {
             free: Box::new(ollama::free_graphics_memory),
             start_ollama: Box::new(ollama::start),
             chats: CHATS.clone(),
+            idle: IDLE,
         }
     }
 }
@@ -65,7 +75,7 @@ impl Computer {
 /// An open chat. Dropping it closes the chat and frees the graphics card.
 pub struct Assistant {
     /// `None` once the chat is closing.
-    commands: Option<Sender<Command>>,
+    commands: Option<SyncSender<Command>>,
     pub events: Receiver<Event>,
     stop: Arc<AtomicBool>,
     /// Closed by the thread when the model is off the graphics card.
@@ -104,18 +114,18 @@ impl Assistant {
         tell: Box<dyn Fn(Event) + Send>,
         events: Option<Receiver<Event>>,
     ) -> Self {
-        let (commands, inbox) = mpsc::channel();
+        let (commands, inbox) = mpsc::sync_channel(WAITING);
         let (alive, gone) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let data_dir = data_dir.to_owned();
         let model = Ollama::new(address, MODEL);
         let stopped = stop.clone();
-        let elsewhere = events.is_none();
+        let idle = events.is_none().then_some(computer.idle);
         let started = std::thread::Builder::new()
             .name("assistant".into())
             .spawn(move || {
                 let _alive = alive;
-                Worker::new(data_dir, model, inbox, stopped, tell, elsewhere).run(&computer);
+                Worker::new(data_dir, model, inbox, stopped, tell, idle).run(&computer);
             });
         if let Err(e) = started {
             eprintln!("hubba: the assistant didn't start: {e}");
@@ -130,7 +140,8 @@ impl Assistant {
 
     pub fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
-            let _ = commands.send(command);
+            // Full: more than any chat of ours sends at once.
+            let _ = commands.try_send(command);
         }
     }
 
@@ -166,8 +177,9 @@ struct Worker {
     /// What was said, without the rules (they are written again when the boards changed).
     said: Vec<Value>,
     changes: Vec<Option<tools::Change>>,
-    /// The chat is on another device, which may do less than this computer.
-    elsewhere: bool,
+    /// Only when the chat is on another device, which may do less than this computer: it
+    /// ends after this long without a word.
+    idle: Option<Duration>,
 }
 
 impl Worker {
@@ -177,7 +189,7 @@ impl Worker {
         inbox: Receiver<Command>,
         stop: Arc<AtomicBool>,
         tell: Box<dyn Fn(Event)>,
-        elsewhere: bool,
+        idle: Option<Duration>,
     ) -> Self {
         Self {
             data_dir,
@@ -187,7 +199,7 @@ impl Worker {
             tell,
             said: Vec::new(),
             changes: Vec::new(),
-            elsewhere,
+            idle,
         }
     }
 
@@ -229,11 +241,23 @@ impl Worker {
                 return;
             }
         }
-        while let Ok(command) = self.inbox.recv() {
+        while let Some(command) = self.next() {
             if self.obey(&mut server, room, command).is_err() {
                 return;
             }
         }
+    }
+
+    /// What the person does next. `None`: the chat is over.
+    fn next(&self) -> Option<Command> {
+        let Some(idle) = self.idle else {
+            return self.inbox.recv().ok();
+        };
+        let next = self.inbox.recv_timeout(idle);
+        if next == Err(RecvTimeoutError::Timeout) {
+            self.tell(Event::Failed(FORGOTTEN.into()));
+        }
+        next.ok()
     }
 
     fn unload(&self) {
@@ -274,10 +298,11 @@ impl Worker {
         };
         self.tell(Event::Busy { free, needed });
         loop {
-            match self.inbox.recv() {
-                Ok(Command::StartAnyway) => return Ok(()),
-                Ok(other) => early.push(other),
-                Err(_) => return Err(Closed),
+            match self.next() {
+                Some(Command::StartAnyway) => return Ok(()),
+                Some(other) if early.len() < WAITING => early.push(other),
+                Some(_) => {}
+                None => return Err(Closed),
             }
         }
     }
@@ -325,7 +350,7 @@ impl Worker {
         self.said.push(json!({"role": "user", "content": text}));
         let rules = json!({"role": "system", "content": prompt::write(server)});
         let mut tools = tools::list(server);
-        if self.elsewhere {
+        if self.idle.is_some() {
             tools.retain(|t| {
                 t["function"]["name"]
                     .as_str()
@@ -396,7 +421,7 @@ impl Worker {
         if self.stop.load(Ordering::Relaxed) {
             return Err(Trouble::Stopped);
         }
-        if self.elsewhere {
+        if self.idle.is_some() {
             if !tools::is_for_others(name) {
                 return Ok(Err(NOT_FROM_THERE.to_owned()));
             }
@@ -424,7 +449,7 @@ impl Worker {
             self.changes.push(Some(change));
             self.tell(Event::Changed(self.changes.len() - 1, shown));
         }
-        if self.elsewhere && name == "hubba_search" {
+        if self.idle.is_some() && name == "hubba_search" {
             return Ok(result.map(|found| tools::only_tasks(&found)));
         }
         Ok(result)
@@ -438,10 +463,10 @@ impl Worker {
         });
         let cut = |text: String| text.chars().take(tools::LONGEST_ANSWER).collect();
         loop {
-            match self.inbox.recv() {
-                Ok(Command::Used(result)) => return Ok(result.map(cut).map_err(cut)),
-                Ok(_) => {}
-                Err(_) => return Err(Trouble::Stopped),
+            match self.next() {
+                Some(Command::Used(result)) => return Ok(result.map(cut).map_err(cut)),
+                Some(_) => {}
+                None => return Err(Trouble::Stopped),
             }
         }
     }
@@ -450,11 +475,11 @@ impl Worker {
     fn ask(&self, question: Question) -> Result<bool, Trouble> {
         self.tell(Event::Ask(question));
         loop {
-            match self.inbox.recv() {
-                Ok(Command::Answer(yes)) => return Ok(yes),
+            match self.next() {
+                Some(Command::Answer(yes)) => return Ok(yes),
                 // The chat takes no text while a question is open.
-                Ok(_) => {}
-                Err(_) => return Err(Trouble::Stopped),
+                Some(_) => {}
+                None => return Err(Trouble::Stopped),
             }
         }
     }
@@ -462,6 +487,8 @@ impl Worker {
 
 const NO: &str =
     "the person said no. Don't do it, and don't try another way. Say that it wasn't done.";
+
+const FORGOTTEN: &str = "Nothing was written for a while, so the model has left the graphics card.";
 
 const NOT_FROM_THERE: &str = "that can only be done in the chat on the computer the assistant \
 runs on. Tell the person that.";

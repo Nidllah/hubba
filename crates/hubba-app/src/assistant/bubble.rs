@@ -866,7 +866,7 @@ mod tests {
 
     impl Pretend {
         fn new() -> Self {
-            let (commands, sent) = mpsc::channel();
+            let (commands, sent) = mpsc::sync_channel(8);
             let (says, events) = mpsc::channel();
             let assistant = Assistant {
                 commands: Some(commands),
