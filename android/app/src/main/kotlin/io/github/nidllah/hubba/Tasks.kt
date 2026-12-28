@@ -692,7 +692,7 @@ class OpenTask(
         val tabs = Item("notes", names to forAi) {
             with(ui) {
                 row(
-                    choices(names, if (forAi) 1 else 0) {
+                    choices(names, if (forAi) 1 else 0, firstIsStandard = true) {
                         forAi = it == 1
                         doing.redraw()
                     }.stretch(),

@@ -187,15 +187,22 @@ class Ui(val context: Context, val look: Look = Look.now()) {
 
     // --- Choosing ------------------------------------------------------------------------
 
-    /** A few things beside each other, one of them chosen. */
-    fun choices(names: List<String>, chosen: Int, pick: (Int) -> Unit) = row(
+    /** A few things beside each other, one of them chosen. [firstIsStandard]: the others are greyer. */
+    fun choices(names: List<String>, chosen: Int, firstIsStandard: Boolean = false, pick: (Int) -> Unit) = row(
         *names.mapIndexed { i, name ->
             val here = i == chosen
-            text(name, size.small, if (here) color.onChosen else color.muted, look.name).apply {
+            val side = firstIsStandard && i > 0
+            val ink = when {
+                here -> if (side) color.onSideChosen else color.onChosen
+                side -> color.side
+                firstIsStandard -> color.text
+                else -> color.muted
+            }
+            text(name, size.small, ink, look.name).apply {
                 gravity = Gravity.CENTER
                 minHeight = dp(44)
                 isSelected = here
-                press(if (here) box(color.chosen, look.corner.button) else null, look.corner.button) { pick(i) }
+                press(if (here) box(if (side) color.sideChosen else color.chosen, look.corner.button) else null, look.corner.button) { pick(i) }
             }.stretch()
         }.toTypedArray(),
     ).apply {

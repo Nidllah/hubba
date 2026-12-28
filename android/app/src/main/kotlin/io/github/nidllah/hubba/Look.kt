@@ -43,6 +43,10 @@ class Look private constructor(val id: String, look: JSONObject) {
         val choices = c.getInt("choices")
         val chosen = c.getInt("chosen")
         val onChosen = c.getInt("on_chosen")
+        /** A choice beside the usual one is greyer, also when it is the chosen one. */
+        val side = c.getInt("side")
+        val sideChosen = c.getInt("side_chosen")
+        val onSideChosen = c.getInt("on_side_chosen")
         /** Who wrote a note: an AI or the person. */
         val noteAi = c.getInt("note_ai")
         val noteMine = c.getInt("note_mine")

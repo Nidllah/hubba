@@ -256,6 +256,15 @@ pub struct NoteColors {
     pub edge: [Color32; 2],
 }
 
+/// See [`Palette::side_tab`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SideTab {
+    pub text: Color32,
+    /// Behind it when it is the one that shows, and the text on that.
+    pub chosen: Color32,
+    pub on_chosen: Color32,
+}
+
 /// The task board: columns and the cards on them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoardColors {
@@ -725,6 +734,16 @@ impl Palette {
             self.column
         } else {
             self.field
+        }
+    }
+
+    /// A tab beside the usual one, on a row of tabs in the colour `behind`: greyer, so
+    /// that the first tab reads as the standard one (T-236).
+    pub fn side_tab(&self, behind: Color32) -> SideTab {
+        SideTab {
+            text: self.muted.lerp_to_gamma(behind, 0.25),
+            chosen: behind.lerp_to_gamma(self.muted, 0.2),
+            on_chosen: self.text.lerp_to_gamma(self.muted, 0.35),
         }
     }
 
