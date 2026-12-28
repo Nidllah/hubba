@@ -783,23 +783,44 @@ fn with_links(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<String> {
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             // Small models like to write Markdown.
             let line = line.replace("**", "");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (part, is_key) in parts(&line) {
-                    if !is_key {
-                        ui.label(RichText::new(part).color(p.text));
-                    } else if ui.link(RichText::new(part).color(p.accent)).clicked() {
-                        clicked = Some(part.to_owned());
-                    }
+            let (mark, line) = list_mark(&line);
+            ui.horizontal_top(|ui| {
+                // What wraps in a list starts below the words, not below the dot.
+                if let Some(mark) = mark {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ui.label(RichText::new(mark).color(p.muted));
                 }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for (part, is_key) in parts(line) {
+                        if !is_key {
+                            ui.label(RichText::new(part).color(p.text));
+                        } else if ui.link(RichText::new(part).color(p.accent)).clicked() {
+                            clicked = Some(part.to_owned());
+                        }
+                    }
+                });
             });
         }
     });
     clicked
 }
 
+/// The dot or number a line in a list starts with, and the rest of the line.
+fn list_mark(line: &str) -> (Option<&str>, &str) {
+    let line = line.trim();
+    if let Some(rest) = ["- ", "* ", "• "].iter().find_map(|m| line.strip_prefix(m)) {
+        return (Some("•"), rest.trim_start());
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    match line[digits..].strip_prefix(". ") {
+        Some(rest) if (1..=2).contains(&digits) => (Some(&line[..=digits]), rest.trim_start()),
+        _ => (None, line),
+    }
+}
+
 /// Split a line at the task keys in it ("HEMS-5"). `true` for a key.
-fn parts(line: &str) -> Vec<(&str, bool)> {
+pub fn parts(line: &str) -> Vec<(&str, bool)> {
     let mut parts = Vec::new();
     let mut plain = 0;
     let mut at = 0;
@@ -839,6 +860,14 @@ mod tests {
     use std::sync::{mpsc, Arc};
 
     use super::*;
+
+    #[test]
+    fn finds_lists() {
+        assert_eq!(list_mark("- Paint"), (Some("•"), "Paint"));
+        assert_eq!(list_mark("  2. Paint"), (Some("2."), "Paint"));
+        assert_eq!(list_mark("2028. A year"), (None, "2028. A year"));
+        assert_eq!(list_mark("-5 degrees"), (None, "-5 degrees"));
+    }
 
     #[test]
     fn finds_task_keys() {
