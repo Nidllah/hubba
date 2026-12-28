@@ -13,6 +13,7 @@
 //! - `terminal.rs`: `hubba chat`
 
 pub mod bubble;
+mod errand;
 pub mod host;
 mod ollama;
 mod prompt;
@@ -109,11 +110,12 @@ impl Assistant {
         let data_dir = data_dir.to_owned();
         let model = Ollama::new(address, MODEL);
         let stopped = stop.clone();
+        let elsewhere = events.is_none();
         let started = std::thread::Builder::new()
             .name("assistant".into())
             .spawn(move || {
                 let _alive = alive;
-                Worker::new(data_dir, model, inbox, stopped, tell).run(&computer);
+                Worker::new(data_dir, model, inbox, stopped, tell, elsewhere).run(&computer);
             });
         if let Err(e) = started {
             eprintln!("hubba: the assistant didn't start: {e}");
@@ -164,6 +166,8 @@ struct Worker {
     /// What was said, without the rules (they are written again when the boards changed).
     said: Vec<Value>,
     changes: Vec<Option<tools::Change>>,
+    /// The chat is on another device, which may do less than this computer.
+    elsewhere: bool,
 }
 
 impl Worker {
@@ -173,6 +177,7 @@ impl Worker {
         inbox: Receiver<Command>,
         stop: Arc<AtomicBool>,
         tell: Box<dyn Fn(Event)>,
+        elsewhere: bool,
     ) -> Self {
         Self {
             data_dir,
@@ -182,6 +187,7 @@ impl Worker {
             tell,
             said: Vec::new(),
             changes: Vec::new(),
+            elsewhere,
         }
     }
 
@@ -291,7 +297,7 @@ impl Worker {
                 self.tell(Event::Ready);
             }
             // Too late, or pressed twice.
-            Command::StartAnyway | Command::Answer(_) => {}
+            Command::StartAnyway | Command::Answer(_) | Command::Used(_) => {}
         }
         Ok(())
     }
@@ -318,7 +324,14 @@ impl Worker {
     fn answer(&mut self, server: &mut Server, room: u32, text: String) -> Result<(), Trouble> {
         self.said.push(json!({"role": "user", "content": text}));
         let rules = json!({"role": "system", "content": prompt::write(server)});
-        let tools = tools::list(server);
+        let mut tools = tools::list(server);
+        if self.elsewhere {
+            tools.retain(|t| {
+                t["function"]["name"]
+                    .as_str()
+                    .is_some_and(tools::is_for_others)
+            });
+        }
         let taken =
             rules.to_string().len() + tools.iter().map(|t| t.to_string().len()).sum::<usize>();
         let mut done = 0;
@@ -383,6 +396,18 @@ impl Worker {
         if self.stop.load(Ordering::Relaxed) {
             return Err(Trouble::Stopped);
         }
+        if self.elsewhere {
+            if !tools::is_for_others(name) {
+                return Ok(Err(NOT_FROM_THERE.to_owned()));
+            }
+            if tools::is_for_devices(name) {
+                let result = self.use_there(name, args)?;
+                if result.is_ok() && tools::changes(name) {
+                    *done += 1;
+                }
+                return Ok(result);
+            }
+        }
         match tools::question(server, name, &mut args) {
             Ok(None) => {}
             Ok(Some(question)) => {
@@ -399,7 +424,26 @@ impl Worker {
             self.changes.push(Some(change));
             self.tell(Event::Changed(self.changes.len() - 1, shown));
         }
+        if self.elsewhere && name == "hubba_search" {
+            return Ok(result.map(|found| tools::only_tasks(&found)));
+        }
         Ok(result)
+    }
+
+    /// Let the device the chat is on do this itself, with what it may do.
+    fn use_there(&self, tool: &str, args: Value) -> Result<Result<String, String>, Trouble> {
+        self.tell(Event::Use {
+            tool: tool.to_owned(),
+            args,
+        });
+        let cut = |text: String| text.chars().take(tools::LONGEST_ANSWER).collect();
+        loop {
+            match self.inbox.recv() {
+                Ok(Command::Used(result)) => return Ok(result.map(cut).map_err(cut)),
+                Ok(_) => {}
+                Err(_) => return Err(Trouble::Stopped),
+            }
+        }
     }
 
     /// Wait for the person's yes or no.
@@ -418,6 +462,9 @@ impl Worker {
 
 const NO: &str =
     "the person said no. Don't do it, and don't try another way. Say that it wasn't done.";
+
+const NOT_FROM_THERE: &str = "that can only be done in the chat on the computer the assistant \
+runs on. Tell the person that.";
 
 const NOTHING_DONE: &str = "(hubba: you wrote that you do it, but called no tool, so nothing \
 was done. Call the tool now. If there is nothing to do, say so.)";

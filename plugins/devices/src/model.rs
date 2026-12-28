@@ -123,8 +123,9 @@ pub struct PairedDevice {
     /// person turns it on.
     #[serde(default)]
     pub open_links: bool,
-    /// This device may chat with this computer's assistant, which can change tasks and
-    /// use the devices this computer may use. Off unless the person turns it on.
+    /// This device may chat with this computer's assistant, which can read and
+    /// change tasks. What it does on other devices, this device does itself, with its own
+    /// permissions there. Off unless the person turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_assistant: bool,
 }

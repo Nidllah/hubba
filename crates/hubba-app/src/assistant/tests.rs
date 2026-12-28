@@ -560,3 +560,63 @@ fn a_chat_from_another_device() {
     heard("phone", None);
     assert_eq!(unloads(), 1);
 }
+
+/// Through a chat a device gets no further than without one (T-145).
+#[test]
+fn a_chat_from_another_device_can_do_less() {
+    let dir = boards("elsewhere", &["Paint"]);
+    let ollama = Pretend::new(vec![
+        uses(&[
+            ("hubba_update_settings", json!({"theme": "light"})),
+            ("tasks_empty_trash", json!({})),
+            (
+                "devices_run_command",
+                json!({"device": "desk", "command": "lock"}),
+            ),
+            (
+                "tasks_update_task",
+                json!({"id": "HOME-1", "status": "done"}),
+            ),
+            ("hubba_search", json!({"query": "paint"})),
+        ]),
+        says("Sorted."),
+    ]);
+    let (out, events) = mpsc::channel();
+    let tell = Box::new(move |event| {
+        let _ = out.send(event);
+    });
+    let chat = Assistant::start(&dir, &ollama.address, has(10_000), tell, None);
+    let next = || events.recv_timeout(SOON).unwrap();
+    assert_eq!((next(), next()), (Event::Waking, Event::Ready));
+    chat.send(Command::Say("do things".into()));
+    // Not done here: that device is asked to do it itself, and says no.
+    let lock = Event::Use {
+        tool: "devices_run_command".into(),
+        args: json!({"device": "desk", "command": "lock"}),
+    };
+    assert_eq!(next(), lock);
+    chat.send(Command::Answer(true)); // no answer to this
+    chat.send(Command::Used(Err("Desk doesn't let it".into())));
+    assert!(matches!(next(), Event::Changed(0, _)));
+    assert_eq!(next(), Event::Text("Sorted.".into()));
+    assert_eq!(next(), Event::Ready);
+    assert_eq!(look(&dir, "HOME-1")["status"], "done");
+    let mut server = Server::new(&PluginContext::new(&dir));
+    let settings = server.call_tool("hubba_get_settings", json!({})).unwrap();
+    assert_ne!(settings["theme"], "light");
+
+    let asked = ollama.asked("/api/chat");
+    let offered = asked[0]["tools"].to_string();
+    assert!(!offered.contains("hubba_update_settings"));
+    let answers: Vec<&str> = (asked[1]["messages"].as_array().unwrap().iter())
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert!(answers[0].contains(NOT_FROM_THERE) && answers[1].contains(NOT_FROM_THERE));
+    assert_eq!(answers[2], "ERROR: Desk doesn't let it");
+    assert!(answers[4].contains("HOME-1"));
+
+    let found = json!({"results": [{"plugin": "tasks", "id": 1}, {"plugin": "devices", "id": 2}]});
+    let left = json!({"results": [{"plugin": "tasks", "id": 1}]});
+    assert_eq!(tools::only_tasks(&found.to_string()), left.to_string());
+}

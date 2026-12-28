@@ -51,6 +51,7 @@ fn talk(assistant: &Assistant) {
                 let question = format!("{} {}  y = {}, n = {}", q.title, q.about, q.yes, q.no);
                 assistant.send(Command::Answer(yes(&question)));
             }
+            Event::Use { .. } => {} // only in chats on other devices
             Event::Failed(why) => println!("! {why}"),
             Event::Ready => {
                 let Some(text) = read("> ") else {

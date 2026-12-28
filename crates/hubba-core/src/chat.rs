@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Longest text a person can send in one go, in characters.
 pub const LONGEST: usize = 4_000;
@@ -27,6 +28,8 @@ pub enum Command {
     Answer(bool),
     /// Take back the change with this number.
     Undo(usize),
+    /// What came of an [`Event::Use`], or why it wasn't done.
+    Used(Result<String, String>),
 }
 
 /// What the chat shows.
@@ -48,6 +51,9 @@ pub enum Event {
     Undone(usize),
     /// Waits for [`Command::Answer`].
     Ask(Question),
+    /// Only in a chat on another device: that device is to use this tool itself, with its
+    /// own permissions, and ask its person first. Waits for [`Command::Used`].
+    Use { tool: String, args: Value },
     /// Something didn't work. The text is for the person.
     Failed(String),
 }

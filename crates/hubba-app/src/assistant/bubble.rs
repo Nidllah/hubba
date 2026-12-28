@@ -11,6 +11,7 @@ use hubba_core::chat::{RemoteChat, LONGEST};
 use hubba_core::theme::{self, FilledButton as _, Palette, ThemedText as _};
 use hubba_core::PluginContext;
 
+use super::errand::{Errand, Told};
 use super::{ollama, Assistant, Change, Command, Event, Question};
 
 /// The round button, and the space around it and the chat.
@@ -74,6 +75,8 @@ enum Did {
 
 struct Talk {
     line: Line,
+    /// What this device is doing for an assistant on another one.
+    errand: Option<Errand>,
     /// The computer it runs on, if that isn't this one.
     host: Option<String>,
     mood: Mood,
@@ -97,6 +100,7 @@ impl Talk {
                 Line::Here(_) | Line::There(_) => Mood::Waking,
             },
             line,
+            errand: None,
             host,
             said: Vec::new(),
             draft: String::new(),
@@ -108,15 +112,41 @@ impl Talk {
     }
 
     /// Take in everything the assistant said since the last frame.
-    fn listen(&mut self) {
+    fn listen(&mut self, ctx: &egui::Context, data: &PluginContext) {
         use std::sync::mpsc::TryRecvError;
         loop {
+            // First what is done here, so that no question from the other computer can come
+            // in between and take the person's yes to this one.
+            if let Some(errand) = &self.errand {
+                match errand.told.try_recv() {
+                    Ok(Told::Ask(question)) => self.heard(Event::Ask(question)),
+                    Ok(Told::Done(result, change)) => {
+                        self.errand = None;
+                        if let Some(change) = change {
+                            // It has no number: it can't be undone.
+                            self.heard(Event::Changed(usize::MAX, change));
+                        }
+                        self.send(Command::Used(result));
+                    }
+                    Err(TryRecvError::Empty) => return,
+                    Err(TryRecvError::Disconnected) => {
+                        self.errand = None;
+                        self.send(Command::Used(Err("it didn't work".into())));
+                    }
+                }
+                continue;
+            }
             let event = match &self.line {
                 Line::Here(a) => a.events.try_recv(),
                 Line::There(c) => c.events.try_recv(),
                 Line::Cut => return,
             };
             match event {
+                Ok(Event::Use { tool, args }) => {
+                    let window = ctx.clone();
+                    let wake = move || window.request_repaint();
+                    self.errand = Some(Errand::start(data.data_dir(), tool, args, wake));
+                }
                 Ok(event) => self.heard(event),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -168,6 +198,7 @@ impl Talk {
                     answer: None,
                 });
             }
+            Event::Use { .. } => {} // see `listen`
             Event::Failed(why) => self.said.push(Said::Failed(why)),
         }
     }
@@ -194,7 +225,11 @@ impl Talk {
                 }
                 self.mood = Mood::Thinking;
             }
-            Command::Undo(_) => self.mood = Mood::Thinking,
+            Command::Undo(_) | Command::Used(_) => self.mood = Mood::Thinking,
+        }
+        if let (Command::Answer(yes), Some(errand)) = (&command, &self.errand) {
+            errand.answer(*yes);
+            return;
         }
         match &self.line {
             Line::Here(a) => a.send(command),
@@ -251,7 +286,7 @@ impl Bubble {
         let room = ctx.content_rect().width() - SIZE.x - 2.0 * SPACE;
         let aside = hubba_core::plugin::take_side_panel(ctx).min(room).max(0.0);
         if let Some(talk) = &mut self.talk {
-            talk.listen();
+            talk.listen(ctx, data);
             match window(ctx, p, talk, aside) {
                 Some(Did::Send(command)) => talk.send(command),
                 Some(Did::TryAgain) => self.talk = Some(start(ctx, data, known)),
@@ -958,6 +993,27 @@ mod tests {
         let area = egui::AreaState::load(&chat.ctx, Id::unique("hubba-assistant")).unwrap();
         let window = Rect::from_min_size(Pos2::ZERO, small);
         assert!(window.contains_rect(area.rect()), "{:?}", area.rect());
+    }
+
+    /// The other computer can't get a yes to its own question used for something else.
+    #[test]
+    fn a_yes_belongs_to_the_question_that_is_shown() {
+        let mut chat = Pretend::new();
+        let use_it = Event::Use {
+            tool: "devices_run_command".into(),
+            args: serde_json::json!({"device": "nobody", "command": "lock"}),
+        };
+        chat.hears([Event::Ready, use_it, Event::Ask(question())]);
+        // What is asked for is refused here, before the question after it is shown.
+        let start = std::time::Instant::now();
+        while chat.mood() != Mood::Asking {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+            chat.frame(BIG, vec![]);
+        }
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Used(Err(_)))));
+        assert!(chat.sent.try_recv().is_err());
+        assert!(chat.bubble.talk.as_ref().unwrap().errand.is_none());
     }
 
     #[test]

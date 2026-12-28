@@ -32,6 +32,26 @@ const TOOLS: &[&str] = &[
     "devices_run_command",
 ];
 
+/// Those that reach the person's other devices.
+pub fn is_for_devices(tool: &str) -> bool {
+    tool.starts_with("devices_") && TOOLS.contains(&tool)
+}
+
+/// May a chat on another device use this? The tasks, and what that device then does itself
+/// ([`super::errand`]). Not how this computer looks.
+pub fn is_for_others(tool: &str) -> bool {
+    TOOLS.contains(&tool) && tool != "hubba_update_settings"
+}
+
+/// Leave only tasks in what a search found: other plugins are this computer's own business.
+pub fn only_tasks(found: &str) -> String {
+    let mut found: Value = serde_json::from_str(found).unwrap_or_default();
+    if let Some(results) = found["results"].as_array_mut() {
+        results.retain(|r| r["plugin"] == "tasks");
+    }
+    found.to_string()
+}
+
 /// The settings it may change: how hubba looks. Not what hubba does on the computer.
 const LOOKS: &[&str] = &[
     "theme",
@@ -49,7 +69,7 @@ pub const MANY: usize = 5;
 const NAME: &str = "Assistant";
 
 /// Longest answer from a tool the model gets to read.
-const LONGEST_ANSWER: usize = 12_000;
+pub const LONGEST_ANSWER: usize = 12_000;
 
 /// The tools in the shape Ollama wants, for the plugins that are switched on.
 pub fn list(server: &mut Server) -> Vec<Value> {
@@ -174,6 +194,7 @@ pub fn question(
         _ => return Ok(None),
     };
     let (id, name) = device(server, args)?;
+    lets(server, tool, &id, &name)?;
     let about = args[key].as_str().unwrap_or_default().to_owned();
     *args = json!({"device": id, key: about});
     let title = format!("{title} {name}?");
@@ -197,6 +218,27 @@ fn device(server: &mut Server, args: &Value) -> Result<(String, String), String>
             all.iter().map(|d| d.1).collect::<Vec<_>>().join(", ")
         )),
     }
+}
+
+/// Say it at once when that device doesn't let this one do it. It would refuse anyway, but
+/// only after the person was asked, and where the model doesn't see it.
+fn lets(server: &mut Server, tool: &str, id: &str, name: &str) -> Result<(), String> {
+    let list = server.call_tool("devices_list_devices", json!({}))?;
+    let mut all = list["devices"].as_array().into_iter().flatten();
+    let Some(device) = all.find(|d| d["id"] == id && d["connected"] == true) else {
+        return Ok(()); // hubba says itself that it can't be reached
+    };
+    let what = match tool {
+        "devices_run_command" if device["commands"].as_array().is_none_or(Vec::is_empty) => {
+            "run commands"
+        }
+        "devices_open_link" if device["opens_links"] != true => "open links",
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "{name} doesn't let the device this chat is on {what} there. The person can allow it \
+         in hubba on {name}, under Devices. Tell them that"
+    ))
 }
 
 fn ask(title: &str, about: &str, yes: &str, no: &str) -> Question {

@@ -1518,7 +1518,7 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
         (Access::Control, "Mouse &\nkeyboard", "Move this computer's mouse and type on it, when its mouse crosses the screen edge onto this one"),
         (Access::Commands, "Commands", "Lock, sleep, restart, shut down, and your own commands"),
         (Access::Links, "Links", "Open web pages in this computer's browser"),
-        (Access::Assistant, "Assistant", "Chat with the assistant on this computer, which can change your tasks and use your other devices"),
+        (Access::Assistant, "Assistant", "Chat with the assistant on this computer, which can read and change all your tasks"),
     ];
     // The last one only on a computer that has an assistant.
     let (columns, col) = if st.assistant {
