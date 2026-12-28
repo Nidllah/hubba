@@ -52,6 +52,7 @@ mod uninstall_ui;
 mod updater;
 mod watch;
 mod web;
+mod window_place;
 
 use std::path::PathBuf;
 

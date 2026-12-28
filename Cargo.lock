@@ -1772,6 +1772,7 @@ dependencies = [
  "directories",
  "eframe",
  "egui-wgpu",
+ "egui-winit",
  "egui_system_font_provider",
  "hubba-core",
  "hubba-devices",

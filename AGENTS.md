@@ -76,6 +76,7 @@ crates/hubba-app/      The binary `hubba`
                            bubble.rs = the button and chat in the window,
                            shown only with `"assistant": true` in settings.json for now
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/window_place.rs    The window opens where it was, as big as it was (window.json)
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
   src/motion.rs          The computer's "less movement" setting (plugins ask `theme::still`)

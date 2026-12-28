@@ -23,7 +23,7 @@ use crate::model::{
     Version, DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
 };
 use crate::sync;
-use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
+use crate::view::{can_fold, place, share_room, View, FOLD_RANGE, PANEL_RANGE};
 use crate::TasksPlugin;
 use crate::{notes_ui, steps_ui};
 
@@ -81,6 +81,8 @@ pub struct UiState {
     column: Status,
     /// A column edge being dragged (T-176): shown right away, saved on release.
     resize: Option<Resize>,
+    /// The task panel's width while its edge is being dragged, saved on release (T-239).
+    panel: Option<f32>,
     /// Cards on their way to a new place (T-197).
     glide: Glide,
 }
@@ -432,12 +434,16 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let overlay = full < OVERLAY_PANEL_BELOW;
     let page = ui.max_rect();
 
+    let dragged = plugin.ui.panel.take();
     if plugin.ui.selected.is_some() && !overlay {
-        egui::Panel::right("tasks-detail")
-            .resizable(true)
-            .default_size(380.0)
-            // Never more than about half the page, so the board keeps room (T-57).
-            .size_range(300.0..=(ui.available_width() * 0.45).clamp(300.0, 600.0))
+        // Never more than about half the page, so the board keeps room (T-57). A page that
+        // is small for a while doesn't change what is remembered.
+        let most = (full * 0.45).clamp(*PANEL_RANGE.start(), *PANEL_RANGE.end());
+        let wanted = dragged.unwrap_or(plugin.view.get().panel_width());
+        let width = wanted.min(most);
+        let panel = egui::Panel::right("tasks-detail")
+            .resizable(false)
+            .exact_size(width)
             .frame(
                 Frame::new()
                     .fill(p.side)
@@ -448,9 +454,12 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .show_separator_line(p.style.side == SideEdge::Line)
             .show(ui, |ui| {
                 theme::side_edge(ui.painter(), &p, ui.max_rect().expand(20.0));
-                hubba_core::plugin::side_panel(ui.ctx(), ui.max_rect().width() + 40.0);
                 detail_panel(plugin, ui, &p);
-            });
+            })
+            .response
+            .rect;
+        hubba_core::plugin::side_panel(ui.ctx(), panel.width());
+        size_panel(plugin, ui, &p, panel, dragged, most);
     }
 
     Frame::new()
@@ -475,7 +484,10 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         overlay && plugin.ui.selected.is_some(),
     );
     if overlay && shown > 0.0 && plugin.ui.selected.is_some() {
-        let w = (page.width() * 0.9).clamp(280.0, 420.0);
+        // It takes no room from the board here, so it is a bit wider until someone drags it.
+        let wanted = dragged.or(plugin.view.get().panel_width);
+        let most = (page.width() * 0.9).clamp(280.0, *PANEL_RANGE.end());
+        let w = wanted.unwrap_or(OVERLAY_PANEL).min(most);
         let x = page.right() - w * shown;
         hubba_core::plugin::side_panel(ui.ctx(), w * shown);
         let rect =
@@ -502,6 +514,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         ui.set_height(page.height() - 40.0);
                         detail_panel(plugin, ui, &p);
                     });
+                size_panel(plugin, ui, &p, rect, dragged, most);
             });
     }
 
@@ -1771,7 +1784,8 @@ pub(crate) fn card_list(
 /// What happened to an edge that can be dragged.
 enum Edge {
     Still,
-    /// Dragged: for an edge between columns how far, for a folded column its new height.
+    /// Dragged: for an edge between columns how far, for a folded column its new height,
+    /// for the task panel its new width.
     Moved(f32),
     LetGo,
     /// Double-clicked.
@@ -1818,6 +1832,51 @@ fn column_edge(ui: &egui::Ui, p: &Palette, i: usize, between: egui::Rect) -> Edg
     edge(ui, p, &r, line, egui::CursorIcon::ResizeHorizontal, |pos| {
         pos.x - x
     })
+}
+
+/// The left edge of the open task's panel: drag it to choose how wide it is (T-239).
+fn panel_edge(ui: &egui::Ui, p: &Palette, panel: egui::Rect) -> Edge {
+    let x = panel.left();
+    let r = ui
+        .interact(
+            egui::Rect::from_x_y_ranges(x - 5.0..=x + 5.0, panel.y_range()),
+            egui::Id::unique("tasks-panel-edge"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text("Drag to resize · double-click: the usual width");
+    let line = egui::Rect::from_x_y_ranges(x - 1.5..=x + 1.5, panel.y_range());
+    edge(ui, p, &r, line, egui::CursorIcon::ResizeHorizontal, |pos| {
+        panel.right() - pos.x
+    })
+}
+
+/// Lets the person drag the task panel's edge. `dragged` is what the last frame said, and
+/// `most` what there is room for.
+fn size_panel(
+    plugin: &mut TasksPlugin,
+    ui: &egui::Ui,
+    p: &Palette,
+    panel: egui::Rect,
+    dragged: Option<f32>,
+    most: f32,
+) {
+    match panel_edge(ui, p, panel) {
+        Edge::Moved(to) => {
+            let to = to.clamp(PANEL_RANGE.start().min(most), most);
+            // Not moved, or no room to move: don't touch what is remembered.
+            plugin.ui.panel = if (to - panel.width()).abs() < 0.5 {
+                dragged
+            } else {
+                ui.ctx().request_repaint();
+                Some(to)
+            };
+        }
+        Edge::LetGo if dragged.is_some() => {
+            plugin.view.update(|v| v.set_panel_width(dragged));
+        }
+        Edge::Reset => plugin.view.update(|v| v.set_panel_width(None)),
+        Edge::LetGo | Edge::Still => {}
+    }
 }
 
 /// The bottom edge of a folded column: drag it to choose how much shows (T-176). Its
@@ -2073,6 +2132,8 @@ const MIN_DRAGGED: f32 = 228.0;
 pub const ONE_COLUMN_BELOW: f32 = 3.0 * MIN_COLUMN + 100.0;
 /// Page narrower than this: the task panel slides in over the board.
 const OVERLAY_PANEL_BELOW: f32 = ONE_COLUMN_BELOW + 320.0;
+/// How wide the panel over the board is until someone drags its edge.
+const OVERLAY_PANEL: f32 = 420.0;
 
 const COPY_HINT: &str = "Copy for Claude: the task number, title and description with \
                          \"Lös …, hör av dig om du behöver input\", ready to paste";
@@ -3616,6 +3677,82 @@ mod tests {
         for c in text.chars() {
             frame(p, ctx, vec![egui::Event::Text(c.into())]);
         }
+    }
+
+    /// The mouse takes hold at `from` and lets go at `to`, in a window this wide.
+    fn drag(p: &mut TasksPlugin, ctx: &egui::Context, window: f32, from: f32, to: f32) {
+        let button = |x, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(x, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let at = |x| egui::Event::PointerMoved(egui::pos2(x, 400.0));
+        for event in [
+            at(from),
+            button(from, true),
+            at(f32::midpoint(from, to)),
+            at(to),
+            button(to, false),
+        ] {
+            frame_of(p, ctx, window, vec![event]);
+        }
+    }
+
+    /// Draws the page; returns how wide the open task's panel is.
+    fn frame_of(p: &mut TasksPlugin, ctx: &egui::Context, w: f32, events: Vec<egui::Event>) -> f32 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        let mut full = ctx.run_ui(input, |ui| {
+            p.ui(ui);
+            width = hubba_core::plugin::take_side_panel(ui.ctx());
+        });
+        full.textures_delta.clear();
+        width.round()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn the_open_tasks_panel_stays_as_wide_as_it_was_dragged() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("panel-width");
+        p.ui.selected = Some(1);
+        let ctx = egui::Context::default();
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 380.0);
+        drag(&mut p, &ctx, 1600.0, 1220.0, 1050.0);
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 550.0);
+
+        // hubba is started again, first in windows with less room.
+        let mut p = TasksPlugin::new(&hubba_core::PluginContext::new(&dir));
+        p.ui.selected = Some(1);
+        let ctx = egui::Context::default();
+        assert_eq!(frame_of(&mut p, &ctx, 1200.0, vec![]), 540.0);
+        // No room to make it wider: a try doesn't make it narrower the next time.
+        drag(&mut p, &ctx, 1200.0, 660.0, 400.0);
+        // Over the board, where it slides in.
+        for _ in 0..60 {
+            frame_of(&mut p, &ctx, 600.0, vec![]);
+        }
+        assert_eq!(frame_of(&mut p, &ctx, 600.0, vec![]), 540.0);
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 550.0);
+        p.ui.selected = None;
+        frame_of(&mut p, &ctx, 1600.0, vec![]);
+        p.ui.selected = Some(2);
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 550.0, "every task");
+        // It can be dragged over the board too.
+        for _ in 0..60 {
+            frame_of(&mut p, &ctx, 1000.0, vec![]);
+        }
+        drag(&mut p, &ctx, 1000.0, 450.0, 600.0);
+        assert_eq!(frame_of(&mut p, &ctx, 1000.0, vec![]), 400.0);
+        assert_eq!(p.view.get().panel_width, Some(400.0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The first task is open with the cursor in its description, where "a" was written.

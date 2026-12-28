@@ -19,6 +19,8 @@ eframe.workspace = true
 # The one eframe itself uses for characters no bundled font has; for the theme previews,
 # which are drawn in an egui of their own.
 egui_system_font_provider = "0.38"
+# The one eframe uses, for where the window is and to maximize it before it shows (T-239).
+egui-winit = { version = "0.38", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true
