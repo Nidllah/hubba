@@ -284,6 +284,7 @@ fn side_panel(
     );
     let w = (page_rect.width() * 0.9).clamp(300.0, 420.0);
     let x = page_rect.right() - w * shown;
+    hubba_core::plugin::side_panel(ui.ctx(), w * shown);
     let rect = Rect::from_min_size(
         egui::pos2(x, page_rect.top()),
         egui::vec2(w, page_rect.height()),
@@ -1503,7 +1504,6 @@ fn this_computer_page(
 /// may do here. New devices start with every box empty (T-145).
 fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
     // Fixed columns, so the boxes line up under their titles whatever the names.
-    const COL: f32 = 78.0;
     theme::section_label(ui, p, "Who may do what on this computer");
     let paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
     if paired.is_empty() {
@@ -1518,8 +1518,15 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
         (Access::Control, "Mouse &\nkeyboard", "Move this computer's mouse and type on it, when its mouse crosses the screen edge onto this one"),
         (Access::Commands, "Commands", "Lock, sleep, restart, shut down, and your own commands"),
         (Access::Links, "Links", "Open web pages in this computer's browser"),
+        (Access::Assistant, "Assistant", "Chat with the assistant on this computer, which can change your tasks and use your other devices"),
     ];
-    let name_w = (ui.available_width() - 3.0 * COL).max(90.0);
+    // The last one only on a computer that has an assistant.
+    let (columns, col) = if st.assistant {
+        (&columns[..], 70.0)
+    } else {
+        (&columns[..3], 78.0)
+    };
+    let name_w = (ui.available_width() - columns.len() as f32 * col).max(90.0);
     let cell =
         |ui: &mut egui::Ui, w: f32, h: f32, align: Align, add: &mut dyn FnMut(&mut egui::Ui)| {
             ui.allocate_ui_with_layout(egui::vec2(w, h), Layout::top_down(align), |ui| {
@@ -1531,8 +1538,8 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         cell(ui, name_w, 30.0, Align::Min, &mut |_| {});
-        for (_, title, help) in columns {
-            cell(ui, COL, 30.0, Align::Center, &mut |ui| {
+        for &(_, title, help) in columns {
+            cell(ui, col, 30.0, Align::Center, &mut |ui| {
                 ui.label(RichText::new(title).size(p.size.small).color(p.muted))
                     .on_hover_text(help);
             });
@@ -1554,14 +1561,15 @@ fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Comma
                     );
                 }
             });
-            for (what, title, help) in columns {
+            for &(what, title, help) in columns {
                 let on = match what {
                     Access::Control => d.controls_mine,
                     Access::Commands => d.runs_mine,
                     Access::Links => d.opens_mine,
+                    Access::Assistant => d.chats_mine,
                 };
                 let usable = !(receive_only && what == Access::Control);
-                cell(ui, COL, 22.0, Align::Center, &mut |ui| {
+                cell(ui, col, 22.0, Align::Center, &mut |ui| {
                     let r = tick_box(ui, p, on, usable);
                     let title = title.replace('\n', " ");
                     let r = if usable {

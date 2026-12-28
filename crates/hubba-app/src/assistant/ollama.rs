@@ -4,6 +4,7 @@
 //! boards never leaves it.
 
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -218,14 +219,30 @@ fn named<'a>(list: &'a Value, model: &str) -> Option<&'a Value> {
         .find(|m| m["name"] == model)
 }
 
+/// Is Ollama on this computer?
+pub fn is_installed() -> bool {
+    program().is_some()
+}
+
+/// Where its installer puts it, else wherever the system finds it.
+fn program() -> Option<PathBuf> {
+    let name = format!("ollama{}", std::env::consts::EXE_SUFFIX);
+    let usual = std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("Programs/Ollama"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    // An app started from the desktop may not have this one in its PATH.
+    let local = cfg!(unix).then(|| PathBuf::from("/usr/local/bin"));
+    let folders = usual.into_iter().chain(std::env::split_paths(&path));
+    folders
+        .chain(local)
+        .map(|folder| folder.join(&name))
+        .find(|p| p.is_file())
+}
+
 /// Start Ollama if it is installed. Its own command does that on Windows and macOS, in the
 /// background and with the person's settings (such as where the models are), when it finds
 /// that Ollama isn't running. On Linux Ollama is a service that the system starts.
 pub fn start() {
-    let installed = std::env::var_os("LOCALAPPDATA")
-        .map(|d| std::path::Path::new(&d).join("Programs/Ollama/ollama.exe"))
-        .filter(|p| p.exists());
-    let program = installed.unwrap_or_else(|| "ollama".into());
+    let program = program().unwrap_or_else(|| "ollama".into());
     // Nothing to read: Ollama itself would keep a pipe open for as long as it runs.
     let _ = quietly(&mut Command::new(program))
         .arg("list")

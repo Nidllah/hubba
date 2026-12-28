@@ -5,6 +5,7 @@
 //! itself, not the model, decides whether to ask the person first ([`question`]) and
 //! remembers how to take it back ([`Change`]).
 
+use hubba_core::chat::{self, Question};
 use serde_json::{json, Map, Value};
 
 use crate::mcp::Server;
@@ -89,7 +90,7 @@ fn fit(tool: &mut Value) {
     }
 }
 
-/// Something the assistant changed, for its card in the chat.
+/// Something the assistant changed, and how to take it back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     /// "Created HEMM-5 · Buy milk"
@@ -101,8 +102,13 @@ pub struct Change {
 }
 
 impl Change {
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+    /// As the chat shows it.
+    pub fn shown(&self) -> chat::Change {
+        chat::Change {
+            text: self.text.clone(),
+            task: self.task.clone(),
+            can_undo: !self.undo.is_empty(),
+        }
     }
 
     /// Take it back.
@@ -146,7 +152,7 @@ pub fn question(
             let task = task(server, args)?;
             *args = json!({"id": task["key"]});
             let title = "Delete this task?";
-            let question = Question::new(title, &label(&task), "Delete", "Keep it");
+            let question = ask(title, &label(&task), "Delete", "Keep it");
             return Ok(Some(Question {
                 danger: true,
                 ..question
@@ -159,7 +165,7 @@ pub fn question(
             let count = done["tasks"].as_array().map_or(0, Vec::len);
             let board = done["board"].as_str().unwrap_or_default();
             let about = format!("{count} finished tasks on {board}");
-            let question = Question::new("Archive all of these?", &about, "Archive", "Leave them");
+            let question = ask("Archive all of these?", &about, "Archive", "Leave them");
             return Ok((count > MANY).then_some(question));
         }
         "devices_run_command" => ("Run this on", "command", "Run it"),
@@ -171,7 +177,7 @@ pub fn question(
     let about = args[key].as_str().unwrap_or_default().to_owned();
     *args = json!({"device": id, key: about});
     let title = format!("{title} {name}?");
-    Ok(Some(Question::new(&title, &about, yes, "Don't")))
+    Ok(Some(ask(&title, &about, yes, "Don't")))
 }
 
 /// The id and name of the paired device a call is about.
@@ -193,37 +199,23 @@ fn device(server: &mut Server, args: &Value) -> Result<(String, String), String>
     }
 }
 
-/// A question only the person can answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Question {
-    pub title: String,
-    /// What it is about, exactly: the whole text, link or command.
-    pub about: String,
-    pub yes: String,
-    pub no: String,
-    /// Yes takes something away.
-    pub danger: bool,
+fn ask(title: &str, about: &str, yes: &str, no: &str) -> Question {
+    Question {
+        title: title.to_owned(),
+        about: about.to_owned(),
+        yes: yes.to_owned(),
+        no: no.to_owned(),
+        danger: false,
+    }
 }
 
-impl Question {
-    fn new(title: &str, about: &str, yes: &str, no: &str) -> Self {
-        Self {
-            title: title.to_owned(),
-            about: about.to_owned(),
-            yes: yes.to_owned(),
-            no: no.to_owned(),
-            danger: false,
-        }
-    }
-
-    /// Before the change that would make it more than [`MANY`] for one request.
-    pub fn many(calls: usize, done: usize) -> Self {
-        let about = match done {
-            0 => format!("{calls} changes in one go"),
-            _ => format!("{calls} more changes, after the {done} already made"),
-        };
-        Self::new("Change this many things?", &about, "Go on", "Stop here")
-    }
+/// Before the change that would make it more than [`MANY`] for one request.
+pub fn too_many(calls: usize, done: usize) -> Question {
+    let about = match done {
+        0 => format!("{calls} changes in one go"),
+        _ => format!("{calls} more changes, after the {done} already made"),
+    };
+    ask("Change this many things?", &about, "Go on", "Stop here")
 }
 
 /// Do what the model asked for. Gives back what it may read, and what changed (if anything).

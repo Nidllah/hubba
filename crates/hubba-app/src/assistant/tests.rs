@@ -121,6 +121,7 @@ fn has(free: u64) -> Computer {
     Computer {
         free: Box::new(move || Some(free)),
         start_ollama: Box::new(|| {}),
+        chats: Arc::default(),
     }
 }
 
@@ -225,7 +226,7 @@ fn asks_before_it_deletes() {
 
     let events = say(&chat, "delete it", true);
     assert!(
-        matches!(&events[1], Event::Changed(0, c) if c.can_undo()),
+        matches!(&events[1], Event::Changed(0, c) if c.can_undo),
         "{events:?}"
     );
     assert!(look(&dir, "HOME-1").is_null());
@@ -503,4 +504,59 @@ fn a_long_talk_forgets_its_beginning() {
     let mut one = turn(1).to_vec();
     forget_oldest(&mut one, 16_384, 60_000);
     assert_eq!(one.len(), 2);
+}
+
+/// The way of a chat on another device, without the network between.
+#[test]
+fn a_chat_from_another_device() {
+    use hubba_core::chat::{Ask, ChatHub, Post};
+    let dir = boards("host", &["Paint"]);
+    let ollama = Arc::new(Pretend::new(vec![says("Hi laptop"), says("Hi phone")]));
+    let hub = Arc::new(ChatHub::default());
+    let (out, posts) = mpsc::channel();
+    hub.carry(move |post| {
+        if let Post::Say { device, event, .. } = post {
+            let _ = out.send((device, event));
+        }
+    });
+    let chats: Arc<AtomicUsize> = Arc::default();
+    let (address, folder) = (ollama.address.clone(), dir.clone());
+    let host = host::Host::with(
+        hub.clone(),
+        Box::new(move |tell| {
+            let computer = Computer {
+                chats: chats.clone(),
+                ..has(10_000)
+            };
+            Assistant::start(&folder, &address, computer, tell, None)
+        }),
+    );
+    let heard = |device: &str, event: Option<Event>| {
+        assert_eq!(posts.recv_timeout(SOON), Ok((device.to_owned(), event)));
+    };
+    let unloads = || {
+        let sent = ollama.asked("/api/generate");
+        sent.iter().filter(|b| b["keep_alive"] == 0).count()
+    };
+    hub.asked("laptop", 7, Ask::Open);
+    assert!(posts.try_recv().is_err(), "this computer takes no chats");
+
+    host.set(true);
+    for (device, chat) in [("laptop", 7), ("phone", 1)] {
+        hub.asked(device, chat, Ask::Open);
+        heard(device, Some(Event::Waking));
+        heard(device, Some(Event::Ready));
+        let say = |text: &str| Ask::Do(Command::Say(text.into()));
+        hub.asked(device, chat + 1, say("not this chat"));
+        hub.asked(device, chat, say("hello"));
+        heard(device, Some(Event::Text(format!("Hi {device}"))));
+        heard(device, Some(Event::Ready));
+    }
+    // The phone still uses the model when the laptop is done.
+    hub.gone("laptop");
+    heard("laptop", None);
+    assert_eq!(unloads(), 0);
+    host.set(false);
+    heard("phone", None);
+    assert_eq!(unloads(), 1);
 }

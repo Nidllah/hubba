@@ -41,7 +41,7 @@ fn talk(assistant: &Assistant) {
                 let _ = io::stdout().flush();
             }
             Event::Changed(number, change) => {
-                let how = if change.can_undo() { " (/undo)" } else { "" };
+                let how = if change.can_undo { " (/undo)" } else { "" };
                 let task = change.task.map_or_default(|t| format!(" [{t}]"));
                 println!("* {}{task}{how}", change.text);
                 last = Some(number);

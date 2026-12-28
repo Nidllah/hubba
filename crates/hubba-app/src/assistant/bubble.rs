@@ -7,10 +7,11 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin,
     Modifiers, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit,
 };
+use hubba_core::chat::{RemoteChat, LONGEST};
 use hubba_core::theme::{self, FilledButton as _, Palette, ThemedText as _};
 use hubba_core::PluginContext;
 
-use super::{Assistant, Change, Command, Event, Question};
+use super::{ollama, Assistant, Change, Command, Event, Question};
 
 /// The round button, and the space around it and the chat.
 const BUTTON: f32 = 48.0;
@@ -33,6 +34,16 @@ enum Mood {
     Asking,
     /// It couldn't start. The reason is the last thing in the chat.
     Off,
+    /// The computer it runs on can't be reached.
+    Away,
+}
+
+/// Where the assistant of this chat is.
+enum Line {
+    Here(Assistant),
+    There(RemoteChat),
+    /// It can't be reached.
+    Cut,
 }
 
 /// One thing in the chat, oldest first.
@@ -62,7 +73,9 @@ enum Did {
 }
 
 struct Talk {
-    assistant: Assistant,
+    line: Line,
+    /// The computer it runs on, if that isn't this one.
+    host: Option<String>,
     mood: Mood,
     said: Vec<Said>,
     draft: String,
@@ -77,10 +90,14 @@ struct Talk {
 }
 
 impl Talk {
-    fn new(assistant: Assistant) -> Self {
+    fn new(line: Line, host: Option<String>) -> Self {
         Self {
-            assistant,
-            mood: Mood::Waking,
+            mood: match line {
+                Line::Cut => Mood::Away,
+                Line::Here(_) | Line::There(_) => Mood::Waking,
+            },
+            line,
+            host,
             said: Vec::new(),
             draft: String::new(),
             early: false,
@@ -94,11 +111,22 @@ impl Talk {
     fn listen(&mut self) {
         use std::sync::mpsc::TryRecvError;
         loop {
-            match self.assistant.events.try_recv() {
+            let event = match &self.line {
+                Line::Here(a) => a.events.try_recv(),
+                Line::There(c) => c.events.try_recv(),
+                Line::Cut => return,
+            };
+            match event {
                 Ok(event) => self.heard(event),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
-                    self.mood = Mood::Off;
+                    // It says why when it stops by itself.
+                    let told = matches!(self.said.last(), Some(Said::Failed(_)));
+                    self.mood = match self.line {
+                        Line::There(_) if !told => Mood::Away,
+                        _ => Mood::Off,
+                    };
+                    self.line = Line::Cut;
                     return;
                 }
             }
@@ -168,7 +196,11 @@ impl Talk {
             }
             Command::Undo(_) => self.mood = Mood::Thinking,
         }
-        self.assistant.send(command);
+        match &self.line {
+            Line::Here(a) => a.send(command),
+            Line::There(c) => c.send(command),
+            Line::Cut => {}
+        }
     }
 }
 
@@ -186,8 +218,15 @@ impl Bubble {
     /// hubba quits: wait a moment for the graphics card to be freed.
     pub fn quit(&mut self) {
         if let Some(talk) = self.talk.take() {
-            talk.assistant.close(Duration::from_secs(2));
+            if let Line::Here(assistant) = talk.line {
+                assistant.close(Duration::from_secs(2));
+            }
         }
+    }
+
+    /// The other computer this chat runs on, if it does.
+    pub fn host(&self) -> Option<&str> {
+        self.talk.as_ref()?.host.as_deref()
     }
 
     /// Esc closes the chat. Call it before the page is drawn, which may close something too.
@@ -199,11 +238,13 @@ impl Bubble {
     }
 
     /// Draw the button, and the chat if it is open. Returns the key of a task to show.
+    /// `known`: the computer whose assistant was used last, when that wasn't this one.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         p: &Palette,
         data: &PluginContext,
+        known: Option<&str>,
     ) -> Option<String> {
         let mut open_task = None;
         // Beside a panel on the right, not on top of it, as long as there is room.
@@ -213,7 +254,7 @@ impl Bubble {
             talk.listen();
             match window(ctx, p, talk, aside) {
                 Some(Did::Send(command)) => talk.send(command),
-                Some(Did::TryAgain) => self.talk = Some(start(ctx, data)),
+                Some(Did::TryAgain) => self.talk = Some(start(ctx, data, known)),
                 Some(Did::Close) => self.talk = None,
                 Some(Did::Open(key)) => open_task = Some(key),
                 None => {}
@@ -222,17 +263,29 @@ impl Bubble {
         if button(ctx, p, self.talk.is_some(), aside) {
             self.talk = match self.talk {
                 Some(_) => None,
-                None => Some(start(ctx, data)),
+                None => Some(start(ctx, data, known)),
             };
         }
         open_task
     }
 }
 
-fn start(ctx: &egui::Context, data: &PluginContext) -> Talk {
+/// On this computer if it has Ollama, else on the person's other computer.
+fn start(ctx: &egui::Context, data: &PluginContext, known: Option<&str>) -> Talk {
     let window = ctx.clone();
-    let assistant = Assistant::open(data.data_dir(), move || window.request_repaint());
-    Talk::new(assistant)
+    let wake = move || window.request_repaint();
+    let hub = data.chats();
+    if !ollama::is_installed() {
+        let mut hosts = hub.hosts().into_iter();
+        if let Some(host) = hosts.next() {
+            let chat = RemoteChat::open(&hub, &host.id, wake);
+            return Talk::new(Line::There(chat), Some(host.name));
+        }
+        if let Some(known) = known {
+            return Talk::new(Line::Cut, Some(known.to_owned()));
+        }
+    }
+    Talk::new(Line::Here(Assistant::open(data.data_dir(), wake)), None)
 }
 
 /// The round button. Returns whether it was clicked.
@@ -345,6 +398,7 @@ fn header(ui: &mut egui::Ui, p: &Palette, mood: Mood) {
         Mood::Thinking => ("Thinking…", p.muted),
         Mood::Asking => ("Waiting for you", p.warning),
         Mood::Off => ("Off", p.warning),
+        Mood::Away => ("Offline", p.warning),
     };
     let row = Frame::new().inner_margin(Margin::symmetric(16, 12));
     let row = row.show(ui, |ui| {
@@ -397,7 +451,8 @@ fn talked(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
 fn below(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
     match talk.mood {
         Mood::Waking => {
-            ui.label("Loading the model on your computer.");
+            let computer = talk.host.as_deref().unwrap_or("your computer");
+            ui.label(format!("Loading the model on {computer}."));
             let now = ui.input(|i| i.time);
             let passed = (now - *talk.since.get_or_insert(now)) as f32;
             // Slower and slower, so it never says it is done before it is.
@@ -429,10 +484,17 @@ fn below(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
             );
             None
         }
-        Mood::Off => {
-            let width = ui.available_width();
-            wide_button(ui, "Try again", None, p, width).then_some(Did::TryAgain)
+        Mood::Away => {
+            let computer = talk.host.as_deref().unwrap_or("your computer");
+            title(ui, p, &format!("Can't reach {computer}"));
+            quiet(
+                ui,
+                p,
+                "The assistant runs there. Turn it on, start hubba on it, and try again.",
+            );
+            try_again(ui, p)
         }
+        Mood::Off => try_again(ui, p),
         Mood::Ready | Mood::Thinking | Mood::Asking => None,
     }
 }
@@ -481,7 +543,7 @@ fn changed(
     theme::card(p, false).show(ui, |ui| {
         let lowest = std::mem::take(&mut ui.spacing_mut().interact_size.y);
         ui.horizontal(|ui| {
-            let undo = change.can_undo() && !undone;
+            let undo = change.can_undo && !undone;
             let beside = if undo { 72.0 } else { 0.0 };
             let words = vec2(ui.available_width() - beside, 0.0);
             ui.allocate_ui_with_layout(words, Layout::top_down(Align::Min), |ui| {
@@ -576,6 +638,15 @@ fn two_buttons(
     .inner
 }
 
+fn try_again(ui: &mut egui::Ui, p: &Palette) -> Option<Did> {
+    // In a row, which puts the text in the middle of the button.
+    let clicked = ui.horizontal(|ui| {
+        let width = ui.available_width();
+        wide_button(ui, "Try again", None, p, width)
+    });
+    clicked.inner.then_some(Did::TryAgain)
+}
+
 fn wide_button(
     ui: &mut egui::Ui,
     text: &str,
@@ -603,7 +674,10 @@ fn write(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
         Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 0.0)),
     );
     let id = Id::unique("hubba-assistant-field");
-    let shut = matches!(talk.mood, Mood::Asleep | Mood::Off | Mood::Asking);
+    let shut = matches!(
+        talk.mood,
+        Mood::Asleep | Mood::Off | Mood::Away | Mood::Asking
+    );
     let mut send = false;
     Frame::new()
         .inner_margin(Margin::symmetric(12, 12))
@@ -613,7 +687,7 @@ fn write(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
                 let field = TextEdit::singleline(&mut talk.draft)
                     .id(id)
                     .hint_text("Ask or tell hubba…")
-                    .char_limit(4_000)
+                    .char_limit(LONGEST)
                     .margin(Margin::symmetric(12, 9))
                     .desired_width(ui.available_width() - 38.0 - 8.0);
                 let field = ui.add_enabled(!shut, field);
@@ -770,7 +844,7 @@ mod tests {
             Self {
                 ctx,
                 bubble: Bubble {
-                    talk: Some(Talk::new(assistant)),
+                    talk: Some(Talk::new(Line::Here(assistant), None)),
                 },
                 says,
                 sent,
@@ -792,7 +866,7 @@ mod tests {
             let mut out = self.ctx.run_ui(input, |ui| {
                 let p = theme::palette(ui.ctx());
                 bubble.esc(ui.ctx());
-                bubble.show(ui.ctx(), &p, &data);
+                bubble.show(ui.ctx(), &p, &data, None);
                 hubba_core::edit::end_frame(ui.ctx());
             });
             out.textures_delta.clear();
@@ -884,6 +958,21 @@ mod tests {
         let area = egui::AreaState::load(&chat.ctx, Id::unique("hubba-assistant")).unwrap();
         let window = Rect::from_min_size(Pos2::ZERO, small);
         assert!(window.contains_rect(area.rect()), "{:?}", area.rect());
+    }
+
+    #[test]
+    fn another_computer_that_is_gone_can_be_tried_again() {
+        let hub = Arc::new(hubba_core::chat::ChatHub::default());
+        hub.set_host("pc", Some("PC"));
+        let mut chat = Pretend::new();
+        let there = RemoteChat::open(&hub, "pc", || {});
+        chat.bubble.talk = Some(Talk::new(Line::There(there), Some("PC".into())));
+        chat.frame(BIG, vec![]);
+        assert_eq!(chat.mood(), Mood::Waking);
+        assert_eq!(chat.bubble.host(), Some("PC"));
+        hub.gone("pc");
+        chat.frame(BIG, vec![]);
+        assert_eq!(chat.mood(), Mood::Away);
     }
 
     #[test]

@@ -123,6 +123,10 @@ pub struct PairedDevice {
     /// person turns it on.
     #[serde(default)]
     pub open_links: bool,
+    /// This device may chat with this computer's assistant, which can change tasks and
+    /// use the devices this computer may use. Off unless the person turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_assistant: bool,
 }
 
 /// One of the things a paired device may be allowed to do on this computer.
@@ -134,6 +138,8 @@ pub enum Access {
     Commands,
     /// Open links ([`PairedDevice::open_links`]).
     Links,
+    /// Chat with the assistant ([`PairedDevice::use_assistant`]).
+    Assistant,
 }
 
 impl PairedDevice {
@@ -142,6 +148,7 @@ impl PairedDevice {
             Access::Control => self.control,
             Access::Commands => self.run_commands,
             Access::Links => self.open_links,
+            Access::Assistant => self.use_assistant,
         }
     }
 
@@ -150,6 +157,7 @@ impl PairedDevice {
             Access::Control => self.control = on,
             Access::Commands => self.run_commands = on,
             Access::Links => self.open_links = on,
+            Access::Assistant => self.use_assistant = on,
         }
     }
 
@@ -715,7 +723,12 @@ mod tests {
             r#"{"access_per_device": true, "paired": [{"id": "a", "name": "New"}]}"#,
         )
         .unwrap();
-        for what in [Access::Control, Access::Commands, Access::Links] {
+        for what in [
+            Access::Control,
+            Access::Commands,
+            Access::Links,
+            Access::Assistant,
+        ] {
             assert!(!s.may("a", what));
         }
         assert!(!s.may("unknown", Access::Control));
