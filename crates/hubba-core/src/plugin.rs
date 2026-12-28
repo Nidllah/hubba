@@ -408,8 +408,15 @@ pub trait Plugin {
         false
     }
 
+    /// Whether those settings are a page of their own in the Settings menu, named
+    /// [`Self::settings_title`], instead of a folded card under Plugins. For a built-in
+    /// plugin with settings people look for; the menu should stay short.
+    fn settings_page(&self) -> bool {
+        false
+    }
+
     /// Title of the plugin's settings on the Settings page (Plugins section, folded
-    /// away until clicked). Defaults to the plugin's name.
+    /// away until clicked, or see [`Self::settings_page`]). Defaults to the plugin's name.
     fn settings_title(&self) -> &'static str {
         self.name()
     }
@@ -446,7 +453,7 @@ fn settings_request_id() -> egui::Id {
 }
 
 /// Ask the app to show this plugin's settings: Settings → Plugins with the plugin's
-/// section unfolded (e.g. from a ⚙ button, T-46). Takes effect next frame.
+/// section unfolded, or its own page there (e.g. from a ⚙ button, T-46). Takes effect next frame.
 pub fn open_settings(ctx: &egui::Context, plugin_id: &str) {
     ctx.data_mut(|d| d.insert_temp(settings_request_id(), plugin_id.to_owned()));
     ctx.request_repaint();

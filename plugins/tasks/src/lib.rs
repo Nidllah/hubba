@@ -1542,6 +1542,10 @@ impl Plugin for TasksPlugin {
         true
     }
 
+    fn settings_page(&self) -> bool {
+        true
+    }
+
     fn settings_ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         ui::settings(self, ui);
     }
