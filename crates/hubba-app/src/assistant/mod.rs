@@ -1,0 +1,468 @@
+//! hubba's own assistant: a small model on this computer that uses hubba's tools (T-32).
+//!
+//! [`Assistant::open`] starts it when a chat is opened, and dropping it (the chat was closed)
+//! takes the model off the graphics card again, so nothing is left running next to a game.
+//! All work is done on one thread of its own that only exists meanwhile. The chat sends it
+//! [`Command`]s and shows the [`Event`]s that come back.
+//!
+//! - `ollama.rs`: the connection to Ollama, which runs the model
+//! - `prompt.rs`, `RULES.md`: what the model is told
+//! - `tools.rs`: what it may do, what the person is asked first, how a change is undone
+//! - `terminal.rs`: `hubba chat`
+
+mod ollama;
+mod prompt;
+pub mod terminal;
+#[cfg(test)]
+mod tests;
+mod tools;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+use hubba_core::PluginContext;
+use serde_json::{json, Value};
+
+use crate::mcp::Server;
+use ollama::{Ollama, Trouble};
+pub use tools::{Change, Question};
+
+/// The model, as Ollama calls it. Best of three in the test on everyday requests, in Swedish
+/// and English (T-32): 214 of 224 right, and it fits beside a normal desktop on 12 GB.
+const MODEL: &str = "qwen3.5:9b";
+
+/// How many times the model may use tools for one request.
+const ROUNDS: usize = 12;
+
+/// What the chat asks for.
+#[derive(Debug)]
+pub enum Command {
+    /// Start the model although the graphics card is busy.
+    StartAnyway,
+    /// The person wrote something.
+    Say(String),
+    /// Yes or no to an [`Event::Ask`].
+    Answer(bool),
+    /// Take back the change with this number.
+    Undo(usize),
+}
+
+/// What the chat shows.
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    /// The model is on its way to the graphics card.
+    Waking,
+    /// Starting it now could slow down a game: there is this much room, and it needs that
+    /// much (MiB). Waits for [`Command::StartAnyway`].
+    Busy { free: u64, needed: u64 },
+    /// The person can write (also after each answer and each undo).
+    Ready,
+    /// The next piece of the answer.
+    Text(String),
+    /// The assistant changed something. The number is for [`Command::Undo`].
+    Changed(usize, Change),
+    /// The change with this number is taken back.
+    Undone(usize),
+    /// Waits for [`Command::Answer`].
+    Ask(Question),
+    /// Something didn't work. The text is for the person.
+    Failed(String),
+}
+
+/// What the assistant asks of the computer (tests pretend).
+struct Computer {
+    /// Free graphics memory in MiB, if that can be told.
+    free: Box<dyn Fn() -> Option<u64> + Send>,
+    start_ollama: Box<dyn Fn() + Send>,
+}
+
+/// An open chat. Dropping it closes the chat and frees the graphics card.
+pub struct Assistant {
+    /// `None` once the chat is closing.
+    commands: Option<Sender<Command>>,
+    pub events: Receiver<Event>,
+    stop: Arc<AtomicBool>,
+    /// Closed by the thread when the model is off the graphics card.
+    gone: Receiver<()>,
+}
+
+impl Assistant {
+    /// Start the model for the boards in `data_dir`. `wake` is called after every event.
+    pub fn open(data_dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+        Self::open_with(
+            data_dir,
+            ollama::ADDRESS,
+            Computer {
+                free: Box::new(ollama::free_graphics_memory),
+                start_ollama: Box::new(ollama::start),
+            },
+            wake,
+        )
+    }
+
+    fn open_with(
+        data_dir: &Path,
+        address: &str,
+        computer: Computer,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let (commands, inbox) = mpsc::channel();
+        let (out, events) = mpsc::channel();
+        let (alive, gone) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let data_dir = data_dir.to_owned();
+        let model = Ollama::new(address, MODEL);
+        let stopped = stop.clone();
+        let started = std::thread::Builder::new()
+            .name("assistant".into())
+            .spawn(move || {
+                let _alive = alive;
+                let tell = move |event| {
+                    let _ = out.send(event);
+                    wake();
+                };
+                Worker::new(data_dir, model, inbox, stopped, Box::new(tell)).run(&computer);
+            });
+        if let Err(e) = started {
+            eprintln!("hubba: the assistant didn't start: {e}");
+        }
+        Self {
+            commands: Some(commands),
+            events,
+            stop,
+            gone,
+        }
+    }
+
+    pub fn send(&self, command: Command) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+        }
+    }
+
+    /// Close the chat and wait until the graphics card is free (when hubba quits: the
+    /// thread would end with it before it could say so to Ollama).
+    pub fn close(mut self, longest: Duration) -> bool {
+        self.hang_up();
+        self.gone.recv_timeout(longest) == Err(RecvTimeoutError::Disconnected)
+    }
+
+    fn hang_up(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.commands = None;
+    }
+}
+
+impl Drop for Assistant {
+    fn drop(&mut self) {
+        self.hang_up();
+    }
+}
+
+/// The chat was closed.
+struct Closed;
+
+/// The thread behind an open chat.
+struct Worker {
+    data_dir: PathBuf,
+    model: Ollama,
+    inbox: Receiver<Command>,
+    stop: Arc<AtomicBool>,
+    tell: Box<dyn Fn(Event)>,
+    /// What was said, without the rules (they are written again when the boards changed).
+    said: Vec<Value>,
+    changes: Vec<Option<Change>>,
+}
+
+impl Worker {
+    fn new(
+        data_dir: PathBuf,
+        model: Ollama,
+        inbox: Receiver<Command>,
+        stop: Arc<AtomicBool>,
+        tell: Box<dyn Fn(Event)>,
+    ) -> Self {
+        Self {
+            data_dir,
+            model,
+            inbox,
+            stop,
+            tell,
+            said: Vec::new(),
+            changes: Vec::new(),
+        }
+    }
+
+    fn tell(&self, event: Event) {
+        (self.tell)(event);
+    }
+
+    fn run(mut self, computer: &Computer) {
+        // What the person writes while the model starts is answered after it.
+        let mut early = Vec::new();
+        if self.make_room(computer, &mut early).is_err() {
+            return; // nothing was started
+        }
+        self.tell(Event::Waking);
+        // The same tools as `hubba mcp`, on the same files: the window shows a change at once.
+        let mut server = Server::new(&PluginContext::new(&self.data_dir));
+        let room = prompt::room_for(&prompt::write(&mut server));
+        let loaded = self.model.load(room);
+        if self.stop.load(Ordering::Relaxed) {
+            self.unload();
+            return;
+        }
+        match loaded {
+            Ok(()) => self.tell(Event::Ready),
+            Err(e) => {
+                self.tell(Event::Failed(e.to_string()));
+                return;
+            }
+        }
+        for command in early {
+            if self.obey(&mut server, room, command).is_err() {
+                break;
+            }
+        }
+        while let Ok(command) = self.inbox.recv() {
+            if self.obey(&mut server, room, command).is_err() {
+                break;
+            }
+        }
+        self.unload();
+    }
+
+    fn unload(&self) {
+        if let Err(e) = self.model.unload() {
+            eprintln!("hubba: the assistant's model may still be loaded: {e}");
+        }
+    }
+
+    /// Ask before the model takes the graphics memory something else is using.
+    fn make_room(&self, computer: &Computer, early: &mut Vec<Command>) -> Result<(), Closed> {
+        let mut needed = self.model.room_needed();
+        if needed == Err(Trouble::NoOllama) {
+            self.tell(Event::Waking);
+            (computer.start_ollama)();
+            needed = self.model.room_needed();
+        }
+        let needed = match needed {
+            Ok(n) => n,
+            Err(e) => {
+                self.tell(Event::Failed(e.to_string()));
+                return Err(Closed);
+            }
+        };
+        // Right after a chat was closed its memory is still being freed.
+        let mut looks = 0;
+        let free = loop {
+            let Some(free) = (computer.free)().filter(|free| *free < needed) else {
+                return Ok(());
+            };
+            looks += 1;
+            if looks == 8 {
+                break free;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        self.tell(Event::Busy { free, needed });
+        loop {
+            match self.inbox.recv() {
+                Ok(Command::StartAnyway) => return Ok(()),
+                Ok(other) => early.push(other),
+                Err(_) => return Err(Closed),
+            }
+        }
+    }
+
+    fn obey(&mut self, server: &mut Server, room: u32, command: Command) -> Result<(), Closed> {
+        match command {
+            Command::Say(text) => {
+                match self.answer(server, room, text) {
+                    Ok(()) => {}
+                    Err(Trouble::Stopped) => return Err(Closed),
+                    Err(e) => self.tell(Event::Failed(e.to_string())),
+                }
+                self.tell(Event::Ready);
+            }
+            Command::Undo(number) => {
+                self.undo(server, number);
+                self.tell(Event::Ready);
+            }
+            // Too late, or pressed twice.
+            Command::StartAnyway | Command::Answer(_) => {}
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, server: &mut Server, number: usize) {
+        let Some(change) = self.changes.get_mut(number).and_then(Option::take) else {
+            return;
+        };
+        match change.undo(server) {
+            Ok(()) => {
+                // Or the model believes that it is still so.
+                let text = format!("(The person took this back: {})", change.text);
+                self.said.push(json!({"role": "user", "content": text}));
+                self.tell(Event::Undone(number));
+            }
+            Err(e) => {
+                self.changes[number] = Some(change);
+                self.tell(Event::Failed(format!("Couldn't take it back. {e}")));
+            }
+        }
+    }
+
+    /// Answer the person, using tools on the way.
+    fn answer(&mut self, server: &mut Server, room: u32, text: String) -> Result<(), Trouble> {
+        self.said.push(json!({"role": "user", "content": text}));
+        let rules = json!({"role": "system", "content": prompt::write(server)});
+        let tools = tools::list(server);
+        let taken =
+            rules.to_string().len() + tools.iter().map(|t| t.to_string().len()).sum::<usize>();
+        let mut done = 0;
+        let mut many_allowed = false;
+        let (mut used_tools, mut reminded) = (false, false);
+        for _ in 0..ROUNDS {
+            forget_oldest(&mut self.said, room, taken);
+            let messages: Vec<Value> = std::iter::once(&rules).chain(&self.said).cloned().collect();
+            let answer = self.model.chat(&messages, &tools, room, &self.stop, |t| {
+                self.tell(Event::Text(t.to_owned()));
+            })?;
+            let calls: Vec<Value> = (answer.calls.iter())
+                .map(|(name, args)| json!({"function": {"name": name, "arguments": args}}))
+                .collect();
+            let mut message = json!({"role": "assistant", "content": answer.text});
+            if calls.is_empty() {
+                self.said.push(message);
+                if used_tools || reminded || !only_promises(&answer.text) {
+                    return Ok(());
+                }
+                reminded = true;
+                self.said
+                    .push(json!({"role": "user", "content": NOTHING_DONE}));
+                self.tell(Event::Text("\n".into()));
+                continue;
+            }
+            used_tools = true;
+            message["tool_calls"] = calls.into();
+            self.said.push(message);
+
+            let coming = answer.calls.iter().filter(|c| tools::changes(&c.0)).count();
+            let mut refused = false;
+            if done + coming > tools::MANY && !many_allowed {
+                many_allowed = self.ask(Question::many(coming, done))?;
+                refused = !many_allowed;
+            }
+            for (name, args) in answer.calls {
+                let result = if refused && tools::changes(&name) {
+                    Err(NO.to_owned())
+                } else {
+                    self.call(server, &name, args, &mut done)?
+                };
+                let content = result.unwrap_or_else(|e| format!("ERROR: {e}"));
+                self.said
+                    .push(json!({"role": "tool", "tool_name": name, "content": content}));
+            }
+        }
+        Err(Trouble::Other("it went round in circles".into()))
+    }
+
+    fn call(
+        &mut self,
+        server: &mut Server,
+        name: &str,
+        mut args: Value,
+        done: &mut usize,
+    ) -> Result<Result<String, String>, Trouble> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(Trouble::Stopped);
+        }
+        match tools::question(server, name, &mut args) {
+            Ok(None) => {}
+            Ok(Some(question)) => {
+                if !self.ask(question)? {
+                    return Ok(Err(NO.to_owned()));
+                }
+            }
+            Err(e) => return Ok(Err(e)),
+        }
+        let (result, change) = tools::call(server, name, args);
+        if let Some(change) = change {
+            *done += 1;
+            self.changes.push(Some(change.clone()));
+            self.tell(Event::Changed(self.changes.len() - 1, change));
+        }
+        Ok(result)
+    }
+
+    /// Wait for the person's yes or no.
+    fn ask(&self, question: Question) -> Result<bool, Trouble> {
+        self.tell(Event::Ask(question));
+        loop {
+            match self.inbox.recv() {
+                Ok(Command::Answer(yes)) => return Ok(yes),
+                // The chat takes no text while a question is open.
+                Ok(_) => {}
+                Err(_) => return Err(Trouble::Stopped),
+            }
+        }
+    }
+}
+
+const NO: &str =
+    "the person said no. Don't do it, and don't try another way. Say that it wasn't done.";
+
+const NOTHING_DONE: &str = "(hubba: you wrote that you do it, but called no tool, so nothing \
+was done. Call the tool now. If there is nothing to do, say so.)";
+
+/// "I'm creating the board…", and then nothing: a small model does that now and then, and
+/// the person would believe it. Only the start counts, where such an answer says it.
+/// Taking an honest answer for one costs a second try, nothing more.
+fn only_promises(answer: &str) -> bool {
+    const STARTS: [&str; 24] = [
+        "i'll ",
+        "i will ",
+        "i'm ",
+        "i am ",
+        "let me ",
+        "jag skapar",
+        "jag lägger",
+        "jag sätter",
+        "jag markerar",
+        "jag flyttar",
+        "jag tar ",
+        "jag byter",
+        "jag döper",
+        "jag ändrar",
+        "jag uppdaterar",
+        "jag arkiverar",
+        "jag börjar",
+        "jag startar",
+        "jag skickar",
+        "jag öppnar",
+        "jag låser",
+        "jag skriver",
+        "jag ska ",
+        "jag gör",
+    ];
+    let start = answer.trim_start().to_lowercase().replace('’', "'");
+    !answer.contains('?') && STARTS.iter().any(|s| start.starts_with(s))
+}
+
+/// Drop the oldest requests, with all that belongs to them, when the conversation has grown
+/// past what the model can keep in mind. `taken`: characters the rules and tools need.
+fn forget_oldest(said: &mut Vec<Value>, room: u32, taken: usize) {
+    // About three characters to a token (Swedish has fewer than English), and room to answer.
+    let most = (room as usize * 3).saturating_sub(taken + 6_000);
+    let is_person = |m: &Value| m["role"] == "user";
+    while said.iter().map(|m| m.to_string().len()).sum::<usize>() > most {
+        let Some(next) = said.iter().skip(1).position(is_person) else {
+            return; // the request being answered always stays
+        };
+        said.drain(..=next);
+    }
+}

@@ -61,11 +61,15 @@ crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
 examples/plugins/      How to write your own plugin + `jot`, a complete example
 crates/hubba-app/      The binary `hubba`
   AGENT_GUIDE.md         The app's part of what an AI is told about hubba (see guide.rs)
-  src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba tools`, `hubba guide`, `hubba where`
+  src/main.rs            CLI: `hubba`, `hubba mcp`, `hubba chat`, `hubba tools`, `hubba guide`, `hubba where`
   src/app.rs             Window: sidebar, search bar, central plugin area
   src/commands.rs        What the search bar (Ctrl+K) lists: things found + things it can do
   src/mcp.rs             MCP server (JSON-RPC over stdio)
   src/guide.rs           What an AI is told: on connecting (short) and by `hubba_guide` (full)
+  src/assistant/         hubba's own assistant: a small model in Ollama on this computer that uses
+                           some of the tools in mcp.rs. RULES.md = what it is told, tools.rs =
+                           what it may do, asks first, and how a change is undone. Runs only
+                           while a chat is open (`hubba chat`; no window for it yet)
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
