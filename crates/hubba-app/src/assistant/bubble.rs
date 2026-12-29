@@ -81,6 +81,8 @@ struct Picking {
     manner: Manner,
     /// They haven't picked before.
     first: bool,
+    /// It has been scrolled to.
+    seen: bool,
 }
 
 struct Talk {
@@ -204,6 +206,7 @@ impl Talk {
                     self.picking = Some(Picking {
                         manner: manner.clone(),
                         first: true,
+                        seen: false,
                     });
                 }
                 self.manner = Some(manner);
@@ -341,6 +344,7 @@ impl Bubble {
                         None => talk.manner.clone().map(|manner| Picking {
                             manner,
                             first: false,
+                            seen: false,
                         }),
                     }
                 }
@@ -529,9 +533,12 @@ fn talked(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
     ScrollArea::vertical()
         .id_salt("hubba-assistant-said")
         .auto_shrink(false)
-        .stick_to_bottom(true)
+        .stick_to_bottom(talk.picking.is_none())
         .show(ui, |ui| {
-            ui.add_space((room - talk.height).max(0.0));
+            // The sentence stands at the top and doesn't move while it is changed.
+            if talk.picking.is_none() {
+                ui.add_space((room - talk.height).max(0.0));
+            }
             let content = Frame::new()
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
@@ -546,8 +553,14 @@ fn talked(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
                         did = said.map(|s| Did::Send(Command::Say(s))).or(did.take());
                     }
                     if let Some(picking) = &mut talk.picking {
+                        let top = ui.cursor().min;
                         if sentence::in_chat(ui, p, &mut picking.manner, picking.first) {
                             did = Some(Did::Picked);
+                        }
+                        // From its first word, also when it is higher than the chat.
+                        if !std::mem::replace(&mut picking.seen, true) {
+                            let first = Rect::from_min_size(top, vec2(1.0, 1.0));
+                            ui.scroll_to_rect(first, Some(Align::TOP));
                         }
                     }
                     did = below(ui, p, talk).or(did.take());

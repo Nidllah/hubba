@@ -71,7 +71,7 @@ const FIELDS: [(&str, [&str; 2]); 5] = [
 ];
 
 /// Without them it takes almost every message for a request.
-const EXAMPLES: [(&str, &str, &str, &str); 12] = [
+const EXAMPLES: [(&str, &str, &str, &str); 13] = [
     ("lägg till en task: ring mormor", "request", "", ""),
     ("dina svar är för långa", "writing_style", "shorter", ""),
     ("make the note on HOME-2 shorter", "request", "", ""),
@@ -113,6 +113,7 @@ const EXAMPLES: [(&str, &str, &str, &str); 12] = [
         "longer",
         "",
     ),
+    ("prata lite roligare", "writing_style", "cheerful", ""),
     ("vad är viktigast idag?", "request", "", ""),
 ];
 
