@@ -304,8 +304,9 @@ press("Open Android's settings")
 def allowed():
     if "allow" in sh(f"appops get {APP} REQUEST_INSTALL_PACKAGES"):
         return True
-    # (A press while the page still slides in does nothing.)
-    switch = find("Allow from this source")
+    # (A press while the page still slides in does nothing. Is hubba's own question still
+    # there, press its button again: its text also says "Allow from this source".)
+    switch = find("Open Android's settings") or find("Allow from this source")
     if switch:
         tap(switch)
         time.sleep(2)
