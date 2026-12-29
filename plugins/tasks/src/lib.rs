@@ -288,6 +288,17 @@ impl TasksPlugin {
             .filter(|b| self.board().find_board(b).is_some())
     }
 
+    /// How the board is shown on this computer, as the agents' tools answer it.
+    fn view_for_agent(&self) -> Value {
+        let view = self.view.get();
+        let mut v = view_json(view);
+        let board = self.open_board_for_agent();
+        let hidden = |b: &String| self.board().hidden_by(b, &view.filter);
+        v["hidden_by_filter"] = json!(board.as_ref().map_or(0, hidden));
+        v["board"] = json!(board);
+        v
+    }
+
     /// Before an agent's tool runs when there are private boards (T-144): refuse
     /// anything that names a private board or one of its tasks, exactly as if it didn't
     /// exist. Reading goes through [`Board::without_private`] instead.
@@ -1770,7 +1781,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "get_board_view",
-                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown) each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points. panel_width: how wide the open task's panel to the right is, in points (a small window shows it narrower).",
+                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown), hidden_by_filter (how many tasks on the open board it hides), each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points. panel_width: how wide the open task's panel to the right is, in points (a small window shows it narrower).",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -2861,11 +2872,7 @@ let (n, archived) = b.board_counts(&d.name);
                     .map(|(h, t)| json!({"part": h, "means": t}))
                     .collect::<Vec<_>>()
             })),
-            "get_board_view" => {
-                let mut v = view_json(self.view.get());
-                v["board"] = json!(self.open_board_for_agent());
-                Ok(v)
-            }
+            "get_board_view" => Ok(self.view_for_agent()),
             "set_board_view" => {
                 let filter = match a.get("filter") {
                     None | Some(Value::Null) => None,
@@ -2931,7 +2938,7 @@ let (n, archived) = b.board_counts(&d.name);
                         }
                     },
                 };
-                let v = self.view.update(|v| {
+                self.view.update(|v| {
                     if let Some(w) = panel {
                         v.set_panel_width(w);
                     }
@@ -2959,11 +2966,8 @@ let (n, archived) = b.board_counts(&d.name);
                     for (s, h) in heights {
                         v.set_fold_height(s, h);
                     }
-                    v.clone()
                 });
-                let mut v = view_json(&v);
-                v["board"] = json!(self.open_board_for_agent());
-                Ok(v)
+                Ok(self.view_for_agent())
             }
             "copy_for_claude" => {
                 let board = self.board();
@@ -4303,6 +4307,25 @@ mod tests {
         assert_eq!(later[..], ["p6", "p7", "p8", "p9"]);
         let again = to_offer(&wanted, &mut offered, start + OFFER_FOR * 2);
         assert_eq!(again[..], ["p2", "p3", "p4", "p5"]);
+    }
+
+    #[test]
+    fn an_agent_sees_how_many_tasks_the_filter_hides() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("hidden-by-filter");
+        p.call_tool("create_board", json!({"name": "Shop"}))
+            .unwrap();
+        for tag in ["api", "docs", "docs"] {
+            let task = json!({"title": "x", "board": "Shop", "tags": [tag]});
+            p.call_tool("create_task", task).unwrap();
+        }
+        let mut hidden = |view: Value| {
+            let v = p.call_tool("set_board_view", view).unwrap();
+            v["hidden_by_filter"].clone()
+        };
+        // Only the open board's tasks count.
+        assert_eq!(hidden(json!({"board": "Shop", "filter": ["api"]})), 2);
+        assert_eq!(hidden(json!({"filter": []})), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

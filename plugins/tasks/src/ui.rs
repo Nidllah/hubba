@@ -1177,23 +1177,36 @@ pub(crate) fn color_picker(
     pick
 }
 
-fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    let mut actions: Vec<Action> = Vec::new();
-    let selected = plugin.ui.selected;
-    let mut glide = std::mem::take(&mut plugin.ui.glide);
-    let board = plugin.board();
-    let view = plugin.view.get();
-    let (data_nr, view_nr) = (plugin.store.generation(), plugin.view.generation());
-    glide.begin(ui.ctx(), board, data_nr, view, view_nr);
-    let shown = view.shown_tags();
-    let lk = p.board;
-    let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
-    let mut column = plugin.ui.column;
-
-    if !view.filter.is_empty() {
+/// Above the board while a tag filter is on: how many tasks it hides, which tags it is, and
+/// a button that clears it. A filter left on looked like lost tasks (T-243).
+fn filter_strip(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    board: &Board,
+    view: &View,
+    actions: &mut Vec<Action>,
+) {
+    if view.filter.is_empty() {
+        return;
+    }
+    let hidden = view
+        .board
+        .as_deref()
+        .map_or(0, |b| board.hidden_by(b, &view.filter));
+    let frame = Frame::new()
+        .fill(p.accent.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.6)))
+        .corner_radius(p.corner.card)
+        .inner_margin(Margin::symmetric(12, 6));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new("Showing only").color(p.muted));
+            // Each text moves to the next line as a whole in a narrow window.
+            let label = |ui: &mut egui::Ui, text| ui.add(egui::Label::new(text).extend());
+            label(ui, RichText::new(hidden_text(hidden)).bold(p).color(p.text));
+            ui.add_space(6.0);
+            label(ui, RichText::new("Showing only").color(p.muted));
             for tag in &view.filter {
                 let r = tag_chip(ui, p, tag, board.tag_color(tag), true);
                 let resp = ui
@@ -1208,12 +1221,40 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            if theme::text_button(ui, "Clear filter", p.size.item, theme::Tone::Link).clicked() {
+            ui.add_space(6.0);
+            if theme::main_button(ui, p, "Clear filter")
+                .on_hover_text("Show all tasks on this board")
+                .clicked()
+            {
                 actions.push(Action::ClearFilter);
             }
         });
-        ui.add_space(8.0);
+    });
+    ui.add_space(8.0);
+}
+
+fn hidden_text(n: usize) -> String {
+    match n {
+        0 => "No tasks hidden by filter".into(),
+        1 => "1 task hidden by filter".into(),
+        n => format!("{n} tasks hidden by filter"),
     }
+}
+
+fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let mut actions: Vec<Action> = Vec::new();
+    let selected = plugin.ui.selected;
+    let mut glide = std::mem::take(&mut plugin.ui.glide);
+    let board = plugin.board();
+    let view = plugin.view.get();
+    let (data_nr, view_nr) = (plugin.store.generation(), plugin.view.generation());
+    glide.begin(ui.ctx(), board, data_nr, view, view_nr);
+    let shown = view.shown_tags();
+    let lk = p.board;
+    let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
+    let mut column = plugin.ui.column;
+
+    filter_strip(ui, p, board, view, &mut actions);
 
     // T-57: in narrow windows cards, headers and tags drew over each other. Now a
     // narrow page shows one column at a time, with a switch above it.
@@ -4092,6 +4133,26 @@ mod tests {
         assert_eq!(todo(&b, &view), None);
         view.filter = vec!["api".into()];
         assert_eq!(todo(&b, &view), Some("No cards with these tags"));
+    }
+
+    #[test]
+    fn a_filter_says_how_many_tasks_it_hides() {
+        let mut b = Board::default();
+        b.create_board("Web").unwrap();
+        b.create_board("Garden").unwrap();
+        for tags in [&["Web", "api"][..], &["Web"], &["Web", "docs"], &["Garden"]] {
+            b.create("x").tags = tags.iter().map(|t| (*t).to_owned()).collect();
+        }
+        let hidden = |b: &Board, tags: &[&str]| {
+            let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
+            super::hidden_text(b.hidden_by("web", &tags))
+        };
+        assert_eq!(hidden(&b, &["API"]), "2 tasks hidden by filter");
+        assert_eq!(hidden(&b, &["api", "docs"]), "3 tasks hidden by filter");
+        assert_eq!(hidden(&b, &[]), "No tasks hidden by filter");
+        // One in the archive isn't on the board, with or without the filter.
+        b.get_mut(2).unwrap().archived = Some(true);
+        assert_eq!(hidden(&b, &["api"]), "1 task hidden by filter");
     }
 
     #[test]
