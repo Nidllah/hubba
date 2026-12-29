@@ -20,6 +20,30 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.41 (2026-12-29)
+
+### Features
+
+- **hubba has its own assistant.** A small AI on your own computer that helps you with your boards.
+  - It is off from the start. Turn it on under Settings → AI → Show the assistant's button in the
+    corner.
+  - It needs the free program Ollama and the model qwen3.5:9b, a download of about 7 GB. The
+    model takes about 8 GB of graphics memory. Settings says what is missing.
+  - Ask about your tasks, or let it create, change and move them. Most of what it changes can be
+    undone, and it asks before it deletes something or does something on another device.
+  - You pick how it writes: short or in detail, calm or cheerful, and more.
+  - Close the chat, and the model leaves your graphics card.
+  - A double-click answers only one of the assistant's questions.
+- **Chat with it from your other devices.** A laptop or phone can use the assistant on your computer.
+  - On the computer with the model, open Devices and tick Assistant for that device under "Who may
+    do what on this computer". It is off for every device from the start.
+  - The top of the chat says which computer the assistant runs on, when it is another one.
+  - The phone needs the newest version of hubba for Android.
+
+### Improvements
+
+- **See when a filter hides tasks.** The board says how many are hidden, with a button that clears it.
+
 ## 0.2.40 (2026-12-29)
 
 ### Features
