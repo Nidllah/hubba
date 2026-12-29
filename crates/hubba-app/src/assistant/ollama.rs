@@ -21,6 +21,9 @@ const KEEP: &str = "10m";
 /// Longest answer, in tokens. Stops a model that repeats itself.
 const LONGEST: u32 = 3000;
 
+/// The same for a form.
+const LONGEST_FORM: u32 = 200;
+
 /// Why the assistant can't be used right now.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Trouble {
@@ -151,14 +154,40 @@ impl Ollama {
         tools: &[Value],
         room: u32,
         stop: &AtomicBool,
-        mut word: impl FnMut(&str),
+        word: impl FnMut(&str),
     ) -> Result<Answer, Trouble> {
         let body = json!({
             "model": self.model, "messages": messages, "tools": tools, "stream": true,
             "think": false, "keep_alive": KEEP,
             "options": {"num_ctx": room, "temperature": 0.2, "num_predict": LONGEST},
         });
-        let body = self.post("/api/chat", &body)?;
+        self.ask(&body, stop, word)
+    }
+
+    /// Let the model fill in a form (a JSON schema) about what is in `messages`.
+    pub fn fill_in(
+        &self,
+        form: &Value,
+        messages: &[Value],
+        room: u32,
+        stop: &AtomicBool,
+    ) -> Result<Value, Trouble> {
+        let body = json!({
+            "model": self.model, "messages": messages, "format": form, "stream": true,
+            "think": false, "keep_alive": KEEP,
+            "options": {"num_ctx": room, "temperature": 0, "num_predict": LONGEST_FORM},
+        });
+        let answer = self.ask(&body, stop, |_| {})?;
+        serde_json::from_str(&answer.text).map_err(|e| other(&e))
+    }
+
+    fn ask(
+        &self,
+        body: &Value,
+        stop: &AtomicBool,
+        mut word: impl FnMut(&str),
+    ) -> Result<Answer, Trouble> {
+        let body = self.post("/api/chat", body)?;
         let mut answer = Answer::default();
         for line in BufReader::new(body.into_reader()).lines() {
             if stop.load(Ordering::Relaxed) {

@@ -134,6 +134,7 @@ impl Host {
                             let cut = |text| cut(text, tools::LONGEST_ANSWER);
                             Command::Used(result.map(cut).map_err(cut))
                         }
+                        Command::Manner(manner) => Command::Manner(manner.tidy()),
                         other => other,
                     });
                 }

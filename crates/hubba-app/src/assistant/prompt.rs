@@ -85,6 +85,14 @@ pub fn write(server: &mut Server) -> String {
         .replace("{tasks}", tasks.trim_end())
 }
 
+/// The names of the boards in [`write`]'s rules.
+pub fn boards_in(rules: &str) -> Vec<String> {
+    let lines = rules.lines().filter_map(|l| l.strip_prefix("- "));
+    lines
+        .filter_map(|l| Some(l.rsplit_once(" (keys ")?.0.to_owned()))
+        .collect()
+}
+
 /// The key and title of every task in [`write`]'s list.
 pub fn tasks_in(rules: &str) -> Vec<(String, String)> {
     let (_, list) = (rules.split_once("Every task right now")).unwrap_or_default();

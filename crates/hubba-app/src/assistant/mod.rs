@@ -9,23 +9,32 @@
 //! - `prompt.rs`, `RULES.md`: what the model is told
 //! - `short.rs`, `STYLE.md`: makes a long answer short
 //! - `one_question.rs`: keeps it from asking several things at once
+//! - `manner.rs`: how the person wants it to write, and how an answer gets like that
+//! - `wish.rs`: a wish about that, said in the chat
+//! - `choices.rs`: answers to click
 //! - `tools.rs`: what it may do, what the person is asked first, how a change is undone
 //! - `bubble.rs`: the button and the chat in the window
+//! - `sentence.rs`: where the person picks how it writes
 //! - `host.rs`: chats from the person's other devices
 //! - `terminal.rs`: `hubba chat`
 
 pub mod bubble;
+mod choices;
 mod errand;
 pub mod host;
+mod manner;
 mod ollama;
 mod one_question;
 mod prompt;
+pub mod sentence;
 mod short;
 pub mod terminal;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod wish;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -36,7 +45,8 @@ use hubba_core::PluginContext;
 use serde_json::{json, Value};
 
 use crate::mcp::Server;
-pub use hubba_core::chat::{Change, Command, Event, Question};
+pub use hubba_core::chat::{Change, Command, Event, Manner, Question};
+use hubba_core::storage::JsonStore;
 use ollama::{Ollama, Trouble};
 use one_question::one_question;
 
@@ -172,6 +182,18 @@ impl Drop for Assistant {
 /// The chat was closed.
 struct Closed;
 
+/// What an answer is about, for how it is shown.
+struct About<'a> {
+    /// The key and title of every task.
+    tasks: &'a [(String, String)],
+    boards: &'a [String],
+    manner: &'a Manner,
+    /// It may tell what stands in the tasks, where every question counts.
+    read: bool,
+    /// Something was changed for this answer.
+    did: bool,
+}
+
 /// The thread behind an open chat.
 struct Worker {
     data_dir: PathBuf,
@@ -182,6 +204,10 @@ struct Worker {
     /// What was said, without the rules (they are written again when the boards changed).
     said: Vec<Value>,
     changes: Vec<Option<tools::Change>>,
+    /// How the person wants it to write.
+    saved: RefCell<JsonStore<manner::Saved>>,
+    /// The same, but only in this chat.
+    only_here: RefCell<Option<Manner>>,
     /// Only when the chat is on another device, which may do less than this computer: it
     /// ends after this long without a word.
     idle: Option<Duration>,
@@ -197,6 +223,8 @@ impl Worker {
         idle: Option<Duration>,
     ) -> Self {
         Self {
+            saved: RefCell::new(manner::open(&data_dir)),
+            only_here: RefCell::default(),
             data_dir,
             model,
             inbox,
@@ -213,6 +241,21 @@ impl Worker {
     }
 
     fn run(mut self, computer: &Computer) {
+        let chosen = self.saved.borrow().get().manner.is_some();
+        self.tell(Event::Manner {
+            manner: self.manner(),
+            chosen,
+        });
+        self.serve(computer);
+        // Picked just before the chat was closed.
+        while let Ok(command) = self.inbox.try_recv() {
+            if let Command::Manner(manner) = command {
+                self.remember(manner);
+            }
+        }
+    }
+
+    fn serve(&mut self, computer: &Computer) {
         // What the person writes while the model starts is answered after it.
         let mut early = Vec::new();
         if self.make_room(computer, &mut early).is_err() {
@@ -255,14 +298,76 @@ impl Worker {
 
     /// What the person does next. `None`: the chat is over.
     fn next(&self) -> Option<Command> {
-        let Some(idle) = self.idle else {
-            return self.inbox.recv().ok();
-        };
-        let next = self.inbox.recv_timeout(idle);
-        if next == Err(RecvTimeoutError::Timeout) {
-            self.tell(Event::Failed(FORGOTTEN.into()));
+        loop {
+            let next = match self.idle {
+                None => self.inbox.recv().ok(),
+                Some(idle) => {
+                    let next = self.inbox.recv_timeout(idle);
+                    if next == Err(RecvTimeoutError::Timeout) {
+                        self.tell(Event::Failed(FORGOTTEN.into()));
+                    }
+                    next.ok()
+                }
+            };
+            match next {
+                // At any time, also while something is asked.
+                Some(Command::Manner(manner)) => self.remember(manner),
+                next => return next,
+            }
         }
-        next.ok()
+    }
+
+    /// How the person wants it to write now.
+    fn manner(&self) -> Manner {
+        let here = self.only_here.borrow().clone();
+        here.unwrap_or_else(|| {
+            let mut saved = self.saved.borrow_mut();
+            saved.reload_if_changed();
+            saved.get().manner.clone().unwrap_or_default().tidy()
+        })
+    }
+
+    /// The person picked this, or said yes to it.
+    fn remember(&self, manner: Manner) {
+        *self.only_here.borrow_mut() = None;
+        (self.saved.borrow_mut()).update(|saved| saved.manner = Some(manner.tidy()));
+    }
+
+    /// Does the person say how it should write? Then ask whether to remember that. Returns
+    /// whether that was all they said. Only their message is looked at: see `wish.rs`.
+    fn wished(&mut self, text: &str, room: u32) -> Result<bool, Trouble> {
+        if !wish::may_be(text) {
+            return Ok(false);
+        }
+        let (form, messages) = wish::form(text);
+        let form = match self.model.fill_in(&form, &messages, room, &self.stop) {
+            Ok(form) => form,
+            Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+            Err(_) => return Ok(false), // answered like anything else
+        };
+        let now = self.manner();
+        let Some((new, all)) = wish::read(&form, &now) else {
+            return Ok(false);
+        };
+        let yes = self.ask(Question {
+            title: "Remember this?".into(),
+            about: wish::difference(&now, &new),
+            yes: "Remember it".into(),
+            no: "Only in this chat".into(),
+            danger: false,
+        })?;
+        if yes {
+            self.remember(new.clone());
+        } else {
+            *self.only_here.borrow_mut() = Some(new.clone());
+        }
+        self.tell(Event::Manner {
+            manner: new,
+            chosen: true,
+        });
+        // Not put in what was said: after an "OK" that did nothing, it answers the next
+        // request with one too.
+        Ok(all)
     }
 
     fn unload(&self) {
@@ -327,7 +432,7 @@ impl Worker {
                 self.tell(Event::Ready);
             }
             // Too late, or pressed twice.
-            Command::StartAnyway | Command::Answer(_) | Command::Used(_) => {}
+            Command::StartAnyway | Command::Answer(_) | Command::Used(_) | Command::Manner(_) => {} // see `next`
         }
         Ok(())
     }
@@ -352,9 +457,14 @@ impl Worker {
 
     /// Answer the person, using tools on the way.
     fn answer(&mut self, server: &mut Server, room: u32, text: String) -> Result<(), Trouble> {
+        if self.wished(&text, room)? {
+            return Ok(());
+        }
+        let manner = self.manner();
         self.said.push(json!({"role": "user", "content": text}));
         let rules = prompt::write(server);
         let tasks = prompt::tasks_in(&rules);
+        let boards = prompt::boards_in(&rules);
         let rules = json!({"role": "system", "content": rules});
         let mut tools = tools::list(server);
         if self.idle.is_some() {
@@ -385,16 +495,37 @@ impl Worker {
             let mut message = json!({"role": "assistant", "content": answer.text});
             if calls.is_empty() {
                 let empty = !used_tools && only_promises(&answer.text);
-                if let Some(text) = reminders.next().filter(|_| empty) {
-                    let text = text.replace("{text}", answer.text.trim());
-                    self.said.push(json!({"role": "user", "content": text}));
+                if let Some(reminder) = reminders.next().filter(|_| empty) {
+                    let reminder = reminder.replace("{text}", answer.text.trim());
+                    self.said.push(json!({"role": "user", "content": reminder}));
                     continue;
                 }
-                let shown = self.show(&answer.text, room, &tasks, read)?;
-                message["content"] = shown.into();
+                let about = About {
+                    tasks: &tasks,
+                    boards: &boards,
+                    manner: &manner,
+                    read,
+                    did: done > 0,
+                };
+                let mut draft = answer.text;
+                if manner.in_detail && done == 0 && !empty && !asks_first(&draft) {
+                    let again = [
+                        message.clone(),
+                        json!({"role": "user", "content": more(&manner)}),
+                    ];
+                    let messages: Vec<Value> = messages.into_iter().chain(again).collect();
+                    let longer = self.write_again(&messages, room)?;
+                    if let Some(longer) = longer.filter(|l| !l.is_empty()) {
+                        draft = with_question(longer, &draft);
+                    }
+                }
+                let shown = self.show(&draft, room, &about)?;
+                message["content"] = shown.clone().into();
                 self.said.push(message);
                 if empty {
                     self.tell(Event::Failed(NOTHING_CHANGED.into()));
+                } else {
+                    self.offer(&text, &shown, room, &about)?;
                 }
                 return Ok(());
             }
@@ -424,40 +555,83 @@ impl Worker {
         Err(Trouble::Other("it went round in circles".into()))
     }
 
-    /// Show the person the answer in `draft`, short and with one question. Returns what was
-    /// shown. `read`: it may tell what stands in the tasks, where every question counts.
-    fn show(
-        &self,
-        draft: &str,
-        room: u32,
-        tasks: &[(String, String)],
-        read: bool,
-    ) -> Result<String, Trouble> {
+    /// Show the person the answer in `draft`, in the way they want it. Returns what it said,
+    /// without what was only put on top: seeing that, the model would soon do it twice.
+    fn show(&self, draft: &str, room: u32, about: &About) -> Result<String, Trouble> {
+        let manner = about.manner;
         let mut text = draft.trim().to_owned();
-        if let Some(list) = short::task_list(&text, tasks) {
+        let list = short::task_list(&text, about.tasks);
+        if let Some(list) = list.filter(|_| !manner.in_detail && !manner.sentences) {
             text = list;
-        } else if !short::is_short(&text) {
+        } else if manner::needs_rewriting(&text, manner) {
             // Only the draft: with all the tasks in front of it, it adds some of them.
             let messages = [
-                json!({"role": "system", "content": short::STYLE}),
+                json!({"role": "system", "content": manner::style(manner)}),
                 json!({"role": "user", "content": draft}),
             ];
-            match self.model.chat(&messages, &[], room, &self.stop, |_| {}) {
-                Ok(again) if short::is_faithful(&again.text, draft) => {
-                    again.text.trim().clone_into(&mut text);
+            if let Some(again) = self.write_again(&messages, room)? {
+                if short::is_faithful(&again, draft) {
+                    text = again;
                 }
-                Err(Trouble::Stopped) => return Err(Trouble::Stopped),
-                _ => {} // the long one is better than none
             }
         }
-        if !read {
-            let titles = tasks.iter().filter_map(|(_, t)| Some(&t[..=t.rfind('?')?]));
+        if !about.read && !manner.all_questions {
+            let titles = about.tasks.iter();
+            let titles = titles.filter_map(|(_, t)| Some(&t[..=t.rfind('?')?]));
             text = one_question(&text, &titles.collect::<Vec<_>>());
         }
-        if !text.is_empty() {
-            self.tell(Event::Text(text.clone()));
+        if text.is_empty() {
+            return Ok(text);
         }
+        let mut shown = text.clone();
+        if !manner.own.is_empty() {
+            let messages = manner::own_words(&manner.own, &text);
+            let titles = about.tasks.iter().map(|t| t.1.as_str());
+            let names: Vec<&str> = titles
+                .chain(about.boards.iter().map(String::as_str))
+                .collect();
+            if let Some(again) = self.write_again(&messages, room)? {
+                if manner::says_the_same(&again, &text, &names) {
+                    shown = again;
+                }
+            }
+        }
+        if manner.cheerful || manner.emojis {
+            let (form, messages) = manner::warmth(&shown);
+            match self.model.fill_in(&form, &messages, room, &self.stop) {
+                Ok(form) => shown = manner::warmer(&shown, &form, manner, about.did),
+                Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                Err(_) => {} // as it is
+            }
+        }
+        self.tell(Event::Text(shown));
         Ok(text)
+    }
+
+    /// `None`: it didn't work, and what there is already is better than nothing.
+    fn write_again(&self, messages: &[Value], room: u32) -> Result<Option<String>, Trouble> {
+        match self.model.chat(messages, &[], room, &self.stop, |_| {}) {
+            Ok(again) => Ok(Some(again.text.trim().to_owned())),
+            Err(Trouble::Stopped) => Err(Trouble::Stopped),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Buttons with the answers, if it asked something with a few known ones.
+    fn offer(&self, said: &str, answer: &str, room: u32, about: &About) -> Result<(), Trouble> {
+        let Some((form, messages)) = choices::form(said, answer, about.tasks) else {
+            return Ok(());
+        };
+        let form = match self.model.fill_in(&form, &messages, room, &self.stop) {
+            Ok(form) => form,
+            Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+            Err(_) => return Ok(()), // they can write
+        };
+        let choices = choices::read(&form, answer, about.tasks, about.boards);
+        if !choices.is_empty() {
+            self.tell(Event::Choices(choices));
+        }
+        Ok(())
     }
 
     fn call(
@@ -544,6 +718,39 @@ runs on. Tell the person that.";
 
 /// For the person, when it says that it does something and still doesn't.
 const NOTHING_CHANGED: &str = "Nothing was done. Try to say it in another way.";
+
+/// For an answer in detail. Asked for afterwards: told before, it talks about what to do
+/// instead of doing it.
+fn more(manner: &Manner) -> String {
+    let shape = if manner.sentences {
+        "Write running sentences, no list."
+    } else {
+        "Three things or more: a list, each line starting with \"- \"."
+    };
+    format!(
+        "(hubba: the person likes answers with the reasons and details that help. Write this \
+         answer again like that, from what you know. {shape} Keep its question \
+         and its language. \
+         Say nothing that isn't in the tasks, and don't mention this message.)"
+    )
+}
+
+/// Does it need to know something before there is anything to explain?
+fn asks_first(answer: &str) -> bool {
+    answer.contains('?') && short::is_short(answer, true)
+}
+
+/// `longer` with the question that `answer` ended with, if it got lost.
+fn with_question(longer: String, answer: &str) -> String {
+    let last = answer.trim().lines().next_back().unwrap_or_default();
+    if longer.contains('?') || !last.ends_with('?') {
+        return longer;
+    }
+    let last = last
+        .rsplit_once(". ")
+        .map_or(last, |(_, question)| question);
+    format!("{longer}\n{last}")
+}
 
 const NOTHING_DONE: &str = "(hubba: you wrote “{text}”, but those are only words: no tool was \
 called, so nothing has happened. Do it now, with the tools. A question about tasks? Answer it \

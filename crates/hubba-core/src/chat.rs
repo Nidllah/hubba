@@ -16,6 +16,105 @@ use serde_json::Value;
 /// Longest text a person can send in one go, in characters.
 pub const LONGEST: usize = 4_000;
 
+/// Longest wish in the person's own words, in characters.
+pub const LONGEST_WISH: usize = 80;
+
+/// How the person wants the assistant to write: a sentence whose gaps they fill in (T-32).
+/// It is kept on the computer with the model, so it is the same from every device.
+///
+/// Only the person changes it: in the window, or with a yes in the chat. No tool does.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Manner {
+    pub in_detail: bool,
+    /// Plain sentences, not bullet points.
+    pub sentences: bool,
+    /// All its questions at once, not one at a time.
+    pub all_questions: bool,
+    pub cheerful: bool,
+    pub emojis: bool,
+    /// One thing more, in their own words.
+    pub own: String,
+}
+
+/// A gap in the sentence, and the words before it.
+pub struct Gap {
+    pub before: &'static str,
+    pub name: &'static str,
+    /// The words for `false` and for `true`.
+    pub words: [&'static str; 2],
+}
+
+/// The sentence, in the order of [`Manner::picks`]. It ends with a full stop.
+pub const GAPS: [Gap; 5] = [
+    Gap {
+        before: "My assistant answers ",
+        name: "Length",
+        words: ["short", "in detail"],
+    },
+    Gap {
+        before: ", in ",
+        name: "Shape",
+        words: ["bullet points", "plain sentences"],
+    },
+    Gap {
+        before: ", asks ",
+        name: "Questions",
+        words: ["one question at a time", "all its questions at once"],
+    },
+    Gap {
+        before: ", sounds ",
+        name: "Tone",
+        words: ["calm and factual", "cheerful"],
+    },
+    Gap {
+        before: " and writes ",
+        name: "Emojis",
+        words: ["without emojis", "with emojis"],
+    },
+];
+
+impl Manner {
+    pub fn picks(&self) -> [bool; 5] {
+        [
+            self.in_detail,
+            self.sentences,
+            self.all_questions,
+            self.cheerful,
+            self.emojis,
+        ]
+    }
+
+    pub fn pick(&mut self, gap: usize, word: bool) {
+        let gaps = [
+            &mut self.in_detail,
+            &mut self.sentences,
+            &mut self.all_questions,
+            &mut self.cheerful,
+            &mut self.emojis,
+        ];
+        if let Some(gap) = gaps.into_iter().nth(gap) {
+            *gap = word;
+        }
+    }
+
+    /// With their own words on one line and not too long, wherever they came from.
+    #[must_use]
+    pub fn tidy(mut self) -> Self {
+        let line = self.own.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.own = line.chars().take(LONGEST_WISH).collect();
+        self
+    }
+}
+
+/// An answer the person can click instead of writing it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    /// What is sent as the person's words.
+    pub say: String,
+}
+
 /// What the chat asks for.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +129,8 @@ pub enum Command {
     Undo(usize),
     /// What came of an [`Event::Use`], or why it wasn't done.
     Used(Result<String, String>),
+    /// The person wants it to write like this from now on.
+    Manner(Manner),
 }
 
 /// What the chat shows.
@@ -45,6 +146,11 @@ pub enum Event {
     Ready,
     /// The next piece of the answer.
     Text(String),
+    /// Answers to its question that can be clicked. They end with the next thing said.
+    Choices(Vec<Choice>),
+    /// How it writes now. `chosen`: the person has picked it. The first thing in a chat, and
+    /// again when it changed there.
+    Manner { manner: Manner, chosen: bool },
     /// The assistant changed something. The number is for [`Command::Undo`].
     Changed(usize, Change),
     /// The change with this number is taken back.

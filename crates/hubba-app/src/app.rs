@@ -156,6 +156,8 @@ pub struct HubApp {
     can_hide: bool,
     ai: crate::ai_ui::AiPanel,
     assistant: crate::assistant::bubble::Bubble,
+    /// How it writes, in Settings. Read when that is first shown.
+    assistant_writes: Option<crate::assistant::sentence::Page>,
     /// Lets the person's other devices chat with the assistant here.
     assistant_host: std::sync::Arc<crate::assistant::host::Host>,
     /// Fold the plugins' settings the next time Plugins in Settings is shown.
@@ -285,6 +287,7 @@ impl HubApp {
             can_hide: true,
             ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
             assistant: crate::assistant::bubble::Bubble::default(),
+            assistant_writes: None,
             assistant_host: crate::assistant::host::Host::new(
                 ctx.chats(),
                 ctx.data_dir().to_path_buf(),
@@ -1214,6 +1217,14 @@ impl HubApp {
                         let text = "Show the assistant's bubble in the corner";
                         if theme::checkbox(ui, &mut on, text).changed() {
                             self.settings.update(|s| s.assistant = Some(on));
+                        }
+                        if on {
+                            ui.add_space(8.0);
+                            let host = self.settings.get().assistant_host.clone();
+                            let page = (self.assistant_writes).get_or_insert_with(|| {
+                                crate::assistant::sentence::Page::new(self.ctx.data_dir())
+                            });
+                            page.ui(ui, p, host.as_deref());
                         }
                     });
                 }
