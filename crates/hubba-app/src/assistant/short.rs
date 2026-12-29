@@ -12,20 +12,23 @@ pub const STYLE: &str = include_str!("STYLE.md");
 /// Tasks in a list. The board shows the rest.
 const TASKS: usize = 10;
 
-/// Can it be shown as it is? About two sentences, or a short list.
-pub fn is_short(answer: &str) -> bool {
+/// Can it be shown as it is? About two sentences, or a short list. `many`: all its
+/// questions are wanted, not only one.
+pub fn is_short(answer: &str, many: bool) -> bool {
     let lines = answer.lines().filter(|l| !l.trim().is_empty()).count();
-    answer.chars().count() <= 220 && lines <= 6 && answer.matches('?').count() <= 1
+    answer.chars().count() <= 220 && lines <= 6 && (many || answer.matches('?').count() <= 1)
 }
 
-/// A list of tasks with only their keys and titles, and the question after it if there is
+/// A list of tasks with only their keys and titles, and the question about it if there is
 /// one. `None`: the answer isn't such a list. `tasks`: every key and title.
 pub fn task_list(answer: &str, tasks: &[(String, String)]) -> Option<String> {
     let mut list = Vec::new();
-    let mut ending = "";
+    let mut question = None;
     for line in answer.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        ending = line;
         let mut named = keys(line);
+        if line.ends_with('?') && keys(line).next().is_none() && !line.starts_with(['-', '*']) {
+            question = Some(line);
+        }
         let task = match (named.next(), named.next()) {
             (Some(key), None) => tasks.iter().find(|t| t.0 == key),
             // It leaves the keys out now and then.
@@ -53,9 +56,8 @@ pub fn task_list(answer: &str, tasks: &[(String, String)]) -> Option<String> {
         list.truncate(TASKS);
         list.push(format!("- … +{more}"));
     }
-    if ending.ends_with('?') && keys(ending).next().is_none() {
-        list.push(ending.to_owned());
-    }
+    // Last, wherever it stood.
+    list.extend(question.map(str::to_owned));
     Some(list.join("\n"))
 }
 
@@ -85,6 +87,13 @@ mod tests {
             task_list(answer, &tasks(3)).unwrap(),
             "- HOME-1 Task 1!\n- HOME-2 Task 2!\n- HOME-3 Task 3!\nWhere do you want to start?"
         );
+    }
+
+    #[test]
+    fn a_question_before_the_list_is_kept() {
+        let answer = "Which one?\n- HOME-1 Task 1!\n- HOME-2 Task 2!\n- HOME-3 Task 3!";
+        let list = task_list(answer, &tasks(3)).unwrap();
+        assert!(list.ends_with("Task 3!\nWhich one?"), "{list}");
     }
 
     #[test]

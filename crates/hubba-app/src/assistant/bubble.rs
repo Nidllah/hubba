@@ -7,12 +7,12 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin,
     Modifiers, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit,
 };
-use hubba_core::chat::{RemoteChat, LONGEST};
+use hubba_core::chat::{Choice, Manner, RemoteChat, LONGEST};
 use hubba_core::theme::{self, FilledButton as _, Palette, ThemedText as _};
 use hubba_core::PluginContext;
 
 use super::errand::{Errand, Told};
-use super::{ollama, Assistant, Change, Command, Event, Question};
+use super::{ollama, sentence, Assistant, Change, Command, Event, Question};
 
 /// The round button, and the space around it and the chat.
 const BUTTON: f32 = 48.0;
@@ -67,10 +67,22 @@ enum Said {
 /// What the person did in the chat this frame.
 enum Did {
     Send(Command),
+    /// Show how it writes, or save it.
+    Pick,
+    Picked,
     TryAgain,
     Close,
     /// Show this task on its board.
     Open(String),
+}
+
+/// How it writes, while the person changes it.
+struct Picking {
+    manner: Manner,
+    /// They haven't picked before.
+    first: bool,
+    /// It has been scrolled to.
+    seen: bool,
 }
 
 struct Talk {
@@ -81,6 +93,12 @@ struct Talk {
     host: Option<String>,
     mood: Mood,
     said: Vec<Said>,
+    /// Answers to the last question that can be clicked.
+    choices: Vec<Choice>,
+    /// How it writes. `None`: it hasn't said yet.
+    manner: Option<Manner>,
+    /// The person is picking that now.
+    picking: Option<Picking>,
     draft: String,
     /// Something was sent while the model was still starting.
     early: bool,
@@ -103,6 +121,9 @@ impl Talk {
             errand: None,
             host,
             said: Vec::new(),
+            choices: Vec::new(),
+            manner: None,
+            picking: None,
             draft: String::new(),
             early: false,
             since: None,
@@ -179,6 +200,17 @@ impl Talk {
                 Some(Said::Assistant(all)) => all.push_str(&text),
                 _ => self.said.push(Said::Assistant(text)),
             },
+            Event::Choices(choices) => self.choices = choices,
+            Event::Manner { manner, chosen } => {
+                if !chosen {
+                    self.picking = Some(Picking {
+                        manner: manner.clone(),
+                        first: true,
+                        seen: false,
+                    });
+                }
+                self.manner = Some(manner);
+            }
             Event::Changed(number, change) => self.said.push(Said::Changed {
                 number,
                 change,
@@ -208,10 +240,21 @@ impl Talk {
         self.mood == Mood::Ready || (self.mood == Mood::Waking && !self.early)
     }
 
+    /// The person is done picking how it writes.
+    fn picked(&mut self) {
+        if let Some(picking) = self.picking.take() {
+            let manner = picking.manner.tidy();
+            self.manner = Some(manner.clone());
+            self.send(Command::Manner(manner));
+        }
+    }
+
     fn send(&mut self, command: Command) {
         match &command {
+            Command::Manner(_) => {}
             Command::StartAnyway => self.mood = Mood::Waking,
             Command::Say(text) => {
+                self.choices.clear();
                 self.said.push(Said::Person(text.clone()));
                 if self.mood == Mood::Waking {
                     self.early = true;
@@ -288,7 +331,24 @@ impl Bubble {
         if let Some(talk) = &mut self.talk {
             talk.listen(ctx, data);
             match window(ctx, p, talk, aside) {
-                Some(Did::Send(command)) => talk.send(command),
+                Some(Did::Send(command)) => {
+                    // Started to talk instead: what is picked is what they saw.
+                    if matches!(command, Command::Say(_)) {
+                        talk.picked();
+                    }
+                    talk.send(command);
+                }
+                Some(Did::Pick) => {
+                    talk.picking = match talk.picking {
+                        Some(_) => None,
+                        None => talk.manner.clone().map(|manner| Picking {
+                            manner,
+                            first: false,
+                            seen: false,
+                        }),
+                    }
+                }
+                Some(Did::Picked) => talk.picked(),
                 Some(Did::TryAgain) => self.talk = Some(start(ctx, data, known)),
                 Some(Did::Close) => self.talk = None,
                 Some(Did::Open(key)) => open_task = Some(key),
@@ -409,7 +469,8 @@ fn window(ctx: &egui::Context, p: &Palette, talk: &mut Talk, aside: f32) -> Opti
                     ui.set_min_size(size);
                     ui.set_max_size(size);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    header(ui, p, talk.mood);
+                    let can_pick = talk.manner.is_some() && !matches!(talk.line, Line::Cut);
+                    let pick = header(ui, p, talk.mood, can_pick);
                     let field = 62.0;
                     let middle = vec2(size.x, ui.available_height() - field);
                     let did = ui
@@ -418,14 +479,15 @@ fn window(ctx: &egui::Context, p: &Palette, talk: &mut Talk, aside: f32) -> Opti
                             talked(ui, p, talk)
                         })
                         .inner;
-                    did.or(write(ui, p, talk))
+                    pick.then_some(Did::Pick).or(did).or(write(ui, p, talk))
                 })
                 .inner
         })
         .inner
 }
 
-fn header(ui: &mut egui::Ui, p: &Palette, mood: Mood) {
+/// Returns whether the person wants to see how it writes.
+fn header(ui: &mut egui::Ui, p: &Palette, mood: Mood, can_pick: bool) -> bool {
     let (word, color) = match mood {
         Mood::Waking => ("Waking up…", p.muted),
         Mood::Asleep => ("Asleep", p.muted),
@@ -445,9 +507,18 @@ fn header(ui: &mut egui::Ui, p: &Palette, mood: Mood) {
             let name = RichText::new("Assistant").size(p.size.group).title(p);
             ui.label(name.color(p.text));
             ui.label(RichText::new(word).size(p.size.note).color(color));
-        });
+            can_pick
+                && ui
+                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let quiet = theme::Tone::Quiet;
+                        theme::text_button(ui, "How it writes", p.size.note, quiet).clicked()
+                    })
+                    .inner
+        })
+        .inner
     });
     line_below(ui, p, row.response.rect);
+    row.inner
 }
 
 fn line_below(ui: &egui::Ui, p: &Palette, rect: Rect) {
@@ -462,9 +533,12 @@ fn talked(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
     ScrollArea::vertical()
         .id_salt("hubba-assistant-said")
         .auto_shrink(false)
-        .stick_to_bottom(true)
+        .stick_to_bottom(talk.picking.is_none())
         .show(ui, |ui| {
-            ui.add_space((room - talk.height).max(0.0));
+            // The sentence stands at the top and doesn't move while it is changed.
+            if talk.picking.is_none() {
+                ui.add_space((room - talk.height).max(0.0));
+            }
             let content = Frame::new()
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
@@ -473,6 +547,21 @@ fn talked(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
                     let can_undo = talk.mood == Mood::Ready;
                     for said in &talk.said {
                         did = one(ui, p, said, can_undo).or(did.take());
+                    }
+                    if talk.mood == Mood::Ready && talk.picking.is_none() {
+                        let said = sentence::choices(ui, p, &talk.choices);
+                        did = said.map(|s| Did::Send(Command::Say(s))).or(did.take());
+                    }
+                    if let Some(picking) = &mut talk.picking {
+                        let top = ui.cursor().min;
+                        if sentence::in_chat(ui, p, &mut picking.manner, picking.first) {
+                            did = Some(Did::Picked);
+                        }
+                        // From its first word, also when it is higher than the chat.
+                        if !std::mem::replace(&mut picking.seen, true) {
+                            let first = Rect::from_min_size(top, vec2(1.0, 1.0));
+                            ui.scroll_to_rect(first, Some(Align::TOP));
+                        }
                     }
                     did = below(ui, p, talk).or(did.take());
                 });
@@ -511,7 +600,7 @@ fn below(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
                 not_now.then_some(Did::Close)
             }
         }
-        Mood::Ready if talk.said.is_empty() => {
+        Mood::Ready if talk.said.is_empty() && talk.picking.is_none() => {
             quiet(
                 ui,
                 p,
@@ -807,7 +896,7 @@ fn with_links(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<String> {
 }
 
 /// The dot or number a line in a list starts with, and the rest of the line.
-fn list_mark(line: &str) -> (Option<&str>, &str) {
+pub fn list_mark(line: &str) -> (Option<&str>, &str) {
     let line = line.trim();
     if let Some(rest) = ["- ", "* ", "• "].iter().find_map(|m| line.strip_prefix(m)) {
         return (Some("•"), rest.trim_start());
@@ -1067,5 +1156,57 @@ mod tests {
         chat.says = mpsc::channel().0;
         chat.frame(BIG, vec![]);
         assert_eq!(chat.mood(), Mood::Off);
+    }
+
+    fn manner(chosen: bool) -> Event {
+        Event::Manner {
+            manner: Manner::default(),
+            chosen,
+        }
+    }
+
+    #[test]
+    fn asks_how_to_write_the_first_time() {
+        let mut chat = Pretend::new();
+        chat.hears([manner(false), Event::Waking, Event::Ready]);
+        let picking = |chat: &Pretend| chat.bubble.talk.as_ref().unwrap().picking.is_some();
+        assert!(picking(&chat));
+        let small = vec2(640.0, 480.0);
+        for _ in 0..3 {
+            chat.frame(small, vec![]);
+        }
+        let area = egui::AreaState::load(&chat.ctx, Id::unique("hubba-assistant")).unwrap();
+        let window = Rect::from_min_size(Pos2::ZERO, small);
+        assert!(window.contains_rect(area.rect()), "{:?}", area.rect());
+        // Who writes instead has seen what is picked.
+        chat.write("hej");
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Manner(_))));
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Say(_))));
+        assert!(!picking(&chat));
+
+        let mut chat = Pretend::new();
+        chat.hears([manner(true), Event::Waking, Event::Ready]);
+        assert!(!picking(&chat));
+        chat.write("hej");
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Say(_))));
+    }
+
+    #[test]
+    fn buttons_go_when_something_is_said() {
+        let mut chat = Pretend::new();
+        let choice = |text: &str| Choice {
+            label: text.into(),
+            say: text.into(),
+        };
+        let choices = vec![choice("Ja"), choice("HOME-1 with quite a long title")];
+        chat.hears([
+            Event::Text("Ok?".into()),
+            Event::Choices(choices),
+            Event::Ready,
+        ]);
+        let left = |chat: &Pretend| chat.bubble.talk.as_ref().unwrap().choices.len();
+        assert_eq!(left(&chat), 2);
+        chat.write("nej");
+        assert_eq!(left(&chat), 0);
     }
 }
