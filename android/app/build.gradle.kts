@@ -13,7 +13,7 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("build").orNull?.toInt() ?: 1
         // The app's own, not the desktop's. Raised by hand before it is published.
-        versionName = "0.4.2"
+        versionName = "0.4.3"
 
         // Only for the test (android/test/on_emulator.py): an older version, that finds its
         // update at a pretend GitHub on the computer it is tried from.

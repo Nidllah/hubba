@@ -1,5 +1,6 @@
-**Old, long notes can be short.**
+**Answer your AI with one tap.**
 
-- When your AI shortens one of its old notes on the computer, you see the short one here too. The whole original is under AI notes.
+- Have you answered your AI's question? Tap Answered on the card or in the open task, and "waiting for you" goes away.
+- The field for a new note is at the top, right above the newest one.
 
 Needs Android 10 or newer. **This is not a version of hubba for computers.**

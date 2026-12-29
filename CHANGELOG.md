@@ -20,6 +20,30 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.40 (2026-12-29)
+
+### Features
+
+- **An Answered button.** One click on the card says that you have answered your AI's question.
+  - It takes away "waiting for you". The button is in the open task too, with the whole question.
+  - Undo brings the question back. It works on all your devices.
+- **Your AI asks better questions.** It has its own way to ask you, one clear question at a time.
+  - If it can go on without you, it does, and writes down what it chose. If it can't, it waits
+    instead of guessing.
+  - Restart your AI app after the update, so that it learns the new way.
+
+### Improvements
+
+- **Write a note at the top.** The field is right above the newest note, so you don't have to scroll.
+- **hubba opens where you left it.** The window remembers its size, its place and if it was maximized.
+  - It remembers the zoom too (Ctrl and +). If that screen is gone, hubba opens on your main one.
+
+### Bug fixes
+
+- **The task panel keeps its width.** It went back to the usual width when hubba was restarted.
+  - Now it stays as wide as you dragged it. Double-click the edge for the usual width.
+  - You can drag it in a small window too, where it lies on top of the board.
+
 ## 0.2.39 (2026-12-28)
 
 ### Features
