@@ -585,7 +585,18 @@ fn says_when_ollama_is_missing() {
     let Ok(Event::Failed(why)) = chat.events.recv_timeout(SOON) else {
         panic!("nothing was said");
     };
-    assert!(why.contains("Ollama"), "{why}");
+    assert!(why.starts_with("Ollama"), "{why}");
+
+    // On a phone it says which computer that is about.
+    let (out, events) = mpsc::channel();
+    let tell = Box::new(move |event| {
+        let _ = out.send(event);
+    });
+    let _chat = Assistant::start(&dir, "http://127.0.0.1:9", has(10_000), tell, None);
+    let Some(Event::Failed(why)) = events.iter().last() else {
+        panic!("nothing was said");
+    };
+    assert!(why.starts_with("On the computer"), "{why}");
 }
 
 #[test]

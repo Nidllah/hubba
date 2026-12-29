@@ -40,12 +40,13 @@ impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoOllama => f.write_str(
-                "Ollama isn't running on this computer. Install or start it, then try again.",
+                "Ollama, the program that runs the assistant, is missing or isn't running. \
+                 Install or start it, then try again. Settings → AI shows how.",
             ),
             Self::NoModel => write!(
                 f,
-                "The assistant's model isn't downloaded. Run this in a terminal: ollama pull {}",
-                super::MODEL
+                "The assistant's model isn't downloaded. Run this in a terminal: {}",
+                super::setup::download_command()
             ),
             Self::Stopped => f.write_str("Stopped."),
             Self::Other(why) => write!(f, "The assistant's model didn't answer: {why}"),
@@ -110,6 +111,14 @@ impl Ollama {
         } else {
             Trouble::Other(error_in(&text).unwrap_or(text))
         })
+    }
+
+    /// Is the model downloaded?
+    pub fn has_model(&self) -> Result<(), Trouble> {
+        let have = self.get("/api/tags")?;
+        named(&have, &self.model)
+            .map(|_| ())
+            .ok_or(Trouble::NoModel)
     }
 
     /// How much graphics memory (MiB) starting the model takes. 0: it is started already.

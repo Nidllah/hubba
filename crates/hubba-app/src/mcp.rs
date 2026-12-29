@@ -96,7 +96,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `assistant`: whether hubba's own assistant (a small AI model on the person's computer, with a chat button in the window's corner) is on; `assistant_status` then says if it works on this computer, or what is missing. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -114,7 +114,8 @@ fn hub_tools() -> Vec<Value> {
                 "sidebar_icons": {"type": "boolean", "description": "The sidebar shows only icons (true) or names too (false). A narrow window always shows only icons"},
                 "check_updates": {"type": "boolean", "description": "Look for new versions automatically"},
                 "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"},
-                "start_at_login": {"type": "boolean", "description": "Start hubba hidden in the tray when the user logs in to this computer (only this computer)"}
+                "start_at_login": {"type": "boolean", "description": "Start hubba hidden in the tray when the user logs in to this computer (only this computer)"},
+                "assistant": {"type": "boolean", "description": "Show hubba's own assistant: a chat button in the window's corner. Only when the person asks. It needs the free program Ollama; `assistant_status` in the answer says what is missing"}
             }}
         }),
         json!({
@@ -421,6 +422,8 @@ impl Server {
             "check_updates": s.check_updates,
             "close_to_tray": s.close_to_tray,
             "start_at_login": crate::autostart::is_on(),
+            "assistant": s.assistant,
+            "assistant_status": s.assistant.then(|| crate::assistant::setup::State::now().text()),
             "version": crate::updater::version_label(),
             "github": crate::updater::repo_url(),
             "data_dir": self.data_dir,
@@ -496,6 +499,7 @@ impl Server {
         };
         let icons = a.get("sidebar_icons").and_then(Value::as_bool);
         let check = a.get("check_updates").and_then(Value::as_bool);
+        let assistant = a.get("assistant").and_then(Value::as_bool);
         let tray = a.get("close_to_tray").and_then(Value::as_bool);
         if let Some(on) = a.get("start_at_login").and_then(Value::as_bool) {
             crate::autostart::set(on, &self.data_dir)?;
@@ -506,6 +510,9 @@ impl Server {
             }
             if let Some(i) = icons {
                 s.sidebar_icons = i;
+            }
+            if let Some(on) = assistant {
+                s.assistant = on;
             }
             if let Some(t) = tray {
                 s.close_to_tray = t;
@@ -1109,6 +1116,18 @@ mod tests {
             json!({"close_to_tray": false}),
         );
         assert_eq!(r["structuredContent"]["close_to_tray"], false);
+        assert_eq!(
+            r["structuredContent"]["assistant"], false,
+            "off from the start"
+        );
+        assert_eq!(r["structuredContent"]["assistant_status"], Value::Null);
+        let r = tool(
+            &mut server,
+            "hubba_update_settings",
+            json!({"assistant": true}),
+        );
+        assert_eq!(r["structuredContent"]["assistant"], true);
+        assert!(r["structuredContent"]["assistant_status"].is_string());
         // No window is running in a test.
         let r = tool(&mut server, "hubba_window", json!({"action": "show"}));
         assert_eq!(r["isError"], true);

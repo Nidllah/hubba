@@ -15,6 +15,7 @@
 //! - `tools.rs`: what it may do, what the person is asked first, how a change is undone
 //! - `bubble.rs`: the button and the chat in the window
 //! - `sentence.rs`: where the person picks how it writes
+//! - `setup.rs`: what is missing on this computer, for Settings
 //! - `host.rs`: chats from the person's other devices
 //! - `terminal.rs`: `hubba chat`
 
@@ -27,6 +28,7 @@ mod ollama;
 mod one_question;
 mod prompt;
 pub mod sentence;
+pub mod setup;
 mod short;
 pub mod terminal;
 #[cfg(test)]
@@ -240,6 +242,15 @@ impl Worker {
         (self.tell)(event);
     }
 
+    /// Say why it can't go on, also to somebody who isn't at this computer.
+    fn failed(&self, trouble: &Trouble) {
+        let mut why = trouble.to_string();
+        if self.idle.is_some() && matches!(trouble, Trouble::NoOllama | Trouble::NoModel) {
+            why.insert_str(0, "On the computer the assistant runs on: ");
+        }
+        self.tell(Event::Failed(why));
+    }
+
     fn run(mut self, computer: &Computer) {
         let chosen = self.saved.borrow().get().manner.is_some();
         self.tell(Event::Manner {
@@ -280,7 +291,7 @@ impl Worker {
         match loaded {
             Ok(()) => self.tell(Event::Ready),
             Err(e) => {
-                self.tell(Event::Failed(e.to_string()));
+                self.failed(&e);
                 return;
             }
         }
@@ -390,7 +401,7 @@ impl Worker {
         let needed = match needed {
             Ok(n) => n,
             Err(e) => {
-                self.tell(Event::Failed(e.to_string()));
+                self.failed(&e);
                 return Err(Closed);
             }
         };
@@ -423,7 +434,7 @@ impl Worker {
                 match self.answer(server, room, text) {
                     Ok(()) => {}
                     Err(Trouble::Stopped) => return Err(Closed),
-                    Err(e) => self.tell(Event::Failed(e.to_string())),
+                    Err(e) => self.failed(&e),
                 }
                 self.tell(Event::Ready);
             }
