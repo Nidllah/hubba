@@ -191,7 +191,7 @@ impl PhoneTasks {
                 Ok(task)
             }
             Ask::Find { key } => {
-                let task = self.plugin.board().find_key(&key).ok_or(GONE)?;
+                let task = self.plugin.board().linked(&key).ok_or(GONE)?;
                 Ok(Some(task.uid.clone()))
             }
             Ask::New { text } => self.create(&text).map(Some),
@@ -675,6 +675,20 @@ mod tests {
             let all = &self.computer.1.board().tasks;
             all.iter().find(|t| t.title == title).expect(title)
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // files
+    fn finds_a_task_by_its_key() {
+        let mut p = Pair::new("find");
+        p.computer.1.refresh();
+        p.meet();
+        let (key, uid) = {
+            let t = p.pc("Water the tomatoes");
+            (t.key(), t.uid.clone())
+        };
+        assert_eq!(p.ask(&json!({"t": "find", "key": key})), Ok(Some(uid)));
+        assert!(p.ask(&json!({"t": "find", "key": "NOPE-1"})).is_err());
     }
 
     #[test]
