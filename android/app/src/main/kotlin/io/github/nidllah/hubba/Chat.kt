@@ -53,6 +53,7 @@ object Chat {
 
 /** The chat on the screen, over the whole page. */
 class ChatPanel(private val ui: Ui, private val doing: Doing, private val layer: FrameLayout) {
+    private val title = ui.text("Assistant", ui.look.size.title, letters = ui.look.heading)
     private val mood = ui.text("", ui.look.size.caption)
     private val how = ui.button("How it writes", Ui.Tone.QUIET) { Chat.act("how_it_writes") }
     private val list = ui.list()
@@ -81,11 +82,13 @@ class ChatPanel(private val ui: Ui, private val doing: Doing, private val layer:
         with(ui) {
             val head = row(
                 icon(Icon.CHAT, 22, color.accent).pad(8, 0),
-                column(text("Assistant", look.size.title, letters = look.heading), mood).stretch().margins(start = 4),
+                column(title, mood).stretch().margins(start = 4),
                 how,
                 iconButton(Icon.CLOSE, "Close the assistant") { close() },
             ).pad(8, 6).wide()
             // Heard when it is done, not at every word.
+            title.maxLines = 1
+            title.ellipsize = TextUtils.TruncateAt.END
             mood.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             field.imeOptions = EditorInfo.IME_ACTION_SEND
             field.changes {
@@ -177,6 +180,9 @@ class ChatPanel(private val ui: Ui, private val doing: Doing, private val layer:
             "off" -> "Off" to c.warning
             else -> "Offline" to c.warning
         }
+        // Always: what the person writes goes there.
+        val name = "Assistant · ${talk.getString("host")}"
+        if (title.text.toString() != name) title.text = name
         if (mood.text.toString() != word) mood.text = word
         mood.setTextColor(ink)
         how.visibility = if (talk.getBoolean("can_pick")) View.VISIBLE else View.GONE

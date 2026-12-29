@@ -20,6 +20,9 @@ const SPACE: f32 = 20.0;
 const GAP: f32 = 12.0;
 const SIZE: egui::Vec2 = vec2(370.0, 510.0);
 
+/// The button in the chat's top line.
+const HOW: &str = "How it writes";
+
 /// How long the model normally takes to start. Only for how fast the bar moves.
 const WAKES_IN: f32 = 5.0;
 
@@ -488,7 +491,7 @@ fn window(ctx: &egui::Context, p: &Palette, talk: &mut Talk, aside: f32) -> Opti
                     ui.set_max_size(size);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let can_pick = talk.manner.is_some() && !matches!(talk.line, Line::Cut);
-                    let pick = header(ui, p, talk.mood, can_pick);
+                    let pick = header(ui, p, talk.host.as_deref(), talk.mood, can_pick);
                     let field = 62.0;
                     let middle = vec2(size.x, ui.available_height() - field);
                     let did = ui
@@ -504,8 +507,9 @@ fn window(ctx: &egui::Context, p: &Palette, talk: &mut Talk, aside: f32) -> Opti
         .inner
 }
 
-/// Returns whether the person wants to see how it writes.
-fn header(ui: &mut egui::Ui, p: &Palette, mood: Mood, can_pick: bool) -> bool {
+/// `host`: the computer it runs on, if that isn't this one. Always shown: what the person
+/// writes goes there. Returns whether they want to see how it writes.
+fn header(ui: &mut egui::Ui, p: &Palette, host: Option<&str>, mood: Mood, can_pick: bool) -> bool {
     let (word, color) = match mood {
         Mood::Waking => ("Waking up…", p.muted),
         Mood::Asleep => ("Asleep", p.muted),
@@ -524,12 +528,27 @@ fn header(ui: &mut egui::Ui, p: &Palette, mood: Mood, can_pick: bool) -> bool {
             speech(ui.painter(), sign.center(), 1.0, p.accent);
             let name = RichText::new("Assistant").size(p.size.group).title(p);
             ui.label(name.color(p.text));
+            if let Some(host) = host {
+                let text = |t: &str| RichText::new(t).size(p.size.note).color(p.muted);
+                // A long name is cut, not what stands after it.
+                let after = if can_pick { [word, HOW] } else { [word, ""] }.map(|t| {
+                    let text = egui::WidgetText::from(text(t));
+                    let text = text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body);
+                    text.size().x + ui.spacing().item_spacing.x
+                });
+                let room = ui.available_width() - after[0] - after[1];
+                ui.scope(|ui| {
+                    ui.set_max_width(room.max(0.0));
+                    ui.add(egui::Label::new(text(&format!("· {host}"))).truncate())
+                        .on_hover_text(format!("It runs on {host}"));
+                });
+            }
             ui.label(RichText::new(word).size(p.size.note).color(color));
             can_pick
                 && ui
                     .with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let quiet = theme::Tone::Quiet;
-                        theme::text_button(ui, "How it writes", p.size.note, quiet).clicked()
+                        theme::text_button(ui, HOW, p.size.note, quiet).clicked()
                     })
                     .inner
         })
@@ -1181,6 +1200,22 @@ mod tests {
         assert_eq!(find(&mut chat, "Delete"), Some(at));
         press(&mut chat, at);
         assert!(matches!(chat.sent.try_recv(), Ok(Command::Answer(true))));
+    }
+
+    #[test]
+    fn says_which_other_computer_it_runs_on() {
+        let mut chat = Pretend::new();
+        chat.hears([manner(true), Event::Waking, Event::Ready]);
+        assert_eq!(find(&mut chat, "· PC"), None);
+        chat.bubble.talk.as_mut().unwrap().host = Some("PC".into());
+        let name = find(&mut chat, "· PC").unwrap();
+        // A long name leaves room for the rest.
+        let how = find(&mut chat, HOW).unwrap();
+        let long = "A computer with a really long name (2)";
+        chat.bubble.talk.as_mut().unwrap().host = Some(long.into());
+        assert_eq!(find(&mut chat, HOW), Some(how));
+        let word = find(&mut chat, "Ready").unwrap();
+        assert!(name.x < word.x && word.x < how.x, "{name} {word} {how}");
     }
 
     #[test]
