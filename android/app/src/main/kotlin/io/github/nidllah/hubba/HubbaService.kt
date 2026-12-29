@@ -229,6 +229,7 @@ class HubbaService : Service() {
             main.post {
                 if (stopping) return@post
                 state = now
+                Chat.read()
                 if (now.optJSONObject("network") != null) settled = true
                 history(this).follow(now.list("transfers"))
                 val moving = now.list("transfers").filter { it.getString("state") == "running" }

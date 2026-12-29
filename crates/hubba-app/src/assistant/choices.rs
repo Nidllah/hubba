@@ -6,7 +6,7 @@
 use hubba_core::chat::Choice;
 use serde_json::{json, Value};
 
-use super::bubble::parts;
+use hubba_core::chat::parts;
 
 /// More than this is a list to read, not a choice.
 const MOST: usize = 6;

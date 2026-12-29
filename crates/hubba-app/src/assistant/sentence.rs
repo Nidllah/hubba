@@ -94,48 +94,13 @@ fn example(ui: &mut egui::Ui, p: &Palette, manner: &Manner) {
         ui.spacing_mut().item_spacing.y = 4.0;
         let quiet = |text: &str| RichText::new(text).size(p.size.note).color(p.muted);
         ui.label(quiet("So it could sound"));
-        for line in example_text(manner).lines() {
+        for line in manner.example().lines() {
             ui.add(egui::Label::new(RichText::new(line).color(p.text)).wrap());
         }
         if !manner.own.trim().is_empty() {
             ui.add(egui::Label::new(quiet(&format!("+ {}", manner.own.trim()))).wrap());
         }
     });
-}
-
-fn example_text(manner: &Manner) -> String {
-    let [tap, dentist] = if manner.in_detail {
-        [
-            "Fix the tap: you have started on it",
-            "Book the dentist: it takes five minutes",
-        ]
-    } else {
-        ["Fix the tap", "Book the dentist"]
-    };
-    let [wrench, day, ask] = if manner.emojis {
-        ["🔧 ", "📅 ", "💬 "]
-    } else {
-        [""; 3]
-    };
-    let cheer = if manner.cheerful {
-        "Good question!\n"
-    } else {
-        ""
-    };
-    let tasks = match (manner.sentences, manner.in_detail) {
-        (false, _) => format!("• {wrench}{tap}\n• {day}{dentist}"),
-        (true, false) => format!("{wrench}Fix the tap first, then book the dentist."),
-        (true, true) => format!(
-            "{wrench}Fix the tap first, since you have started on it. Then book the dentist, which \
-             takes five minutes."
-        ),
-    };
-    let more = if manner.all_questions {
-        " Are you at home today? Do you have the parts for the tap?"
-    } else {
-        ""
-    };
-    format!("{cheer}{tasks}\n{ask}How much time do you have?{more}")
 }
 
 /// The sentence in Settings, for the assistant on this computer.
@@ -258,21 +223,4 @@ pub fn choices(
         });
     }
     said
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_pick_changes_the_example() {
-        let mut seen = vec![example_text(&Manner::default())];
-        for (gap, about) in GAPS.iter().enumerate() {
-            let mut manner = Manner::default();
-            manner.pick(gap, true);
-            let text = example_text(&manner);
-            assert!(!seen.contains(&text), "{}", about.name);
-            seen.push(text);
-        }
-    }
 }

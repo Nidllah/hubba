@@ -30,6 +30,10 @@ pub enum Ask {
     Open {
         task: Option<String>,
     },
+    /// Which task has this key ("HEMM-5")?
+    Find {
+        key: String,
+    },
     /// A new task on the open board. `text` may have "#bug !high" in it.
     New {
         text: String,
@@ -185,6 +189,10 @@ impl PhoneTasks {
                     s.images_seen = None;
                 }
                 Ok(task)
+            }
+            Ask::Find { key } => {
+                let task = self.plugin.board().find_key(&key).ok_or(GONE)?;
+                Ok(Some(task.uid.clone()))
             }
             Ask::New { text } => self.create(&text).map(Some),
             Ask::Write {

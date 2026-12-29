@@ -7,7 +7,7 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin,
     Modifiers, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit,
 };
-use hubba_core::chat::{Choice, Manner, RemoteChat, LONGEST};
+use hubba_core::chat::{list_mark, parts, Choice, Manner, RemoteChat, LONGEST};
 use hubba_core::theme::{self, FilledButton as _, Palette, ThemedText as _};
 use hubba_core::PluginContext;
 
@@ -895,84 +895,11 @@ fn with_links(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<String> {
     clicked
 }
 
-/// The dot or number a line in a list starts with, and the rest of the line.
-pub fn list_mark(line: &str) -> (Option<&str>, &str) {
-    let line = line.trim();
-    if let Some(rest) = ["- ", "* ", "• "].iter().find_map(|m| line.strip_prefix(m)) {
-        return (Some("•"), rest.trim_start());
-    }
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    match line[digits..].strip_prefix(". ") {
-        Some(rest) if (1..=2).contains(&digits) => (Some(&line[..=digits]), rest.trim_start()),
-        _ => (None, line),
-    }
-}
-
-/// Split a line at the task keys in it ("HEMS-5"). `true` for a key.
-pub fn parts(line: &str) -> Vec<(&str, bool)> {
-    let mut parts = Vec::new();
-    let mut plain = 0;
-    let mut at = 0;
-    let inside = |c: char| c.is_alphanumeric() || c == '-';
-    while let Some(start) = line[at..].find(inside).map(|n| at + n) {
-        let end = line[start..]
-            .find(|c| !inside(c))
-            .map_or(line.len(), |n| start + n);
-        if is_key(&line[start..end]) {
-            if plain < start {
-                parts.push((&line[plain..start], false));
-            }
-            parts.push((&line[start..end], true));
-            plain = end;
-        }
-        at = end;
-    }
-    if plain < line.len() {
-        parts.push((&line[plain..], false));
-    }
-    parts
-}
-
-fn is_key(word: &str) -> bool {
-    let Some((prefix, number)) = word.split_once('-') else {
-        return false;
-    };
-    (1..=8).contains(&prefix.len())
-        && prefix.starts_with(|c: char| c.is_ascii_uppercase())
-        && (prefix.chars()).all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        && !number.is_empty()
-        && number.chars().all(|c| c.is_ascii_digit())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{mpsc, Arc};
 
     use super::*;
-
-    #[test]
-    fn finds_lists() {
-        assert_eq!(list_mark("- Paint"), (Some("•"), "Paint"));
-        assert_eq!(list_mark("  2. Paint"), (Some("2."), "Paint"));
-        assert_eq!(list_mark("2028. A year"), (None, "2028. A year"));
-        assert_eq!(list_mark("-5 degrees"), (None, "-5 degrees"));
-    }
-
-    #[test]
-    fn finds_task_keys() {
-        assert_eq!(
-            parts("Se HEMS-5, sen T-1."),
-            [
-                ("Se ", false),
-                ("HEMS-5", true),
-                (", sen ", false),
-                ("T-1", true),
-                (".", false)
-            ]
-        );
-        assert_eq!(parts("e-post åäö 3-4"), [("e-post åäö 3-4", false)]);
-        assert_eq!(parts(""), []);
-    }
 
     /// A chat with nobody behind it: what the test says it says, and what was sent to it.
     struct Pretend {

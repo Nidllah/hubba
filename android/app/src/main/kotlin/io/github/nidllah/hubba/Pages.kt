@@ -153,7 +153,9 @@ class DevicesPage(ui: Ui, doing: Doing) : Page(ui, doing) {
         val to = paired.firstOrNull { it.id == chosen && it.connected } ?: paired.first()
         return listOfNotNull(trouble) + paired.flatMap { d ->
             listOfNotNull(card(d), tiles(d).takeIf { d.id == to.id })
-        } + listOfNotNull(search(paired).takeIf { trouble == null }) + latest(state)
+        } + listOfNotNull(search(paired).takeIf { trouble == null }) + latest(state) +
+            // So the last one can be seen past the round button.
+            listOfNotNull(Item("room") { ui.space(76) }.takeIf { Chat.offered })
     }
 
     private fun welcome() = Item("welcome") {

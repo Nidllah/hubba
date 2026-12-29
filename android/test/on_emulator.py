@@ -48,7 +48,7 @@ class Computer:
         route = subprocess.check_output(["ip", "route", "get", "1.1.1.1"], text=True)
         self.ip = re.search(r"src (\S+)", route)[1]
         router, adapter = re.search(r"via (\S+) dev (\S+)", route).groups()
-        self.state, self.happened, self.tasks = {}, [], []
+        self.state, self.happened, self.tasks, self.asked = {}, [], [], []
         self.p = subprocess.Popen(
             [other_end, str(tmp / "computer"), "CI computer", adapter, router, "--trust", "--yes"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -65,12 +65,19 @@ class Computer:
                 self.happened += json.loads(rest)
             elif kind == "TASKS":
                 self.tasks = json.loads(rest)["tasks"]
+            elif kind == "ASKED":
+                self.asked.append(json.loads(rest))
             else:
                 print("computer:", line.strip())
 
     def ask(self, **what):
         self.p.stdin.write(json.dumps(what) + "\n")
         self.p.stdin.flush()
+
+    def say(self, *events):
+        """In the chat with the assistant (hubba_core::chat::Event)."""
+        for event in events:
+            self.ask(say=event)
 
     def task(self, title):
         return next((t for t in self.tasks if t["title"] == title), {})
@@ -131,6 +138,12 @@ def press(text, seconds=60):
         return n
 
     tap(until(f"“{text}” is on the screen", look, seconds))
+
+
+def press_only(text):
+    """The button that says this and nothing more."""
+    tap(until(f"“{text}” can be pressed", lambda: next(
+        (n for n in screen() if text in (n["text"], n["content-desc"]) and n["clickable"] == "true"), None)))
 
 
 def write(text):
@@ -445,6 +458,92 @@ for _ in range(3):
     if not find("Make it bigger or smaller"):
         break
     sh("input keyevent KEYCODE_BACK")
+
+print("-- the assistant on the computer (a pretend one)")
+until("back on the board", lambda: card("Water the tomatoes"))
+bubble = "Open the assistant"
+assert not find(bubble), "nobody has let this phone use an assistant"
+computer.ask(assistant=True)
+until("now there is a bubble", lambda: find(bubble))
+picture("20-bubble")
+press_only(bubble)
+until("the computer is asked for a chat", lambda: "open" in computer.asked)
+computer.say("waking", {"manner": {"manner": {}, "chosen": False}})
+until("first it asks how to write", lambda: find("How should I write to you?"))
+picture("21-first")
+press("Tone: calm and factual")
+until("two to choose between", lambda: find("cheerful"))
+picture("22-pick")
+press_only("cheerful")
+until("that is in the sentence", lambda: find("Tone: cheerful"))
+press_only("Save")
+until("the computer is told", lambda: any(
+    isinstance(a, dict) and a.get("do", {}) != "start_anyway" and a["do"].get("manner", {}).get("cheerful") for a in computer.asked))
+until("the model is on its way", lambda: find("Loading the model on CI computer."))
+picture("23-waking")
+computer.say("ready")
+until("it is there", lambda: find("Ready"))
+
+
+def tell(text):
+    press("Ask or tell hubba")
+    write(text)
+    press_only("Send")
+    until("the computer has it", lambda: {"do": {"say": text}} in computer.asked)
+
+
+tell("What about the garden")
+computer.say(
+    {"changed": [0, {"text": f"Changed {key} · Water the tomatoes", "task": key, "can_undo": True}]},
+    {"text": "It is on your list now:\n\n"}, {"text": f"- **{key}** Water the tomatoes\n- 1 of 2 steps is left\n\n"},
+    {"text": "When will you do it?"},
+    {"choices": [{"label": "Today", "say": "Today"}, {"label": "Tomorrow", "say": "Tomorrow"}]}, "ready")
+until("it answers", lambda: find("When will you do it?") and find("Tomorrow"))
+picture("24-answer")
+press(f"Changed {key}")
+until("the task opens over the chat", lambda: find(hint))
+picture("25-task")
+sh("input keyevent KEYCODE_BACK")
+until("and the chat is still there", lambda: find("Tomorrow") and not find(hint))
+press_only("Undo")
+until("the computer takes it back", lambda: {"do": {"undo": 0}} in computer.asked)
+computer.say({"undone": 0}, "ready")
+until("it says so", lambda: find("Taken back: Changed"))
+press_only("Tomorrow")
+until("a press is an answer", lambda: {"do": {"say": "Tomorrow"}} in computer.asked)
+computer.say({"ask": {"title": "Delete this task?", "about": f"{key} · Water the tomatoes",
+                      "yes": "Delete", "no": "Keep it", "danger": True}})
+until("it asks before it deletes", lambda: find("Delete this task?") and find("Waiting for you"))
+picture("26-question")
+press_only("Keep it")
+until("the computer hears no", lambda: {"do": {"answer": False}} in computer.asked)
+computer.say({"use": {"tool": "devices_run_command", "args": {"device": "CI computer", "command": "lock"}}})
+until("the phone runs no commands for it", lambda: any("can't open links or run" in json.dumps(a) for a in computer.asked))
+computer.say({"use": {"tool": "devices_send_text", "args": {"device": "CI computer", "text": "from the assistant"}}})
+until("the phone asks before it sends", lambda: find("Send this to CI computer?"))
+sent = {"t": "clipboard", "text": "from the assistant"}
+assert sent not in computer.happened, "sent without a yes"
+picture("27-send")
+press_only("Send")
+until("sent after a yes", lambda: sent in computer.happened)
+until("and it says so", lambda: find("Sent text to CI computer"))
+computer.say({"text": "Done."}, "ready")
+press_only("How it writes")
+until("the sentence is there again", lambda: find("How I write to you"))
+picture("28-how")
+press_only("Save")
+until("back in the chat", lambda: find("Done."))
+press_only("Close the assistant")
+until("closed on the computer too", lambda: computer.asked[-1] == "close")
+until("the board is there", lambda: card("Water the tomatoes"))
+press_only(bubble)
+until("a new chat", lambda: computer.asked[-1] == "open")
+computer.ask(assistant=False)
+until("not allowed any more: the chat ends at once", lambda: find("Can't reach CI computer"))
+picture("29-gone")
+press_only("Close the assistant")
+until("and the bubble is gone", lambda: card("Water the tomatoes") and not find(bubble))
+
 press("Devices")
 press("Settings")
 until("the settings", lambda: find("Name and wifi"))

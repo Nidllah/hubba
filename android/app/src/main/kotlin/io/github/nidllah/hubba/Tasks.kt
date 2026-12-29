@@ -122,7 +122,7 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
                 with(ui) { muted(what).pad(4, 14) }
             }.takeIf { cards.isEmpty() },
             // So the last card can be seen past the round button.
-            Item("room") { ui.space(76) },
+            Item("room", Chat.offered) { ui.space(if (Chat.offered) 148 else 76) },
         )
     }
 

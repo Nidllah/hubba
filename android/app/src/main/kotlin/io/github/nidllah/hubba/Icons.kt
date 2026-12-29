@@ -138,6 +138,25 @@ enum class Icon(val draw: Path.() -> Unit) {
         addCircle(12f, 16.7f, 0.4f, Path.Direction.CW)
     }),
     DONE({ line(5f, 12.5f, 10f, 17.5f, 19f, 7.5f) }),
+    /** What is said. */
+    CHAT({
+        moveTo(6f, 4.5f)
+        lineTo(18f, 4.5f)
+        quadTo(20f, 4.5f, 20f, 6.5f)
+        lineTo(20f, 14f)
+        quadTo(20f, 16f, 18f, 16f)
+        lineTo(10f, 16f)
+        lineTo(5.5f, 20f)
+        lineTo(5.5f, 16f)
+        quadTo(4f, 16f, 4f, 14f)
+        lineTo(4f, 6.5f)
+        quadTo(4f, 4.5f, 6f, 4.5f)
+        close()
+    }),
+    UP({
+        line(12f, 19f, 12f, 5f)
+        line(6f, 11f, 12f, 5f, 18f, 11f)
+    }),
     WIFI({
         moveTo(3f, 9.5f)
         quadTo(12f, 1.5f, 21f, 9.5f)

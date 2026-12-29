@@ -25,11 +25,12 @@ app/        The app (Kotlin, no libraries)
   Tasks.kt          The Tasks tab, and an open task
   Swipe.kt          Swipes to the side: to the next column, and cards that are held and thrown
   Card.kt           What an open task is on: half the screen, or swiped up to all of it
+  Chat.kt           The chat with the assistant on one of the computers, over the page
   Written.kt        A text that becomes a field when it is pressed, and saves itself
   MainActivity.kt   The two tabs, and what needs the phone: picking files, the camera…
   ShareActivity.kt  The sheet on top of another app when the person shares to hubba
 new-key.sh, sign.sh   The key every version is signed with (see Publishing)
-test/on_emulator.py   Updates an older version to this one from a pretend GitHub, pairs, sends files and uses the task board in an emulator, also after
+test/on_emulator.py   Updates an older version to this one from a pretend GitHub, pairs, sends files, uses the task board and chats with a pretend assistant in an emulator, also after
                       the app is left and without wifi, and shares to it while it rests
 test/unknown_wifi.py  On made-up networks: silent on an unknown wifi, a stranger who claims to
                       be the computer, and one who passes everything on to it
@@ -57,6 +58,10 @@ protocol and the pairing with it, is the desktop's own code.
   as the desktop does (it can be turned off in Settings). That goes over the wifi's internet
   and shows nothing to the others on the wifi.
 - **Pairing is the person's to accept**, with the same code on both screens.
+- **The assistant runs on a computer**, and the phone only shows the chat: a round button that
+  is there while a paired computer lets this phone use its assistant. What it says and what a
+  press does is in `crates/hubba-core/src/chat/phone.rs`, with tests. Through it the assistant
+  can send text to another device, after the person's yes, and nothing else.
 - It never uses the mobile network, shares none of the phone's files by itself, and can't be
   controlled.
 

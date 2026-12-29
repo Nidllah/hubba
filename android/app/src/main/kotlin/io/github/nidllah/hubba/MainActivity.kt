@@ -39,6 +39,8 @@ class MainActivity : Activity(), Doing {
     /** Over the end of the page: the round button, and what can be taken back. */
     private lateinit var low: LinearLayout
     private lateinit var plus: View
+    private lateinit var bubble: View
+    private lateinit var chat: ChatPanel
     private var undo: View? = null
     /** The open task is on it, and those it was opened from by a link. */
     private lateinit var card: Card
@@ -94,13 +96,15 @@ class MainActivity : Activity(), Doing {
             tabs = LinearLayout(context).apply { setBackgroundColor(color.bar) }.lineAbove()
             screen.page.addView(top, LinearLayout.LayoutParams(FILL, WRAP))
             plus = plus { page.plus?.second?.invoke() }
-            low = column(plus)
+            bubble = bubble { Chat.act("open", ::say) }
+            low = column(bubble, plus)
             val middle = FrameLayout(context)
             middle.addView(scroll, FrameLayout.LayoutParams(FILL, FILL))
             middle.addView(low, FrameLayout.LayoutParams(FILL, WRAP, Gravity.BOTTOM))
             screen.page.addView(middle, LinearLayout.LayoutParams(FILL, 0, 1f))
             screen.page.addView(tabs, LinearLayout.LayoutParams(FILL, WRAP))
         }
+        chat = ChatPanel(ui, this, screen.chat)
         card = Card(ui, screen.card, ::taskClosed)
         question = Sheet(ui, screen.over)
         pairing = Sheet(ui, screen.over)
@@ -135,6 +139,7 @@ class MainActivity : Activity(), Doing {
         }
         page.opened()
         Boards.refresh()
+        Chat.read()
         // (None: what was written in a note field, when Android closed the app, is a note.)
         open.lastOrNull()?.opened() ?: Boards.ask("open")
         draw()
@@ -181,7 +186,7 @@ class MainActivity : Activity(), Doing {
 
     private fun taskClosed() {
         open.clear()
-        screen.page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        cover()
         // (What was written in the note field becomes a note.)
         Boards.ask("open")
         undo?.let {
@@ -193,8 +198,17 @@ class MainActivity : Activity(), Doing {
     private fun drawTask() {
         val task = open.lastOrNull() ?: return
         card.show(task.key, task.items(), task::askMore)
-        // Those who hear the screen shouldn't end up under it.
-        screen.page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        cover()
+    }
+
+    /** Those who hear the screen shouldn't end up under what is on top. */
+    private fun cover() {
+        fun View.under(something: Boolean) {
+            importantForAccessibility =
+                if (something) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+        screen.chat.under(open.isNotEmpty())
+        screen.page.under(open.isNotEmpty() || chat.isOpen)
     }
 
     /** Returns whether there was somewhere to go. */
@@ -210,6 +224,7 @@ class MainActivity : Activity(), Doing {
             card.close()
             return true
         }
+        if (chat.back()) return true
         if (page === devices) return false
         show(page.from ?: devices)
         return true
@@ -270,11 +285,14 @@ class MainActivity : Activity(), Doing {
             return
         }
         items.show(page.items(state))
+        chat.draw()
+        cover()
         drawTask()
         drawUpdate()
         val can = page.plus
         plus.visibility = if (can != null) View.VISIBLE else View.GONE
         plus.contentDescription = can?.first
+        bubble.visibility = if (page.title == null && Chat.offered) View.VISIBLE else View.GONE
     }
 
     // --- A new version of the app ----------------------------------------------------------

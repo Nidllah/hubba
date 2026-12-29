@@ -7,6 +7,7 @@ mod look;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use hubba_core::chat::phone::{Device, Devices, PhoneChat};
 use hubba_core::{serde_json::json, PluginContext};
 use hubba_devices::phone::{self, Phone};
 use hubba_tasks::phone::{example, PhoneTasks, Version};
@@ -25,6 +26,29 @@ static TASKS: Mutex<Option<PhoneTasks>> = Mutex::new(None);
 
 /// What the app has on its screen: the theme, and how the boards were.
 static SHOWN: Mutex<Option<(String, Version)>> = Mutex::new(None);
+
+/// The chat with the assistant on one of the person's computers.
+static CHAT: Mutex<Option<PhoneChat>> = Mutex::new(None);
+
+fn chat<R>(f: impl FnOnce(&mut PhoneChat) -> R) -> R {
+    let mut chat = CHAT.lock().unwrap_or_else(PoisonError::into_inner);
+    f(chat.get_or_insert_default())
+}
+
+/// The other devices, while the network service runs.
+struct Others;
+
+impl Devices for Others {
+    fn paired(&self) -> Vec<Device> {
+        phone().as_ref().map_or_default(Devices::paired)
+    }
+
+    fn send_text(&self, device: &str, text: &str) -> Result<(), String> {
+        let phone = phone();
+        let phone = phone.as_ref().ok_or("hubba isn't running")?;
+        phone.send_text(device, text)
+    }
+}
 
 fn home() -> Result<&'static PluginContext, String> {
     HOME.get().ok_or_else(|| "hubba has no folder yet".into())
@@ -200,6 +224,27 @@ extern "system" fn Java_io_github_nidllah_hubba_Native_askTasks<'l>(
         Err(wrong) => json!({ "wrong": wrong }),
     };
     give(&env, &answer.to_string())
+}
+
+/// What the chat shows (`hubba_core::chat::phone`).
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_chat(env: JNIEnv, _: JObject) -> jstring {
+    let state = home().map(|home| chat(|c| c.state(&home.chats(), &Others).to_string()));
+    give(&env, &state.unwrap_or_else(|_| "{}".into()))
+}
+
+/// What the person did in the chat.
+#[no_mangle]
+extern "system" fn Java_io_github_nidllah_hubba_Native_askChat<'l>(
+    mut env: JNIEnv<'l>,
+    _: JObject<'l>,
+    act: JString<'l>,
+) -> jstring {
+    let r = text(&mut env, &act).and_then(|act| {
+        let hub = home()?.chats();
+        chat(|c| c.act(&act, &hub, &Others, phone::changed))
+    });
+    outcome(&env, r)
 }
 
 /// The themes there are, as `[{"id": …, "name": …, "dark": …}]`.
