@@ -1150,6 +1150,14 @@ impl Board {
         })
     }
 
+    /// How many tasks on `board`'s columns lack a tag in `filter`, so aren't shown.
+    pub fn hidden_by(&self, board: &str, filter: &[String]) -> usize {
+        let key = tag_key(board);
+        let on = |t: &&Task| self.on_board(t, &key);
+        let hidden = |t: &&Task| !t.is_archived() && !t.has_tags(filter);
+        self.tasks.iter().filter(hidden).filter(on).count()
+    }
+
     /// Tasks in one column, in the given order, that have every tag in `filter`.
     /// Archived tasks are in no column.
     pub fn column(&self, status: Status, sort: Sort, filter: &[String]) -> Vec<&Task> {
