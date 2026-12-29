@@ -39,6 +39,10 @@ enum Mood {
     Away,
 }
 
+/// A question can be answered once it has been on the screen this long (seconds): a second
+/// press of a double-click was never meant for the question that came after the first.
+const READ: f64 = 0.5;
+
 /// Where the assistant of this chat is.
 enum Line {
     Here(Assistant),
@@ -104,6 +108,8 @@ struct Talk {
     early: bool,
     /// Seconds (egui's clock) when the bar began to move.
     since: Option<f64>,
+    /// The same clock, when the open question was first drawn.
+    asked: Option<f64>,
     /// Height of what is in the chat, to keep a short one at the bottom.
     height: f32,
     /// Put the cursor in the text field.
@@ -127,6 +133,7 @@ impl Talk {
             draft: String::new(),
             early: false,
             since: None,
+            asked: None,
             height: 0.0,
             focus: true,
         }
@@ -167,6 +174,8 @@ impl Talk {
                     let window = ctx.clone();
                     let wake = move || window.request_repaint();
                     self.errand = Some(Errand::start(data.data_dir(), tool, args, wake));
+                    // A question that was still open is over: the next yes is for this.
+                    self.mood = Mood::Thinking;
                 }
                 Ok(event) => self.heard(event),
                 Err(TryRecvError::Empty) => return,
@@ -225,6 +234,7 @@ impl Talk {
             }
             Event::Ask(question) => {
                 self.mood = Mood::Asking;
+                self.asked = None;
                 self.said.push(Said::Asked {
                     question,
                     answer: None,
@@ -238,6 +248,14 @@ impl Talk {
     /// Can something be sent now? One thing at a time.
     fn can_send(&self) -> bool {
         self.mood == Mood::Ready || (self.mood == Mood::Waking && !self.early)
+    }
+
+    /// Is this the number (in `said`) of the question that waits for an answer? Only one
+    /// can: the last thing said.
+    fn waits(&self, number: usize) -> bool {
+        self.mood == Mood::Asking
+            && number + 1 == self.said.len()
+            && matches!(self.said.last(), Some(Said::Asked { answer: None, .. }))
     }
 
     /// The person is done picking how it writes.
@@ -545,8 +563,13 @@ fn talked(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 10.0;
                     let can_undo = talk.mood == Mood::Ready;
-                    for said in &talk.said {
-                        did = one(ui, p, said, can_undo).or(did.take());
+                    let now = ui.input(|i| i.time);
+                    for (number, said) in talk.said.iter().enumerate() {
+                        let waits = talk.waits(number);
+                        let pressed = one(ui, p, said, can_undo, waits);
+                        // Else it just came, and they can't have read it.
+                        let read = !waits || now - *talk.asked.get_or_insert(now) >= READ;
+                        did = pressed.filter(|_| read).or(did.take());
                     }
                     if talk.mood == Mood::Ready && talk.picking.is_none() {
                         let said = sentence::choices(ui, p, &talk.choices);
@@ -623,7 +646,8 @@ fn below(ui: &mut egui::Ui, p: &Palette, talk: &mut Talk) -> Option<Did> {
     }
 }
 
-fn one(ui: &mut egui::Ui, p: &Palette, said: &Said, can_undo: bool) -> Option<Did> {
+/// `waits`: it is the question that can be answered now.
+fn one(ui: &mut egui::Ui, p: &Palette, said: &Said, can_undo: bool, waits: bool) -> Option<Did> {
     match said {
         Said::Person(text) => {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -646,7 +670,7 @@ fn one(ui: &mut egui::Ui, p: &Palette, said: &Said, can_undo: bool) -> Option<Di
             change,
             undone,
         } => changed(ui, p, *number, change, *undone, can_undo),
-        Said::Asked { question, answer } => asked(ui, p, question, *answer),
+        Said::Asked { question, answer } => asked(ui, p, question, *answer, waits),
         Said::Failed(why) => {
             ui.add(egui::Label::new(RichText::new(why).color(p.warning)).wrap());
             None
@@ -716,8 +740,14 @@ fn changed(
     did
 }
 
-/// A question of its own, with its two answers until one is given.
-fn asked(ui: &mut egui::Ui, p: &Palette, q: &Question, answer: Option<bool>) -> Option<Did> {
+/// A question of its own, with its two answers while it `waits` for one.
+fn asked(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    q: &Question,
+    answer: Option<bool>,
+    waits: bool,
+) -> Option<Did> {
     title(ui, p, &q.title);
     theme::card(p, false).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -729,6 +759,9 @@ fn asked(ui: &mut egui::Ui, p: &Palette, q: &Question, answer: Option<bool>) -> 
             p,
             &format!("You said: {}", if yes { &q.yes } else { &q.no }),
         );
+        return None;
+    }
+    if !waits {
         return None;
     }
     let fill = if q.danger { p.danger } else { p.accent };
@@ -899,6 +932,8 @@ fn with_links(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<String> {
 mod tests {
     use std::sync::{mpsc, Arc};
 
+    use egui::epaint::ClippedShape;
+
     use super::*;
 
     /// A chat with nobody behind it: what the test says it says, and what was sent to it.
@@ -935,7 +970,7 @@ mod tests {
             self.bubble.talk.as_ref().unwrap().mood
         }
 
-        fn frame(&mut self, size: egui::Vec2, events: Vec<egui::Event>) {
+        fn frame(&mut self, size: egui::Vec2, events: Vec<egui::Event>) -> Vec<ClippedShape> {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 events,
@@ -950,6 +985,7 @@ mod tests {
                 hubba_core::edit::end_frame(ui.ctx());
             });
             out.textures_delta.clear();
+            out.shapes
         }
 
         fn hears(&mut self, events: impl IntoIterator<Item = Event>) {
@@ -1059,6 +1095,92 @@ mod tests {
         assert!(matches!(chat.sent.try_recv(), Ok(Command::Used(Err(_)))));
         assert!(chat.sent.try_recv().is_err());
         assert!(chat.bubble.talk.as_ref().unwrap().errand.is_none());
+    }
+
+    /// The middle of the button that says this, if there is one.
+    fn find(chat: &mut Pretend, label: &str) -> Option<Pos2> {
+        fn text(shape: &egui::Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(all) => all.iter().find_map(|s| text(s, label)),
+                _ => None,
+            }
+        }
+        let shapes = chat.frame(BIG, vec![]);
+        shapes.iter().find_map(|s| text(&s.shape, label))
+    }
+
+    fn press(chat: &mut Pretend, at: Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        chat.frame(BIG, vec![egui::Event::PointerMoved(at)]);
+        chat.frame(BIG, vec![button(true)]);
+        chat.frame(BIG, vec![button(false)]);
+    }
+
+    /// The pretend clock goes one frame at a time.
+    fn wait(chat: &mut Pretend) {
+        for _ in 0..40 {
+            chat.frame(BIG, vec![]);
+        }
+    }
+
+    #[test]
+    fn only_the_last_question_can_be_answered() {
+        let ask = |yes: &str| {
+            Event::Ask(Question {
+                yes: yes.into(),
+                ..question()
+            })
+        };
+        let mut chat = Pretend::new();
+        chat.hears([Event::Ready, ask("First")]);
+        wait(&mut chat);
+        assert!(find(&mut chat, "First").is_some());
+        chat.hears([ask("Second")]);
+        wait(&mut chat);
+        assert_eq!(find(&mut chat, "First"), None);
+        let second = find(&mut chat, "Second").unwrap();
+        press(&mut chat, second);
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Answer(true))));
+
+        // Nor when something is to be done here meanwhile, before that has its own question.
+        chat.hears([ask("Third")]);
+        wait(&mut chat);
+        chat.says
+            .send(Event::Use {
+                tool: "devices_run_command".into(),
+                args: serde_json::json!({"device": "nobody", "command": "lock"}),
+            })
+            .unwrap();
+        assert_eq!(find(&mut chat, "Third"), None);
+    }
+
+    #[test]
+    fn a_double_click_answers_one_question() {
+        let mut chat = Pretend::new();
+        chat.hears([Event::Ready, Event::Ask(question())]);
+        wait(&mut chat);
+        let at = find(&mut chat, "Delete").unwrap();
+        press(&mut chat, at);
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Answer(true))));
+        chat.hears([Event::Ask(question())]);
+        for _ in 0..3 {
+            chat.frame(BIG, vec![]); // until it has its place
+        }
+        let at = find(&mut chat, "Delete").unwrap();
+        press(&mut chat, at);
+        assert!(chat.sent.try_recv().is_err(), "nobody reads that fast");
+        wait(&mut chat);
+        assert_eq!(find(&mut chat, "Delete"), Some(at));
+        press(&mut chat, at);
+        assert!(matches!(chat.sent.try_recv(), Ok(Command::Answer(true))));
     }
 
     #[test]
