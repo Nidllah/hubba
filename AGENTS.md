@@ -73,8 +73,8 @@ crates/hubba-app/      The binary `hubba`
                            travel through hubba-core/src/chat.rs and the devices plugin).
                            errand.rs = the other side: what such a chat does on devices is done
                            by the device it is on, with its own permissions, never by the host.
-                           bubble.rs = the button and chat in the window,
-                           shown only with `"assistant": true` in settings.json for now
+                           bubble.rs = the button and chat in the window, off until
+                           Settings → AI turns it on; setup.rs = what is missing there
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/window_place.rs    The window opens where it was, as big as it was (window.json)
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
@@ -186,7 +186,7 @@ android/               The Android app, with its own versions: see android/READM
    `crates/hubba-app/src/mcp.rs`. Check with `cargo run -- tools`. Write tools that small
    models can use: see [Tools any AI can use](#tools-any-ai-can-use).
    Deliberate exceptions, decided by the maintainer: accepting a device pairing, trusting
-   a network (hiding on one is a tool),
+   a network (hiding on one is a tool), letting another device chat with the assistant here,
    letting other devices browse this computer's files, making a task board private
    or visible to agents, connecting or disconnecting AI apps, changing an AI app's own
    instructions, installing, updating or removing somebody's plugin (an AI can suggest one),

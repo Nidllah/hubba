@@ -8,7 +8,7 @@ use hubba_core::chat::{Manner, GAPS, LONGEST_WISH};
 use hubba_core::storage::JsonStore;
 use hubba_core::theme::{self, Palette, ThemedText as _};
 
-use super::{manner, ollama};
+use super::manner;
 
 /// The sentence and the person's own words. Returns whether anything changed.
 /// `size`: of the sentence's text.
@@ -107,8 +107,6 @@ fn example(ui: &mut egui::Ui, p: &Palette, manner: &Manner) {
 pub struct Page {
     saved: JsonStore<manner::Saved>,
     now: Manner,
-    /// Does it run on this computer? Looked up once.
-    here: bool,
 }
 
 impl Page {
@@ -117,13 +115,12 @@ impl Page {
         Self {
             now: saved.get().manner.clone().unwrap_or_default(),
             saved,
-            here: ollama::is_installed(),
         }
     }
 
-    /// `host`: the other computer whose assistant is used from here.
+    /// `host`: the other computer whose assistant is used from here, if this one has none.
     pub fn ui(&mut self, ui: &mut egui::Ui, p: &Palette, host: Option<&str>) {
-        if let Some(host) = host.filter(|_| !self.here) {
+        if let Some(host) = host {
             let text = format!(
                 "It runs on {host}, and writes the same way on all your devices. Change it with \
                  “How it writes” in the chat."

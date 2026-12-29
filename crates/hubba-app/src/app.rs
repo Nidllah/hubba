@@ -158,6 +158,8 @@ pub struct HubApp {
     assistant: crate::assistant::bubble::Bubble,
     /// How it writes, in Settings. Read when that is first shown.
     assistant_writes: Option<crate::assistant::sentence::Page>,
+    /// What it needs on this computer.
+    assistant_setup: crate::assistant::setup::Setup,
     /// Lets the person's other devices chat with the assistant here.
     assistant_host: std::sync::Arc<crate::assistant::host::Host>,
     /// Fold the plugins' settings the next time Plugins in Settings is shown.
@@ -288,6 +290,7 @@ impl HubApp {
             ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
             assistant: crate::assistant::bubble::Bubble::default(),
             assistant_writes: None,
+            assistant_setup: crate::assistant::setup::Setup::default(),
             assistant_host: crate::assistant::host::Host::new(
                 ctx.chats(),
                 ctx.data_dir().to_path_buf(),
@@ -562,7 +565,7 @@ impl HubApp {
 
     /// The assistant's bubble, if it is on.
     fn show_assistant(&mut self, ctx: &egui::Context, p: &Palette) {
-        if self.settings.get().assistant != Some(true) {
+        if !self.settings.get().assistant {
             self.assistant.close();
             return;
         }
@@ -1210,24 +1213,7 @@ impl HubApp {
                 );
             }
             SettingsSection::Ai => {
-                if let Some(mut on) = self.settings.get().assistant {
-                    let about = "Answers questions and changes tasks for you. It runs on this \
-                                 computer, only while its chat is open.";
-                    group(ui, p, "◆", "hubba's own assistant", about, |ui| {
-                        let text = "Show the assistant's bubble in the corner";
-                        if theme::checkbox(ui, &mut on, text).changed() {
-                            self.settings.update(|s| s.assistant = Some(on));
-                        }
-                        if on {
-                            ui.add_space(8.0);
-                            let host = self.settings.get().assistant_host.clone();
-                            let page = (self.assistant_writes).get_or_insert_with(|| {
-                                crate::assistant::sentence::Page::new(self.ctx.data_dir())
-                            });
-                            page.ui(ui, p, host.as_deref());
-                        }
-                    });
-                }
+                self.assistant_settings(ui, p);
                 self.ai.ui(ui, p);
             }
             SettingsSection::Plugins => {
@@ -1252,6 +1238,34 @@ impl HubApp {
                 });
             }
         }
+    }
+
+    /// hubba's own assistant: on or off, what is missing for it, and how it writes.
+    fn assistant_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let about = "A small AI that answers questions and changes tasks for you. It runs on \
+                     your own computer, only while its chat is open.";
+        let mut on = self.settings.get().assistant;
+        hubba_core::theme::group(ui, p, "◆", "hubba's own assistant", about, |ui| {
+            let text = "Show the assistant's button in the corner";
+            if theme::checkbox(ui, &mut on, text).changed() {
+                self.settings.update(|s| s.assistant = on);
+            }
+            if !on {
+                return;
+            }
+            ui.add_space(4.0);
+            let there = self.ctx.chats().hosts().into_iter().next();
+            let known = self.settings.get().assistant_host.clone();
+            let host = there.map(|h| h.name).or(known);
+            if !self.assistant_setup.ui(ui, p, host.as_deref()) {
+                return; // first what is missing
+            }
+            ui.add_space(8.0);
+            let page = (self.assistant_writes)
+                .get_or_insert_with(|| crate::assistant::sentence::Page::new(self.ctx.data_dir()));
+            let here = self.assistant_setup.is_installed();
+            page.ui(ui, p, host.as_deref().filter(|_| !here));
+        });
     }
 
     /// What each plugin lets you set, and what it may reach: a card each. Not those with a
@@ -1806,7 +1820,8 @@ impl eframe::App for HubApp {
             self.web.away(ctx);
         }
         // Also while the window is hidden.
-        let on = self.settings.get().assistant == Some(true);
+        // Without Ollama this computer has no assistant to share.
+        let on = self.settings.get().assistant && self.assistant_setup.is_installed();
         self.assistant_host.set(on);
         if self.hidden {
             // Nobody sees the chat, so the graphics card is free for something else.
