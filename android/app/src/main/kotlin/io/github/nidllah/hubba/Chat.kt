@@ -80,8 +80,8 @@ class ChatPanel(private val ui: Ui, private val doing: Doing, private val layer:
     init {
         with(ui) {
             val head = row(
-                icon(Icon.CHAT, 22, color.accent).margins(start = 8),
-                column(text("Assistant", look.size.title, letters = look.heading), mood).stretch().margins(start = 12),
+                icon(Icon.CHAT, 22, color.accent).pad(8, 0),
+                column(text("Assistant", look.size.title, letters = look.heading), mood).stretch().margins(start = 4),
                 how,
                 iconButton(Icon.CLOSE, "Close the assistant") { close() },
             ).pad(8, 6).wide()
@@ -439,7 +439,8 @@ class ChatPanel(private val ui: Ui, private val doing: Doing, private val layer:
         val now = if (gap.getBoolean("pick")) 1 else 0
         row(
             text(words[now], color = color.accent, letters = look.bold),
-            icon(Icon.OPENS, 16, color.accent).margins(start = 2),
+            icon(Icon.OPENS, 16, color.accent),
+            gap = 2,
         ).apply {
             minimumHeight = dp(44)
             contentDescription = "${gap.getString("name")}: ${words[now]}"

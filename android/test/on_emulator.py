@@ -273,6 +273,17 @@ sh("cmd uimode night yes")
 computer = Computer()
 address = on_the_phones_wifi(until("the computer is on its network", lambda: computer.state.get("port")))
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8765), Github).serve_forever, daemon=True).start()
+for _ in range(3):
+    # Now and then the emulator starts with a wifi that leads nowhere, and hubba uses nothing else.
+    end = time.time() + 25
+    while not (works := re.search(r"Transports: WIFI.*&VALIDATED", sh("dumpsys connectivity"))) and time.time() < end:
+        time.sleep(1)
+    print("the phone's wifi works" if works else "the phone's wifi leads nowhere: off and on again", flush=True)
+    if works:
+        break
+    sh("svc wifi disable")
+    time.sleep(3)
+    sh("svc wifi enable")
 adb("install", "-r", older)
 sh(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 from_phone, from_phone_sha = new_file("from-phone.bin", 5_000_000)
@@ -474,7 +485,7 @@ picture("21-first")
 press("Tone: calm and factual")
 until("two to choose between", lambda: find("cheerful"))
 picture("22-pick")
-press_only("cheerful")
+press("cheerful")
 until("that is in the sentence", lambda: find("Tone: cheerful"))
 press_only("Save")
 until("the computer is told", lambda: any(
