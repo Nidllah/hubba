@@ -4,7 +4,7 @@
 //! more often it forgets to do what was asked (T-32). So it writes as it likes, and hubba
 //! makes it shorter afterwards: lists of tasks by itself, other text with the model's help.
 
-use super::bubble::parts;
+use hubba_core::chat::parts;
 
 /// What the model is told when it makes an answer shorter.
 pub const STYLE: &str = include_str!("STYLE.md");

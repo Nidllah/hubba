@@ -12,8 +12,8 @@ use hubba_core::storage::JsonStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::bubble::parts;
 use super::short;
+use hubba_core::chat::parts;
 
 /// `<data>/assistant.json`. Not one of the settings that an AI can change with a tool.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -34,7 +34,7 @@ pub fn needs_rewriting(answer: &str, manner: &Manner) -> bool {
 }
 
 fn has_list(answer: &str) -> bool {
-    (answer.lines()).any(|l| super::bubble::list_mark(l).0.is_some())
+    (answer.lines()).any(|l| hubba_core::chat::list_mark(l).0.is_some())
 }
 
 /// What the model is told when it writes an answer again.

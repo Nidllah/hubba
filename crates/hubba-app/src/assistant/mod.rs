@@ -45,7 +45,7 @@ use hubba_core::PluginContext;
 use serde_json::{json, Value};
 
 use crate::mcp::Server;
-pub use hubba_core::chat::{Change, Command, Event, Manner, Question};
+pub use hubba_core::chat::{Change, Command, Event, Manner, Question, NO};
 use hubba_core::storage::JsonStore;
 use ollama::{Ollama, Trouble};
 use one_question::one_question;
@@ -707,9 +707,6 @@ impl Worker {
         }
     }
 }
-
-const NO: &str =
-    "the person said no. Don't do it, and don't try another way. Say that it wasn't done.";
 
 const FORGOTTEN: &str = "Nothing was written for a while, so the model has left the graphics card.";
 

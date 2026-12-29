@@ -9,12 +9,15 @@
 //! first device there is) and prints what changes. It has a computer's task boards too: a
 //! line `{"tool": …, "args": {…}}` calls one of the tools an AI has there
 //! (`hubba_tasks::TasksPlugin`), and `TASKS` shows all tasks when they change. `--trust`: this network is ours.
+//! `{"assistant": true}` lets the paired devices chat with a pretend assistant here: `ASKED`
+//! shows what they send it, and a line `{"say": …}` (`hubba_core::chat::Event`) is its answer.
 //! `--again`: another connection to it than without. `--yes`: say yes to every pairing code. That is the person's to do anywhere else.
 
 use std::io::BufRead;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
+use hubba_core::chat::{Ask, Event};
 use hubba_core::serde_json::{self, json, Value};
 use hubba_core::{Plugin, PluginContext};
 use hubba_tasks::TasksPlugin;
@@ -37,6 +40,7 @@ fn main() {
             r#"[{{"adapter":"{adapter}","router":"{router}","connection":"{connection}","kind":"wifi"}}]"#
         ))
         .expect("networks");
+    let (hub, chat) = (ctx.chats(), Arc::new(Mutex::new((String::new(), 0))));
     let (tool, tools) = mpsc::channel();
     std::thread::spawn(move || boards(&ctx, &tools));
     std::thread::spawn(move || {
@@ -44,6 +48,26 @@ fn main() {
             let ask: Value = serde_json::from_str(&line).unwrap_or_default();
             if ask["tool"].is_string() {
                 let _ = tool.send(ask);
+                continue;
+            }
+            if let Some(on) = ask["assistant"].as_bool() {
+                let (answers, open) = (hub.clone(), chat.clone());
+                hub.host(Some(Arc::new(move |device, number, ask| {
+                    println!("ASKED {}", json!(ask));
+                    let mut open = open.lock().expect("the open chat");
+                    if ask == Ask::Close {
+                        answers.say(&open.0, open.1, None);
+                    } else {
+                        *open = (device.to_owned(), number);
+                    }
+                })));
+                phone.let_use_assistant(on);
+                continue;
+            }
+            if !ask["say"].is_null() {
+                let event: Event = serde_json::from_value(ask["say"].clone()).expect("an event");
+                let to = chat.lock().expect("the open chat").clone();
+                hub.say(&to.0, to.1, Some(event));
                 continue;
             }
             let id = part(&phone.state(), r#""devices":[{"id":""#).unwrap_or_default();
