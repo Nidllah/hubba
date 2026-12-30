@@ -2129,7 +2129,7 @@ mod end_to_end {
             crate::commands::Run::Script("s1".into()),
         ));
         wait_for(&a, &b, "script result", |sa, _| {
-            sa.notices.iter().any(|(_, n)| n.contains("Touch ✔"))
+            sa.notices.iter().any(|n| n.text.contains("Touch ✔"))
         });
         assert!(marker.exists());
         // Turned off on B: A is told no, and nothing runs.
@@ -2147,7 +2147,7 @@ mod end_to_end {
         wait_for(&a, &b, "refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("doesn't let this one run commands"))
+                .any(|n| n.text.contains("doesn't let this one run commands"))
         });
         assert!(!marker.exists());
         b.send(Command::SetAccess(a_id.clone(), Access::Commands, true));
@@ -2167,7 +2167,7 @@ mod end_to_end {
         wait_for(&a, &b, "link opened", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("Open example.com ✔"))
+                .any(|n| n.text.contains("Open example.com ✔"))
         });
         let opened = || crate::links::OPENED.lock().unwrap().clone();
         assert!(opened().contains(&"https://example.com/hej?a=1&b=2".to_string()));
@@ -2184,7 +2184,7 @@ mod end_to_end {
         wait_for(&a, &b, "link refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("doesn't let this one open links"))
+                .any(|n| n.text.contains("doesn't let this one open links"))
         });
         assert!(!opened().iter().any(|u| u.contains("example.org")));
 
@@ -2310,7 +2310,7 @@ mod end_to_end {
         wait_for(&a, &b, "hidden file refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("Get .secret failed"))
+                .any(|n| n.text.contains("Get .secret failed"))
         });
         assert!(!da.join("in").join("secret").exists());
         // Adding files: off until B allows it, then copies land in the folder, and a
@@ -2325,7 +2325,7 @@ mod end_to_end {
         wait_for(&a, &b, "adding refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("doesn't let this computer add files"))
+                .any(|n| n.text.contains("doesn't let this computer add files"))
         });
         b.send(Command::SetAddFiles(a_id.clone(), true));
         wait_for(&a, &b, "adding allowed", |sa, _| {
@@ -2448,7 +2448,7 @@ mod end_to_end {
         wait_for(&a, &b, "old requests thrown away", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("1 old request from an AI"))
+                .any(|n| n.text.contains("1 old request from an AI"))
         });
         outbox.reload_if_changed();
         assert!(outbox.get().actions.is_empty());
@@ -2786,11 +2786,11 @@ mod end_to_end {
         wait_for(&a, &b, "the question on A", |_, _| asked(&a, &b_id));
         a.send(Command::RejectPair(b_id.clone()));
         wait_for(&a, &b, "the no", |_, sb| {
-            sb.notices.iter().any(|(_, n)| n.contains("did not accept"))
+            sb.notices.iter().any(|n| n.text.contains("did not accept"))
         });
         b.send(Command::Pair(a_id.clone()));
         wait_for(&a, &b, "told to wait", |_, sb| {
-            sb.notices.iter().any(|(_, n)| n.contains("isn't taking"))
+            sb.notices.iter().any(|n| n.text.contains("isn't taking"))
         });
         assert!(!asked(&a, &b_id), "A isn't bothered again");
         pair(&a, &b, &a_id, &b_id);

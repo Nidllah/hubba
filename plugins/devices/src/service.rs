@@ -537,23 +537,18 @@ pub enum Command {
 // ---------------------------------------------------------------------------------------
 // What the UI shows
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum Pairing {
+    #[default]
     None,
     /// We asked. `code` is empty until both sides' random numbers are in; then both
     /// users compare it and confirm. `confirmed`: our user already did.
-    Outgoing {
-        code: String,
-        confirmed: bool,
-    },
+    Outgoing { code: String, confirmed: bool },
     /// They asked; our user must compare the code and confirm or cancel.
-    Incoming {
-        code: String,
-        confirmed: bool,
-    },
+    Incoming { code: String, confirmed: bool },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DeviceView {
     pub id: String,
     pub name: String,
@@ -730,6 +725,16 @@ impl Status {
     }
 }
 
+/// A short message for the user ("Desktop declined pairing").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    /// Unix time.
+    pub at: i64,
+    pub text: String,
+    /// The id of the paired device it is about, if it is about one.
+    pub about: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub running: bool,
@@ -746,9 +751,9 @@ pub struct Status {
     /// The first of them say what isn't synced with a paired device: this many.
     pub not_synced: usize,
     /// Short messages for the user ("Desktop declined pairing"), newest last.
-    pub notices: Vec<(i64, String)>,
-    /// Last clipboard text that came from another device: (device name, unix time).
-    pub last_clipboard_from: Option<(String, i64)>,
+    pub notices: Vec<Notice>,
+    /// Last clipboard text that came from another device: that notice, for the page.
+    pub last_clipboard_from: Option<Notice>,
     /// The paired device controlling this computer's mouse and keyboard right now
     /// (its id and name).
     pub controlled_by: Option<(String, String)>,
@@ -1683,8 +1688,8 @@ struct Core {
     problems: Vec<String>,
     /// Kept after its device disconnects: until it takes the data, nothing has changed.
     not_synced: Vec<NotSynced>,
-    notices: Vec<(i64, String)>,
-    last_clipboard_from: Option<(String, i64)>,
+    notices: Vec<Notice>,
+    last_clipboard_from: Option<Notice>,
     /// Plugins' data to keep the same on all paired devices.
     hub: Arc<SyncHub>,
     chats: Arc<ChatHub>,
@@ -2612,9 +2617,12 @@ impl Core {
                 if !self.shared.is_paired(&peer) => {}
             Event::ClipboardFor(peer, text) => {
                 if text.is_empty() {
-                    self.notice("The clipboard has no text to send.".into());
+                    self.notice_about(&peer, "The clipboard has no text to send.".into());
                 } else if text.len() > wire::MAX_CLIPBOARD {
-                    self.notice("The clipboard text is too long to send (max 1 MB).".into());
+                    self.notice_about(
+                        &peer,
+                        "The clipboard text is too long to send (max 1 MB).".into(),
+                    );
                 } else {
                     let name = self.name_of(&peer);
                     self.send_to(
@@ -2626,7 +2634,7 @@ impl Core {
                             follow: false,
                         },
                     );
-                    self.notice(format!("Sent the clipboard to {name}."));
+                    self.notice_about(&peer, format!("Sent the clipboard to {name}."));
                 }
             }
             Event::Controlled { peer, on } => {
@@ -2643,7 +2651,7 @@ impl Core {
             Event::StopControl => {
                 if let Some(id) = self.controlled_by.clone() {
                     self.set_access(&id, Access::Control, false);
-                    self.notice(format!(
+                    self.notice_about(&id, format!(
                         "Stopped {} from controlling this computer. To allow it again, tick it under This computer.",
                         self.name_of(&id)
                     ));
@@ -2896,7 +2904,11 @@ impl Core {
                 if manual && self.settings.get().notify_on_receive {
                     crate::notify::clipboard_received(&from);
                 }
-                self.last_clipboard_from = Some((from, now_unix()));
+                self.last_clipboard_from = Some(Notice {
+                    at: now_unix(),
+                    text: format!("Clipboard from {from}"),
+                    about: Some(peer),
+                });
             }
             Msg::RunCommand { id, action } if paired => self.run_for(peer, id, &action),
             Msg::AssistantAsk { chat, ask } if self.may_chat(&peer) => {
@@ -2910,7 +2922,7 @@ impl Core {
             Msg::CommandResult { id, ok, message } => {
                 if self.sent_commands.get(&id).is_some_and(|c| c.0 == peer) {
                     if let Some((_, device, what)) = self.sent_commands.remove(&id) {
-                        self.record_result(device, what, ok, message);
+                        self.record_result(&peer, device, what, ok, message);
                     }
                 }
             }
@@ -3178,9 +3190,10 @@ impl Core {
                     self.send_files(id, paths, Some(dest));
                 } else {
                     let device = self.name_of(&id);
-                    self.notice(format!(
-                        "{device} doesn't let this computer add files there."
-                    ));
+                    self.notice_about(
+                        &id,
+                        format!("{device} doesn't let this computer add files there."),
+                    );
                 }
             }
             Command::SendText(id, text) => {
@@ -3280,8 +3293,8 @@ impl Core {
                     return;
                 }
                 if !self.links.contains_key(&id) {
-                    self.record_result(device.clone(), what, false, "not connected".into());
-                    self.notice(format!("{device} is not connected."));
+                    self.record_result(&id, device.clone(), what, false, "not connected".into());
+                    self.notice_about(&id, format!("{device} is not connected."));
                     return;
                 }
                 let cid = self.remember_sent(&id, &device, &what);
@@ -3292,7 +3305,7 @@ impl Core {
                         action: action.to_wire(),
                     },
                 );
-                self.notice(format!("Sent \"{what}\" to {device}…"));
+                self.notice_about(&id, format!("Sent \"{what}\" to {device}…"));
             }
             Command::SetScripts(scripts) => {
                 self.settings.update(|s| s.scripts = scripts);
@@ -3345,7 +3358,7 @@ impl Core {
                 let paths: Vec<PathBuf> =
                     files.iter().filter_map(|f| access.file(f).ok()).collect();
                 if paths.len() < files.len() {
-                    self.notice("Some of those files are not there anymore.".into());
+                    self.notice_about(&id, "Some of those files are not there anymore.".into());
                 }
                 if !paths.is_empty() {
                     self.command(if folder.is_empty() {
@@ -3698,7 +3711,7 @@ impl Core {
         let what = format!("Get {}", if name.is_empty() { "file" } else { name });
         if let Some(why) = self.files_unreachable(&id) {
             if self.shared.is_paired(&id) {
-                self.record_result(device, what, false, why);
+                self.record_result(&id, device, what, false, why);
             }
             return;
         }
@@ -4022,13 +4035,20 @@ impl Core {
         }
     }
 
-    fn record_result(&mut self, device: String, command: String, ok: bool, message: String) {
+    fn record_result(
+        &mut self,
+        id: &str,
+        device: String,
+        command: String,
+        ok: bool,
+        message: String,
+    ) {
         let text = if ok {
             format!("{device}: {command} ✔")
         } else {
             format!("{device}: {command} failed ({message})")
         };
-        self.notice(text);
+        self.notice_about(id, text);
         self.command_results.push(CommandResult {
             at: now_unix(),
             device,
@@ -4065,7 +4085,10 @@ impl Core {
                 .map_or_else(|| "script".into(), |s| s.name.clone()),
             a => a.label().into(),
         };
-        self.notice(format!("{} ran \"{what}\" here.", self.name_of(&peer)));
+        self.notice_about(
+            &peer,
+            format!("{} ran \"{what}\" here.", self.name_of(&peer)),
+        );
         // Answer first for actions that may end this program before it can reply.
         let early = matches!(action, Run::Restart | Run::Shutdown | Run::Sleep);
         if early {
@@ -4093,24 +4116,24 @@ impl Core {
         let url = match links::normalize(&url) {
             Ok(u) => u,
             Err(e) => {
-                self.notice(format!("Can't send that link: {e}."));
+                self.notice_about(&id, format!("Can't send that link: {e}."));
                 return;
             }
         };
         let what = format!("Open {}", links::short(&url));
         if !self.links.contains_key(&id) {
-            self.record_result(device.clone(), what, false, "not connected".into());
-            self.notice(format!("{device} is not connected."));
+            self.record_result(&id, device.clone(), what, false, "not connected".into());
+            self.notice_about(&id, format!("{device} is not connected."));
             return;
         }
         if !self.remote_links.contains_key(&id) {
             let msg = "update hubba on that computer to open links there".to_string();
-            self.record_result(device, what, false, msg);
+            self.record_result(&id, device, what, false, msg);
             return;
         }
         let cid = self.remember_sent(&id, &device, &what);
         self.send_to(&id, Msg::OpenLink { id: cid, url });
-        self.notice(format!("Sent \"{what}\" to {device}…"));
+        self.notice_about(&id, format!("Sent \"{what}\" to {device}…"));
     }
 
     /// A paired device asked us to open a link.
@@ -4127,11 +4150,10 @@ impl Core {
         let result = links::normalize(url).and_then(|u| links::open(&u).map(|()| u));
         let msg = match result {
             Ok(u) => {
-                self.notice(format!(
-                    "{} opened {} here.",
-                    self.name_of(&peer),
-                    links::short(&u)
-                ));
+                self.notice_about(
+                    &peer,
+                    format!("{} opened {} here.", self.name_of(&peer), links::short(&u)),
+                );
                 reply(true, "opened in the browser".into())
             }
             Err(e) => reply(false, e),
@@ -4180,7 +4202,7 @@ impl Core {
             p.insert(id.to_owned());
         }
         self.update_known_ips();
-        self.notice(format!("Paired with {name}."));
+        self.notice_about(id, format!("Paired with {name}."));
         // What we allow here (commands, links, mouse and keyboard) is only sent to paired
         // devices: the link came up before the pairing, so send it now. Otherwise the
         // other side only learns it at the next reconnect. The same goes for a new name.
@@ -4469,7 +4491,20 @@ impl Core {
     }
 
     fn notice(&mut self, text: String) {
-        self.notices.push((now_unix(), text));
+        self.add_notice(None, text);
+    }
+
+    /// The same about a paired device: shown on its card.
+    fn notice_about(&mut self, id: &str, text: String) {
+        self.add_notice(Some(id.to_owned()), text);
+    }
+
+    fn add_notice(&mut self, about: Option<String>, text: String) {
+        self.notices.push(Notice {
+            at: now_unix(),
+            text,
+            about,
+        });
         if self.notices.len() > 5 {
             self.notices.remove(0);
         }

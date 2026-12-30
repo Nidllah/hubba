@@ -348,7 +348,7 @@ impl Phone {
             "devices": s.devices.iter().map(device).collect::<Vec<_>>(),
             "transfers": s.transfers.iter().map(transfer).collect::<Vec<_>>(),
             "problems": s.problems,
-            "notices": s.notices.iter().map(|(at, text)| json!({"at": at, "text": text})).collect::<Vec<_>>(),
+            "notices": s.notices.iter().map(|n| json!({"at": n.at, "text": n.text})).collect::<Vec<_>>(),
         })
         .to_string()
     }
