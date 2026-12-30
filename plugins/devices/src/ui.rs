@@ -422,6 +422,8 @@ fn notice_line(ui: &mut egui::Ui, rect: Rect, align: Align, text: RichText) {
     line.add(egui::Label::new(text).truncate());
 }
 
+/// Room for "Refresh", also while it says "Searching…".
+const REFRESH_W: f32 = 100.0;
 /// Room for the heading "This computer".
 const HEADING_W: f32 = 130.0;
 
@@ -525,6 +527,7 @@ fn list(
         ui.add_space(6.0);
     }
     ui.add_space(4.0);
+    let mut refresh_fits = true;
     ui.horizontal(|ui| {
         if st_ui.show_address {
             ui.label(RichText::new("Connect by address:").color(p.muted))
@@ -555,10 +558,21 @@ fn list(
         {
             st_ui.show_address = true;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            refresh_button(ui, p, st_ui, send);
-        });
+        // In a narrow window the address takes the whole line: then it goes below.
+        refresh_fits = ui.available_width() >= REFRESH_W;
+        if refresh_fits {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh_button(ui, p, st_ui, send);
+            });
+        }
     });
+    if !refresh_fits {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh_button(ui, p, st_ui, send);
+            });
+        });
+    }
 }
 
 fn refresh_button(ui: &mut egui::Ui, p: &Palette, st_ui: &mut UiState, send: &dyn Fn(Command)) {
