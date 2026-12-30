@@ -10,7 +10,7 @@ use super::style::{
     Author, ColumnHead, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, SideEdge, Statuses,
     Style, Tag, TitleStart,
 };
-use super::{hex, Ink};
+use super::{hex, GlassLook, Ink};
 
 /// Source Sans 3 and Source Serif 4 (SIL OFL 1.1, see the licences beside them). The serif
 /// files hold one weight each, cut from the original ones.
@@ -59,6 +59,15 @@ pub static FOLIO: Theme = Theme {
             small: include_bytes!("../../assets/themes/folio/icon-small.png"),
         }),
     },
+    glass: Some(GlassLook {
+        picture: include_bytes!("../../assets/themes/folio/background.jpg"),
+        small: include_bytes!("../../assets/themes/folio/background-small.jpg"),
+        card: hex(0xFFFEF6),
+        side: hex(0xEAEEDE),
+        open: hex(0xC4DEC4),
+        open_cover: [0.9, 0.5],
+        lift: 1.0,
+    }),
     name_font: Some(include_bytes!("../../assets/themes/folio/name.ttf")),
 };
 

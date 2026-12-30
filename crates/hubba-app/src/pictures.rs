@@ -18,7 +18,8 @@ pub struct Pictures {
 }
 
 impl Pictures {
-    pub fn load(ctx: &egui::Context, theme: &theme::Pictures) -> Self {
+    /// `sidebar`: the sidebar's colour, which its picture is painted on.
+    pub fn load(ctx: &egui::Context, theme: &theme::Pictures, sidebar: Color32) -> Self {
         Self {
             logo: theme.logo.and_then(|png| load(ctx, "logo", png)),
             wordmark: theme
@@ -26,7 +27,7 @@ impl Pictures {
                 .and_then(|w| Some((load(ctx, "wordmark", w.png)?, w.height))),
             sidebar: theme
                 .sidebar
-                .and_then(|s| Some((load(ctx, "sidebar", s.png)?, s))),
+                .and_then(|s| Some((load_without(ctx, "sidebar", s.png, sidebar)?, s))),
         }
     }
 
@@ -89,6 +90,43 @@ fn paint(painter: &Painter, texture: &TextureHandle, rect: Rect) {
     painter.image(texture.id(), rect, whole, Color32::WHITE);
 }
 
+/// The same, for a picture painted on `paper`: only what differs from that colour is left,
+/// as see-through as it can be and still look the same on it. So it can lie on glass too.
+fn load_without(
+    ctx: &egui::Context,
+    name: &str,
+    png: &[u8],
+    paper: Color32,
+) -> Option<TextureHandle> {
+    let mut icon = eframe::icon_data::from_png_bytes(png).ok()?;
+    for pixel in icon.rgba.as_chunks_mut::<4>().0 {
+        *pixel = lift_off(*pixel, paper);
+    }
+    let size = [icon.width as usize, icon.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+    Some(ctx.load_texture(format!("theme-{name}"), image, TextureOptions::LINEAR))
+}
+
+fn lift_off([r, g, b, a]: [u8; 4], paper: Color32) -> [u8; 4] {
+    /// Differences this small are the picture's own unevenness.
+    const SAME: f32 = 3.0;
+    let color = [r, g, b].map(f32::from);
+    let paper = [paper.r(), paper.g(), paper.b()].map(f32::from);
+    let mut cover = 0.0_f32;
+    for (c, p) in color.into_iter().zip(paper) {
+        let most = if c > p { 255.0 - p } else { p };
+        if (c - p).abs() > SAME {
+            cover = cover.max((c - p).abs() / most.max(1.0));
+        }
+    }
+    if cover <= 0.0 {
+        return [0; 4];
+    }
+    let [r, g, b] =
+        std::array::from_fn(|i| (paper[i] + (color[i] - paper[i]) / cover).clamp(0.0, 255.0) as u8);
+    [r, g, b, (cover * f32::from(a)).round() as u8]
+}
+
 /// `None` when the file isn't a PNG: a theme without its picture still works.
 fn load(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
     let icon = eframe::icon_data::from_png_bytes(png).ok()?;
@@ -106,7 +144,7 @@ mod tests {
     #[test]
     fn hubbas_own_look_has_no_pictures() {
         let ctx = egui::Context::default();
-        let p = Pictures::load(&ctx, &theme::Pictures::HUBBA);
+        let p = Pictures::load(&ctx, &theme::Pictures::HUBBA, Color32::BLACK);
         assert!(p.logo.is_none() && p.wordmark_size().is_none() && p.sidebar.is_none());
     }
 
@@ -128,6 +166,7 @@ mod tests {
                 }),
                 icon: None,
             },
+            Color32::BLACK,
         );
         assert!(p.logo.is_none(), "a broken file falls back to hubba's own");
         assert_eq!(p.wordmark_size(), Some(vec2(20.0, 20.0)));
@@ -165,5 +204,20 @@ mod tests {
         assert_eq!(seen(200.0), (0.0, 200.0));
         assert_eq!(seen(180.0), (20.0, 200.0), "no empty stripe");
         assert_eq!(seen(60.0), (90.0, 150.0), "120 is in the middle");
+    }
+
+    #[test]
+    fn a_picture_without_its_paper_looks_the_same_on_it() {
+        let paper = Color32::from_rgb(13, 21, 29);
+        assert_eq!(lift_off([14, 21, 28, 255], paper), [0; 4]);
+        for color in [[118, 214, 244], [20, 60, 80], [0, 0, 0], [255, 255, 255]] {
+            let [r, g, b] = color;
+            let [r, g, b, a] = lift_off([r, g, b, 255], paper);
+            let over = Color32::from_rgba_unmultiplied(r, g, b, a);
+            let seen = paper.blend(over);
+            for i in 0..3 {
+                assert!(seen[i].abs_diff(color[i]) <= 3, "{color:?} became {seen:?}");
+            }
+        }
     }
 }

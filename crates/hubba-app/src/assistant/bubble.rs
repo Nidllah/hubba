@@ -476,7 +476,7 @@ fn window(ctx: &egui::Context, p: &Palette, talk: &mut Talk, aside: f32) -> Opti
         .order(Order::Middle)
         .anchor(Align2::RIGHT_BOTTOM, [-SPACE - aside, -above])
         .show(ctx, |ui| {
-            Frame::new()
+            let frame = Frame::new()
                 .fill(p.side)
                 .stroke(Stroke::new(1.0, p.line))
                 .corner_radius(p.corner.dialog)
@@ -485,24 +485,24 @@ fn window(ctx: &egui::Context, p: &Palette, talk: &mut Talk, aside: f32) -> Opti
                     blur: 24,
                     spread: 0,
                     color: p.shadow,
-                })
-                .show(ui, |ui| {
-                    ui.set_min_size(size);
-                    ui.set_max_size(size);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let can_pick = talk.manner.is_some() && !matches!(talk.line, Line::Cut);
-                    let pick = header(ui, p, talk.host.as_deref(), talk.mood, can_pick);
-                    let field = 62.0;
-                    let middle = vec2(size.x, ui.available_height() - field);
-                    let did = ui
-                        .allocate_ui_with_layout(middle, Layout::top_down(Align::Min), |ui| {
-                            ui.set_min_size(middle);
-                            talked(ui, p, talk)
-                        })
-                        .inner;
-                    pick.then_some(Did::Pick).or(did).or(write(ui, p, talk))
-                })
-                .inner
+                });
+            theme::pane(ui, p, frame, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let can_pick = talk.manner.is_some() && !matches!(talk.line, Line::Cut);
+                let pick = header(ui, p, talk.host.as_deref(), talk.mood, can_pick);
+                let field = 62.0;
+                let middle = vec2(size.x, ui.available_height() - field);
+                let did = ui
+                    .allocate_ui_with_layout(middle, Layout::top_down(Align::Min), |ui| {
+                        ui.set_min_size(middle);
+                        talked(ui, p, talk)
+                    })
+                    .inner;
+                pick.then_some(Did::Pick).or(did).or(write(ui, p, talk))
+            })
+            .inner
         })
         .inner
 }

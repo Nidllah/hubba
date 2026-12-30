@@ -28,6 +28,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/theme/look.rs      What a theme is: colours, corners, text sizes, fonts, pictures
   src/theme/style.rs     How it draws a tag, the open card, a heading… (when colours aren't enough)
   src/theme/draw.rs      The drawing itself: dotted columns, hard shadows, switches…
+  src/theme/glass.rs     Frosted glass on a picture: cards and panels in the themes that have one
   src/theme/ink.rs       Fits the user's own tag colours to a theme
   src/theme/fjord.rs …   A theme each (its fonts and pictures are in assets/themes/)
   src/theme/mod.rs       The list of themes, small widgets (card, chip, section_label, group)
@@ -79,6 +80,8 @@ crates/hubba-app/      The binary `hubba`
   src/window_place.rs    The window opens where it was, as big as it was (window.json)
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
+  src/glass.rs           The picture behind the page, and its blurred copy the glass shows
+  src/backgrounds.rs     Pictures of the person's own behind the page: hubba's copies of them
   src/motion.rs          The computer's "less movement" setting (plugins ask `theme::still`)
   src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
   src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
@@ -202,6 +205,9 @@ android/               The Android app, with its own versions: see android/READM
    instead of `.strong()` (`use theme::ThemedText`). Is what you need missing? Add it to
    `theme/look.rs`, named after what it is for. A theme changes how things look, never
    where information or buttons are.
+   In most themes the page is a picture, and cards on it are glass (`theme/glass.rs`): show a
+   frame of your own that lies on the page with `theme::pane(ui, &p, frame, …)`, filled with
+   `p.sheet`. `p.panel` is for what lies on top of the page and is never see-through.
    A question or a window on top is a `theme::Dialog` with its buttons in `theme::answers`
    (it fits small windows by itself), a box to tick is `theme::checkbox`, a menu row with
    an icon is `theme::icon_row`, and a text button first on its line is
@@ -210,7 +216,7 @@ android/               The Android app, with its own versions: see android/READM
    change of colour.
    A new theme = one file like `theme/fjord.rs` plus its line in `theme::THEMES`; Settings
    and the agents' tool list it from there. Its fonts must allow being shipped (keep the
-   licence beside the file). hubba's own two themes are what everything defaults to
+   licence beside the file), and its `glass` pictures are JPEGs of 2560x1440 and 320x180. hubba's own two themes are what everything defaults to
    (`Style::PLAIN`, `Details::FULL`): add a style there first, so they never change.
    Editing works the same everywhere: no Save buttons. A field is saved when it is left
    (Enter or a click elsewhere), Esc puts the old value back, an empty name changes

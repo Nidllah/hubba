@@ -819,28 +819,28 @@ fn trash_item(
     hint: &str,
 ) -> bool {
     let mut clicked = false;
-    Frame::new()
+    let frame = Frame::new()
         .fill(p.column)
         .stroke(Stroke::new(1.0, p.line))
         .corner_radius(p.corner.button)
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // The button and the time have their place, however long the title is.
-            egui::Sides::new()
-                .shrink_left()
-                .truncate()
-                .show(ui, add, |ui| {
-                    clicked = theme::text_button(ui, restore, p.size.body, theme::Tone::Link)
-                        .on_hover_text(hint)
-                        .clicked();
-                    ui.label(
-                        RichText::new(relative(at))
-                            .size(p.size.small)
-                            .color(p.muted),
-                    );
-                });
-        });
+        .inner_margin(Margin::symmetric(12, 8));
+    theme::pane(ui, p, frame, |ui| {
+        ui.set_width(ui.available_width());
+        // The button and the time have their place, however long the title is.
+        egui::Sides::new()
+            .shrink_left()
+            .truncate()
+            .show(ui, add, |ui| {
+                clicked = theme::text_button(ui, restore, p.size.body, theme::Tone::Link)
+                    .on_hover_text(hint)
+                    .clicked();
+                ui.label(
+                    RichText::new(relative(at))
+                        .size(p.size.small)
+                        .color(p.muted),
+                );
+            });
+    });
     ui.add_space(6.0);
     clicked
 }
