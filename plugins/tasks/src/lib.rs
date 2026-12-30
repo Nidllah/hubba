@@ -293,7 +293,10 @@ impl TasksPlugin {
         let view = self.view.get();
         let mut v = view_json(view);
         let board = self.open_board_for_agent();
-        let hidden = |b: &String| self.board().hidden_by(b, &view.filter);
+        let hidden = |b: &String| -> usize {
+            let on = |s| self.board().hidden_by(b, s, &view.filter);
+            Status::ALL.into_iter().map(on).sum()
+        };
         v["hidden_by_filter"] = json!(board.as_ref().map_or(0, hidden));
         v["board"] = json!(board);
         v
