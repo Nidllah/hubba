@@ -1177,9 +1177,9 @@ pub(crate) fn color_picker(
     pick
 }
 
-/// Above the board while a tag filter is on: how many tasks it hides, which tags it is, and
-/// a button that clears it. A filter left on looked like lost tasks (T-243).
-fn filter_strip(
+/// Above the board while a tag filter is on, quietly: which tags it is. What it hides is
+/// said where the tasks are missed, in the columns ([`hidden_note`]).
+fn filter_line(
     ui: &mut egui::Ui,
     p: &Palette,
     board: &Board,
@@ -1189,39 +1189,48 @@ fn filter_strip(
     if view.filter.is_empty() {
         return;
     }
-    let hidden = view
-        .board
-        .as_deref()
-        .map_or(0, |b| board.hidden_by(b, &view.filter));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new("Showing only").color(p.muted));
+        for tag in &view.filter {
+            let r = tag_chip(ui, p, tag, board.tag_color(tag), true);
+            let resp = ui
+                .interact(
+                    r,
+                    egui::Id::unique(("hubba-filter-tag", tag)),
+                    Sense::click(),
+                )
+                .on_hover_text("Click to remove from the filter");
+            if resp.clicked() {
+                actions.push(Action::Tag(tag.clone(), true));
+            }
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if theme::text_button(ui, "Clear filter", p.size.item, theme::Tone::Link).clicked() {
+            actions.push(Action::ClearFilter);
+        }
+    });
+    ui.add_space(8.0);
+}
+
+/// On top of a column's cards: how many of its tasks the filter hides, and a button that
+/// shows them. A filter left on looked like lost tasks (T-243), also with a notice above
+/// the board: people look for a task in its column.
+fn hidden_note(ui: &mut egui::Ui, p: &Palette, hidden: usize, actions: &mut Vec<Action>) {
+    if hidden == 0 {
+        return;
+    }
     let frame = Frame::new()
         .fill(p.accent.gamma_multiply(0.12))
         .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.6)))
         .corner_radius(p.corner.card)
-        .inner_margin(Margin::symmetric(12, 6));
+        .inner_margin(Margin::symmetric(12, 8));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // In a narrow column the button moves to the next line.
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // Each text moves to the next line as a whole in a narrow window.
-            let label = |ui: &mut egui::Ui, text| ui.add(egui::Label::new(text).extend());
-            label(ui, RichText::new(hidden_text(hidden)).bold(p).color(p.text));
-            ui.add_space(6.0);
-            label(ui, RichText::new("Showing only").color(p.muted));
-            for tag in &view.filter {
-                let r = tag_chip(ui, p, tag, board.tag_color(tag), true);
-                let resp = ui
-                    .interact(
-                        r,
-                        egui::Id::unique(("hubba-filter-tag", tag)),
-                        Sense::click(),
-                    )
-                    .on_hover_text("Click to remove from the filter");
-                if resp.clicked() {
-                    actions.push(Action::Tag(tag.clone(), true));
-                }
-                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            ui.add_space(6.0);
+            let text = RichText::new(format!("{hidden} hidden by filter")).bold(p);
+            ui.add(egui::Label::new(text.color(p.text)).extend());
             if theme::main_button(ui, p, "Clear filter")
                 .on_hover_text("Show all tasks on this board")
                 .clicked()
@@ -1230,15 +1239,7 @@ fn filter_strip(
             }
         });
     });
-    ui.add_space(8.0);
-}
-
-fn hidden_text(n: usize) -> String {
-    match n {
-        0 => "No tasks hidden by filter".into(),
-        1 => "1 task hidden by filter".into(),
-        n => format!("{n} tasks hidden by filter"),
-    }
+    ui.add_space(4.0);
 }
 
 fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
@@ -1254,7 +1255,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
     let mut column = plugin.ui.column;
 
-    filter_strip(ui, p, board, view, &mut actions);
+    filter_line(ui, p, board, view, &mut actions);
 
     // T-57: in narrow windows cards, headers and tags drew over each other. Now a
     // narrow page shows one column at a time, with a switch above it.
@@ -1429,6 +1430,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             ui.add_space(8.0);
                         }
                         ui.add_space(2.0);
+                        let on = view.board.as_deref().filter(|_| !view.filter.is_empty());
+                        let hidden = on.map_or(0, |b| board.hidden_by(b, status, &view.filter));
+                        hidden_note(ui, p, hidden, &mut actions);
                         // "142 archived" in Done's bottom right corner (T-159).
                         let archived = if status == Status::Done { archived } else { 0 };
                         let no_cards = |ui: &mut egui::Ui| {
@@ -2384,8 +2388,7 @@ fn waiting_badge(
     click.clicked().then(|| next_waiting(cards, open)).flatten()
 }
 
-/// What an empty column says: that a filter hides its cards, or how a new board gets its
-/// first task.
+/// What an empty column says: how a new board gets its first task.
 fn why_no_cards(
     board: &Board,
     view: &View,
@@ -2394,9 +2397,6 @@ fn why_no_cards(
 ) -> Option<&'static str> {
     if !cards.is_empty() {
         return None;
-    }
-    if !view.filter.is_empty() {
-        return Some("No cards with these tags");
     }
     let name = view.board.as_deref();
     if status != Status::Todo || board.has_tasks(name) {
@@ -4131,28 +4131,6 @@ mod tests {
         view.board = Some("Web".into());
         b.create("A").tags = vec!["Web".into()];
         assert_eq!(todo(&b, &view), None);
-        view.filter = vec!["api".into()];
-        assert_eq!(todo(&b, &view), Some("No cards with these tags"));
-    }
-
-    #[test]
-    fn a_filter_says_how_many_tasks_it_hides() {
-        let mut b = Board::default();
-        b.create_board("Web").unwrap();
-        b.create_board("Garden").unwrap();
-        for tags in [&["Web", "api"][..], &["Web"], &["Web", "docs"], &["Garden"]] {
-            b.create("x").tags = tags.iter().map(|t| (*t).to_owned()).collect();
-        }
-        let hidden = |b: &Board, tags: &[&str]| {
-            let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
-            super::hidden_text(b.hidden_by("web", &tags))
-        };
-        assert_eq!(hidden(&b, &["API"]), "2 tasks hidden by filter");
-        assert_eq!(hidden(&b, &["api", "docs"]), "3 tasks hidden by filter");
-        assert_eq!(hidden(&b, &[]), "No tasks hidden by filter");
-        // One in the archive isn't on the board, with or without the filter.
-        b.get_mut(2).unwrap().archived = Some(true);
-        assert_eq!(hidden(&b, &["api"]), "1 task hidden by filter");
     }
 
     #[test]

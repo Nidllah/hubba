@@ -1150,11 +1150,11 @@ impl Board {
         })
     }
 
-    /// How many tasks on `board`'s columns lack a tag in `filter`, so aren't shown.
-    pub fn hidden_by(&self, board: &str, filter: &[String]) -> usize {
+    /// How many tasks in this column of `board` lack a tag in `filter`, so aren't shown.
+    pub fn hidden_by(&self, board: &str, status: Status, filter: &[String]) -> usize {
         let key = tag_key(board);
+        let hidden = |t: &&Task| t.status == status && !t.is_archived() && !t.has_tags(filter);
         let on = |t: &&Task| self.on_board(t, &key);
-        let hidden = |t: &&Task| !t.is_archived() && !t.has_tags(filter);
         self.tasks.iter().filter(hidden).filter(on).count()
     }
 
@@ -2767,6 +2767,27 @@ mod claude_prompt_tests {
             b.board_locked_tags(&old, v(&["hubba", "x"])),
             v(&["hubba", "x"])
         );
+    }
+
+    #[test]
+    fn a_filter_hides_tasks_in_each_column() {
+        let mut b = Board::default();
+        b.create_board("Web").unwrap();
+        b.create_board("Garden").unwrap();
+        for tags in [&["Web", "api"][..], &["Web"], &["Web", "docs"], &["Garden"]] {
+            b.create("x").tags = tags.iter().map(|t| (*t).to_owned()).collect();
+        }
+        b.get_mut(3).unwrap().set_status(Status::Done);
+        let hidden = |b: &Board, tags: &[&str]| {
+            let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
+            Status::ALL.map(|s| b.hidden_by("web", s, &tags))
+        };
+        assert_eq!(hidden(&b, &["API"]), [1, 0, 1]);
+        assert_eq!(hidden(&b, &["api", "docs"]), [2, 0, 1]);
+        assert_eq!(hidden(&b, &[]), [0, 0, 0]);
+        // One in the archive is in no column, with or without the filter.
+        b.get_mut(3).unwrap().archived = Some(true);
+        assert_eq!(hidden(&b, &["api"]), [1, 0, 0]);
     }
 
     #[test]
