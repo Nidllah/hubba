@@ -1562,18 +1562,23 @@ mod end_to_end {
     use hubba_core::PluginContext;
 
     /// What `on` shows about device `id`, checked by `ok`.
-    fn sb_view(on: &Service, id: &str, ok: impl Fn(&DeviceView) -> bool) -> bool {
+    pub(crate) fn sb_view(on: &Service, id: &str, ok: impl Fn(&DeviceView) -> bool) -> bool {
         on.status().devices.iter().any(|d| d.id == id && ok(d))
     }
 
-    fn temp(name: &str) -> PathBuf {
+    pub(crate) fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hubba-e2e-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
-    fn wait_for(a: &Service, b: &Service, what: &str, ok: impl Fn(&Status, &Status) -> bool) {
+    pub(crate) fn wait_for(
+        a: &Service,
+        b: &Service,
+        what: &str,
+        ok: impl Fn(&Status, &Status) -> bool,
+    ) {
         let start = Instant::now();
         loop {
             a.heartbeat();
@@ -1605,7 +1610,7 @@ mod end_to_end {
     }
 
     /// A asks to pair, both see the same code, both confirm.
-    fn pair(a: &Service, b: &Service, a_id: &str, b_id: &str) {
+    pub(crate) fn pair(a: &Service, b: &Service, a_id: &str, b_id: &str) {
         a.send(Command::Pair(b_id.to_owned()));
         wait_for(a, b, "both show the code", |_, _| {
             let ca = code_on(a, b_id);
@@ -2556,6 +2561,101 @@ mod end_to_end {
         }
     }
 
+    /// Unpaired while still connected: nothing it said about itself is kept, also not when
+    /// it's paired again and hasn't said anything yet.
+    #[test]
+    fn unpairing_forgets_what_a_device_allowed() {
+        let (da, db) = (temp("forget-a"), temp("forget-b"));
+        let (a, b, a_id, b_id) = linked(&da, &db);
+        pair(&a, &b, &a_id, &b_id);
+        b.send(Command::SetScripts(vec![crate::model::Script {
+            id: "1".into(),
+            name: "Backup".into(),
+            command: "true".into(),
+        }]));
+        for what in [Access::Commands, Access::Links] {
+            b.send(Command::SetAccess(a_id.clone(), what, true));
+        }
+        b.send(Command::SetBrowseFiles(a_id.clone(), true));
+        b.send(Command::SetAddFiles(a_id.clone(), true));
+        let allows = |d: &DeviceView| {
+            d.commands_allowed == Some(true)
+                && d.links_allowed == Some(true)
+                && d.files_browsable == Some(true)
+                && d.files_addable
+                && d.scripts.len() == 1
+        };
+        wait_for(&a, &b, "A may do things on B", |_, _| {
+            sb_view(&a, &b_id, allows)
+        });
+
+        a.send(Command::Unpair(b_id.clone()));
+        wait_for(&a, &b, "unpaired", |_, _| !sb_view(&a, &b_id, |d| d.paired));
+        assert!(sb_view(&a, &b_id, |d| {
+            d.connected
+                && d.commands_allowed.is_none()
+                && d.links_allowed.is_none()
+                && d.files_browsable.is_none()
+                && !d.files_addable
+                && d.scripts.is_empty()
+                && d.sends_input.is_none()
+                && d.screen.is_none()
+                && d.battery.is_none()
+        }));
+        wait_for(&a, &b, "B heard it", |_, _| {
+            !sb_view(&b, &a_id, |d| d.paired)
+                && sb_view(&b, &a_id, |d| d.commands_allowed.is_none())
+        });
+
+        // Paired again on the same connection: it says what it allows now (nothing yet).
+        pair(&a, &b, &a_id, &b_id);
+        wait_for(&a, &b, "told again", |_, _| {
+            sb_view(&a, &b_id, |d| {
+                d.commands_allowed == Some(false) && d.files_browsable == Some(false)
+            })
+        });
+        drop((a, b));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A file on its way stops when the device is unpaired.
+    #[test]
+    fn unpairing_stops_a_file_on_its_way() {
+        for sender_unpairs in [true, false] {
+            let (da, db) = (temp("stop-a"), temp("stop-b"));
+            let (a, b, a_id, b_id) = linked(&da, &db);
+            let into = db.join("in");
+            b.send(Command::SetDownloadDir(into.to_string_lossy().into_owned()));
+            pair(&a, &b, &a_id, &b_id);
+            let big = da.join("big.bin");
+            let file = std::fs::File::create(&big).unwrap();
+            file.set_len(3_000_000_000).unwrap();
+            a.send(Command::SendFiles(b_id.clone(), vec![big]));
+            let state = |s: &Status| s.transfers.first().map(|t| t.state.clone());
+            wait_for(&a, &b, "on its way", |sa, sb| {
+                state(sa) == Some(TransferState::Running)
+                    && state(sb) == Some(TransferState::Running)
+            });
+            if sender_unpairs {
+                a.send(Command::Unpair(b_id.clone()));
+            } else {
+                b.send(Command::Unpair(a_id.clone()));
+            }
+            let stopped = |s: &Status| matches!(state(s), Some(TransferState::Failed(_)));
+            wait_for(&a, &b, "stopped", |sa, sb| stopped(sa) && stopped(sb));
+            // The part that came is gone too.
+            wait_for(&a, &b, "nothing left", |_, _| {
+                std::fs::read_dir(&into).map_or(0, Iterator::count) == 0
+            });
+            drop((a, b));
+            for d in [da, db] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
     /// A file sent to a computer that is off: hubba is closed and opened before it's back.
     #[test]
     fn files_wait_for_a_device_also_when_hubba_is_closed() {
@@ -2656,7 +2756,7 @@ mod end_to_end {
     }
 
     /// Two devices on this computer, connected but not paired: (a, b, their ids).
-    fn linked(da: &Path, db: &Path) -> (Service, Service, String, String) {
+    pub(crate) fn linked(da: &Path, db: &Path) -> (Service, Service, String, String) {
         let ctx_a = PluginContext::new(da.join("data"));
         // Bigger than a stranger may send: it goes out right behind the last yes.
         ctx_a.sync_hub().publish("tasks", "x".repeat(300_000));

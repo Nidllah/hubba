@@ -2034,9 +2034,7 @@ impl Core {
             .map(|(id, _)| id.clone())
             .collect();
         for id in idle {
-            if let Some(l) = self.links.remove(&id) {
-                let _ = l.tx.send(LinkCmd::Close);
-            }
+            self.cut_link(&id);
         }
         self.connecting
             .retain(|_, t| t.elapsed() < Duration::from_secs(15));
@@ -2374,10 +2372,7 @@ impl Core {
         self.discovered
             .retain(|id, d| self.links.contains_key(id) || gate.may_hear(d.addr.ip()));
         for id in closed {
-            if let Some(l) = self.links.get(&id) {
-                let _ = l.tx.send(LinkCmd::Close);
-            }
-            self.forget_link(&id);
+            self.cut_link(&id);
             self.discovered.remove(&id);
         }
         self.update_clipboard_active();
@@ -2457,6 +2452,23 @@ impl Core {
     /// A link is gone (closed, failed, or dropped by us): forget what it knew.
     fn forget_link(&mut self, peer: &str) {
         self.links.remove(peer);
+        self.forget_told(peer, "lost the connection to the device");
+        for t in &mut self.transfers {
+            if t.key.peer == peer && !t.state.finished() {
+                t.state = TransferState::Waiting;
+            }
+        }
+        if self.pairing.remove(peer).is_some() {
+            self.notice(format!(
+                "Lost the connection to {} while pairing.",
+                self.name_of(peer)
+            ));
+        }
+    }
+
+    /// Forget all a device told us, and stop what is going on with it: it's gone, or not
+    /// paired any more (`why`).
+    fn forget_told(&mut self, peer: &str, why: &str) {
         self.chats.gone(peer);
         self.remote_commands.remove(peer);
         self.remote_links.remove(peer);
@@ -2474,7 +2486,7 @@ impl Core {
             .collect();
         for id in lost {
             if let Some(b) = self.browsing.remove(&id) {
-                self.browse_failed(b, "lost the connection to the device".into());
+                self.browse_failed(b, why.into());
             }
         }
         self.desk_peers.remove(peer);
@@ -2483,17 +2495,6 @@ impl Core {
         }
         self.sync_sent.remove(peer);
         self.sync_recv.remove(peer);
-        for t in &mut self.transfers {
-            if t.key.peer == peer && !t.state.finished() {
-                t.state = TransferState::Waiting;
-            }
-        }
-        if self.pairing.remove(peer).is_some() {
-            self.notice(format!(
-                "Lost the connection to {} while pairing.",
-                self.name_of(peer)
-            ));
-        }
     }
 
     /// Returns false for events that change nothing on the Devices page, so they don't
@@ -2565,10 +2566,7 @@ impl Core {
                     .collect();
                 if !dead.is_empty() {
                     for peer in dead {
-                        if let Some(l) = self.links.get(&peer) {
-                            let _ = l.tx.send(LinkCmd::Close);
-                        }
-                        self.forget_link(&peer);
+                        self.cut_link(&peer);
                     }
                     self.update_clipboard_active();
                 }
@@ -2609,6 +2607,9 @@ impl Core {
                     self.here = listing;
                 }
             }
+            // (Reading the clipboard takes a moment: it may have been unpaired since.)
+            Event::ClipboardFor(peer, _) | Event::ClipboardFollows(peer, _)
+                if !self.shared.is_paired(&peer) => {}
             Event::ClipboardFor(peer, text) => {
                 if text.is_empty() {
                     self.notice("The clipboard has no text to send.".into());
@@ -4220,7 +4221,17 @@ impl Core {
         if let Ok(mut p) = self.shared.paired.write() {
             p.remove(id);
         }
-        self.chats.gone(id);
+        // The connection may stay (to pair again), but nothing it said counts any more.
+        self.forget_told(id, link::NOT_PAIRED);
+        if let Some(l) = self.links.get(id) {
+            let _ = l.tx.send(LinkCmd::Unpaired);
+        }
+        for t in &mut self.transfers {
+            if t.key.peer == id && !t.state.finished() {
+                t.state = TransferState::Failed(link::NOT_PAIRED.into());
+                t.finished_at = now_unix();
+            }
+        }
         self.update_known_ips();
         self.queued.remove(id);
         self.save_queue();
@@ -4369,10 +4380,16 @@ impl Core {
     fn drop_device(&mut self, id: &str) {
         self.send_to(id, Msg::Unpair);
         self.remove_paired(id);
-        if let Some(l) = self.links.remove(id) {
-            let _ = l.tx.send(LinkCmd::Close);
-        }
+        self.cut_link(id);
         self.pair_when_up.remove(id);
+    }
+
+    /// Close the connection to a device now.
+    fn cut_link(&mut self, id: &str) {
+        if let Some(l) = self.links.get(id) {
+            let _ = l.tx.send(LinkCmd::Close);
+            self.forget_link(id);
+        }
     }
 
     /// A paired device passed on its list of lost devices.

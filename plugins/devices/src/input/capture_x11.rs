@@ -69,7 +69,11 @@ pub struct Capture {
 
 impl Capture {
     pub fn start(routes: Arc<RwLock<Routes>>, crossed: Crossed) -> Option<Self> {
-        Self::start_with(routes, crossed, false)
+        #[cfg(test)]
+        let every_device = tests::EVERY_DEVICE.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let every_device = false;
+        Self::start_with(routes, crossed, every_device)
     }
 
     /// `every_device`: count XTEST's movement as a mouse's too (only tests do, as they
@@ -780,6 +784,59 @@ mod tests {
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// What [`Capture::start`] gives [`Capture::start_with`], for tests that can't call that
+    /// one themselves. Change it only while holding `X_DISPLAY`.
+    pub(super) static EVERY_DEVICE: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// A device beside this screen is unpaired: the mouse stops at the edge again, and
+    /// nothing typed here goes over there.
+    #[test]
+    fn stays_home_when_the_device_is_unpaired() {
+        use crate::end_to_end::{linked, pair, sb_view, temp, wait_for};
+        use crate::model::Access;
+        use crate::service::Command;
+        if std::env::var_os("DISPLAY").is_none() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return;
+        }
+        let _x = crate::input::X_DISPLAY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fake = Fake::new();
+        let (w, _) = crate::input::x11::screen().unwrap();
+        fake.warp(100, 100);
+        let every_device = |on| EVERY_DEVICE.store(on, std::sync::atomic::Ordering::Relaxed);
+        every_device(true);
+        let (da, db) = (temp("edge-a"), temp("edge-b"));
+        let (a, b, a_id, b_id) = linked(&da, &db);
+        pair(&a, &b, &a_id, &b_id);
+        b.send(Command::SetAccess(a_id.clone(), Access::Control, true));
+        wait_for(&a, &b, "A may control B", |_, _| {
+            sb_view(&a, &b_id, |d| d.screen.is_some())
+        });
+        a.send(Command::PlaceScreen(
+            b_id.clone(),
+            i32::try_from(w).unwrap(),
+            0,
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        a.send(Command::Unpair(b_id.clone()));
+        wait_for(&a, &b, "unpaired", |_, _| {
+            !sb_view(&a, &b_id, |d| d.paired) && !sb_view(&b, &a_id, |d| d.paired)
+        });
+        fake.warp(i16::try_from(w - 1).unwrap(), 100);
+        fake.nudge(5, 0);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        every_device(false);
+        assert!(fake.free(), "nothing holds the mouse and keyboard");
+        assert_eq!(fake.pointer(), (i32::try_from(w - 1).unwrap(), 100));
+        drop((a, b));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
         }
     }
 
