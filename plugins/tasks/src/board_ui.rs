@@ -8,7 +8,7 @@ use hubba_core::egui::{self, Color32, Frame, Key, Margin, RichText, Sense, Strok
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 
 use crate::archive_ui;
-use crate::model::{tag_key, TagInfo};
+use crate::model::{tag_key, Status, TagInfo};
 use crate::TasksPlugin;
 
 /// The "New board" window while it is open.
@@ -642,6 +642,8 @@ fn new_board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 plugin.ui.safety.trash_open = false;
                 plugin.ui.archive_open = false;
                 plugin.ui.versions = None;
+                // A narrow window shows one column: not Done, where nothing is yet.
+                *plugin.ui.shown_column() = Status::Todo;
                 plugin.view.update(|v| v.board = Some(n));
             }
             Err(e) => {
@@ -1119,6 +1121,23 @@ mod tests {
         page.click(pos2(at.right() - 12.0, at.center().y));
         assert_eq!(page.tags(), ["docs"]);
         assert!(page.edit().is_none());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text, see hubba-core's edit.rs
+    fn a_new_board_opens_in_to_do_in_a_narrow_window() {
+        let mut page = Page::new("new-board-column");
+        page.p.ui.board_settings = None;
+        *page.p.ui.shown_column() = Status::Done;
+        page.p.ui.new_board = Some(NewBoard {
+            name: "Orchard".into(),
+            ..NewBoard::new(None)
+        });
+        page.frame(vec![]);
+        page.frame(vec![]);
+        page.key(egui::Key::Enter);
+        assert_eq!(page.p.view.get().board.as_deref(), Some("Orchard"));
+        assert_eq!(*page.p.ui.shown_column(), Status::Todo);
     }
 
     #[test]
