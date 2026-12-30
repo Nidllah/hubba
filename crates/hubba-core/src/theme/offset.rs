@@ -56,8 +56,6 @@ pub static OFFSET: Theme = Theme {
         }),
     },
     glass: Some(GlassLook {
-        picture: include_bytes!("../../assets/themes/offset/background.jpg"),
-        small: include_bytes!("../../assets/themes/offset/background-small.jpg"),
         card: hex(0xFFFFFF),
         side: hex(0xFFD449),
         open: hex(0x233EC5),

@@ -55,8 +55,6 @@ pub static SORBET: Theme = Theme {
         }),
     },
     glass: Some(GlassLook {
-        picture: include_bytes!("../../assets/themes/sorbet/background.jpg"),
-        small: include_bytes!("../../assets/themes/sorbet/background-small.jpg"),
         card: hex(0xFFFFFF),
         side: hex(0xE8F0FF),
         open: hex(0xFFFFFF),

@@ -60,8 +60,6 @@ pub static FOLIO: Theme = Theme {
         }),
     },
     glass: Some(GlassLook {
-        picture: include_bytes!("../../assets/themes/folio/background.jpg"),
-        small: include_bytes!("../../assets/themes/folio/background-small.jpg"),
         card: hex(0xFFFEF6),
         side: hex(0xEAEEDE),
         open: hex(0xC4DEC4),

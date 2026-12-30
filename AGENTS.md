@@ -81,6 +81,8 @@ crates/hubba-app/      The binary `hubba`
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings
   src/glass.rs           The picture behind the page, and its blurred copy the glass shows
+  src/art/               The themes' own pictures behind the page, painted by hubba: paint.rs =
+                           the tools, fjord.rs … = a picture each
   src/backgrounds.rs     Pictures of the person's own behind the page: hubba's copies of them
   src/motion.rs          The computer's "less movement" setting (plugins ask `theme::still`)
   src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
@@ -216,7 +218,9 @@ android/               The Android app, with its own versions: see android/READM
    change of colour.
    A new theme = one file like `theme/fjord.rs` plus its line in `theme::THEMES`; Settings
    and the agents' tool list it from there. Its fonts must allow being shipped (keep the
-   licence beside the file), and its `glass` pictures are JPEGs of 2560x1440 and 320x180. hubba's own two themes are what everything defaults to
+   licence beside the file). One with `glass` also needs a picture behind the page, which
+   hubba paints itself as big as the window: a file like `hubba-app/src/art/fjord.rs` plus
+   its line in `art::painter`. hubba's own two themes are what everything defaults to
    (`Style::PLAIN`, `Details::FULL`): add a style there first, so they never change.
    Editing works the same everywhere: no Save buttons. A field is saved when it is left
    (Enter or a click elsewhere), Esc puts the old value back, an empty name changes

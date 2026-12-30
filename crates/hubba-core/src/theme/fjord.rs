@@ -51,8 +51,6 @@ pub static FJORD: Theme = Theme {
         }),
     },
     glass: Some(GlassLook {
-        picture: include_bytes!("../../assets/themes/fjord/background.jpg"),
-        small: include_bytes!("../../assets/themes/fjord/background-small.jpg"),
         card: hex(0x1E3A52),
         side: hex(0x0D1E2C),
         open: hex(0x46AAD7),

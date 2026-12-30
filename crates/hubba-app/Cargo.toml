@@ -26,6 +26,8 @@ serde_json.workspace = true
 directories.workspace = true
 # The picture behind the page. The tasks plugin has it already.
 image.workspace = true
+# Paints the themes' pictures. The one egui draws letters with, so it takes next to no room.
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "f32_pipeline"] }
 # Picking a picture of your own (the devices plugin has it already).
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 jsonc-parser.workspace = true
