@@ -53,6 +53,14 @@ fn main() {
     if case == "prepare" {
         // Child process of the others: makes their board, so only the case is counted.
         let dir = args.next().expect("folder");
+        // The board sorts by time in whole seconds: made across two of them, other cards
+        // end up on top, and drawing them takes up to 4 % more or less.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_nanos(
+            1_000_000_000 - u64::from(now.subsec_nanos()),
+        ));
         common::fill(&mut common::plugin(std::path::Path::new(&dir)));
         return;
     }
