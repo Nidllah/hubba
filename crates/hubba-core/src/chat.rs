@@ -5,6 +5,8 @@
 //! [`Event`]s as one on that computer. The devices plugin carries them over its encrypted
 //! link ([`ChatHub::carry`]) and lets only devices through that the person allowed.
 
+pub mod phone;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,6 +17,145 @@ use serde_json::Value;
 
 /// Longest text a person can send in one go, in characters.
 pub const LONGEST: usize = 4_000;
+
+/// Longest wish in the person's own words, in characters.
+pub const LONGEST_WISH: usize = 80;
+
+/// How the person wants the assistant to write: a sentence whose gaps they fill in (T-32).
+/// It is kept on the computer with the model, so it is the same from every device.
+///
+/// Only the person changes it: in the window, or with a yes in the chat. No tool does.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Manner {
+    pub in_detail: bool,
+    /// Plain sentences, not bullet points.
+    pub sentences: bool,
+    /// All its questions at once, not one at a time.
+    pub all_questions: bool,
+    pub cheerful: bool,
+    pub emojis: bool,
+    /// One thing more, in their own words.
+    pub own: String,
+}
+
+/// A gap in the sentence, and the words before it.
+pub struct Gap {
+    pub before: &'static str,
+    pub name: &'static str,
+    /// The words for `false` and for `true`.
+    pub words: [&'static str; 2],
+}
+
+/// The sentence, in the order of [`Manner::picks`]. It ends with a full stop.
+pub const GAPS: [Gap; 5] = [
+    Gap {
+        before: "My assistant answers ",
+        name: "Length",
+        words: ["short", "in detail"],
+    },
+    Gap {
+        before: ", in ",
+        name: "Shape",
+        words: ["bullet points", "plain sentences"],
+    },
+    Gap {
+        before: ", asks ",
+        name: "Questions",
+        words: ["one question at a time", "all its questions at once"],
+    },
+    Gap {
+        before: ", sounds ",
+        name: "Tone",
+        words: ["calm and factual", "cheerful"],
+    },
+    Gap {
+        before: " and writes ",
+        name: "Emojis",
+        words: ["without emojis", "with emojis"],
+    },
+];
+
+impl Manner {
+    pub fn picks(&self) -> [bool; 5] {
+        [
+            self.in_detail,
+            self.sentences,
+            self.all_questions,
+            self.cheerful,
+            self.emojis,
+        ]
+    }
+
+    pub fn pick(&mut self, gap: usize, word: bool) {
+        let gaps = [
+            &mut self.in_detail,
+            &mut self.sentences,
+            &mut self.all_questions,
+            &mut self.cheerful,
+            &mut self.emojis,
+        ];
+        if let Some(gap) = gaps.into_iter().nth(gap) {
+            *gap = word;
+        }
+    }
+
+    /// With their own words on one line and not too long, wherever they came from.
+    #[must_use]
+    pub fn tidy(mut self) -> Self {
+        let line = self.own.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.own = line.chars().take(LONGEST_WISH).collect();
+        self
+    }
+
+    /// The same small answer, written like this.
+    pub fn example(&self) -> String {
+        let [tap, dentist] = if self.in_detail {
+            [
+                "Fix the tap: you have started on it",
+                "Book the dentist: it takes five minutes",
+            ]
+        } else {
+            ["Fix the tap", "Book the dentist"]
+        };
+        let [wrench, day, ask] = if self.emojis {
+            ["🔧 ", "📅 ", "💬 "]
+        } else {
+            [""; 3]
+        };
+        let cheer = if self.cheerful {
+            "Good question!\n"
+        } else {
+            ""
+        };
+        let tasks = match (self.sentences, self.in_detail) {
+            (false, _) => format!("• {wrench}{tap}\n• {day}{dentist}"),
+            (true, false) => format!("{wrench}Fix the tap first, then book the dentist."),
+            (true, true) => format!(
+                "{wrench}Fix the tap first, since you have started on it. Then book the dentist, which \
+                 takes five minutes."
+            ),
+        };
+        let more = if self.all_questions {
+            " Are you at home today? Do you have the parts for the tap?"
+        } else {
+            ""
+        };
+        format!("{cheer}{tasks}\n{ask}How much time do you have?{more}")
+    }
+}
+
+/// An answer the person can click instead of writing it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    /// What is sent as the person's words.
+    pub say: String,
+}
+
+/// What the assistant is told when the person says no.
+pub const NO: &str =
+    "the person said no. Don't do it, and don't try another way. Say that it wasn't done.";
 
 /// What the chat asks for.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -30,6 +171,8 @@ pub enum Command {
     Undo(usize),
     /// What came of an [`Event::Use`], or why it wasn't done.
     Used(Result<String, String>),
+    /// The person wants it to write like this from now on.
+    Manner(Manner),
 }
 
 /// What the chat shows.
@@ -45,6 +188,11 @@ pub enum Event {
     Ready,
     /// The next piece of the answer.
     Text(String),
+    /// Answers to its question that can be clicked. They end with the next thing said.
+    Choices(Vec<Choice>),
+    /// How it writes now. `chosen`: the person has picked it. The first thing in a chat, and
+    /// again when it changed there.
+    Manner { manner: Manner, chosen: bool },
     /// The assistant changed something. The number is for [`Command::Undo`].
     Changed(usize, Change),
     /// The change with this number is taken back.
@@ -301,9 +449,94 @@ impl Drop for RemoteChat {
     }
 }
 
+/// The dot or number a line in a list starts with, and the rest of the line.
+pub fn list_mark(line: &str) -> (Option<&str>, &str) {
+    let line = line.trim();
+    if let Some(rest) = ["- ", "* ", "• "].iter().find_map(|m| line.strip_prefix(m)) {
+        return (Some("•"), rest.trim_start());
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    match line[digits..].strip_prefix(". ") {
+        Some(rest) if (1..=2).contains(&digits) => (Some(&line[..=digits]), rest.trim_start()),
+        _ => (None, line),
+    }
+}
+
+/// Split a line at the task keys in it ("HEMS-5"). `true` for a key.
+pub fn parts(line: &str) -> Vec<(&str, bool)> {
+    let mut parts = Vec::new();
+    let mut plain = 0;
+    let mut at = 0;
+    let inside = |c: char| c.is_alphanumeric() || c == '-';
+    while let Some(start) = line[at..].find(inside).map(|n| at + n) {
+        let end = line[start..]
+            .find(|c| !inside(c))
+            .map_or(line.len(), |n| start + n);
+        if is_key(&line[start..end]) {
+            if plain < start {
+                parts.push((&line[plain..start], false));
+            }
+            parts.push((&line[start..end], true));
+            plain = end;
+        }
+        at = end;
+    }
+    if plain < line.len() {
+        parts.push((&line[plain..], false));
+    }
+    parts
+}
+
+fn is_key(word: &str) -> bool {
+    let Some((prefix, number)) = word.split_once('-') else {
+        return false;
+    };
+    (1..=8).contains(&prefix.len())
+        && prefix.starts_with(|c: char| c.is_ascii_uppercase())
+        && (prefix.chars()).all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_lists() {
+        assert_eq!(list_mark("- Paint"), (Some("•"), "Paint"));
+        assert_eq!(list_mark("  2. Paint"), (Some("2."), "Paint"));
+        assert_eq!(list_mark("2028. A year"), (None, "2028. A year"));
+        assert_eq!(list_mark("-5 degrees"), (None, "-5 degrees"));
+    }
+
+    #[test]
+    fn finds_task_keys() {
+        assert_eq!(
+            parts("Se HEMS-5, sen T-1."),
+            [
+                ("Se ", false),
+                ("HEMS-5", true),
+                (", sen ", false),
+                ("T-1", true),
+                (".", false)
+            ]
+        );
+        assert_eq!(parts("e-post åäö 3-4"), [("e-post åäö 3-4", false)]);
+        assert_eq!(parts(""), []);
+    }
+
+    #[test]
+    fn every_pick_changes_the_example() {
+        let mut seen = vec![Manner::default().example()];
+        for (gap, about) in GAPS.iter().enumerate() {
+            let mut manner = Manner::default();
+            manner.pick(gap, true);
+            let text = manner.example();
+            assert!(!seen.contains(&text), "{}", about.name);
+            seen.push(text);
+        }
+    }
 
     #[test]
     fn a_chat_with_a_computer_that_is_gone_ends() {

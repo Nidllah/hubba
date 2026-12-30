@@ -18,12 +18,15 @@ import android.window.OnBackInvokedDispatcher
  */
 class Screen(activity: Activity, ui: Ui, clear: Boolean = false) {
     val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    /** For the [ChatPanel], over the page and under a task that is opened from it. */
+    val chat = FrameLayout(activity).apply { clipToPadding = false }
     /** For a [Card], between the page and what is on top of both. */
     val card = FrameLayout(activity).apply { clipToPadding = false }
     val over = FrameLayout(activity)
     val root = FrameLayout(activity).apply {
         if (!clear) setBackgroundColor(ui.color.page)
         addView(page, FrameLayout.LayoutParams(FILL, FILL))
+        addView(chat, FrameLayout.LayoutParams(FILL, FILL))
         addView(card, FrameLayout.LayoutParams(FILL, FILL))
         addView(over, FrameLayout.LayoutParams(FILL, FILL))
     }
@@ -54,6 +57,8 @@ class Screen(activity: Activity, ui: Ui, clear: Boolean = false) {
                 // (Only when the person writes on the card itself, not in a question on top of it.)
                 val writing = keyboard > bars.bottom && card.findFocus() is EditText
                 card.setPadding(bars.left, bars.top, bars.right, if (writing) keyboard else bars.bottom)
+                val talking = keyboard > bars.bottom && chat.findFocus() is EditText
+                chat.setPadding(bars.left, bars.top, bars.right, if (talking) keyboard else bars.bottom)
                 over.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard))
                 WindowInsets.CONSUMED
             }

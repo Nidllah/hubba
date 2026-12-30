@@ -287,6 +287,16 @@ class Ui(val context: Context, val look: Look = Look.now()) {
         layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { gravity = Gravity.END }
     }.margins(end = 18, bottom = 18)
 
+    /** The other round button, above it: the assistant. */
+    fun bubble(does: () -> Unit) = icon(Icon.CHAT, 26, color.accent).apply {
+        scaleType = ImageView.ScaleType.CENTER
+        contentDescription = "Open the assistant"
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        press(box(color.card, 29, color.line), 29, does = does)
+        elevation = dp(3).toFloat()
+        layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { gravity = Gravity.END }
+    }.margins(end = 18, bottom = 14)
+
     // --- Places --------------------------------------------------------------------------
 
     fun column(vararg inside: View) = LinearLayout(context).apply {
@@ -388,8 +398,9 @@ class Bar(ui: Ui) : View(ui.context) {
 }
 
 /** Beside each other, and on the next line when there is no more room. */
-class Flow(ui: Ui, inside: List<View>) : ViewGroup(ui.context) {
-    private val gap = ui.dp(8)
+class Flow(ui: Ui, inside: List<View>, between: Int = 8, lines: Int = 8) : ViewGroup(ui.context) {
+    private val gap = ui.dp(between)
+    private val under = ui.dp(lines)
 
     init {
         inside.forEach { addView(it, LayoutParams(WRAP, WRAP)) }
@@ -402,7 +413,7 @@ class Flow(ui: Ui, inside: List<View>) : ViewGroup(ui.context) {
             val v = getChildAt(i)
             if (x > 0 && x + v.measuredWidth > wide) {
                 x = 0
-                y += high + gap
+                y += high + under
                 high = 0
             }
             if (put) v.layout(x, y, x + v.measuredWidth, y + v.measuredHeight)

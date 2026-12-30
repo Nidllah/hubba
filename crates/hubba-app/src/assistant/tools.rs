@@ -157,6 +157,11 @@ pub fn changes(tool: &str) -> bool {
     )
 }
 
+/// Does this tool show what people and AIs have written in the tasks? They may ask there.
+pub fn reads_text(tool: &str) -> bool {
+    matches!(tool, "hubba_search" | "tasks_get_task")
+}
+
 /// What the person must say yes to before this is done, if anything. Decided from the call
 /// itself, so that no text on a board can talk the assistant out of asking. An error: what it
 /// is about can't be found, so nobody could say yes to it and it must not be done.

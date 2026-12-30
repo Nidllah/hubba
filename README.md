@@ -70,7 +70,8 @@ A connected AI will:
 - move it to *In progress* when it starts,
 - write a short note at each real step: what it did, what it found, what's left (not for
   every small change),
-- write "Waiting for you: …" in the notes and ask you when it needs you,
+- ask you on the task's card when it can't go on without you (one click on *Answered* when
+  you have),
 - move it to *Done* when it's finished.
 
 Write in a task's notes and the AI reads it before it starts. And hubba is "agents
@@ -103,6 +104,22 @@ reach them; there you get the text to copy.
 
 Then talk to your AI as usual. To check that it works, ask it: *"What's on my hubba
 board?"*
+
+### Or use hubba's own assistant
+
+A small AI model on your own computer can answer questions about your tasks and change them
+for you, in a chat in hubba's corner. It is off from the start. To use it:
+
+1. Install [Ollama](https://ollama.com/download), the free program that runs the model.
+2. Run `ollama pull qwen3.5:9b` in a terminal. It downloads about 7 GB, and the model needs
+   about 8 GB of free graphics memory.
+3. Tick **Settings → AI → Show the assistant's button in the corner**. If something is
+   missing, hubba says so there.
+
+The model is only loaded while the chat is open. To use it from your phone or laptop too,
+open **Devices** on the computer that runs it and tick *Assistant* for that device.
+
+### What your AI is told
 
 Curious what your AI is told? `hubba guide` prints it (the AI gets the same text from
 the `hubba_guide` tool). `hubba tools` lists every tool. Plugins you write explain

@@ -347,6 +347,12 @@ impl Task {
         Some(Waiting { note, question })
     }
 
+    /// The time for a note written at `now`: never before the question it may answer. The
+    /// clock of the device that asked can be ahead, and sync sorts the notes by time.
+    pub(crate) fn next_note_at(&self, now: i64) -> i64 {
+        self.waiting().map_or(now, |w| now.max(w.note.at + 1))
+    }
+
     /// Whole days it has been In progress. `None` in the other columns.
     pub fn days_in_progress(&self, now: i64) -> Option<i64> {
         (self.status == Status::InProgress && !self.is_archived())
@@ -810,7 +816,7 @@ impl Board {
             .chain(self.deleted.iter_mut())
             .find(|t| t.id == id)?;
         let mut note = Note {
-            at,
+            at: t.next_note_at(at),
             author: "me".into(),
             text: text.to_owned(),
             from_device: None,
@@ -1142,6 +1148,14 @@ impl Board {
                 (shown + 1, archived)
             }
         })
+    }
+
+    /// How many tasks on `board`'s columns lack a tag in `filter`, so aren't shown.
+    pub fn hidden_by(&self, board: &str, filter: &[String]) -> usize {
+        let key = tag_key(board);
+        let on = |t: &&Task| self.on_board(t, &key);
+        let hidden = |t: &&Task| !t.is_archived() && !t.has_tags(filter);
+        self.tasks.iter().filter(hidden).filter(on).count()
     }
 
     /// Tasks in one column, in the given order, that have every tag in `filter`.
@@ -2107,8 +2121,10 @@ fn working_loop(it: &str) -> String {
     format!(
         "Move {it} to In progress when you start. At each meaningful step, add a note for me \
          with tasks_add_note: one or two plain sentences on what you did, what you found and what is left. \
-         Save the details an AI needs to carry on with tasks_save_ai_note. If you need my input or are unsure, \
-         add a note that starts with \"Waiting for you:\" and ask me. When {it} is finished, \
+         Save the details an AI needs to carry on with tasks_save_ai_note. Can't you go on without \
+         my answer (my choice, something that can't be undone, something only I can do)? Ask with \
+         tasks_ask_person, don't guess, and do something else meanwhile. Otherwise go on, and say \
+         in a note what you chose. When {it} is finished, \
          add a last note and move {it} to Done."
     )
 }
@@ -2673,7 +2689,7 @@ mod claude_prompt_tests {
         let one = claude_prompt(&[b.get(1).unwrap()]);
         assert!(one.starts_with("Work on hubba task T-1: Fix the tray\n\nIcon is blurry"));
         assert!(one.contains("Move it to In progress") && one.contains("tasks_add_note"));
-        assert!(one.contains("\"Waiting for you:\"") && one.ends_with("move it to Done."));
+        assert!(one.contains("tasks_ask_person") && one.ends_with("move it to Done."));
         let all: Vec<&Task> = b.tasks.iter().collect();
         let many = claude_prompt(&all);
         assert!(many

@@ -40,6 +40,10 @@ fn talk(assistant: &Assistant) {
                 print!("{text}");
                 let _ = io::stdout().flush();
             }
+            Event::Choices(choices) => {
+                let all: Vec<String> = choices.iter().map(|c| format!("[{}]", c.label)).collect();
+                println!("  {}", all.join(" "));
+            }
             Event::Changed(number, change) => {
                 let how = if change.can_undo { " (/undo)" } else { "" };
                 let task = change.task.map_or_default(|t| format!(" [{t}]"));
@@ -48,10 +52,12 @@ fn talk(assistant: &Assistant) {
             }
             Event::Undone(_) => println!("* Taken back"),
             Event::Ask(q) => {
-                let question = format!("{} {}  y = {}, n = {}", q.title, q.about, q.yes, q.no);
+                let about = q.about.replace('\n', "; ");
+                let question = format!("{} {about}  y = {}, n = {}", q.title, q.yes, q.no);
                 assistant.send(Command::Answer(yes(&question)));
             }
-            Event::Use { .. } => {} // only in chats on other devices
+            // Changed in the window, and only in chats on other devices.
+            Event::Manner { .. } | Event::Use { .. } => {}
             Event::Failed(why) => println!("! {why}"),
             Event::Ready => {
                 let Some(text) = read("> ") else {

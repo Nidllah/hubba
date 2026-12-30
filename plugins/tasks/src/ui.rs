@@ -23,7 +23,7 @@ use crate::model::{
     Version, DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
 };
 use crate::sync;
-use crate::view::{can_fold, place, share_room, View, FOLD_RANGE};
+use crate::view::{can_fold, place, share_room, View, FOLD_RANGE, PANEL_RANGE};
 use crate::TasksPlugin;
 use crate::{notes_ui, steps_ui};
 
@@ -81,6 +81,8 @@ pub struct UiState {
     column: Status,
     /// A column edge being dragged (T-176): shown right away, saved on release.
     resize: Option<Resize>,
+    /// The task panel's width while its edge is being dragged, saved on release (T-239).
+    panel: Option<f32>,
     /// Cards on their way to a new place (T-197).
     glide: Glide,
 }
@@ -432,12 +434,16 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let overlay = full < OVERLAY_PANEL_BELOW;
     let page = ui.max_rect();
 
+    let dragged = plugin.ui.panel.take();
     if plugin.ui.selected.is_some() && !overlay {
-        egui::Panel::right("tasks-detail")
-            .resizable(true)
-            .default_size(380.0)
-            // Never more than about half the page, so the board keeps room (T-57).
-            .size_range(300.0..=(ui.available_width() * 0.45).clamp(300.0, 600.0))
+        // Never more than about half the page, so the board keeps room (T-57). A page that
+        // is small for a while doesn't change what is remembered.
+        let most = (full * 0.45).clamp(*PANEL_RANGE.start(), *PANEL_RANGE.end());
+        let wanted = dragged.unwrap_or(plugin.view.get().panel_width());
+        let width = wanted.min(most);
+        let panel = egui::Panel::right("tasks-detail")
+            .resizable(false)
+            .exact_size(width)
             .frame(
                 Frame::new()
                     .fill(p.side)
@@ -448,9 +454,12 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .show_separator_line(p.style.side == SideEdge::Line)
             .show(ui, |ui| {
                 theme::side_edge(ui.painter(), &p, ui.max_rect().expand(20.0));
-                hubba_core::plugin::side_panel(ui.ctx(), ui.max_rect().width() + 40.0);
                 detail_panel(plugin, ui, &p);
-            });
+            })
+            .response
+            .rect;
+        hubba_core::plugin::side_panel(ui.ctx(), panel.width());
+        size_panel(plugin, ui, &p, panel, dragged, most);
     }
 
     Frame::new()
@@ -475,7 +484,10 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         overlay && plugin.ui.selected.is_some(),
     );
     if overlay && shown > 0.0 && plugin.ui.selected.is_some() {
-        let w = (page.width() * 0.9).clamp(280.0, 420.0);
+        // It takes no room from the board here, so it is a bit wider until someone drags it.
+        let wanted = dragged.or(plugin.view.get().panel_width);
+        let most = (page.width() * 0.9).clamp(280.0, *PANEL_RANGE.end());
+        let w = wanted.unwrap_or(OVERLAY_PANEL).min(most);
         let x = page.right() - w * shown;
         hubba_core::plugin::side_panel(ui.ctx(), w * shown);
         let rect =
@@ -502,6 +514,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         ui.set_height(page.height() - 40.0);
                         detail_panel(plugin, ui, &p);
                     });
+                size_panel(plugin, ui, &p, rect, dragged, most);
             });
     }
 
@@ -973,6 +986,8 @@ pub(crate) enum Action {
     ResetFold(Status),
     /// Put these tasks in the archive (T-159).
     Archive(Vec<u64>),
+    /// The person has answered what an AI asks on this task (T-241).
+    Answered(u64),
     /// Move this task to another board (T-184).
     ToBoard(u64, String),
     /// Show the open board's archive.
@@ -1162,23 +1177,36 @@ pub(crate) fn color_picker(
     pick
 }
 
-fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    let mut actions: Vec<Action> = Vec::new();
-    let selected = plugin.ui.selected;
-    let mut glide = std::mem::take(&mut plugin.ui.glide);
-    let board = plugin.board();
-    let view = plugin.view.get();
-    let (data_nr, view_nr) = (plugin.store.generation(), plugin.view.generation());
-    glide.begin(ui.ctx(), board, data_nr, view, view_nr);
-    let shown = view.shown_tags();
-    let lk = p.board;
-    let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
-    let mut column = plugin.ui.column;
-
-    if !view.filter.is_empty() {
+/// Above the board while a tag filter is on: how many tasks it hides, which tags it is, and
+/// a button that clears it. A filter left on looked like lost tasks (T-243).
+fn filter_strip(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    board: &Board,
+    view: &View,
+    actions: &mut Vec<Action>,
+) {
+    if view.filter.is_empty() {
+        return;
+    }
+    let hidden = view
+        .board
+        .as_deref()
+        .map_or(0, |b| board.hidden_by(b, &view.filter));
+    let frame = Frame::new()
+        .fill(p.accent.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.6)))
+        .corner_radius(p.corner.card)
+        .inner_margin(Margin::symmetric(12, 6));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new("Showing only").color(p.muted));
+            // Each text moves to the next line as a whole in a narrow window.
+            let label = |ui: &mut egui::Ui, text| ui.add(egui::Label::new(text).extend());
+            label(ui, RichText::new(hidden_text(hidden)).bold(p).color(p.text));
+            ui.add_space(6.0);
+            label(ui, RichText::new("Showing only").color(p.muted));
             for tag in &view.filter {
                 let r = tag_chip(ui, p, tag, board.tag_color(tag), true);
                 let resp = ui
@@ -1193,12 +1221,40 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            if theme::text_button(ui, "Clear filter", p.size.item, theme::Tone::Link).clicked() {
+            ui.add_space(6.0);
+            if theme::main_button(ui, p, "Clear filter")
+                .on_hover_text("Show all tasks on this board")
+                .clicked()
+            {
                 actions.push(Action::ClearFilter);
             }
         });
-        ui.add_space(8.0);
+    });
+    ui.add_space(8.0);
+}
+
+fn hidden_text(n: usize) -> String {
+    match n {
+        0 => "No tasks hidden by filter".into(),
+        1 => "1 task hidden by filter".into(),
+        n => format!("{n} tasks hidden by filter"),
     }
+}
+
+fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let mut actions: Vec<Action> = Vec::new();
+    let selected = plugin.ui.selected;
+    let mut glide = std::mem::take(&mut plugin.ui.glide);
+    let board = plugin.board();
+    let view = plugin.view.get();
+    let (data_nr, view_nr) = (plugin.store.generation(), plugin.view.generation());
+    glide.begin(ui.ctx(), board, data_nr, view, view_nr);
+    let shown = view.shown_tags();
+    let lk = p.board;
+    let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
+    let mut column = plugin.ui.column;
+
+    filter_strip(ui, p, board, view, &mut actions);
 
     // T-57: in narrow windows cards, headers and tags drew over each other. Now a
     // narrow page shows one column at a time, with a switch above it.
@@ -1623,6 +1679,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 plugin.ui.archive_only = None;
             }
             Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
+            Action::Answered(id) => crate::safety_ui::answered(plugin, ui.ctx(), id),
             Action::ToBoard(id, to) => crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
         }
@@ -1771,7 +1828,8 @@ pub(crate) fn card_list(
 /// What happened to an edge that can be dragged.
 enum Edge {
     Still,
-    /// Dragged: for an edge between columns how far, for a folded column its new height.
+    /// Dragged: for an edge between columns how far, for a folded column its new height,
+    /// for the task panel its new width.
     Moved(f32),
     LetGo,
     /// Double-clicked.
@@ -1818,6 +1876,51 @@ fn column_edge(ui: &egui::Ui, p: &Palette, i: usize, between: egui::Rect) -> Edg
     edge(ui, p, &r, line, egui::CursorIcon::ResizeHorizontal, |pos| {
         pos.x - x
     })
+}
+
+/// The left edge of the open task's panel: drag it to choose how wide it is (T-239).
+fn panel_edge(ui: &egui::Ui, p: &Palette, panel: egui::Rect) -> Edge {
+    let x = panel.left();
+    let r = ui
+        .interact(
+            egui::Rect::from_x_y_ranges(x - 5.0..=x + 5.0, panel.y_range()),
+            egui::Id::unique("tasks-panel-edge"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text("Drag to resize · double-click: the usual width");
+    let line = egui::Rect::from_x_y_ranges(x - 1.5..=x + 1.5, panel.y_range());
+    edge(ui, p, &r, line, egui::CursorIcon::ResizeHorizontal, |pos| {
+        panel.right() - pos.x
+    })
+}
+
+/// Lets the person drag the task panel's edge. `dragged` is what the last frame said, and
+/// `most` what there is room for.
+fn size_panel(
+    plugin: &mut TasksPlugin,
+    ui: &egui::Ui,
+    p: &Palette,
+    panel: egui::Rect,
+    dragged: Option<f32>,
+    most: f32,
+) {
+    match panel_edge(ui, p, panel) {
+        Edge::Moved(to) => {
+            let to = to.clamp(PANEL_RANGE.start().min(most), most);
+            // Not moved, or no room to move: don't touch what is remembered.
+            plugin.ui.panel = if (to - panel.width()).abs() < 0.5 {
+                dragged
+            } else {
+                ui.ctx().request_repaint();
+                Some(to)
+            };
+        }
+        Edge::LetGo if dragged.is_some() => {
+            plugin.view.update(|v| v.set_panel_width(dragged));
+        }
+        Edge::Reset => plugin.view.update(|v| v.set_panel_width(None)),
+        Edge::LetGo | Edge::Still => {}
+    }
 }
 
 /// The bottom edge of a folded column: drag it to choose how much shows (T-176). Its
@@ -2073,6 +2176,8 @@ const MIN_DRAGGED: f32 = 228.0;
 pub const ONE_COLUMN_BELOW: f32 = 3.0 * MIN_COLUMN + 100.0;
 /// Page narrower than this: the task panel slides in over the board.
 const OVERLAY_PANEL_BELOW: f32 = ONE_COLUMN_BELOW + 320.0;
+/// How wide the panel over the board is until someone drags its edge.
+const OVERLAY_PANEL: f32 = 420.0;
 
 const COPY_HINT: &str = "Copy for Claude: the task number, title and description with \
                          \"Lös …, hör av dig om du behöver input\", ready to paste";
@@ -2138,6 +2243,8 @@ pub(crate) struct CardParts {
     key: egui::Rect,
     /// Each tag chip.
     chips: Vec<(egui::Rect, String)>,
+    /// "Answered", under an AI's question (T-241).
+    answered: Option<egui::Rect>,
 }
 
 /// The number of the open task, on its card and in the panel, as the theme shows it.
@@ -2305,32 +2412,31 @@ fn why_no_cards(
 }
 
 /// Under a card's tags: what an AI asks the person (T-196), and how long the task has been
-/// In progress once that is long (T-202).
-fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) {
+/// In progress once that is long (T-202). Returns where "Answered" is.
+fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) -> Option<egui::Rect> {
     /// Longer questions end with "…"; the whole one is in the task's notes.
     const ROWS: usize = 3;
     let bold = |text: String, color| {
         let text = RichText::new(text).size(p.size.small).bold(p).color(color);
         egui::Label::new(text).wrap()
     };
+    let mut answered = None;
     if let Some(w) = t.waiting() {
-        let who = match w.note.author.trim() {
-            "" | "agent" => "An AI",
-            name => name,
-        };
         ui.add_space(2.0);
-        ui.add(bold(format!("{who} is waiting for you"), p.warning));
+        ui.add(bold(who_waits(&w), p.warning));
         if !w.question.is_empty() {
             let font = egui::FontId::proportional(p.size.note);
-            let mut text = w.question.split_whitespace().collect::<Vec<_>>().join(" ");
-            // It followed a colon in the note; here it starts a line.
-            if let Some(first) = text.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
+            let text = w.question.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = capital(text);
             let mut job = egui::text::LayoutJob::simple(text, font, p.text, ui.available_width());
             job.wrap.max_rows = ROWS;
             ui.add(egui::Label::new(job).wrap());
         }
+        let hover = card_id(t).with("answered-hover");
+        let hover = ui.data(|d| d.get_temp::<bool>(hover)).unwrap_or(false);
+        ui.add_space(3.0);
+        answered = Some(answered_button(ui, p, hover));
+        ui.add_space(2.0);
     }
     let days = t.days_in_progress(now_unix()).unwrap_or(0);
     if days >= DAYS_SHOWN {
@@ -2342,6 +2448,73 @@ fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) {
         ui.add_space(2.0);
         ui.add(bold(format!("{days} days in progress"), color));
     }
+    answered
+}
+
+/// A question followed a colon in its note; here it starts a line.
+fn capital(mut text: String) -> String {
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+fn who_waits(w: &crate::model::Waiting<'_>) -> String {
+    let who = match w.note.author.trim() {
+        "" | "agent" => "An AI",
+        name => name,
+    };
+    format!("{who} is waiting for you")
+}
+
+const ANSWERED_HINT: &str = "Takes this mark away. Your AI sees that you have answered, and looks \
+     for the answer in the notes and in your chat";
+
+/// Draws "✓ Answered" (T-241) and returns where. A card isn't made of widgets, so whoever
+/// draws it takes the click.
+fn answered_button(ui: &mut egui::Ui, p: &Palette, hover: bool) -> egui::Rect {
+    Frame::new()
+        .fill(p.warning.gamma_multiply(if hover { 0.3 } else { 0.1 }))
+        .stroke(Stroke::new(
+            1.0,
+            p.warning.gamma_multiply(if hover { 1.0 } else { 0.6 }),
+        ))
+        .corner_radius(p.corner.button)
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            let text = RichText::new("✓ Answered").size(p.size.small).bold(p);
+            ui.add(egui::Label::new(text.color(p.text)).extend());
+        })
+        .response
+        .rect
+}
+
+/// On top of the open task: what an AI asks, all of it, and "Answered". Returns whether that
+/// was clicked.
+fn question_box(ui: &mut egui::Ui, p: &Palette, t: &Task) -> bool {
+    let Some(w) = t.waiting() else {
+        return false;
+    };
+    let frame = Frame::new()
+        .stroke(Stroke::new(1.0, p.warning))
+        .corner_radius(p.corner.card)
+        .inner_margin(Margin::symmetric(12, 10));
+    let button = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(who_waits(&w)).color(p.warning).bold(p));
+        if !w.question.is_empty() {
+            ui.label(capital(w.question.to_owned()));
+        }
+        ui.add_space(4.0);
+        let id = ui.scope_id().with("answered");
+        let hover = ui.read_response(id).is_some_and(|r| r.hovered());
+        let rect = answered_button(ui, p, hover);
+        ui.interact(rect, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(ANSWERED_HINT)
+    });
+    ui.add_space(8.0);
+    button.inner.clicked()
 }
 
 /// A card's priority. "High" may have a label of its own colour behind it.
@@ -2528,10 +2701,14 @@ fn card_body(
             }
         });
     }
-    if !c.old {
-        ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t));
+    let answered = (!c.old)
+        .then(|| ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t)))
+        .and_then(|state| state.inner);
+    CardParts {
+        key,
+        chips,
+        answered,
     }
-    CardParts { key, chips }
 }
 
 /// "‹  In progress 7  ›" above the board when it shows one column at a time: the
@@ -2814,8 +2991,14 @@ fn card(
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     // The task number sits on top of the card: click copies the task for Claude.
     let kr = ui.interact(parts.key, id.with("key"), Sense::click());
+    let ar = (parts.answered).map(|r| ui.interact(r, id.with("answered"), Sense::click()));
+    let on_answered = ar.as_ref().is_some_and(egui::Response::hovered);
     ui.ctx().data_mut(|d| {
-        d.insert_temp(id.with("hover"), resp.hovered() || kr.hovered());
+        d.insert_temp(
+            id.with("hover"),
+            resp.hovered() || kr.hovered() || on_answered,
+        );
+        d.insert_temp(id.with("answered-hover"), on_answered);
         d.insert_temp(id.with("key-hover"), kr.hovered());
     });
     if kr.hovered() {
@@ -2823,6 +3006,12 @@ fn card(
     }
     if kr.on_hover_text(COPY_HINT).clicked() {
         copy(ui, copy_key(t), claude_prompt(&[t]));
+    }
+    if let Some(ar) = ar {
+        let ar = ar.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if ar.on_hover_text(ANSWERED_HINT).clicked() {
+            actions.push(Action::Answered(t.id));
+        }
     }
     resp.dnd_set_drag_payload(t.id);
     if resp.drag_started() {
@@ -3259,6 +3448,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut follow: Option<u64> = None;
     let mut removed_step: Option<String> = None;
     let mut removed_ai_note: Option<String> = None;
+    let mut answered = false;
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -3285,6 +3475,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     });
                 ui.add_space(8.0);
             }
+
+            answered = question_box(ui, p, &task);
 
             if let Some(to) = status_row(ui, p, task.status) {
                 store.update(|b| {
@@ -3421,10 +3613,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     removed_ai_note = store.update(|b| did.apply(b.get_mut(id)?));
                 }
             } else {
-                for (i, n) in task.notes.iter().enumerate().rev() {
-                    let link = notes_ui::note(ui, p, store.get(), &task, i, n);
-                    follow = follow.or(link);
-                }
+                // On top, right above the newest note (T-240): a new one shows under it.
                 // Asked before the field is drawn, so the keys never edit the note itself.
                 let note_id = ui.scope_id().with(("new_note", id));
                 let add_keys =
@@ -3458,6 +3647,13 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let text = std::mem::take(&mut draft.new_note);
                     store.update(|b| b.add_my_note(id, &text, now_unix()));
                     plugin.view.update(|v| v.note_drafts.remove(&id));
+                }
+                if !task.notes.is_empty() {
+                    ui.add_space(8.0);
+                }
+                for (i, n) in task.notes.iter().enumerate().rev() {
+                    let link = notes_ui::note(ui, p, store.get(), &task, i, n);
+                    follow = follow.or(link);
                 }
             }
 
@@ -3500,6 +3696,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     if let Some(step) = removed_step {
         crate::safety_ui::step_removed(plugin, ui.ctx(), id, step);
+    }
+    if answered {
+        crate::safety_ui::answered(plugin, ui.ctx(), id);
     }
     if let Some(note) = removed_ai_note {
         crate::safety_ui::ai_note_removed(plugin, ui.ctx(), id, note);
@@ -3616,6 +3815,120 @@ mod tests {
         for c in text.chars() {
             frame(p, ctx, vec![egui::Event::Text(c.into())]);
         }
+    }
+
+    /// The mouse takes hold at `from` and lets go at `to`, in a window this wide.
+    fn drag(p: &mut TasksPlugin, ctx: &egui::Context, window: f32, from: f32, to: f32) {
+        let button = |x, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(x, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let at = |x| egui::Event::PointerMoved(egui::pos2(x, 400.0));
+        for event in [
+            at(from),
+            button(from, true),
+            at(f32::midpoint(from, to)),
+            at(to),
+            button(to, false),
+        ] {
+            frame_of(p, ctx, window, vec![event]);
+        }
+    }
+
+    /// Draws the page; returns how wide the open task's panel is.
+    fn frame_of(p: &mut TasksPlugin, ctx: &egui::Context, w: f32, events: Vec<egui::Event>) -> f32 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        let mut full = ctx.run_ui(input, |ui| {
+            p.ui(ui);
+            width = hubba_core::plugin::take_side_panel(ui.ctx());
+        });
+        full.textures_delta.clear();
+        width.round()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn the_open_tasks_panel_stays_as_wide_as_it_was_dragged() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("panel-width");
+        p.ui.selected = Some(1);
+        let ctx = egui::Context::default();
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 380.0);
+        drag(&mut p, &ctx, 1600.0, 1220.0, 1050.0);
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 550.0);
+
+        // hubba is started again, first in windows with less room.
+        let mut p = TasksPlugin::new(&hubba_core::PluginContext::new(&dir));
+        p.ui.selected = Some(1);
+        let ctx = egui::Context::default();
+        assert_eq!(frame_of(&mut p, &ctx, 1200.0, vec![]), 540.0);
+        // No room to make it wider: a try doesn't make it narrower the next time.
+        drag(&mut p, &ctx, 1200.0, 660.0, 400.0);
+        // Over the board, where it slides in.
+        for _ in 0..60 {
+            frame_of(&mut p, &ctx, 600.0, vec![]);
+        }
+        assert_eq!(frame_of(&mut p, &ctx, 600.0, vec![]), 540.0);
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 550.0);
+        p.ui.selected = None;
+        frame_of(&mut p, &ctx, 1600.0, vec![]);
+        p.ui.selected = Some(2);
+        assert_eq!(frame_of(&mut p, &ctx, 1600.0, vec![]), 550.0, "every task");
+        // It can be dragged over the board too.
+        for _ in 0..60 {
+            frame_of(&mut p, &ctx, 1000.0, vec![]);
+        }
+        drag(&mut p, &ctx, 1000.0, 450.0, 600.0);
+        assert_eq!(frame_of(&mut p, &ctx, 1000.0, vec![]), 400.0);
+        assert_eq!(p.view.get().panel_width, Some(400.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// "Answered" (T-241): one click ends the mark, in the open task and on the card, and
+    /// doesn't open the task. "Undo" brings the question back.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn one_click_says_that_a_question_is_answered() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("answered");
+        let ctx = egui::Context::default();
+        let ask = serde_json::json!({"id": 1, "question": "2 or 3 days?"});
+        let waits = |p: &TasksPlugin| p.board().get(1).unwrap().waiting().is_some();
+        // (Whether the task is open, and where to look for the button.)
+        for (open, x) in [(None, 60.0), (Some(1), 950.0)] {
+            p.call_tool("ask_person", ask.clone()).unwrap();
+            assert!(waits(&p));
+            p.ui.selected = open;
+            frame(&mut p, &ctx, vec![]);
+            let mut y = 60.0;
+            while waits(&p) && y < 500.0 {
+                // Elsewhere on the card a click opens the task, or closes it.
+                p.ui.selected = open;
+                click(&mut p, &ctx, egui::pos2(x, y));
+                y += 8.0;
+            }
+            assert!(!waits(&p), "no button with {open:?} open");
+            assert_eq!(p.ui.selected, open);
+            let undo = egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            frame(&mut p, &ctx, vec![undo]);
+            assert!(waits(&p), "undone");
+            assert_eq!(p.board().get(1).unwrap().notes.len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The first task is open with the cursor in its description, where "a" was written.
@@ -3820,6 +4133,26 @@ mod tests {
         assert_eq!(todo(&b, &view), None);
         view.filter = vec!["api".into()];
         assert_eq!(todo(&b, &view), Some("No cards with these tags"));
+    }
+
+    #[test]
+    fn a_filter_says_how_many_tasks_it_hides() {
+        let mut b = Board::default();
+        b.create_board("Web").unwrap();
+        b.create_board("Garden").unwrap();
+        for tags in [&["Web", "api"][..], &["Web"], &["Web", "docs"], &["Garden"]] {
+            b.create("x").tags = tags.iter().map(|t| (*t).to_owned()).collect();
+        }
+        let hidden = |b: &Board, tags: &[&str]| {
+            let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
+            super::hidden_text(b.hidden_by("web", &tags))
+        };
+        assert_eq!(hidden(&b, &["API"]), "2 tasks hidden by filter");
+        assert_eq!(hidden(&b, &["api", "docs"]), "3 tasks hidden by filter");
+        assert_eq!(hidden(&b, &[]), "No tasks hidden by filter");
+        // One in the archive isn't on the board, with or without the filter.
+        b.get_mut(2).unwrap().archived = Some(true);
+        assert_eq!(hidden(&b, &["api"]), "1 task hidden by filter");
     }
 
     #[test]

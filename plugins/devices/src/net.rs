@@ -816,7 +816,7 @@ mod mac_text {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "phone")))]
 mod os {
     use std::ptr::null;
 

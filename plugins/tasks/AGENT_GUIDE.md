@@ -1,9 +1,9 @@
-The task boards are where the person keeps track of work. hubba's developer recommends one board per project (the person decides). The person has the overview there; you do the work and keep the board up to date. Working on a project that has no board yet? Create one named after the project (tasks_create_board), tell the person, and pass the board's name as `board` to every task you create. When you work on something for the person (more than a quick answer):
-1. Find its task on the project's board (tasks_list_tasks with `board`). Not there? Create it (tasks_create_task), with at least one tag for the kind of work, from the board's own tags (tasks_list_tags).
+The person keeps track of work on task boards. Recommended: one board per project (the person decides). You do the work and keep the board up to date. Your project has no board? Create one named after it (tasks_create_board), tell the person, and pass its name as `board` to every task you create. When you work on something for the person (more than a quick answer):
+1. Find its task on the project's board (tasks_list_tasks with `board`). Not there? Create it (tasks_create_task) with a tag for the kind of work, one of the board's own (tasks_list_tags).
 2. Read it (tasks_get_task): `notes` may hold the person's comments, `ai_notes` earlier context.
 3. Starting: tasks_update_task with status "in_progress".
-4. At each meaningful step, two texts: tasks_add_note (author: your name), 1-2 plain sentences for the person on what is done and left; tasks_save_ai_note, the details an AI needs.
-5. Need the person? Keep it in progress, add a note that starts with "Waiting for you:", and ask them.
+4. At each meaningful step, two texts: tasks_add_note (author: your name), 1-2 plain sentences for the person: what is done, what is left; tasks_save_ai_note, the details an AI needs.
+5. Can you go on without an answer? Yes: go on, and note what you chose. No (their taste or choice, can't be undone, or only they can do it): tasks_ask_person, one question. Don't guess: do something else meanwhile. Answered? Note it.
 6. Finished: a last note, then status "done".
 
 ### What a task has
@@ -67,7 +67,7 @@ The same moment, written twice:
 Good notes:
 - "Done: login now remembers the user. Left: tests for logout."
 - "Found: the crash comes from an empty config file."
-- "Waiting for you: should old accounts be moved too?" (a question to the person is always a note, never an AI note)
+- "Waiting for you: should old accounts be moved too?" (tasks_ask_person writes this one)
 
 Good AI notes:
 - Give each one a title that says what it is about, and use the same few: "Goal", "Decided", "Setup", "Tried", "Next". A title that is there already gets the new text instead of the old one, so an AI note says how things are now. It isn't a log.
@@ -86,16 +86,28 @@ Old notes that are too long:
 - Notes the person wrote are never changed. A note signed with a name that isn't an AI's may hold the person's words, so the tool refuses that too. Leave it as it is, and don't write a new note in its place.
 - Wrong note, or something important missing? tasks_shorten_note with `undo` shows the whole note again.
 
-### When you wait for the person
+### When you need the person
 
-- A newest note that starts with "Waiting for you:" makes the card stand out on the board, with your name and your question, and the column says "1 waiting for you". So put one clear question in it, short enough to read on a card.
-- It stops when anyone adds a newer note, or the task is done. Did the person answer you in the chat? Add a note with the answer right away, or the card keeps asking.
-- Look for answers when you come back to a project: tasks_list_tasks shows `waiting_for_person` on every task still waiting. A question that is gone was answered: read the newest notes with tasks_get_task.
+Ask yourself one thing: can I go on without an answer?
+
+- **Yes**: go on, and say in a note what you chose. The person can change it later.
+- **No**: ask with tasks_ask_person. One clear question, short enough to read on a card. Don't guess the answer. Leave that part and do something else meanwhile.
+
+"No" means one of these three, nothing else:
+- It is the person's choice or taste: "Should the button be blue or green?"
+- It can't be undone: "Can I delete the old accounts for good?"
+- Only the person can do it: "Can you restart the PC and tell me if hubba opens?"
+
+What happens then:
+- The card stands out with your name and your question, and the column says "1 waiting for you". (It is a note that starts with "Waiting for you:". One you write yourself works the same way.)
+- Any newer note takes the question off the card, and so does finishing the task. Did the person answer, in the chat or anywhere else? Write the answer in a note at once, or the card keeps asking. Need them again later? Ask again.
+- The person can press *Answered* on the card. That says that they answered, not what: the task then has `person_answered`, and the log a note "Answered" by "me". Look for the answer in the task, its notes and your chat. Found nothing? Ask again, don't guess.
+- Back in a project: tasks_list_tasks shows `waiting_for_person` on every task still waiting. A question that is gone was answered: read the newest notes with tasks_get_task.
 
 ### Keep the board true without being asked
 
 The person plans from the board and may not be watching you. Update it at the moment something changes, not at the end of the day, and don't wait to be told:
-- Before you stop or end your turn, check each task you touched: right column, a short note about where it stands, AI notes that let another AI go on from here, a "Waiting for you:" note if you need an answer.
+- Before you stop or end your turn, check each task you touched: right column, a short note about where it stands, AI notes that let another AI go on from here, a question (tasks_ask_person) if you need an answer.
 - The person sees how long a task has been in progress once that is 3 days (`days_in_progress`). Not working on it any more? Say why in a note and move it back to "todo".
 - When something was forgotten, an answer has a `reminder`. Do what it says if it is about your work. Each one comes only once.
 
@@ -110,5 +122,5 @@ Tasks are synced between the person's paired computers. tasks_get_task and tasks
 - tasks_delete_board deletes a board AND all its tasks (they wait in the trash together; tasks_restore_board brings them back). Only when the person asks for that board to go.
 - Did something go wrong on a board (tasks deleted or overwritten by mistake)? tasks_list_board_versions shows its older versions and tasks_look_at_board_version what one would bring back. Tell the person, and call tasks_restore_board_version only when they say yes. Newer tasks and notes stay.
 - Conflicts: when a task was changed on two computers before they could sync, both versions are kept (tasks_list_conflicts). Ask the person which one to keep unless it is obvious, then call tasks_resolve_conflict.
-- tasks_get_board_view and tasks_set_board_view only change how the board looks on this computer (filter, sort, Done folded or not, column sizes, notes on cards). Leave them alone unless the person asks.
+- tasks_get_board_view and tasks_set_board_view only change how the board looks on this computer (filter, sort, Done folded or not, column and panel sizes, notes on cards). Leave them alone unless the person asks.
 - tasks_add_image attaches a picture to a task, e.g. a screenshot of your result.

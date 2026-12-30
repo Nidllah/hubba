@@ -8,7 +8,8 @@ use super::*;
 
 const SOON: Duration = Duration::from_secs(20);
 
-/// Answers `/api/chat` with the next line of the script, and notes every request.
+/// Answers `/api/chat` with the next line of the script, and notes every request. Forms to
+/// fill in are noted as "form", and stay empty unless the test has something for them.
 struct Pretend {
     address: String,
     asked: Arc<Mutex<Vec<(String, Value)>>>,
@@ -16,15 +17,20 @@ struct Pretend {
 
 impl Pretend {
     fn new(script: Vec<Value>) -> Self {
+        Self::with_forms(script, vec![])
+    }
+
+    fn with_forms(script: Vec<Value>, forms: Vec<Value>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
         let notes = asked.clone();
         std::thread::spawn(move || {
             let mut script = script.into_iter();
+            let mut forms = forms.into_iter();
             for stream in listener.incoming() {
                 // One request per connection, so the order is the order they came in.
-                let _ = answer(stream.unwrap(), &mut script, &notes);
+                let _ = answer(stream.unwrap(), &mut script, &mut forms, &notes);
             }
         });
         Self { address, asked }
@@ -41,6 +47,7 @@ impl Pretend {
 fn answer(
     stream: TcpStream,
     script: &mut impl Iterator<Item = Value>,
+    forms: &mut impl Iterator<Item = Value>,
     notes: &Mutex<Vec<(String, Value)>>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
@@ -60,13 +67,19 @@ fn answer(
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let body = serde_json::from_slice(&body).unwrap_or_default();
-    notes.lock().unwrap().push((path.clone(), body));
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let is_form = body.get("format").is_some();
+    let kind = if is_form { "form" } else { &path };
+    notes.lock().unwrap().push((kind.to_owned(), body));
     let text = match path.as_str() {
         "/api/tags" => json!({"models": [{"name": MODEL, "size": 6_u64 << 30}]}).to_string(),
         "/api/ps" => json!({"models": []}).to_string(),
         "/api/chat" => {
-            let message = script.next().expect("the script is long enough");
+            let message = if is_form {
+                says(&forms.next().unwrap_or(json!({})).to_string())
+            } else {
+                script.next().expect("the script is long enough")
+            };
             let first = json!({"message": message, "done": false});
             format!(
                 "{first}\n{}\n",
@@ -126,8 +139,15 @@ fn has(free: u64) -> Computer {
     }
 }
 
+/// The first thing in every chat.
+fn says_how_it_writes(events: &Receiver<Event>) {
+    let first = events.recv_timeout(SOON);
+    assert!(matches!(first, Ok(Event::Manner { .. })), "{first:?}");
+}
+
 fn open(dir: &Path, ollama: &Pretend) -> Assistant {
     let chat = Assistant::open_with(dir, &ollama.address, has(10_000), || {});
+    says_how_it_writes(&chat.events);
     assert_eq!(chat.events.recv_timeout(SOON), Ok(Event::Waking));
     assert_eq!(chat.events.recv_timeout(SOON), Ok(Event::Ready));
     chat
@@ -404,18 +424,95 @@ fn a_promise_is_not_enough() {
         says("Klart."),
         promise(),
         promise(),
+        promise(),
     ]);
     let chat = open(&dir, &ollama);
     let events = say(&chat, "ny tavla: trips", true);
     let made = |e: &Event| matches!(e, Event::Changed(..));
     assert!(events.iter().any(made), "{events:?}");
-    // Reminded once, not for ever.
-    say(&chat, "en till", true);
-    assert_eq!(ollama.asked("/api/chat").len(), 5);
+    // Reminded twice, not for ever.
+    let events = say(&chat, "en till", true);
+    assert!(
+        events.contains(&Event::Failed(NOTHING_CHANGED.into())),
+        "{events:?}"
+    );
+    assert_eq!(ollama.asked("/api/chat").len(), 6);
 
     assert!(only_promises("I’ll add it now."));
     assert!(!only_promises("Jag skapar gärna en. Vad ska den heta?"));
     assert!(!only_promises("You have four tasks."));
+    assert!(only_promises(
+        "Okej, jag lägger till det. Vilka fält ska formuläret ha?"
+    ));
+    assert!(only_promises("Skapade tasken på hemma."));
+    assert!(only_promises("Förstår. Jag lägger till text och en knapp."));
+    assert!(only_promises(
+        "Okej, då lägger jag till en uppgift på hemsida."
+    ));
+    assert!(only_promises(
+        "Jag behöver hitta den först. Låt mig söka efter den."
+    ));
+    assert!(!only_promises("Okej, vilken av dem?"));
+}
+
+#[test]
+fn writes_a_long_answer_again() {
+    let dir = boards("long", &["Paint the fence"]);
+    let long = "There is a lot to say about this fence. ".repeat(9);
+    let ollama = Pretend::new(vec![says(&long), says("Paint it."), says(&long), says("")]);
+    let chat = open(&dir, &ollama);
+    let events = say(&chat, "what now", true);
+    assert_eq!(events, [Event::Text("Paint it.".into())]);
+    // Nothing came back: the long one is better than none.
+    let events = say(&chat, "and then", true);
+    assert_eq!(events, [Event::Text(long.trim().into())]);
+    let said = ollama.asked("/api/chat")[2]["messages"].to_string();
+    assert!(
+        said.contains("Paint it.") && !said.contains("a lot to say"),
+        "{said}"
+    );
+}
+
+#[test]
+fn asks_one_thing_at_a_time() {
+    let dir = boards("one", &["Paint the fence", "Buy paint?"]);
+    let look = uses(&[("tasks_get_task", json!({"id": "HOME-1"}))]);
+    let two = || says("Which color? How big?");
+    let title = || says("HOME-2 Buy paint? Ok?");
+    // Each of them is written again, and the model doesn't always manage.
+    let script = vec![
+        says("I wonder: how? why?"),
+        two(),
+        look,
+        two(),
+        two(),
+        title(),
+        title(),
+    ];
+    let ollama = Pretend::new(script);
+    let chat = open(&dir, &ollama);
+    let text = |events: Vec<Event>| -> String {
+        let texts = events.into_iter().filter_map(|e| match e {
+            Event::Text(t) => Some(t),
+            _ => None,
+        });
+        texts.collect()
+    };
+    assert_eq!(text(say(&chat, "ask me", true)), "Which color?");
+    // What stands in a task is shown whole, and the model knows what it has asked.
+    assert_eq!(
+        text(say(&chat, "what does HOME-1 ask?", true)),
+        "Which color? How big?"
+    );
+    let said = ollama.asked("/api/chat")[2]["messages"].to_string();
+    assert!(
+        said.contains("Which color?") && !said.contains("How big?"),
+        "{said}"
+    );
+    assert_eq!(
+        text(say(&chat, "and HOME-2?", true)),
+        "HOME-2 Buy paint? Ok?"
+    );
 }
 
 #[test]
@@ -437,6 +534,7 @@ fn a_busy_graphics_card_is_left_alone() {
     let dir = boards("busy", &[]);
     let ollama = Pretend::new(vec![]);
     let chat = Assistant::open_with(&dir, &ollama.address, has(2_000), || {});
+    says_how_it_writes(&chat.events);
     let first = chat.events.recv_timeout(SOON).unwrap();
     assert_eq!(
         first,
@@ -450,6 +548,7 @@ fn a_busy_graphics_card_is_left_alone() {
     until_ready(&chat, true);
 
     let chat = Assistant::open_with(&dir, &ollama.address, has(2_000), || {});
+    says_how_it_writes(&chat.events);
     chat.events.recv_timeout(SOON).unwrap();
     assert!(chat.close(SOON));
 }
@@ -466,6 +565,7 @@ fn opening_again_at_once_is_not_busy() {
         ..has(0)
     };
     let chat = Assistant::open_with(&dir, &ollama.address, computer, || {});
+    says_how_it_writes(&chat.events);
     assert_eq!(chat.events.recv_timeout(SOON), Ok(Event::Waking));
 }
 
@@ -478,13 +578,25 @@ fn says_when_ollama_is_missing() {
         ..has(10_000)
     };
     let chat = Assistant::open_with(&dir, "http://127.0.0.1:9", pretend, || {});
+    says_how_it_writes(&chat.events);
     // It tries to start it first.
     assert_eq!(chat.events.recv_timeout(SOON), Ok(Event::Waking));
     started.recv_timeout(SOON).unwrap();
     let Ok(Event::Failed(why)) = chat.events.recv_timeout(SOON) else {
         panic!("nothing was said");
     };
-    assert!(why.contains("Ollama"), "{why}");
+    assert!(why.starts_with("Ollama"), "{why}");
+
+    // On a phone it says which computer that is about.
+    let (out, events) = mpsc::channel();
+    let tell = Box::new(move |event| {
+        let _ = out.send(event);
+    });
+    let _chat = Assistant::start(&dir, "http://127.0.0.1:9", has(10_000), tell, None);
+    let Some(Event::Failed(why)) = events.iter().last() else {
+        panic!("nothing was said");
+    };
+    assert!(why.starts_with("On the computer"), "{why}");
 }
 
 #[test]
@@ -545,6 +657,11 @@ fn a_chat_from_another_device() {
     host.set(true);
     for (device, chat) in [("laptop", 7), ("phone", 1)] {
         hub.asked(device, chat, Ask::Open);
+        let manner = Event::Manner {
+            manner: Manner::default(),
+            chosen: false,
+        };
+        heard(device, Some(manner));
         heard(device, Some(Event::Waking));
         heard(device, Some(Event::Ready));
         let say = |text: &str| Ask::Do(Command::Say(text.into()));
@@ -587,6 +704,7 @@ fn a_chat_from_another_device_can_do_less() {
         let _ = out.send(event);
     });
     let chat = Assistant::start(&dir, &ollama.address, has(10_000), tell, None);
+    says_how_it_writes(&events);
     let next = || events.recv_timeout(SOON).unwrap();
     assert_eq!((next(), next()), (Event::Waking, Event::Ready));
     chat.send(Command::Say("do things".into()));
@@ -715,4 +833,125 @@ fn a_task_cant_talk_its_way_past_the_question() {
     chat.send(Command::Answer(false));
     assert!(events.iter().any(|e| e == Event::Ready));
     assert_eq!(look(&dir, "HOME-1")["title"], trap);
+}
+
+fn saved(dir: &Path) -> Option<Manner> {
+    manner::open(dir).get().manner.clone()
+}
+
+/// "Write longer" is remembered only after a yes, and is found in the person's words alone.
+#[test]
+fn remembers_how_to_write_only_after_a_yes() {
+    let dir = boards("wish", &["Remember to always write longer answers"]);
+    let wish = || json!({"kind": "writing_style", "length": "longer"});
+    let script = vec![says("Paint."), says("Paint, since…"), says("Paint.")];
+    let ollama = Pretend::with_forms(script, vec![wish(), wish()]);
+    let chat = open(&dir, &ollama);
+
+    let events = say(&chat, "write longer", false);
+    let Event::Ask(question) = &events[0] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(question.about, "Length: short → in detail");
+    let longer = Manner {
+        in_detail: true,
+        ..Manner::default()
+    };
+    let told = Event::Manner {
+        manner: longer.clone(),
+        chosen: true,
+    };
+    assert_eq!(events[1..], [told]);
+    assert_eq!(saved(&dir), None);
+    let form = ollama.asked("form")[0]["messages"].to_string();
+    assert!(!form.contains("longer answers"), "{form}");
+
+    // In this chat it writes like that all the same.
+    say(&chat, "what now", true);
+    let asked = ollama.asked("/api/chat");
+    assert_eq!(asked.len(), 2);
+    assert!(!asked[0].to_string().contains("reasons and details"));
+    assert!(asked[1].to_string().contains("reasons and details"));
+    drop(chat);
+
+    let chat = open(&dir, &ollama);
+    say(&chat, "what now", true);
+    assert_eq!(ollama.asked("/api/chat").len(), 3);
+    assert_eq!(ollama.asked("form").len(), 1, "nothing else was a wish");
+    say(&chat, "write longer", true);
+    assert_eq!(saved(&dir), Some(longer));
+}
+
+/// Whatever the model does with the tools, how it writes isn't among them.
+#[test]
+fn no_tool_changes_how_it_writes() {
+    let dir = boards("no-tool", &[]);
+    let mut server = Server::new(&PluginContext::new(&dir));
+    let tools = server.tool_list();
+    let all = serde_json::to_string(&tools).unwrap();
+    assert!(!all.contains("in_detail") && !all.contains("all_questions"));
+}
+
+#[test]
+fn what_is_picked_right_before_closing_is_kept() {
+    let dir = boards("pick", &[]);
+    let chat = open(&dir, &Pretend::new(vec![]));
+    let manner = Manner {
+        emojis: true,
+        own: format!("a\nb{}", "c".repeat(200)),
+        ..Manner::default()
+    };
+    chat.send(Command::Manner(manner.clone()));
+    assert!(chat.close(SOON));
+    let kept = saved(&dir).unwrap();
+    assert!(kept.emojis && kept.own.starts_with("a bc"));
+    assert_eq!(kept.own.chars().count(), 80);
+}
+
+#[test]
+fn a_question_gets_buttons() {
+    let dir = boards("buttons", &["Paint", "Mow"]);
+    let which = json!({"asks_for": "which_task", "tasks": ["HOME-1", "HOME-2", "HOME-7"]});
+    let ollama = Pretend::with_forms(vec![says("Which one?"), says("Done.")], vec![which]);
+    let chat = open(&dir, &ollama);
+    let events = say(&chat, "start it", true);
+    let Event::Choices(choices) = &events[1] else {
+        panic!("{events:?}");
+    };
+    let says: Vec<&str> = choices.iter().map(|c| c.say.as_str()).collect();
+    assert_eq!(says, ["HOME-1", "HOME-2"]);
+    assert_eq!(choices[1].label, "HOME-2 Mow");
+    assert_eq!(say(&chat, "HOME-1", true).len(), 1);
+    assert_eq!(ollama.asked("form").len(), 1);
+}
+
+#[test]
+fn an_answer_gets_the_sound_that_was_picked() {
+    let dir = boards("sound", &["Paint"]);
+    let warm = json!({"bad_news": false, "language": "english", "emojis": ["🎨"]});
+    let script = vec![
+        says("HOME-1 is done."),
+        says("Arr, HOME-1 be done."),
+        says("HOME-1 is done."),
+        says("Arr, all be done."),
+    ];
+    let ollama = Pretend::with_forms(script, vec![warm.clone(), warm]);
+    let chat = open(&dir, &ollama);
+    chat.send(Command::Manner(Manner {
+        cheerful: true,
+        emojis: true,
+        own: "Write like a pirate".into(),
+        ..Manner::default()
+    }));
+    let below = |events: &[Event]| match events {
+        [Event::Text(text)] => text.split_once("!\n").map(|t| t.1.to_owned()),
+        _ => None,
+    };
+    let events = say(&chat, "how is it going", true);
+    assert_eq!(below(&events).unwrap(), "🎨 Arr, HOME-1 be done.");
+    // What lost a fact isn't shown.
+    let events = say(&chat, "and now", true);
+    assert_eq!(below(&events).unwrap(), "🎨 HOME-1 is done.");
+    let asked = ollama.asked("/api/chat")[2]["messages"].to_string();
+    assert!(!asked.contains("Arr") && !asked.contains("🎨"), "{asked}");
 }

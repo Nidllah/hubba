@@ -30,6 +30,10 @@ pub enum Ask {
     Open {
         task: Option<String>,
     },
+    /// Which task has this key ("HEMM-5")?
+    Find {
+        key: String,
+    },
     /// A new task on the open board. `text` may have "#bug !high" in it.
     New {
         text: String,
@@ -81,6 +85,11 @@ pub enum Ask {
     Note {
         task: String,
         text: String,
+    },
+    /// The person has answered what an AI asks (T-241); `on: false` takes that back.
+    Answered {
+        task: String,
+        on: bool,
     },
     ToBoard {
         task: String,
@@ -181,6 +190,10 @@ impl PhoneTasks {
                 }
                 Ok(task)
             }
+            Ask::Find { key } => {
+                let task = self.plugin.board().linked(&key).ok_or(GONE)?;
+                Ok(Some(task.uid.clone()))
+            }
             Ask::New { text } => self.create(&text).map(Some),
             Ask::Write {
                 task,
@@ -233,6 +246,17 @@ impl PhoneTasks {
                     .store
                     .update(|b| b.add_my_note(id, &text, now_unix()));
                 self.plugin.view.update(|v| v.note_drafts.remove(&id));
+                Ok(Some(task))
+            }
+            Ask::Answered { task, on } => {
+                let id = self.id(&task).ok_or(GONE)?;
+                self.plugin.store.update(|b| {
+                    if on {
+                        b.answered(id);
+                    } else {
+                        b.not_answered(id);
+                    }
+                });
                 Ok(Some(task))
             }
             Ask::ToBoard { task, board } => {
@@ -655,6 +679,20 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // files
+    fn finds_a_task_by_its_key() {
+        let mut p = Pair::new("find");
+        p.computer.1.refresh();
+        p.meet();
+        let (key, uid) = {
+            let t = p.pc("Water the tomatoes");
+            (t.key(), t.uid.clone())
+        };
+        assert_eq!(p.ask(&json!({"t": "find", "key": key})), Ok(Some(uid)));
+        assert!(p.ask(&json!({"t": "find", "key": "NOPE-1"})).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // files
     fn a_new_phone_gets_the_boards_and_changes_nothing() {
         let mut p = Pair::new("new");
         p.computer.1.refresh();
@@ -780,6 +818,39 @@ mod tests {
         p.ask(&json!({"t": "open", "task": null})).unwrap();
         p.meet();
         assert_eq!(p.pc("Water the tomatoes").notes.len(), 2);
+    }
+
+    /// T-241. The computer's clock is an hour ahead of the phone's: the answer still comes
+    /// after the question, on both.
+    #[test]
+    #[cfg_attr(miri, ignore)] // files
+    fn answered_on_the_phone() {
+        let mut p = Pair::new("answered");
+        p.meet();
+        let key = p.pc("Water the tomatoes").key();
+        let ask =
+            json!({"id": key, "board": "Garden", "question": "Rain water?", "author": "Claude"});
+        p.computer.1.call_tool("ask_person", ask).unwrap();
+        p.computer
+            .1
+            .store
+            .update(|b| b.tasks[0].notes[0].at += 3600);
+        p.meet();
+        let uid = p.pc("Water the tomatoes").uid.clone();
+        let card = |p: &Pair| p.state()["columns"]["todo"][0]["waiting"]["question"].clone();
+        assert_eq!(card(&p), "Rain water?");
+        p.ask(&json!({"t": "answered", "task": uid, "on": true}))
+            .unwrap();
+        assert!(card(&p).is_null());
+        p.meet();
+        let t = p.pc("Water the tomatoes");
+        assert!(t.waiting().is_none(), "{:?}", t.notes);
+        assert_eq!(t.notes[1].author, "me");
+        p.ask(&json!({"t": "answered", "task": uid, "on": false}))
+            .unwrap();
+        p.meet();
+        assert!(p.pc("Water the tomatoes").waiting().is_some(), "undone");
+        assert_eq!(card(&p), "Rain water?");
     }
 
     #[test]

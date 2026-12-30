@@ -21,6 +21,7 @@ use hubba_core::PluginContext;
 use serde::{Deserialize, Serialize};
 
 use crate::battery::Battery;
+use crate::model::Access;
 use crate::net::Kind;
 use crate::service::{
     Command, DeviceView, Pairing, Service, TransferKey, TransferState, TransferView, Whereabouts,
@@ -145,7 +146,8 @@ fn around() -> MutexGuard<'static, Around> {
     AROUND.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn changed() {
+/// Something the screen shows has changed: [`wait`] ends.
+pub fn changed() {
     around().version += 1;
     CHANGED.notify_all();
 }
@@ -239,6 +241,26 @@ pub(crate) mod os {
     }
 }
 
+impl hubba_core::chat::phone::Devices for Phone {
+    fn paired(&self) -> Vec<hubba_core::chat::phone::Device> {
+        let devices = self.service.status().devices;
+        (devices.iter().filter(|d| d.paired))
+            .map(|d| hubba_core::chat::phone::Device {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                connected: d.connected,
+                battery: d.battery.map(|b| b.percent),
+            })
+            .collect()
+    }
+
+    fn send_text(&self, device: &str, text: &str) -> Result<(), String> {
+        let send = Command::SendText(device.to_owned(), text.to_owned());
+        self.service.send(send);
+        Ok(())
+    }
+}
+
 /// The network service, running until dropped.
 pub struct Phone {
     service: Service,
@@ -291,6 +313,15 @@ impl Phone {
             Ask::TrustNetwork { network, yes } => Command::TrustNetwork(network, yes),
         });
         Ok(())
+    }
+
+    /// Lets every paired device use the assistant here, or none. Only for a pretend computer
+    /// (`android/native/examples/other_end.rs`): the app has no assistant, and no way to ask this.
+    pub fn let_use_assistant(&self, on: bool) {
+        for d in self.service.status().devices.iter().filter(|d| d.paired) {
+            let allow = Command::SetAccess(d.id.clone(), Access::Assistant, on);
+            self.service.send(allow);
+        }
     }
 
     /// Everything the screen shows, as JSON.

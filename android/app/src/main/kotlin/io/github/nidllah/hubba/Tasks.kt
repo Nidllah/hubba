@@ -35,6 +35,21 @@ private fun JSONObject.board(): String? = words("board")
 /** "3 of 5" steps. */
 private fun JSONObject.steps(): String? = optJSONArray("steps_done")?.let { "${it.getInt(0)} of ${it.getInt(1)}" }
 
+/** "Answered", under an AI's question on task [uid]. */
+private fun Ui.answered(uid: String, doing: Doing): View {
+    fun tell(on: Boolean, done: (String?) -> Unit) = Boards.ask("answered", uid, { put("on", on) }, doing::say, done)
+    return text("✓ Answered", size.small, letters = look.name).apply {
+        contentDescription = "Answered"
+        layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+        gravity = Gravity.CENTER
+        minHeight = dp(44)
+        val fill = color.warning and 0xffffff or 0x1a000000
+        press(box(fill, look.corner.button, color.warning), look.corner.button) {
+            tell(true) { doing.undo("Marked as answered") { tell(false) {} } }
+        }
+    }.pad(16, 8)
+}
+
 private fun picture(icon: Icon, ui: Ui, title: String, text: String, vararg more: View) = with(ui) {
     column(icon(icon, 44, color.muted), heading(title).margins(top = 18), text(text, color = color.muted).margins(top = 8), *more)
         .apply {
@@ -107,7 +122,7 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
                 with(ui) { muted(what).pad(4, 14) }
             }.takeIf { cards.isEmpty() },
             // So the last card can be seen past the round button.
-            Item("room") { ui.space(76) },
+            Item("room", Chat.offered) { ui.space(if (Chat.offered) 148 else 76) },
         )
     }
 
@@ -311,6 +326,7 @@ class TasksPage(ui: Ui, doing: Doing) : Page(ui, doing) {
                 text("${it.getString("who")} asks: ${it.getString("question")}", size.small, color.warning)
                     .apply { maxLines = 3 }.margins(top = 8)
             },
+            t.optJSONObject("waiting")?.let { answered(t.getString("uid"), doing).margins(top = 9) },
         )
         val box = box(color.card, line = color.line)
         // (Follows the round corners.)
@@ -570,14 +586,19 @@ class OpenTask(
 
     // --- What it says --------------------------------------------------------------------
 
-    private fun notice(key: String, title: String, text: String) = Item(key, text) {
+    private fun notice(key: String, title: String, text: String, more: (Ui.() -> View)? = null) = Item(key, text) {
         with(ui) {
-            card(text(title, letters = look.bold, color = color.warning), text(text).margins(top = 3)).margins(bottom = 12)
+            val inside = listOfNotNull(
+                text(title, letters = look.bold, color = color.warning),
+                text(text).margins(top = 3),
+                more?.invoke(this)?.margins(top = 10),
+            )
+            card(*inside.toTypedArray()).margins(bottom = 12)
         }
     }
 
     private fun waiting(t: JSONObject): Item? = t.optJSONObject("waiting")?.let {
-        notice("waiting", "${it.getString("who")} waits for you", it.getString("question"))
+        notice("waiting", "${it.getString("who")} waits for you", it.getString("question")) { answered(uid, doing) }
     }
 
     private fun conflict(t: JSONObject): Item? = if (!t.getBoolean("conflict")) null else notice(
@@ -708,10 +729,12 @@ class OpenTask(
             return listOf(tabs) + aiNotes.mapIndexed { i, n -> note("ai note $i", n) }.ifEmpty { listOf(none) }
         }
         val asked = !t.isNull("waiting")
-        return listOf(tabs) + notes.mapIndexed { i, n -> note("note $i", n) } + Item(
+        // On top, right above the newest note, as on the computer.
+        val write = Item(
             "write note",
             update = { it.findViewWithTag<EditText>("note").hint = if (asked) "Write your answer…" else "Write a note…" },
         ) { writeNote(t.words("draft").orEmpty()) }
+        return listOf(tabs, write) + notes.mapIndexed { i, n -> note("note $i", n) }
     }
 
     /** One of either kind: those for an AI have a title. */
@@ -785,7 +808,7 @@ class OpenTask(
                 keep()
             }
         }
-        column(field, add).wide().margins(bottom = 24)
+        column(field, add).wide().margins(bottom = 14)
     }
 
     // --- The menu ------------------------------------------------------------------------

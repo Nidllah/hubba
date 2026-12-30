@@ -42,6 +42,9 @@ pub struct View {
     /// [`FOLD_HEIGHT`].
     #[serde(default, skip_serializing_if = "all_default")]
     pub fold_heights: [Option<f32>; 3],
+    /// How wide the open task's panel is, in points (T-239). None = [`PANEL_WIDTH`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_width: Option<f32>,
     /// Leave out the sentence from the newest note on every card (T-232).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_card_notes: bool,
@@ -59,6 +62,10 @@ pub const WIDTH_RANGE: std::ops::RangeInclusive<f32> = 10.0..=1000.0;
 pub const FOLD_HEIGHT: f32 = 200.0;
 /// What a folded column's height can be set to (see [`View::fold_heights`]).
 pub const FOLD_RANGE: std::ops::RangeInclusive<f32> = 80.0..=5000.0;
+/// How wide the open task's panel is until someone drags its edge.
+pub const PANEL_WIDTH: f32 = 380.0;
+/// What it can be set to (see [`View::panel_width`]).
+pub const PANEL_RANGE: std::ops::RangeInclusive<f32> = 300.0..=600.0;
 
 fn all_default(v: &[Option<f32>; 3]) -> bool {
     v.iter().all(Option::is_none)
@@ -143,6 +150,16 @@ impl View {
     /// None = back to normal.
     pub fn set_fold_height(&mut self, s: Status, height: Option<f32>) {
         self.fold_heights[place(s)] = height.map(|h| tidy(h, FOLD_RANGE));
+    }
+
+    pub fn panel_width(&self) -> f32 {
+        self.panel_width
+            .map_or(PANEL_WIDTH, |w| tidy(w, PANEL_RANGE))
+    }
+
+    /// None = back to normal.
+    pub fn set_panel_width(&mut self, width: Option<f32>) {
+        self.panel_width = width.map(|w| tidy(w, PANEL_RANGE));
     }
 
     fn slot(&mut self, s: Status) -> &mut Option<Sort> {

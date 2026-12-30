@@ -10,6 +10,7 @@
 mod actions;
 mod ai_notes;
 mod archive_ui;
+mod asking;
 mod board_ui;
 mod conflict_ui;
 mod entries;
@@ -100,6 +101,8 @@ pub struct TasksPlugin {
     reminded: HashSet<(u64, Forgot)>,
     /// The same for tasks left In progress, which `list_tasks` mentions.
     reminded_quiet: HashSet<u64>,
+    /// The same for questions to the person that are still open (T-241).
+    reminded_open: HashSet<(u64, String)>,
     /// The file with the tasks was damaged, and the person hasn't been told yet.
     rescue: Option<Rescue>,
     /// Whose pictures are fetched from the other devices.
@@ -235,6 +238,7 @@ impl TasksPlugin {
             archive_checked: None,
             reminded: HashSet::new(),
             reminded_quiet: HashSet::new(),
+            reminded_open: HashSet::new(),
             pictures_of: PicturesOf::Every,
         }
     }
@@ -256,6 +260,7 @@ impl TasksPlugin {
             reminded: HashSet::new(),
             rescue: None,
             reminded_quiet: HashSet::new(),
+            reminded_open: HashSet::new(),
             pictures_of: PicturesOf::Every,
         }
     }
@@ -281,6 +286,17 @@ impl TasksPlugin {
             .board
             .clone()
             .filter(|b| self.board().find_board(b).is_some())
+    }
+
+    /// How the board is shown on this computer, as the agents' tools answer it.
+    fn view_for_agent(&self) -> Value {
+        let view = self.view.get();
+        let mut v = view_json(view);
+        let board = self.open_board_for_agent();
+        let hidden = |b: &String| self.board().hidden_by(b, &view.filter);
+        v["hidden_by_filter"] = json!(board.as_ref().map_or(0, hidden));
+        v["board"] = json!(board);
+        v
     }
 
     /// Before an agent's tool runs when there are private boards (T-144): refuse
@@ -956,6 +972,8 @@ fn add_state(t: &Task, v: &mut Value) {
     if let Some(w) = t.waiting() {
         v["waiting_for_person"] =
             json!({"question": w.question, "asked_by": w.note.author, "at": w.note.at});
+    } else if let Some(answered) = asking::answered_json(t) {
+        v["person_answered"] = answered;
     }
     let days = t.days_in_progress(hubba_core::time::now_unix());
     if let Some(days) = days.filter(|d| *d >= model::DAYS_SHOWN) {
@@ -1163,6 +1181,7 @@ fn view_json(v: &View) -> Value {
         "collapsed": {"done": v.collapsed(Status::Done)},
         "width": sizes(&|s| v.width(s)),
         "folded_height": {"done": v.fold_height(Status::Done).round() as i64},
+        "panel_width": v.panel_width().round() as i64,
         "card_notes": !v.hide_card_notes,
     })
 }
@@ -1616,11 +1635,20 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "add_note",
-                "Add a short note to a task's log, a quick overview for the person: what you did, what you found, what is left. One or two plain sentences, like patch notes: details, decisions and instructions for the next AI go in save_ai_note instead. Write one at each meaningful step, not for every small change. If you need the person, start it with \"Waiting for you:\" and your question: the card then stands out with it until someone adds a newer note. Got the answer? Add a note with it, or the card keeps asking. Notes are shown with author and time. One you wrote too long can be made shorter (shorten_note).",
+                "Add a short note to a task's log, a quick overview for the person: what you did, what you found, what is left. One or two plain sentences, like patch notes: details, decisions and instructions for the next AI go in save_ai_note instead. Write one at each meaningful step, not for every small change. Not for a question to the person: use ask_person. Did they answer one? Write the answer here at once, or the card keeps asking: any newer note takes the question off it. Notes are shown with author and time. One you wrote too long can be made shorter (shorten_note).",
                 json!({"type": "object", "properties": {
                     "id": id, "board": scope, "text": {"type": "string", "description": "One or two short sentences, e.g. \"Done: login works. Left: tests.\""},
                     "author": author
                 }, "required": ["id", "text"]}),
+            ),
+            ToolSpec::new(
+                "ask_person",
+                "Ask the person something on a task, when you can't go on without the answer. Only for three things: it is their choice or taste, it can't be undone, or only they can do it. Anything else: decide it yourself, go on, and say in a note what you chose. The card stands out with your question until they answer. While you wait, don't guess the answer: leave that part and do something else. Got it in the chat? Write it in a note (add_note) at once. `person_answered` on a task means they pressed Answered: look for the answer in the task, its notes and the chat.",
+                json!({"type": "object", "properties": {
+                    "id": id, "board": scope,
+                    "question": {"type": "string", "description": "One short, clear question that makes sense on its own, ending with \"?\", e.g. \"Should old accounts be moved too?\""},
+                    "author": author
+                }, "required": ["id", "question"]}),
             ),
             ToolSpec::new(
                 "shorten_note",
@@ -1753,12 +1781,12 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "get_board_view",
-                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown) each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points.",
+                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown), hidden_by_filter (how many tasks on the open board it hides), each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points. panel_width: how wide the open task's panel to the right is, in points (a small window shows it narrower).",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). panel_width: how wide the open task's panel to the right is, in points (380 is normal). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. Only what you pass changes.",
                 json!({"type": "object", "properties": {
                     "board": {"type": "string", "description": "The board to open (a name from list_boards)"},
                     "filter": {"type": "array", "items": {"type": "string"}, "description": "Tags a card must all have to be shown; [] shows everything"},
@@ -1774,6 +1802,7 @@ impl Plugin for TasksPlugin {
                     "width": {"type": "object", "description": "Per column: its width compared to the others, 10 to 1000, e.g. {\"todo\": 150}; 100 is normal, 0 resets", "properties": {
                         "todo": {"type": "number"}, "in_progress": {"type": "number"}, "done": {"type": "number"}
                     }},
+                    "panel_width": {"type": "number", "description": "How wide the open task's panel is, 300 to 600 points, e.g. 500; 380 is normal, 0 resets"},
                     "card_notes": {"type": "boolean", "description": "Show the first sentence of the newest note on every card"},
                     "folded_height": {"type": "object", "description": "How much of done shows while it is folded, 80 to 5000 points, e.g. {\"done\": 400}; 0 resets", "properties": {
                         "done": {"type": "number"}
@@ -1782,7 +1811,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "copy_for_claude",
-                "The text the board's \"Copy for Claude\" buttons put on the clipboard: a ready prompt asking Claude to work on the task(s), with key, title, description and steps, and to keep the board updated (In progress, short notes with add_note, \"Waiting for you:\" when blocked, Done). Pass ids for specific tasks, or status for a whole column of one board (`board`, in the order the board shows). Returns the text; it does not touch the clipboard.",
+                "The text the board's \"Copy for Claude\" buttons put on the clipboard: a ready prompt asking Claude to work on the task(s), with key, title, description and steps, and to keep the board updated (In progress, short notes with add_note, questions with ask_person, Done). Pass ids for specific tasks, or status for a whole column of one board (`board`, in the order the board shows). Returns the text; it does not touch the clipboard.",
                 json!({"type": "object", "properties": {
                     "ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "Task keys, e.g. [\"T-12\", \"T-13\"]"},
                     "status": status, "board": scope
@@ -1956,12 +1985,12 @@ impl TasksPlugin {
         }
         let private = self.store.get().private_keys();
         if private.is_empty() {
-            return self.run_tool(name, a);
+            return self.reminding_tool(name, a);
         }
         // Private boards (T-144): the agent works on a view without them.
         self.guard_private(name, &a, &private)?;
         self.agent_view = Some(self.store.get().without_private());
-        let r = self.run_tool(name, a);
+        let r = self.reminding_tool(name, a);
         self.agent_view = None;
         r
     }
@@ -2028,6 +2057,38 @@ impl TasksPlugin {
             restore::load(&copy).map_err(|e| format!("version {time} can't be read: {e}"))?;
         restore::hide_private(self.store.get(), &mut then);
         Ok(then)
+    }
+
+    /// [`Self::run_tool`], and a reminder when the AI goes on with a task while its question
+    /// to the person is open (T-241): once for each question.
+    fn reminding_tool(&mut self, name: &str, a: Value) -> ToolResult {
+        const GOES_ON: [&str; 7] = [
+            "update_task",
+            "add_note",
+            "save_ai_note",
+            "remove_ai_note",
+            "add_steps",
+            "update_step",
+            "remove_step",
+        ];
+        let open = GOES_ON
+            .contains(&name)
+            .then(|| task_arg(self.board(), &a, "id", false).ok())
+            .flatten()
+            .and_then(|t| Some((t.id, t.waiting()?.question.to_owned())));
+        let mut r = self.run_tool(name, a);
+        let Some(((id, asked), v)) = open.zip(r.as_mut().ok()) else {
+            return r;
+        };
+        let text = (self.store.get().get(id)).and_then(|t| asking::still_open(t, &asked));
+        if let Some(text) = text {
+            // A note took it off the card: that is worth saying even if it was reminded.
+            let gone = name == "add_note";
+            if self.reminded_open.insert((id, asked)) || gone {
+                add_reminder(v, &text);
+            }
+        }
+        r
     }
 
     /// One agent tool (see [`Plugin::call_tool`]).
@@ -2313,8 +2374,9 @@ impl TasksPlugin {
                 let author = args::str(&a, "author").unwrap_or("agent").to_owned();
                 self.store.update(|b| {
                     let t = b.get_mut(id).ok_or("the task is gone")?;
+                    let at = t.next_note_at(hubba_core::time::now_unix());
                     t.notes.push(Note {
-                        at: hubba_core::time::now_unix(),
+                        at,
                         author,
                         text,
                         from_device: None,
@@ -2323,6 +2385,21 @@ impl TasksPlugin {
                     let mut v = task_json(t, &me);
                     remind(&mut self.reminded, name, t, t.status, &mut v);
                     Ok(v)
+                })
+            }
+            "ask_person" => {
+                let id = task_arg(self.board(), &a, "id", false)?.id;
+                // Nothing is saved when the question isn't one.
+                self.store.update_if(|b| match b.get_mut(id) {
+                    None => (false, Err("the task is gone".to_owned())),
+                    Some(t) => match asking::ask(t, &a) {
+                        Err(e) => (false, Err(e)),
+                        Ok(next) => {
+                            let mut v = json!({"key": t.key(), "next": next});
+                            add_state(t, &mut v);
+                            (true, Ok(v))
+                        }
+                    },
                 })
             }
             "shorten_note" => {
@@ -2795,11 +2872,7 @@ let (n, archived) = b.board_counts(&d.name);
                     .map(|(h, t)| json!({"part": h, "means": t}))
                     .collect::<Vec<_>>()
             })),
-            "get_board_view" => {
-                let mut v = view_json(self.view.get());
-                v["board"] = json!(self.open_board_for_agent());
-                Ok(v)
-            }
+            "get_board_view" => Ok(self.view_for_agent()),
             "set_board_view" => {
                 let filter = match a.get("filter") {
                     None | Some(Value::Null) => None,
@@ -2850,7 +2923,25 @@ let (n, archived) = b.board_counts(&d.name);
                     Some(Value::Bool(on)) => Some(*on),
                     Some(_) => return Err("`card_notes` must be true or false".into()),
                 };
-                let v = self.view.update(|v| {
+                let panel = match a.get("panel_width") {
+                    None | Some(Value::Null) => None,
+                    Some(w) => match w.as_f64().map(|w| w as f32) {
+                        Some(0.0) => Some(None),
+                        Some(w) if view::PANEL_RANGE.contains(&w) => Some(Some(w)),
+                        _ => {
+                            return Err(format!(
+                                "`panel_width` must be a number from {} to {}, or 0 for the \
+                                 usual width",
+                                view::PANEL_RANGE.start(),
+                                view::PANEL_RANGE.end()
+                            ))
+                        }
+                    },
+                };
+                self.view.update(|v| {
+                    if let Some(w) = panel {
+                        v.set_panel_width(w);
+                    }
                     if let Some(on) = card_notes {
                         v.hide_card_notes = !on;
                     }
@@ -2875,11 +2966,8 @@ let (n, archived) = b.board_counts(&d.name);
                     for (s, h) in heights {
                         v.set_fold_height(s, h);
                     }
-                    v.clone()
                 });
-                let mut v = view_json(&v);
-                v["board"] = json!(self.open_board_for_agent());
-                Ok(v)
+                Ok(self.view_for_agent())
             }
             "copy_for_claude" => {
                 let board = self.board();
@@ -3614,9 +3702,10 @@ mod tests {
         assert_eq!(v["waiting_for_person"]["question"], "A or B?");
         assert_eq!(v["waiting_for_person"]["asked_by"], "Claude");
 
-        // Starting is no reason to nag, and neither is the list.
+        // Starting is no reason to nag (only the open question is), and neither is the list.
         let v = call("update_task", json!({"id": 1, "status": "in_progress"}));
-        assert!(v.get("reminder").is_none(), "{v}");
+        let r = v["reminder"].as_str().unwrap();
+        assert!(r.starts_with("Your question on APP-1 is still open"), "{r}");
         let v = call("list_tasks", json!({}));
         assert_eq!(v["tasks"][0]["waiting_for_person"]["question"], "A or B?");
         assert!(v["tasks"][1].get("waiting_for_person").is_none(), "{v}");
@@ -3650,6 +3739,73 @@ mod tests {
         assert!(reminded(&v, "APP-4 is In progress but has no note"), "{v}");
         let v = p.call_tool("get_task", json!({"id": 4})).unwrap();
         assert!(v.get("reminder").is_none(), "once: {v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-241: a tool that asks the person, wants a real question, and is reminded of it.
+    #[test]
+    fn an_ai_asks_the_person() {
+        let dir = std::env::temp_dir().join(format!("hubba-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        let mut call = |name: &str, a: Value| p.call_tool(name, a);
+        call("create_task", json!({"title": "a", "tags": ["bug"]})).unwrap();
+        call("update_task", json!({"id": 1, "status": "in_progress"})).unwrap();
+        let ask = |q: &str| json!({"id": 1, "question": q, "author": "Qwen"});
+        for no in ["", " ", "Input needed", "Waiting for you:", "Ok?"] {
+            let e = call("ask_person", ask(no)).unwrap_err();
+            assert!(e.contains("one clear question"), "{no}: {e}");
+        }
+        let e = call(
+            "ask_person",
+            ask(&"why ".repeat(100).replace("why ", "why? ")),
+        )
+        .unwrap_err();
+        assert!(e.contains("at most 300"), "{e}");
+        assert!(call("get_task", json!({"id": 1})).unwrap()["notes"]
+            .as_array()
+            .is_none_or(Vec::is_empty));
+
+        // The words an older hubba looks for aren't there twice.
+        let v = call("ask_person", ask("Waiting for you: blue\nor green?")).unwrap();
+        assert_eq!(v["waiting_for_person"]["question"], "blue or green?");
+        assert!(v["next"].as_str().unwrap().contains("don't guess"), "{v}");
+        call("ask_person", ask("blue or green?")).unwrap();
+        let v = call("get_task", json!({"id": 1})).unwrap();
+        assert_eq!(v["notes"].as_array().unwrap().len(), 1, "asked twice: {v}");
+        assert_eq!(v["notes"][0]["text"], "Waiting for you: blue or green?");
+        assert!(v.get("reminder").is_none(), "it only reads: {v}");
+
+        // It goes on: reminded once, and again if its own note hides the question.
+        let steps = json!({"id": 1, "steps": ["x", "y"]});
+        let v = call("add_steps", steps).unwrap();
+        assert!(v["reminder"].as_str().unwrap().contains("still open"));
+        let v = call("update_step", json!({"id": 1, "step": 1, "done": true})).unwrap();
+        assert!(v.get("reminder").is_none(), "once: {v}");
+        let v = call("add_note", json!({"id": 1, "text": "Half done"})).unwrap();
+        assert!(v["reminder"].as_str().unwrap().contains("off the card"));
+        assert!(v.get("person_answered").is_none(), "{v}");
+
+        // The person presses "Answered".
+        call("ask_person", ask("So, blue?")).unwrap();
+        p.store.update(|b| b.answered(1)).unwrap();
+        assert!(p.store.update(|b| b.answered(1)).is_none(), "once");
+        let v = p.call_tool("list_tasks", json!({})).unwrap();
+        let t = &v["tasks"][0];
+        assert!(t.get("waiting_for_person").is_none(), "{t}");
+        assert_eq!(t["person_answered"]["question"], "So, blue?");
+        assert!(t["person_answered"]["at"].is_i64());
+        let v = p
+            .call_tool("add_note", json!({"id": 1, "text": "It is blue"}))
+            .unwrap();
+        assert!(v.get("person_answered").is_none(), "{v}");
+        assert!(v.get("reminder").is_none(), "{v}");
+
+        // A finished card shows no question.
+        let done = json!({"id": 1, "status": "done"});
+        p.call_tool("update_task", done).unwrap();
+        let e = p.call_tool("ask_person", ask("Is it good?")).unwrap_err();
+        assert!(e.contains("in_progress"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4154,6 +4310,25 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_sees_how_many_tasks_the_filter_hides() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("hidden-by-filter");
+        p.call_tool("create_board", json!({"name": "Shop"}))
+            .unwrap();
+        for tag in ["api", "docs", "docs"] {
+            let task = json!({"title": "x", "board": "Shop", "tags": [tag]});
+            p.call_tool("create_task", task).unwrap();
+        }
+        let mut hidden = |view: Value| {
+            let v = p.call_tool("set_board_view", view).unwrap();
+            v["hidden_by_filter"].clone()
+        };
+        // Only the open board's tasks count.
+        assert_eq!(hidden(json!({"board": "Shop", "filter": ["api"]})), 2);
+        assert_eq!(hidden(json!({"filter": []})), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn agent_tools_round_trip() {
         let dir = std::env::temp_dir().join(format!("hubba-tasks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4243,7 +4418,13 @@ mod tests {
             .unwrap();
         assert_eq!(v["width"]["todo"], 100);
         assert_eq!(v["folded_height"]["done"], 400);
+        for (width, now) in [(520, 520), (0, 380)] {
+            let v = p.call_tool("set_board_view", json!({"panel_width": width}));
+            assert_eq!(v.unwrap()["panel_width"], now);
+        }
         for bad in [
+            json!({"panel_width": 5000}),
+            json!({"panel_width": "wide"}),
             json!({"width": {"todo": 5}}),
             json!({"width": {"todo": "wide"}}),
             json!({"width": 150}),

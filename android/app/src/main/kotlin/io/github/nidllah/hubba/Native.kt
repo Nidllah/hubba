@@ -37,6 +37,12 @@ object Native {
     /** Returns `{"task": …}`, or `{"wrong": …}`. Not on the main thread either. */
     external fun askTasks(ask: String): String
 
+    /** What the chat with the assistant shows ([Chat]). */
+    external fun chat(): String
+
+    /** What the person did in it. Returns what went wrong, or null. */
+    external fun askChat(act: String): String?
+
     /** The themes there are: `[{"id": …, "name": …, "dark": …}]`. */
     external fun looks(): String
 

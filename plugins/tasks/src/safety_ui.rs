@@ -78,6 +78,8 @@ enum Undo {
     Restore(Box<crate::restore::Before>),
     /// An unfinished note, added when its task was left (T-172).
     Note(u64, Note),
+    /// "Answered" pressed on a question from an AI (T-241).
+    Answered(u64),
     /// A card moved or given another priority from the search bar (T-201).
     Card(Move),
     /// A step removed from a task (T-199).
@@ -126,6 +128,7 @@ impl Safety {
                 | Undo::Picture(id, _)
                 | Undo::Moved(id, ..)
                 | Undo::Note(id, _)
+                | Undo::Answered(id)
                 | Undo::Step(id, _)
                 | Undo::AiNote(id, _),
             ) => to_new(id),
@@ -330,6 +333,14 @@ pub fn note_added(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, note: 
     show_toast(plugin, ctx, "Note added".into(), Some(Undo::Note(id, note)));
 }
 
+/// The person has answered what an AI asked on a task (T-241).
+pub fn answered(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64) {
+    if plugin.store.update(|b| b.answered(id)).is_some() {
+        let text = "Marked as answered".to_owned();
+        show_toast(plugin, ctx, text, Some(Undo::Answered(id)));
+    }
+}
+
 /// A step was removed from a task: say so, with "Undo" (T-199).
 pub fn step_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, step: String) {
     show_toast(
@@ -424,6 +435,9 @@ fn undo(plugin: &mut TasksPlugin, ctx: &egui::Context, u: Undo) {
             if plugin.store.update(|b| b.take_back_note(id, &note)) {
                 crate::ui::reopen_with_note(plugin, id, &note.text);
             }
+        }
+        Undo::Answered(id) => {
+            plugin.store.update(|b| b.not_answered(id));
         }
         Undo::Step(id, step) => {
             plugin
