@@ -17,7 +17,8 @@ use crate::battery::Battery;
 use crate::commands::{self, Run};
 use crate::model::{human_size, Access, Script};
 use crate::service::{
-    Command, Compat, DeviceView, Pairing, Service, Status, TransferState, TransferView, Whereabouts,
+    Command, Compat, DeviceView, Notice, Pairing, Service, Status, TransferState, TransferView,
+    Whereabouts,
 };
 use crate::wire::ScriptInfo;
 
@@ -341,29 +342,90 @@ fn side_panel(
     }
 }
 
-/// Warnings and short-lived notices ("Sent photo.jpg to Laptop").
-pub(crate) fn notices(ui: &mut egui::Ui, p: &Palette, st: &Status) {
+/// How long a notice shows, in seconds.
+const NOTICE_SHOWS: i64 = 20;
+/// The same for "Clipboard from Laptop".
+const CLIPBOARD_SHOWS: i64 = 60;
+
+/// Is `n` still to be shown? Then the page is drawn again when it no longer is.
+fn is_fresh(ctx: &egui::Context, n: &Notice, shows: i64) -> bool {
+    let left = shows - (hubba_core::time::now_unix() - n.at);
+    if left > 0 {
+        ctx.request_repaint_after(Duration::from_secs(left.unsigned_abs()));
+    }
+    left > 0
+}
+
+fn fresh_clipboard<'a>(ctx: &egui::Context, st: &'a Status) -> Option<&'a Notice> {
+    let n = st.last_clipboard_from.as_ref()?;
+    is_fresh(ctx, n, CLIPBOARD_SHOWS).then_some(n)
+}
+
+/// "Clipboard from Laptop 5 s ago".
+fn clipboard_text(n: &Notice) -> String {
+    format!("{} {}", n.text, relative(n.at))
+}
+
+/// What goes wrong right now, and stays until it is put right.
+fn problems(ui: &mut egui::Ui, p: &Palette, st: &Status) {
     for problem in &st.problems {
         ui.add_space(6.0);
         ui.label(RichText::new(format!("⚠ {problem}")).color(p.warning));
     }
-    if let Some((at, text)) = st.notices.last() {
-        if hubba_core::time::now_unix() - at < 20 {
-            ui.add_space(6.0);
-            ui.label(RichText::new(text).color(p.muted));
-        }
+}
+
+/// Warnings and short-lived notices ("Sent photo.jpg to Laptop"), below a page.
+pub(crate) fn notices(ui: &mut egui::Ui, p: &Palette, st: &Status) {
+    problems(ui, p, st);
+    let newest = st.notices.last();
+    if let Some(n) = newest.filter(|n| is_fresh(ui.ctx(), n, NOTICE_SHOWS)) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(&n.text).color(p.muted));
     }
-    if let Some((from, at)) = &st.last_clipboard_from {
-        if hubba_core::time::now_unix() - at < 60 {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("Clipboard from {from} {}", relative(*at)))
-                    .size(p.size.note)
-                    .color(p.muted),
-            );
-        }
+    if let Some(n) = fresh_clipboard(ui.ctx(), st) {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(clipboard_text(n))
+                .size(p.size.note)
+                .color(p.muted),
+        );
     }
 }
+
+/// Is `n` shown on its device's card? Only a connected device's card has a line for it.
+fn on_a_card(st: &Status, n: &Notice) -> bool {
+    let shows = |d: &DeviceView| d.paired && d.connected && n.about.as_ref() == Some(&d.id);
+    st.devices.iter().any(shows)
+}
+
+/// What a connected device's card says instead of "Drop files here to send them": the
+/// newest notice about that device, for a while.
+fn card_notice(ctx: &egui::Context, st: &Status, id: &str) -> Option<String> {
+    let about = |n: &&Notice| n.about.as_deref() == Some(id);
+    let newest = st.notices.iter().rev().find(about);
+    let newest = newest.filter(|n| is_fresh(ctx, n, NOTICE_SHOWS));
+    match (newest, fresh_clipboard(ctx, st).filter(about)) {
+        (Some(n), Some(clip)) if clip.at > n.at => Some(clipboard_text(clip)),
+        (Some(n), _) => Some(n.text.clone()),
+        (None, clip) => clip.map(clipboard_text),
+    }
+}
+
+/// One line of text in a place that is kept for it: takes no room, so nothing moves when
+/// it comes and goes. Cut off if it is too long, and whole when pointed at.
+fn notice_line(ui: &mut egui::Ui, rect: Rect, align: Align, text: RichText) {
+    let layout = match align {
+        Align::Max => Layout::right_to_left(Align::Center),
+        _ => Layout::left_to_right(Align::Center),
+    };
+    let mut line = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
+    line.add(egui::Label::new(text).truncate());
+}
+
+/// Room for "Refresh", also while it says "Searching…".
+const REFRESH_W: f32 = 100.0;
+/// Room for the heading "This computer".
+const HEADING_W: f32 = 130.0;
 
 fn list(
     ui: &mut egui::Ui,
@@ -409,10 +471,21 @@ fn list(
             }
         });
     }
-    notices(ui, p, st);
+    problems(ui, p, st);
 
     ui.add_space(14.0);
+    let top = ui.cursor().top();
     theme::section_label(ui, p, "This computer");
+    // What isn't about a device with a card stands to the right of that heading.
+    let newest = st.notices.iter().rev().find(|n| !on_a_card(st, n));
+    if let Some(n) = newest.filter(|n| is_fresh(ui.ctx(), n, NOTICE_SHOWS)) {
+        let row = Rect::from_x_y_ranges(
+            ui.max_rect().left() + HEADING_W..=ui.max_rect().right(),
+            top..=ui.min_rect().bottom(),
+        );
+        let text = RichText::new(&n.text).size(p.size.note).color(p.text);
+        notice_line(ui, row, Align::Max, text);
+    }
     ui.add_space(4.0);
     this_computer_card(ui, p, st, st_ui);
 
@@ -430,7 +503,7 @@ fn list(
     }
     st_ui.card_rects.clear();
     for d in &paired {
-        let rect = paired_card(ui, p, d, st_ui, drag, send);
+        let rect = paired_card(ui, p, d, st, st_ui, drag, send);
         st_ui.card_rects.push((d.id.clone(), rect));
         ui.add_space(8.0);
     }
@@ -454,6 +527,7 @@ fn list(
         ui.add_space(6.0);
     }
     ui.add_space(4.0);
+    let mut refresh_fits = true;
     ui.horizontal(|ui| {
         if st_ui.show_address {
             ui.label(RichText::new("Connect by address:").color(p.muted))
@@ -484,10 +558,21 @@ fn list(
         {
             st_ui.show_address = true;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            refresh_button(ui, p, st_ui, send);
-        });
+        // In a narrow window the address takes the whole line: then it goes below.
+        refresh_fits = ui.available_width() >= REFRESH_W;
+        if refresh_fits {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh_button(ui, p, st_ui, send);
+            });
+        }
     });
+    if !refresh_fits {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh_button(ui, p, st_ui, send);
+            });
+        });
+    }
 }
 
 fn refresh_button(ui: &mut egui::Ui, p: &Palette, st_ui: &mut UiState, send: &dyn Fn(Command)) {
@@ -597,6 +682,7 @@ fn paired_card(
     ui: &mut egui::Ui,
     p: &Palette,
     d: &DeviceView,
+    st: &Status,
     st_ui: &mut UiState,
     drag: Option<Drag>,
     send: &dyn Fn(Command),
@@ -605,21 +691,23 @@ fn paired_card(
     let mut open = false;
     let compact = ui.available_width() < 600.0;
     let selected = st_ui.view == View::Device(d.id.clone());
+    let notice = card_notice(ui.ctx(), st, &d.id);
     let (rect, clicked) = clickable_card(ui, p, fill, selected, |ui| {
         ui.horizontal(|ui| {
+            let mut line = None;
             device_icon(ui, p, Some(d.connected));
             ui.vertical(|ui| {
                 name_row(ui, p, &d.name, d.battery);
                 status_line(ui, p, d);
                 if d.connected {
-                    ui.label(
-                        RichText::new("Drop files here to send them")
-                            .size(p.size.caption)
-                            .color(p.muted.gamma_multiply(0.75)),
-                    );
+                    let hint = RichText::new("Drop files here to send them")
+                        .size(p.size.caption)
+                        .color(p.muted.gamma_multiply(0.75));
+                    let hint = ui.add_visible(notice.is_none(), egui::Label::new(hint));
+                    line = Some(hint.rect);
                 }
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let buttons = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(a) = more_menu(ui, p, d) {
                     match a {
                         More::Run(run) => run_or_ask(d, run, st_ui, send),
@@ -628,7 +716,13 @@ fn paired_card(
                     }
                 }
                 quick_actions(ui, p, d, compact, send);
+                ui.min_rect().left()
             });
+            if let (Some(text), Some(line)) = (notice, line) {
+                let end = buttons.inner - ui.spacing().item_spacing.x;
+                let text = RichText::new(text).size(p.size.caption).color(p.text);
+                notice_line(ui, line.with_max_x(end), Align::Min, text);
+            }
         });
     });
     if clicked || open {
@@ -2462,5 +2556,56 @@ mod split_button_tests {
             vec![Run::Lock, Run::Sleep, Run::Restart, Run::Shutdown]
         );
         assert_eq!(scripts, vec![(Run::Script("s1".into()), "Backup".into())]);
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+    use hubba_core::time::now_unix;
+
+    fn status(notices: Vec<Notice>, clip: Option<Notice>) -> Status {
+        let device = |id: &str, connected| DeviceView {
+            id: id.into(),
+            paired: true,
+            connected,
+            ..Default::default()
+        };
+        Status {
+            devices: vec![device("laptop", true), device("deck", false)],
+            notices,
+            last_clipboard_from: clip,
+            ..Default::default()
+        }
+    }
+
+    fn notice(about: &str, text: &str, ago: i64) -> Notice {
+        Notice {
+            at: now_unix() - ago,
+            text: text.into(),
+            about: Some(about.into()).filter(|a: &String| !a.is_empty()),
+        }
+    }
+
+    #[test]
+    fn a_card_tells_the_newest_about_its_own_device_for_a_while() {
+        let ctx = egui::Context::default();
+        let old = notice("laptop", "Sent", NOTICE_SHOWS + 1);
+        let st = status(
+            vec![old, notice("deck", "Off", 0), notice("", "Hm", 0)],
+            None,
+        );
+        assert_eq!(card_notice(&ctx, &st, "laptop"), None);
+        // A device that isn't connected has no line on its card.
+        assert!(!on_a_card(&st, &st.notices[1]) && !on_a_card(&st, &st.notices[2]));
+
+        let clip = |ago| Some(notice("laptop", "Clipboard from Laptop", ago));
+        let st = status(vec![notice("laptop", "Sent", 5)], clip(30));
+        assert!(on_a_card(&st, &st.notices[0]));
+        assert_eq!(card_notice(&ctx, &st, "laptop").unwrap(), "Sent");
+        let st = status(vec![notice("laptop", "Sent", 5)], clip(1));
+        let text = card_notice(&ctx, &st, "laptop").unwrap();
+        assert!(text.starts_with("Clipboard from Laptop"), "{text}");
+        assert_eq!(card_notice(&ctx, &st, "deck"), None);
     }
 }

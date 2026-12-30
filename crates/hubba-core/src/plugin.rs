@@ -121,6 +121,9 @@ pub struct SearchItem {
     pub subtitle: String,
     /// Extra searchable text that is not shown (descriptions, tags, notes…).
     pub keywords: String,
+    /// The numbers it is called by, separated by spaces: today's first, then ones it had
+    /// before ("WEB-2 T-14"). Someone who types one means this item: it comes first.
+    pub codes: String,
     /// Where the item lives, e.g. a task's board ("hubba"). Typing `@hubba` in the
     /// search keeps only items with that scope (see [`crate::search`]).
     pub scopes: Vec<String>,

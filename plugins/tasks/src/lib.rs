@@ -1496,6 +1496,11 @@ impl Plugin for TasksPlugin {
                         (true, Status::InProgress) => "Archived, was In progress",
                         (true, Status::Todo) => "Archived, was To do",
                     };
+                    let mut codes = key.clone();
+                    for old in &t.was {
+                        codes.push(' ');
+                        codes.push_str(old);
+                    }
                     let subtitle = match scopes.first() {
                         Some(board) => format!("{key} · {column} · {board}"),
                         None => format!("{key} · {column}"),
@@ -1518,6 +1523,7 @@ impl Plugin for TasksPlugin {
                                 .join(" ")
                         ),
                         scopes,
+                        codes,
                     }
                 }),
         );
@@ -2792,6 +2798,10 @@ impl TasksPlugin {
                 let n = self
                     .store
                     .update(|b| b.create_board_with(&name, &tags, false, prefix.as_deref()))?;
+                // What the agent sees was looked up before the board was there.
+                if self.agent_view.is_some() {
+                    self.agent_view = Some(self.store.get().without_private());
+                }
                 let tags: Vec<String> = self
                     .board()
                     .board_tags(&n)
@@ -3634,6 +3644,13 @@ mod tests {
             p.board().get(2).unwrap().tags,
             ["diary", "shared", "secret-tag"]
         );
+        // A new board is told about in full, also with a private one beside it.
+        let r = p
+            .call_tool("create_board", json!({"name": "Harbour", "tags": ["boat"]}))
+            .unwrap();
+        assert_eq!(r["key_prefix"], "HARB");
+        assert_eq!(r["first_task"], "HARB-1");
+        assert_eq!(r["tags"], json!(["boat"]));
         // The person makes it visible again: the agent sees it.
         p.store.update(|b| b.set_board_private("diary", false));
         assert!(p.call_tool("get_task", json!({"id": "DIAR-1"})).is_ok());

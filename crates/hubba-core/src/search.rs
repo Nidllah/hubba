@@ -10,6 +10,8 @@
 //! - Filler words like "och"/"and" are ignored when there are other words.
 //! - Better matches score higher: whole word > start of word > inside a word > typo.
 //!   Title matches beat subtitle/keyword matches.
+//! - Typing an item's own number ("WEB-3", see [`SearchItem::codes`]) puts that item first,
+//!   then one that had the number before, then everything else.
 //! - A word starting with `@` names a scope, e.g. a task board: `@hubba login` finds
 //!   "login" only among items in hubba (see [`SearchItem::scopes`]). The start of the
 //!   name is enough (`@hub`), and `@hubba` alone lists everything in it.
@@ -30,6 +32,9 @@ const LONGEST_TYPED: usize = 64;
 
 /// Puts an action below everything found (see [`Matcher::score_action`]).
 const AFTER_FINDS: i32 = 1_000_000;
+
+/// What each step of [`Matcher::code_score`] is worth: more than any words can give.
+const CODE: i32 = 1_000_000;
 
 const FILLER: &[&str] = &["och", "and", "&", "+", "med", "with", "the"];
 
@@ -92,6 +97,8 @@ pub struct Matcher {
     tokens: Vec<Token>,
     /// `@name` words: the item must have a scope starting with each.
     scopes: Vec<String>,
+    /// All of it but the scopes, as typed: it may be an item's number.
+    code: String,
 }
 
 /// A text prepared for matching: normalized once, and only its words kept, glued
@@ -138,7 +145,8 @@ impl Matcher {
             .split_whitespace()
             .partition(|w| w.starts_with('@') && w.len() > 1);
         let scopes = at.iter().map(|w| normalize(&w[1..])).collect();
-        let mut tokens = words(&rest.join(" "));
+        let rest = rest.join(" ");
+        let mut tokens = words(&rest);
         let kept: Vec<String> = tokens
             .iter()
             .filter(|t| !FILLER.contains(&t.as_str()))
@@ -150,7 +158,11 @@ impl Matcher {
         tokens.sort();
         tokens.dedup();
         let tokens = tokens.into_iter().map(Token::new).collect();
-        Self { tokens, scopes }
+        Self {
+            tokens,
+            scopes,
+            code: rest.trim_start_matches('#').trim().to_owned(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -173,7 +185,7 @@ impl Matcher {
         if self.is_empty() {
             return None;
         }
-        self.score_prepared(&Prepared::new(item))
+        self.score_prepared(&Prepared::new(item), &item.codes)
     }
 
     /// Score something the search bar can do. `None` = no match. Higher = better.
@@ -204,13 +216,49 @@ impl Matcher {
         (score >= sure).then_some(score - AFTER_FINDS)
     }
 
-    fn score_prepared(&self, item: &Prepared) -> Option<i32> {
+    /// Is the query one of these numbers ([`SearchItem::codes`])? Best first: today's
+    /// number, one from before, the same two written another way ("web3", "web 3"), only
+    /// the digits of today's.
+    fn code_score(&self, codes: &str) -> Option<i32> {
+        if self.code.is_empty() {
+            return None;
+        }
+        let letters = |s: &str| {
+            let plain = s.bytes().filter(u8::is_ascii_alphanumeric);
+            plain.map(|b| b.to_ascii_lowercase()).collect::<Vec<u8>>()
+        };
+        let digits = self.code.bytes().all(|b| b.is_ascii_digit());
+        let rank = |(i, code): (usize, &str)| {
+            let now = i == 0;
+            if code.eq_ignore_ascii_case(&self.code) {
+                return Some(if now { 5 } else { 4 });
+            }
+            // Cheap to rule out: almost every item starts with another letter or ends
+            // with another digit.
+            let ends = |s: &str| s.bytes().next_back();
+            if ends(code) != ends(&self.code) {
+                return None;
+            }
+            if digits {
+                let number = code.rsplit('-').next();
+                return (now && number == Some(self.code.as_str())).then_some(1);
+            }
+            (letters(code) == letters(&self.code)).then_some(if now { 3 } else { 2 })
+        };
+        let best = codes.split(' ').enumerate().filter_map(rank).max()?;
+        Some(best * CODE)
+    }
+
+    fn score_prepared(&self, item: &Prepared, codes: &str) -> Option<i32> {
         if self.is_empty() {
             return None;
         }
         let in_scope = |s: &String| item.scopes.iter().any(|x| x.starts_with(s.as_str()));
         if !self.scopes.iter().all(in_scope) {
             return None;
+        }
+        if let Some(score) = self.code_score(codes) {
+            return Some(score);
         }
         let mut total = 0;
         for t in &self.tokens {
@@ -380,7 +428,9 @@ impl SearchIndex {
     /// The score of every item, matching or not (`None`), in the order the plugin gave
     /// them: handy to filter the plugin's own list alongside.
     pub fn scores<'a>(&'a self, matcher: &'a Matcher) -> impl Iterator<Item = Option<i32>> + 'a {
-        self.items.iter().map(|(_, p)| matcher.score_prepared(p))
+        self.items
+            .iter()
+            .map(|(item, p)| matcher.score_prepared(p, &item.codes))
     }
 
     /// Every item that matches, with its score (higher = better), in the plugin's order.
@@ -389,9 +439,10 @@ impl SearchIndex {
         &'a self,
         matcher: &'m Matcher,
     ) -> impl Iterator<Item = (i32, &'a SearchItem)> + use<'a, 'm> {
-        self.items
-            .iter()
-            .filter_map(|(item, p)| matcher.score_prepared(p).map(|s| (s, item)))
+        self.items.iter().filter_map(|(item, p)| {
+            let score = matcher.score_prepared(p, &item.codes)?;
+            Some((score, item))
+        })
     }
 }
 
@@ -609,6 +660,42 @@ mod tests {
     }
 
     #[test]
+    fn a_number_finds_its_own_item_first() {
+        let item = |codes: &str, title: &str, keywords: &str| SearchItem {
+            title: title.into(),
+            subtitle: codes.split(' ').next().unwrap().into(),
+            keywords: keywords.into(),
+            codes: codes.into(),
+            ..Default::default()
+        };
+        let items = [
+            item("LARD-152", "LARD-12 and 12 lard jars", "LARD-12"),
+            item("LARD-12", "Label the shelves", ""),
+            item("HAMN-2 LARD-176", "Paint the boat", ""),
+            item("HAMN-12", "Sails", ""),
+            item("LARD-1", "Soup", ""),
+        ];
+        let first = |q: &str| {
+            let m = Matcher::new(q);
+            let scored = items.iter().filter_map(|i| Some((m.score_item(i)?, i)));
+            let best = scored.max_by_key(|(score, _)| *score);
+            best.map(|(_, i)| i.subtitle.as_str())
+        };
+        for q in ["LARD-12", "lard-12", " #lard-12 ", "lard12", "Lard 12"] {
+            assert_eq!(first(q), Some("LARD-12"), "{q}");
+        }
+        // It moved to another board and got a new number there.
+        assert_eq!(first("LARD-176"), Some("HAMN-2"));
+        assert_eq!(first("lard176"), Some("HAMN-2"));
+        assert_eq!(first("lard-1"), Some("LARD-1"));
+        assert_eq!(first("2"), Some("HAMN-2"));
+        assert_eq!(first("176"), None, "only today's number goes by its digits");
+        // Words are still words.
+        assert_eq!(first("boat paint"), Some("HAMN-2"));
+        assert_eq!(first("LARD-99"), None);
+    }
+
+    #[test]
     fn keywords_are_searchable_but_weigh_less() {
         let item = SearchItem {
             title: "Fix the sensor".into(),
@@ -796,6 +883,7 @@ mod tests {
                 subtitle: "T-1 · To do".into(),
                 keywords: "kattlåda home assistant".into(),
                 scopes: vec!["Hemma".into()],
+                codes: "T-1 WEB-4".into(),
             },
             item("2", "Bygga väder-plugin"),
         ];
@@ -806,6 +894,7 @@ mod tests {
             "pluign",
             "@hem",
             "t-1",
+            "web-4",
             "vader plugin",
             "xyz",
         ] {

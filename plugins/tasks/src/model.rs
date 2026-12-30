@@ -111,7 +111,8 @@ pub(crate) fn question(note: &str) -> Option<&str> {
 }
 
 /// The first sentence of a text, on one line. A dot ends one only before a space and a new
-/// beginning, so "0.3.0", "e.g. this" and "T-12." in the middle don't.
+/// beginning, so "0.3.0", "e.g. this" and "T-12." in the middle don't. Nor does the one after
+/// the letter or number of a choice: "B. Keep the words." is one sentence.
 fn first_sentence(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty());
     // Bold marks and headings say nothing here.
@@ -121,7 +122,12 @@ fn first_sentence(text: &str) -> String {
         let after = &line[i + c.len_utf8()..];
         let next = after.trim_start().chars().next()?;
         let ends = matches!(c, '.' | '!' | '?') && after.starts_with(char::is_whitespace);
-        (ends && !next.is_lowercase()).then_some(i + c.len_utf8())
+        let choice = |w: &str| {
+            let w = w.trim_end_matches('.');
+            w.chars().count() == 1 || w.bytes().all(|b| b.is_ascii_digit())
+        };
+        let only_choice = c == '.' && line[..i].split_whitespace().all(choice);
+        (ends && !next.is_lowercase() && !only_choice).then_some(i + c.len_utf8())
     });
     line[..end.unwrap_or(line.len())].to_owned()
 }
@@ -2184,6 +2190,11 @@ mod tests {
             ("\n\n**Klart!** Allt fungerar", "Klart!"),
             ("- Är det bra? Ja.", "Är det bra?"),
             ("One line\nand another.", "One line"),
+            ("B. Keep the words. They help.", "B. Keep the words."),
+            ("**2.** Blå, tack! Bra jobbat.", "2. Blå, tack!"),
+            ("10. A. Both", "10. A. Both"),
+            ("A.", "A."),
+            ("Vi tar B. Den är bäst.", "Vi tar B."),
             (" \n", ""),
         ] {
             assert_eq!(first_sentence(text), first, "{text}");
@@ -2202,7 +2213,7 @@ mod tests {
         };
         assert_eq!(say("Claude", "Found it.").as_deref(), Some("Found it."));
         assert_eq!(say("Claude", "Waiting for you: A or B?"), None);
-        assert_eq!(say("me", "B. Go on.").as_deref(), Some("B."));
+        assert_eq!(say("me", "B. Go on.").as_deref(), Some("B. Go on."));
     }
 
     #[test]

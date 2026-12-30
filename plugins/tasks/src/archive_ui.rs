@@ -131,8 +131,9 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if !find.is_empty() {
         list.retain(|t| {
             let text = format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 t.key(),
+                t.was.join(" "),
                 t.title,
                 board.tags_text(&t.tags, &t.tags)
             );
