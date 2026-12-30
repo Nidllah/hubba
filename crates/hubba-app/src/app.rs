@@ -170,6 +170,8 @@ pub struct HubApp {
     unfold_plugin_settings: Option<String>,
     settings_section: SettingsSection,
     theme_previews: crate::theme_ui::Previews,
+    /// The picture behind the page, in a theme that is drawn in glass.
+    backdrop: crate::glass::Backdrop,
     data_dir: std::path::PathBuf,
     /// Installing, updating and logging in to the own plugins.
     manager: hubba_wasm::manage::Manager,
@@ -300,6 +302,7 @@ impl HubApp {
             ),
             settings_section: SettingsSection::General,
             theme_previews: crate::theme_ui::Previews::default(),
+            backdrop: crate::glass::Backdrop::default(),
             fold_plugin_settings: true,
             unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
@@ -321,6 +324,16 @@ impl HubApp {
     fn palette(&mut self, ctx: &egui::Context) -> Palette {
         let settings = self.settings.get();
         let (theme, p) = (settings.theme(), settings.palette());
+        let p = match settings.glass(settings.dark, &self.data_dir) {
+            Some(wanted) => {
+                let (window, scale) = (ctx.content_rect(), ctx.pixels_per_point());
+                self.backdrop.dress(ctx, &p, &wanted, window, scale)
+            }
+            None => {
+                self.backdrop.clear();
+                p
+            }
+        };
         if self.applied_palette != Some(p) {
             p.apply(ctx);
             // This frame has already begun in the old style. Without another one, a
@@ -333,7 +346,7 @@ impl HubApp {
             if !self.applied_theme.is_empty() {
                 hubba_core::fonts::install(ctx, &theme.fonts);
             }
-            self.pictures = Pictures::load(ctx, &theme.pictures);
+            self.pictures = Pictures::load(ctx, &theme.pictures, p.sidebar);
             self.applied_theme = theme.id;
         }
         p
@@ -1136,20 +1149,14 @@ impl HubApp {
         let k = size.y / 20.0;
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let hot = resp.hovered();
-        let bg = if hot {
-            p.sidebar_icon_hover()
-        } else {
-            p.sidebar
-        };
+        let bg = p.sidebar_icon_back(hot);
         let fg = if hot { p.text } else { p.muted };
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             painter.rect_filled(rect, p.corner.icon, bg);
             let c = rect.center();
             if dark {
-                // A crescent: a disc with a disc of the background cut out of it.
-                painter.circle_filled(c, 5.5 * k, fg);
-                painter.circle_filled(c + egui::vec2(3.0, -2.5) * k, 5.0 * k, bg);
+                moon(painter, c, k, fg);
             } else {
                 painter.text(
                     c,
@@ -1226,7 +1233,8 @@ impl HubApp {
                                         ui.set_max_width(width);
                                         let (settings, shown) =
                                             (&mut self.settings, &mut self.theme_previews);
-                                        previews(ui, p, settings, shown, true);
+                                        let dir = &self.data_dir;
+                                        previews(ui, p, settings, shown, dir, true);
                                     });
                                 }
                             });
@@ -1257,11 +1265,12 @@ impl HubApp {
             }
             SettingsSection::Appearance => {
                 group(ui, p, "☀", "Theme", "", |ui| {
-                    crate::theme_ui::chooser(ui, p, &mut self.settings);
+                    let small = self.theme_previews.small(ui.ctx());
+                    crate::theme_ui::chooser(ui, p, &mut self.settings, small);
                 });
                 if !previews_beside {
                     let (settings, shown) = (&mut self.settings, &mut self.theme_previews);
-                    crate::theme_ui::previews(ui, p, settings, shown, false);
+                    crate::theme_ui::previews(ui, p, settings, shown, &self.data_dir, false);
                 }
             }
             SettingsSection::Plugin(id) => {
@@ -1674,7 +1683,9 @@ impl HubApp {
         if let Some(frame) = theme::search_frame(p, focused) {
             field = field.frame(frame);
         }
+        let back = ui.painter().add(egui::Shape::Noop);
         let resp = ui.add(field);
+        ui.painter().set(back, p.frost(resp.rect, p.corner.search));
         theme::search_line(ui.painter(), p, resp.rect, focused);
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.end_search();
@@ -2004,17 +2015,19 @@ impl eframe::App for HubApp {
             .sidebar_moving
             .unwrap_or(saved)
             .width_in(ui.ctx().content_rect().width());
+        ui.painter().add(p.page(ui.ctx().content_rect()));
         let side = egui::Panel::left("hubba-sidebar")
             .resizable(false)
             .exact_size(width)
             .frame(
                 Frame::new()
-                    .fill(p.sidebar)
                     .inner_margin(Margin::same(14))
                     .stroke(p.panel_edge()),
             )
             .show(ui, |ui| {
                 let whole = ui.max_rect().expand(14.0);
+                let back = p.panel_back(whole, egui::CornerRadius::ZERO, p.sidebar_fill());
+                ui.painter().add(back);
                 let art = ui.painter().add(egui::Shape::Noop);
                 let free = if width < sidebar::NARROWEST {
                     self.sidebar_icons(ui, &p)
@@ -2034,14 +2047,14 @@ impl eframe::App for HubApp {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(p.bg)
+                    .fill(p.page_fill())
                     .inner_margin(Margin::symmetric(24, 14))
                     .stroke(p.panel_edge()),
             )
             .show(ui, |ui| ui.horizontal(|ui| self.search_bar(ui, &p)));
 
         egui::CentralPanel::no_frame()
-            .frame(Frame::new().fill(p.bg))
+            .frame(Frame::new().fill(p.page_fill()))
             .show(ui, |ui| {
                 if self.show_settings {
                     self.settings_page(ui, &p);
@@ -2115,15 +2128,47 @@ fn banner_sign(tone: BannerTone) -> &'static str {
     }
 }
 
+/// A crescent: a disc of 5.5 points with a smaller one cut out of it. Drawn as what is left,
+/// so it can lie on anything.
+fn moon(painter: &egui::Painter, center: egui::Pos2, k: f32, color: Color32) {
+    const STEPS: u16 = 24;
+    let (big, small) = (5.5, 5.0);
+    let away = egui::vec2(3.0, -2.5);
+    let apart = away.length();
+    // The two circles cross this far (as angles) from the line between their middles.
+    let on_big = ((big * big + apart * apart - small * small) / (2.0 * big * apart)).acos();
+    let on_small = ((small * small + apart * apart - big * big) / (2.0 * small * apart)).acos();
+    let toward = away.angle();
+    let back = toward + std::f32::consts::PI;
+    let mut mesh = egui::Mesh::default();
+    let mut edge = Vec::new();
+    let mut inner = Vec::new();
+    for i in 0..=STEPS {
+        let t = f32::from(i) / f32::from(STEPS) * 2.0 - 1.0;
+        let outer = toward + std::f32::consts::PI + t * (std::f32::consts::PI - on_big);
+        let hollow = back + t * on_small;
+        let a = center + egui::Vec2::angled(outer) * big * k;
+        let b = center + (away + egui::Vec2::angled(hollow) * small) * k;
+        mesh.colored_vertex(a, color);
+        mesh.colored_vertex(b, color);
+        edge.push(a);
+        inner.push(b);
+    }
+    for i in 0..u32::from(STEPS) {
+        mesh.add_triangle(2 * i, 2 * i + 1, 2 * i + 2);
+        mesh.add_triangle(2 * i + 1, 2 * i + 2, 2 * i + 3);
+    }
+    painter.add(mesh);
+    // Smooth edges.
+    edge.extend(inner.into_iter().rev());
+    painter.add(egui::Shape::closed_line(edge, Stroke::new(0.5, color)));
+}
+
 /// A plugin's sign in the sidebar.
 fn mark_sign(ui: &mut egui::Ui, p: &Palette, m: &Mark, size: egui::Vec2) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let bg = if resp.hovered() {
-            p.sidebar_icon_hover()
-        } else {
-            p.sidebar
-        };
+        let bg = p.sidebar_icon_back(resp.hovered());
         ui.painter().rect_filled(rect, p.corner.sign, bg);
         let color = banner_color(p, m.tone);
         let draw = match m.sign {
@@ -2131,7 +2176,12 @@ fn mark_sign(ui: &mut egui::Ui, p: &Palette, m: &Mark, size: egui::Vec2) -> egui
             Sign::Cable => cable_sign,
         };
         draw(ui.painter(), rect.center(), color);
-        tone_sign(ui.painter(), rect.center(), color, bg, m.tone);
+        let gap = if bg == Color32::TRANSPARENT {
+            p.sidebar
+        } else {
+            bg
+        };
+        tone_sign(ui.painter(), rect.center(), color, gap, m.tone);
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) {

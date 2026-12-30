@@ -451,14 +451,16 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .exact_size(width)
             .frame(
                 Frame::new()
-                    .fill(p.side)
                     .corner_radius(theme::side_corners(&p))
                     .inner_margin(Margin::same(20))
                     .stroke(p.panel_edge()),
             )
             .show_separator_line(p.style.side == SideEdge::Line)
             .show(ui, |ui| {
-                theme::side_edge(ui.painter(), &p, ui.max_rect().expand(20.0));
+                let whole = ui.max_rect().expand(20.0);
+                let corners = theme::side_corners(&p);
+                ui.painter().add(p.panel_back(whole, corners, p.side));
+                theme::side_edge(ui.painter(), &p, whole);
                 detail_panel(plugin, ui, &p);
             })
             .response
@@ -502,7 +504,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .fixed_pos(rect.min)
             .constrain(false)
             .show(ui.ctx(), |ui| {
-                Frame::new()
+                let frame = Frame::new()
                     .fill(p.side)
                     .corner_radius(theme::side_corners(&p))
                     .inner_margin(Margin::same(20))
@@ -512,13 +514,13 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         blur: 18,
                         spread: 0,
                         color: p.shadow,
-                    })
-                    .show(ui, |ui| {
-                        theme::side_edge(ui.painter(), &p, rect);
-                        ui.set_width(w - 40.0);
-                        ui.set_height(page.height() - 40.0);
-                        detail_panel(plugin, ui, &p);
                     });
+                theme::pane(ui, &p, frame, |ui| {
+                    theme::side_edge(ui.painter(), &p, rect);
+                    ui.set_width(w - 40.0);
+                    ui.set_height(page.height() - 40.0);
+                    detail_panel(plugin, ui, &p);
+                });
                 size_panel(plugin, ui, &p, rect, dragged, most);
             });
     }
@@ -1471,7 +1473,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let folded = view.collapsed(status);
                     let cards = board.column(status, sort, &shown);
                     // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
-                    let mut prepared = frame.begin(col);
+                    let mut back_of = theme::Back::new(col, frame);
+                    let mut prepared = back_of.frame().begin(col);
                     // Folded: how much of its cards shows, and how much there is.
                     let mut fold_sizes: Option<(f32, f32)> = None;
                     let (back, head);
@@ -1679,9 +1682,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             )
                         });
                     if drop.as_ref().is_some_and(egui::Response::contains_pointer) {
-                        prepared.frame.stroke = Stroke::new(1.5, p.accent);
+                        back_of.stroke(Stroke::new(1.5, p.accent));
                     }
-                    prepared.paint(col);
+                    back_of.paint(col, p, response.rect);
                     let band = theme::column_back(p, response.rect, head, status_color(p, status));
                     col.painter().set(back, band);
                     if let Some(id) = drop.and_then(|d| d.dnd_release_payload::<u64>()) {
@@ -2219,17 +2222,16 @@ fn strip(
         Stroke::new(1.0, p.line)
     };
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        p.corner.column,
-        if resp.hovered() {
-            lk.card
-        } else {
-            lk.columns[place(status)]
-        },
-        stroke,
-        egui::StrokeKind::Inside,
-    );
+    let fill = if resp.hovered() {
+        lk.card
+    } else {
+        lk.columns[place(status)]
+    };
+    let frame = Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(p.corner.column);
+    painter.add(p.pane(&frame, rect));
     let cx = rect.center().x;
     painter.circle_filled(
         egui::pos2(cx, rect.top() + 22.0),
@@ -2288,15 +2290,7 @@ fn fold_footer(
             egui::pos2(shown.min.x, shown.max.y - (shown.height() * 0.4).min(80.0)),
             shown.max,
         );
-        let mut mesh = egui::Mesh::default();
-        let (clear, column) = (Color32::TRANSPARENT, lk.columns[place(status)]);
-        mesh.colored_vertex(fade.left_top(), clear);
-        mesh.colored_vertex(fade.right_top(), clear);
-        mesh.colored_vertex(fade.right_bottom(), column);
-        mesh.colored_vertex(fade.left_bottom(), column);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().add(egui::Shape::mesh(mesh));
+        ui.painter().add(p.fade(fade, lk.columns[place(status)]));
         clicked |= ui
             .interact(
                 fade,
@@ -3026,6 +3020,10 @@ fn tear_line(ui: &mut egui::Ui, p: &Palette, t: &Task, line: Color32, selected: 
         3.0,
         3.0,
     ));
+    if p.glass.is_some() {
+        // A notch shows the column behind the card, which glass does already.
+        return;
+    }
     // Out to the card's edges: its margins (see `card_frame`) and its line.
     let (left, right) = (r.left() - 15.0, r.right() + 13.0);
     let hole = p.board.columns[place(t.status)];
@@ -3078,7 +3076,8 @@ pub(crate) fn card_face(
     ui.scope(|ui| {
         ui.multiply_opacity(opacity);
         let shadow = ui.painter().add(egui::Shape::Noop);
-        let inner = card_frame(p, lk, t, c, hovered, false).show(ui, |ui| {
+        let frame = card_frame(p, lk, t, c, hovered, false);
+        let inner = theme::pane(ui, p, frame, |ui| {
             ui.set_width(ui.available_width());
             card_body(ui, p, board, view, t, c)
         });
@@ -3182,7 +3181,8 @@ fn card(
                 .fixed_pos(pos - grab)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
-                    let inner = card_frame(p, lk, t, c, false, true).show(ui, |ui| {
+                    let frame = card_frame(p, lk, t, c, false, true);
+                    let inner = theme::pane(ui, p, frame, |ui| {
                         // Frame margins: 14 + 12 and the 1.5 stroke on both sides.
                         ui.set_width(width - 29.0);
                         if t.status == Status::Done {

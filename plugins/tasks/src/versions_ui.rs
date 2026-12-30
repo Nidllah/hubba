@@ -330,52 +330,52 @@ fn restore_board(plugin: &mut TasksPlugin, ctx: &egui::Context, v: &Versions, bo
 fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option<Do> {
     let mut clicked = None;
     let time = v.list[v.picked].time;
-    Frame::new()
+    let frame = Frame::new()
         .fill(p.accent.gamma_multiply(0.16))
         .stroke(Stroke::new(1.0, p.accent))
         .corner_radius(p.corner.card)
-        .inner_margin(Margin::symmetric(14, 9))
-        .show(ui, |ui| {
-            // As tall as its two lines, not as the page.
-            let size = egui::vec2(ui.available_width(), 36.0);
-            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                let button = |text: RichText| {
-                    egui::Button::new(text)
-                        .corner_radius(p.corner.button)
-                        .min_size(egui::vec2(0.0, 30.0))
-                };
-                let can = shown.then.is_ok() && !shown.changes.is_empty();
-                let restore = button(RichText::new("Restore").bold(p).color(p.on_accent(can)));
-                if ui
-                    .add_enabled(can, restore.filled(p, p.accent))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Take the board back to this. You can undo it")
-                    .clicked()
-                {
-                    clicked = Some(Do::Restore);
-                }
-                if ui
-                    .add(button(RichText::new("Cancel")))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Back to the board as it is now")
-                    .clicked()
-                {
-                    clicked = Some(Do::Close);
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let title = format!("The board {}", when(time));
-                        ui.label(RichText::new(title).bold(p).color(p.text));
-                        let text = match &shown.then {
-                            Ok(_) => summary(&shown.changes),
-                            Err(e) => format!("This version can't be read ({e})."),
-                        };
-                        ui.label(RichText::new(text).size(p.size.note).color(p.muted));
-                    });
+        .inner_margin(Margin::symmetric(14, 9));
+    theme::pane(ui, p, frame, |ui| {
+        // As tall as its two lines, not as the page.
+        let size = egui::vec2(ui.available_width(), 36.0);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            let button = |text: RichText| {
+                egui::Button::new(text)
+                    .corner_radius(p.corner.button)
+                    .min_size(egui::vec2(0.0, 30.0))
+            };
+            let can = shown.then.is_ok() && !shown.changes.is_empty();
+            let restore = button(RichText::new("Restore").bold(p).color(p.on_accent(can)));
+            if ui
+                .add_enabled(can, restore.filled(p, p.accent))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Take the board back to this. You can undo it")
+                .clicked()
+            {
+                clicked = Some(Do::Restore);
+            }
+            if ui
+                .add(button(RichText::new("Cancel")))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Back to the board as it is now")
+                .clicked()
+            {
+                clicked = Some(Do::Close);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let title = format!("The board {}", when(time));
+                    ui.label(RichText::new(title).bold(p).color(p.text));
+                    let text = match &shown.then {
+                        Ok(_) => summary(&shown.changes),
+                        Err(e) => format!("This version can't be read ({e})."),
+                    };
+                    ui.label(RichText::new(text).size(p.size.note).color(p.muted));
                 });
             });
         });
+    });
     for name in &shown.missing {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -464,17 +464,17 @@ fn panel(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     ui.allocate_ui_with_layout(size, Layout::top_down_justified(Align::Min), |ui| {
-        Frame::new()
+        let frame = Frame::new()
             .fill(fill)
-            .stroke(Stroke::new(1.0, p.line))
+            .stroke(Stroke::new(1.0, p.sheet_line))
             .corner_radius(p.corner.column)
-            .inner_margin(Margin::same(pad))
-            .show(ui, |ui| {
-                let pad = f32::from(pad) * 2.0 + 2.0;
-                ui.set_width((size.x - pad).max(0.0));
-                ui.set_height((size.y - pad).max(0.0));
-                add(ui);
-            });
+            .inner_margin(Margin::same(pad));
+        theme::pane(ui, p, frame, |ui| {
+            let pad = f32::from(pad) * 2.0 + 2.0;
+            ui.set_width((size.x - pad).max(0.0));
+            ui.set_height((size.y - pad).max(0.0));
+            add(ui);
+        });
     });
 }
 

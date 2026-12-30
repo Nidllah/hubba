@@ -2,7 +2,7 @@
 //! (`ci/perf/bench.py`), which counts executed instructions: unlike time, that number is
 //! the same on every run, so even a 3 % slowdown is visible.
 //!
-//! `cargo run --release -p hubba-tasks --example bench -- <fill|search|list|draw>`
+//! `cargo run --release -p hubba-tasks --example bench -- <fill|search|list|draw|glass>`
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -11,18 +11,32 @@ use hubba_core::egui::{self, pos2, vec2, Event, Rect};
 use hubba_core::{fonts, theme, Plugin};
 
 /// Draw the full board: a second of moving the mouse over the cards, after the first frames
-/// (which also lay out all text).
-fn draw(p: &mut dyn Plugin) {
+/// (which also lay out all text). `glass`: in a theme with a picture and see-through cards.
+fn draw(p: &mut dyn Plugin, glass: bool) {
     let ctx = egui::Context::default();
-    let look = theme::THEMES[0];
+    let look = if glass {
+        &theme::FJORD
+    } else {
+        theme::THEMES[0]
+    };
     fonts::install(&ctx, &look.fonts);
-    look.palette(egui::Color32::BLUE, theme::Strength::Medium)
-        .apply(&ctx);
+    let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 900.0));
+    let mut palette = look.palette(egui::Color32::BLUE, theme::Strength::Medium);
+    if let Some(look) = &look.glass {
+        let glass = theme::Glass {
+            picture: egui::TextureId::User(1),
+            frost: egui::TextureId::User(2),
+            area: theme::Glass::cover(window, 16.0 / 9.0),
+            veil: egui::Color32::TRANSPARENT,
+        };
+        palette = palette.in_glass(look, theme::GlassAmount::default(), glass);
+    }
+    palette.apply(&ctx);
     p.refresh();
     for i in 0..60_u8 {
         let step = f32::from(i);
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 900.0))),
+            screen_rect: Some(window),
             time: Some(f64::from(i) / 60.0),
             focused: true,
             events: vec![Event::PointerMoved(pos2(100.0 + step * 6.0, 200.0 + step))],
@@ -48,7 +62,7 @@ fn main() {
         "fill" => common::fill(&mut common::plugin(&dir)),
         // Typing "sync login" in the search bar / an agent listing tasks / the
         // board on screen, on a full board.
-        "search" | "list" | "draw" => {
+        "search" | "list" | "draw" | "glass" => {
             let ok = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("prepare")
                 .arg(&dir)
@@ -59,11 +73,11 @@ fn main() {
             match case.as_str() {
                 "search" => drop(std::hint::black_box(common::type_search(&p))),
                 "list" => common::list(&mut p),
-                _ => draw(&mut p),
+                case => draw(&mut p, case == "glass"),
             }
         }
         _ => {
-            eprintln!("usage: bench <fill|search|list|draw>");
+            eprintln!("usage: bench <fill|search|list|draw|glass>");
             std::process::exit(2);
         }
     }

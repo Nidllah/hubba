@@ -7,7 +7,7 @@ use super::look::{
     TextSizes, Theme, Wordmark,
 };
 use super::style::{Author, Count, Label, Nav, OpenCard, OpenNumber, Statuses, Style};
-use super::{hex, Ink};
+use super::{hex, GlassLook, Ink};
 
 /// DM Sans (SIL OFL 1.1, see `OFL.txt` beside it), every weight in one file.
 const DM_SANS: &[u8] = include_bytes!("../../assets/themes/fjord/dm-sans.ttf");
@@ -50,6 +50,15 @@ pub static FJORD: Theme = Theme {
             small: include_bytes!("../../assets/themes/fjord/icon-small.png"),
         }),
     },
+    glass: Some(GlassLook {
+        picture: include_bytes!("../../assets/themes/fjord/background.jpg"),
+        small: include_bytes!("../../assets/themes/fjord/background-small.jpg"),
+        card: hex(0x1E3A52),
+        side: hex(0x0D1E2C),
+        open: hex(0x46AAD7),
+        open_cover: [0.42, 0.26],
+        lift: 2.0,
+    }),
     name_font: Some(include_bytes!("../../assets/themes/fjord/name.ttf")),
 };
 
