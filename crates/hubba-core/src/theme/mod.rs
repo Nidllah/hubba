@@ -209,6 +209,45 @@ pub fn badge(ui: &mut Ui, p: &Palette, text: RichText, fill: Color32) -> egui::R
     response
 }
 
+/// How wide and high [`waiting_count`] is for `n`.
+pub fn waiting_count_size(p: &Palette, n: usize) -> egui::Vec2 {
+    let high = p.size.small + 7.0;
+    let digits = if n < 10 { 0.0 } else { 7.0 };
+    egui::vec2(high + digits, high)
+}
+
+/// The number of things that wait for the person's answer, in the warning colour (T-246).
+/// `lift` 0 to 1: how much the mouse is on it, where it can be clicked. Then it grows, gets
+/// lighter and has a ring around it.
+pub fn waiting_count(
+    painter: &egui::Painter,
+    p: &Palette,
+    center: egui::Pos2,
+    n: usize,
+    lift: f32,
+) {
+    let size = waiting_count_size(p, n) + egui::Vec2::splat(3.0 * lift);
+    let rect = egui::Rect::from_center_size(center, size);
+    if lift > 0.0 {
+        let ring = p.warning.gamma_multiply(0.4 * lift);
+        painter.rect_filled(rect.expand(3.0), p.corner.pill, ring);
+    }
+    let fill = p.warning.lerp_to_gamma(p.text, 0.25 * lift);
+    painter.rect_filled(rect, p.corner.pill, fill);
+    let text = if n < 100 {
+        n.to_string()
+    } else {
+        "99+".to_owned()
+    };
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        text,
+        p.bold_font(p.size.small),
+        p.on_warning(),
+    );
+}
+
 /// A page's title with a first word some themes tone down: "Tasks: Garden app".
 pub fn page_title(ui: &Ui, p: &Palette, start: &str, rest: &str) -> egui::WidgetText {
     let size = p.size.page;

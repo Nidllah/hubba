@@ -744,6 +744,16 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let st = &mut plugin.ui;
             let boards = plugin.store.get().board_list();
             let count = |name: &str| plugin.store.get().board_counts(name).0;
+            let questions = plugin.store.get().questions();
+            // The numbers of what waits stand in a column of their own.
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let painter = ui.painter().clone();
+            let wide = |n: usize| {
+                let text = painter.layout_no_wrap(n.to_string(), font.clone(), p.muted);
+                text.size().x
+            };
+            let widest = boards.iter().map(|b| wide(count(&b.name)));
+            let widest = widest.fold(0.0, f32::max);
             if boards.len() > 5 {
                 ui.add(
                     TextEdit::singleline(&mut st.board_search)
@@ -761,11 +771,24 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     .is_some_and(|b| b.private);
                 let lock = if private { "  🔒" } else { "" };
                 let text = RichText::new(format!("{name}{lock}   ")).bold(p);
-                let r = ui.add(
-                    egui::Button::selectable(on, text)
-                        .right_text(RichText::new(n.to_string()).color(p.muted)),
-                );
-                r
+                let less = widest - wide(n);
+                let n = RichText::new(n.to_string()).color(p.muted);
+                let waiting = questions.iter().filter(|q| q.board == name).count();
+                if waiting == 0 {
+                    return ui.add(egui::Button::selectable(on, text).right_text(n));
+                }
+                let id = egui::IdSalt::new("waiting");
+                let size = theme::waiting_count_size(p, waiting);
+                // No higher than the text, so every row is as high as the others.
+                let place = egui::Atom::custom(id, egui::vec2(size.x + 4.0 + less, 1.0));
+                let r = egui::Button::selectable(on, text)
+                    .right_text((place, n))
+                    .atom_ui(ui);
+                if let Some(at) = r.rect(id) {
+                    let center = at.left_center() + egui::vec2(size.x / 2.0, 0.0);
+                    theme::waiting_count(ui.painter(), p, center, waiting, 0.0);
+                }
+                r.response.on_hover_text(waiting_text(waiting))
             };
             for b in boards {
                 if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
@@ -815,12 +838,23 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
     }
     if let Some(b) = open {
-        plugin.ui.safety.trash_open = false;
-        plugin.ui.archive_open = false;
-        plugin.ui.versions = None;
-        plugin.view.update(|v| v.board = b);
+        if let Some(b) = b {
+            plugin.go_to_board(b);
+        }
         plugin.ui.board_search.clear();
         egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
+    }
+}
+
+impl TasksPlugin {
+    /// Show a board, whatever the page shows now.
+    pub(crate) fn go_to_board(&mut self, board: String) {
+        self.ui.safety.trash_open = false;
+        self.ui.archive_open = false;
+        self.ui.versions = None;
+        if self.view.get().board.as_ref() != Some(&board) {
+            self.view.update(|v| v.board = Some(board));
+        }
     }
 }
 
@@ -2459,7 +2493,7 @@ fn capital(mut text: String) -> String {
     text
 }
 
-fn who_waits(w: &crate::model::Waiting<'_>) -> String {
+pub(crate) fn who_waits(w: &crate::model::Waiting<'_>) -> String {
     let who = match w.note.author.trim() {
         "" | "agent" => "An AI",
         name => name,
