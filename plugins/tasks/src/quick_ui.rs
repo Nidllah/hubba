@@ -8,7 +8,7 @@ use hubba_core::egui::{
 };
 use hubba_core::theme::Palette;
 
-use crate::model::Board;
+use crate::model::{Board, DEFAULT_BOARD};
 use crate::quick::{self, Line, Offer, Offers};
 use crate::ui::{card_face, tag_button, CardInfo};
 use crate::view::View;
@@ -65,10 +65,10 @@ pub(crate) fn field(
             .id(id)
             // Tab picks a suggestion.
             .lock_focus(offers.is_some())
-            .hint_text(match &open {
-                Some(b) => format!("New task in {b}…"),
-                None => "New task title…".to_owned(),
-            })
+            .hint_text(format!(
+                "New task in {}…",
+                open.as_deref().unwrap_or(DEFAULT_BOARD)
+            ))
             .background_color(p.board.new_task)
             .desired_width(260.0)
             .margin(Margin::symmetric(10, 6)),

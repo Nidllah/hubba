@@ -8,9 +8,7 @@
 
 use std::collections::HashMap;
 
-use hubba_core::egui::{
-    self, Align, Align2, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke,
-};
+use hubba_core::egui::{self, Align2, CornerRadius, Frame, Key, Margin, RichText, Stroke};
 use hubba_core::shortcuts::{self, Shortcut};
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::{now_unix, relative};
@@ -86,6 +84,8 @@ enum Undo {
     Step(u64, String),
     /// An AI note removed from a task (T-232).
     AiNote(u64, String),
+    /// "Keep this" or "Keep both" for a task changed on two devices (T-258).
+    Settled(Box<crate::sync::Settled>),
 }
 
 struct Toast {
@@ -137,6 +137,10 @@ impl Safety {
             }
             Some(Undo::Card(m)) => to_new(&mut m.id),
             Some(Undo::Restore(before)) => before.renumbered(moved),
+            Some(Undo::Settled(s)) => {
+                to_new(&mut s.id);
+                s.copy.iter_mut().for_each(to_new);
+            }
             Some(Undo::Board(..)) | None => {}
         }
     }
@@ -388,6 +392,21 @@ pub fn move_to_board(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, boa
     show_toast(plugin, ctx, text, from.map(|b| Undo::Moved(id, b, before)));
 }
 
+/// The person picked a version of a task that was changed on two devices: say what became
+/// of it, with "Undo" (T-258).
+pub fn settle(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, keep: crate::sync::Keep) {
+    let by = plugin.device_name();
+    let done = plugin
+        .store
+        .update(|b| crate::sync::settle(b, id, keep, &by));
+    match done {
+        Ok((text, settled)) => {
+            show_toast(plugin, ctx, text, Some(Undo::Settled(Box::new(settled))));
+        }
+        Err(e) => eprintln!("hubba: {e}"),
+    }
+}
+
 /// A short notice with nothing to undo.
 pub fn notice(plugin: &mut TasksPlugin, ctx: &egui::Context, text: impl Into<String>) {
     show_toast(plugin, ctx, text.into(), None);
@@ -448,6 +467,12 @@ fn undo(plugin: &mut TasksPlugin, ctx: &egui::Context, u: Undo) {
             plugin
                 .store
                 .update(|b| b.get_mut(id).map(|t| t.remove_ai_note(&note, false)));
+        }
+        Undo::Settled(s) => {
+            plugin.store.update(|b| crate::sync::undo_resolve(b, &s));
+            plugin.ui.external_change = true;
+            // To pick again.
+            plugin.ui.conflict = Some(s.id);
         }
         Undo::Restore(before) => {
             plugin.store.update(|b| crate::restore::undo(b, &before));
@@ -794,27 +819,28 @@ fn trash_item(
     hint: &str,
 ) -> bool {
     let mut clicked = false;
-    Frame::new()
+    let frame = Frame::new()
         .fill(p.column)
         .stroke(Stroke::new(1.0, p.line))
         .corner_radius(p.corner.button)
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                add(ui);
+        .inner_margin(Margin::symmetric(12, 8));
+    theme::pane(ui, p, frame, |ui| {
+        ui.set_width(ui.available_width());
+        // The button and the time have their place, however long the title is.
+        egui::Sides::new()
+            .shrink_left()
+            .truncate()
+            .show(ui, add, |ui| {
+                clicked = theme::text_button(ui, restore, p.size.body, theme::Tone::Link)
+                    .on_hover_text(hint)
+                    .clicked();
                 ui.label(
                     RichText::new(relative(at))
                         .size(p.size.small)
                         .color(p.muted),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    clicked = theme::text_button(ui, restore, p.size.body, theme::Tone::Link)
-                        .on_hover_text(hint)
-                        .clicked();
-                });
             });
-        });
+    });
     ui.add_space(6.0);
     clicked
 }
@@ -908,10 +934,32 @@ pub fn trash(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     });
     if let Some(id) = restore {
         plugin.store.update(|b| b.restore(id).map(|_| ()));
+        if let Some(text) = where_it_is(plugin.board(), id) {
+            notice(plugin, ui.ctx(), text);
+        }
     }
     if let Some(name) = restore_board {
-        let _ = plugin.store.update(|b| b.restore_deleted_board(&name));
+        let done = plugin.store.update(|b| b.restore_deleted_board(&name));
+        let text = match done {
+            Ok((name, n)) => format!("Board “{name}” is back with {}", tasks_word(n)),
+            Err(e) => e,
+        };
+        notice(plugin, ui.ctx(), text);
     }
+}
+
+/// "LARD-12 is back on Study, in Done": the row it had in the trash is gone.
+fn where_it_is(b: &crate::model::Board, id: u64) -> Option<String> {
+    let t = b.get(id)?;
+    let place = if t.is_archived() {
+        "the archive"
+    } else {
+        t.status.label()
+    };
+    Some(match b.boards_of(t).next() {
+        Some(board) => format!("{} is back on {board}, in {place}", t.key()),
+        None => format!("{} is back, in {place}", t.key()),
+    })
 }
 
 /// "Empty trash" in the header while the trash is open.
@@ -925,27 +973,23 @@ pub fn empty_button(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-/// The dim red "Trash" row at the bottom of the board picker.
-pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Response {
-    let red = p.danger;
-    let dim = red.gamma_multiply(0.55);
+/// The bin at the bottom of the board picker: grey until the mouse is on it. It is there
+/// and not in the "···" next to the title, because it has the tasks of all boards.
+pub fn trash_icon(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Response {
     let id = ui.next_auto_id();
-    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let c = if hovered || on { red } else { dim };
-    let mut text = RichText::new("Trash").size(p.size.note).color(c);
-    if on {
-        text = text.bold(p);
-    }
-    let right = RichText::new(if n == 0 { String::new() } else { n.to_string() })
-        .size(p.size.small)
-        .color(if hovered { p.muted } else { dim });
-    ui.add(
-        theme::icon_row(RichText::new("🗑").size(p.size.note).color(c), text)
-            .selected(on)
-            .right_text(right)
-            .frame_when_inactive(false),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let r = ui.ctx().read_response(id);
+    let hovered = r.is_some_and(|r| r.hovered() || r.has_focus());
+    let c = if hovered || on { p.danger } else { p.muted };
+    let icon = egui::Button::selectable(on, RichText::new("🗑").size(p.size.item).color(c));
+    let r = ui.add(icon.frame_when_inactive(on).corner_radius(p.corner.button));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "Trash"));
+    let tip = match n {
+        0 => "Trash: empty".to_owned(),
+        1 => "Trash: 1 deleted task, kept for 30 days".to_owned(),
+        n => format!("Trash: {n} deleted tasks, kept for 30 days"),
+    };
+    r.on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]
@@ -1087,6 +1131,48 @@ pub(crate) mod tests {
         p.ui.safety.request(Removal::EmptyTrash);
         frame(&mut p, &ctx, vec![]);
         assert_eq!(p.ui.safety.asking, Some(Removal::EmptyTrash));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The notices of T-258: which task it is about, and "Undo" where there is something
+    /// to take back.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn notices_say_which_task_it_was() {
+        let (dir, mut p) = plugin("which-task");
+        p.settle_boards();
+        let ctx = egui::Context::default();
+        frame(&mut p, &ctx, vec![]);
+        let text = |p: &TasksPlugin| p.ui.safety.toast.as_ref().unwrap().text.clone();
+
+        p.store.update(|b| b.remove(1));
+        p.store.update(|b| b.restore(1).map(|_| ()));
+        assert_eq!(
+            where_it_is(p.board(), 1).unwrap(),
+            "T-1 is back on hubba, in To do"
+        );
+
+        let version = |v: &str| crate::model::Version {
+            value: serde_json::json!(v),
+            at: 1,
+            name: "PC".into(),
+        };
+        p.store.update(|b| {
+            b.get_mut(1).unwrap().uid = "u1".into();
+            b.conflicts.push(crate::model::Conflict {
+                id: "c".into(),
+                task: "u1".into(),
+                field: "title".into(),
+                versions: [version("A"), version("Other")],
+                resolved: false,
+                outcome: None,
+            });
+        });
+        settle(&mut p, &ctx, 1, crate::sync::Keep::Both);
+        assert_eq!(text(&p), "Kept both, the copy is T-3");
+        undo_toast(&mut p);
+        assert_eq!((p.board().tasks.len(), p.ui.conflict), (2, Some(1)));
+        assert_eq!(p.board().open_conflicts(None).count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

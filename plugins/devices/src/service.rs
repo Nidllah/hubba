@@ -537,23 +537,18 @@ pub enum Command {
 // ---------------------------------------------------------------------------------------
 // What the UI shows
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum Pairing {
+    #[default]
     None,
     /// We asked. `code` is empty until both sides' random numbers are in; then both
     /// users compare it and confirm. `confirmed`: our user already did.
-    Outgoing {
-        code: String,
-        confirmed: bool,
-    },
+    Outgoing { code: String, confirmed: bool },
     /// They asked; our user must compare the code and confirm or cancel.
-    Incoming {
-        code: String,
-        confirmed: bool,
-    },
+    Incoming { code: String, confirmed: bool },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DeviceView {
     pub id: String,
     pub name: String,
@@ -730,6 +725,26 @@ impl Status {
     }
 }
 
+/// A short message for the user ("Desktop declined pairing").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    /// Unix time.
+    pub at: i64,
+    pub text: String,
+    /// The id of the paired device it is about, if it is about one.
+    pub about: Option<String>,
+}
+
+/// The last link that couldn't be opened on another device.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FailedLink {
+    /// How many there have been: a new number is a new failure.
+    pub count: u64,
+    pub device: String,
+    /// As it was typed.
+    pub url: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub running: bool,
@@ -746,9 +761,10 @@ pub struct Status {
     /// The first of them say what isn't synced with a paired device: this many.
     pub not_synced: usize,
     /// Short messages for the user ("Desktop declined pairing"), newest last.
-    pub notices: Vec<(i64, String)>,
-    /// Last clipboard text that came from another device: (device name, unix time).
-    pub last_clipboard_from: Option<(String, i64)>,
+    pub notices: Vec<Notice>,
+    pub failed_link: FailedLink,
+    /// Last clipboard text that came from another device: that notice, for the page.
+    pub last_clipboard_from: Option<Notice>,
     /// The paired device controlling this computer's mouse and keyboard right now
     /// (its id and name).
     pub controlled_by: Option<(String, String)>,
@@ -1040,6 +1056,8 @@ impl Service {
             routes: Arc::default(),
             capture: None,
             sent_commands: HashMap::new(),
+            sent_links: HashMap::new(),
+            failed_link: FailedLink::default(),
             command_results: Vec::new(),
             remote_files: HashMap::new(),
             listings: HashMap::new(),
@@ -1683,8 +1701,8 @@ struct Core {
     problems: Vec<String>,
     /// Kept after its device disconnects: until it takes the data, nothing has changed.
     not_synced: Vec<NotSynced>,
-    notices: Vec<(i64, String)>,
-    last_clipboard_from: Option<(String, i64)>,
+    notices: Vec<Notice>,
+    last_clipboard_from: Option<Notice>,
     /// Plugins' data to keep the same on all paired devices.
     hub: Arc<SyncHub>,
     chats: Arc<ChatHub>,
@@ -1724,6 +1742,9 @@ struct Core {
     capture: Option<input::Capture>,
     /// Commands we sent and wait to hear back about: id -> (device id, name, what).
     sent_commands: HashMap<u64, (String, String, String)>,
+    /// The links among them: the device, and the link as it was typed.
+    sent_links: HashMap<u64, (String, String)>,
+    failed_link: FailedLink,
     command_results: Vec<CommandResult>,
     /// Answers to agents' folder listings (`browse.json`).
     browse_results: JsonStore<BrowseResults>,
@@ -1918,7 +1939,10 @@ impl Core {
         }
         self.shared.stop();
         self.save_queue();
-        for (id, l) in &self.links {
+        let links = std::mem::take(&mut self.links);
+        let here: Vec<&str> = links.keys().map(String::as_str).collect();
+        self.seen_until_now(&here);
+        for (id, l) in &links {
             self.chats.gone(id);
             let _ = l.tx.send(LinkCmd::Close);
         }
@@ -2034,9 +2058,7 @@ impl Core {
             .map(|(id, _)| id.clone())
             .collect();
         for id in idle {
-            if let Some(l) = self.links.remove(&id) {
-                let _ = l.tx.send(LinkCmd::Close);
-            }
+            self.cut_link(&id);
         }
         self.connecting
             .retain(|_, t| t.elapsed() < Duration::from_secs(15));
@@ -2374,10 +2396,7 @@ impl Core {
         self.discovered
             .retain(|id, d| self.links.contains_key(id) || gate.may_hear(d.addr.ip()));
         for id in closed {
-            if let Some(l) = self.links.get(&id) {
-                let _ = l.tx.send(LinkCmd::Close);
-            }
-            self.forget_link(&id);
+            self.cut_link(&id);
             self.discovered.remove(&id);
         }
         self.update_clipboard_active();
@@ -2454,9 +2473,55 @@ impl Core {
         spawn("hubba-link", move || link::run_outgoing(s, addr, expect));
     }
 
+    /// These were connected until now: "last seen" counts from here, not from when they
+    /// connected.
+    fn seen_until_now(&mut self, peers: &[&str]) {
+        let now = now_unix();
+        self.settings.update_if(|s| {
+            let mut any = false;
+            for d in &mut s.paired {
+                if peers.contains(&d.id.as_str()) {
+                    d.last_seen = now;
+                    any = true;
+                }
+            }
+            (any, ())
+        });
+    }
+
     /// A link is gone (closed, failed, or dropped by us): forget what it knew.
     fn forget_link(&mut self, peer: &str) {
-        self.links.remove(peer);
+        if self.links.remove(peer).is_some() {
+            self.seen_until_now(&[peer]);
+        }
+        self.forget_told(peer, "lost the connection to the device");
+        for t in &mut self.transfers {
+            if t.key.peer == peer && !t.state.finished() {
+                t.state = TransferState::Waiting;
+            }
+        }
+        if self.pairing.remove(peer).is_some() {
+            self.notice(format!(
+                "Lost the connection to {} while pairing.",
+                self.name_of(peer)
+            ));
+        }
+    }
+
+    /// Forget all a device told us, and stop what is going on with it: it's gone, or not
+    /// paired any more (`why`).
+    fn forget_told(&mut self, peer: &str, why: &str) {
+        let mut unanswered: Vec<u64> = (self.sent_links.iter())
+            .filter(|(_, (to, _))| to == peer)
+            .map(|(id, _)| *id)
+            .collect();
+        unanswered.sort_unstable();
+        for id in unanswered {
+            self.link_answered(id, false);
+            if let Some((_, device, what)) = self.sent_commands.remove(&id) {
+                self.record_result(peer, device, what, false, why.to_owned());
+            }
+        }
         self.chats.gone(peer);
         self.remote_commands.remove(peer);
         self.remote_links.remove(peer);
@@ -2474,7 +2539,7 @@ impl Core {
             .collect();
         for id in lost {
             if let Some(b) = self.browsing.remove(&id) {
-                self.browse_failed(b, "lost the connection to the device".into());
+                self.browse_failed(b, why.into());
             }
         }
         self.desk_peers.remove(peer);
@@ -2483,17 +2548,6 @@ impl Core {
         }
         self.sync_sent.remove(peer);
         self.sync_recv.remove(peer);
-        for t in &mut self.transfers {
-            if t.key.peer == peer && !t.state.finished() {
-                t.state = TransferState::Waiting;
-            }
-        }
-        if self.pairing.remove(peer).is_some() {
-            self.notice(format!(
-                "Lost the connection to {} while pairing.",
-                self.name_of(peer)
-            ));
-        }
     }
 
     /// Returns false for events that change nothing on the Devices page, so they don't
@@ -2565,10 +2619,7 @@ impl Core {
                     .collect();
                 if !dead.is_empty() {
                     for peer in dead {
-                        if let Some(l) = self.links.get(&peer) {
-                            let _ = l.tx.send(LinkCmd::Close);
-                        }
-                        self.forget_link(&peer);
+                        self.cut_link(&peer);
                     }
                     self.update_clipboard_active();
                 }
@@ -2609,11 +2660,17 @@ impl Core {
                     self.here = listing;
                 }
             }
+            // (Reading the clipboard takes a moment: it may have been unpaired since.)
+            Event::ClipboardFor(peer, _) | Event::ClipboardFollows(peer, _)
+                if !self.shared.is_paired(&peer) => {}
             Event::ClipboardFor(peer, text) => {
                 if text.is_empty() {
-                    self.notice("The clipboard has no text to send.".into());
+                    self.notice_about(&peer, "The clipboard has no text to send.".into());
                 } else if text.len() > wire::MAX_CLIPBOARD {
-                    self.notice("The clipboard text is too long to send (max 1 MB).".into());
+                    self.notice_about(
+                        &peer,
+                        "The clipboard text is too long to send (max 1 MB).".into(),
+                    );
                 } else {
                     let name = self.name_of(&peer);
                     self.send_to(
@@ -2625,7 +2682,7 @@ impl Core {
                             follow: false,
                         },
                     );
-                    self.notice(format!("Sent the clipboard to {name}."));
+                    self.notice_about(&peer, format!("Sent the clipboard to {name}."));
                 }
             }
             Event::Controlled { peer, on } => {
@@ -2642,7 +2699,7 @@ impl Core {
             Event::StopControl => {
                 if let Some(id) = self.controlled_by.clone() {
                     self.set_access(&id, Access::Control, false);
-                    self.notice(format!(
+                    self.notice_about(&id, format!(
                         "Stopped {} from controlling this computer. To allow it again, tick it under This computer.",
                         self.name_of(&id)
                     ));
@@ -2895,7 +2952,11 @@ impl Core {
                 if manual && self.settings.get().notify_on_receive {
                     crate::notify::clipboard_received(&from);
                 }
-                self.last_clipboard_from = Some((from, now_unix()));
+                self.last_clipboard_from = Some(Notice {
+                    at: now_unix(),
+                    text: format!("Clipboard from {from}"),
+                    about: Some(peer),
+                });
             }
             Msg::RunCommand { id, action } if paired => self.run_for(peer, id, &action),
             Msg::AssistantAsk { chat, ask } if self.may_chat(&peer) => {
@@ -2908,8 +2969,9 @@ impl Core {
             Msg::OpenLink { id, url } if paired => self.open_for(peer, id, &url),
             Msg::CommandResult { id, ok, message } => {
                 if self.sent_commands.get(&id).is_some_and(|c| c.0 == peer) {
+                    self.link_answered(id, ok);
                     if let Some((_, device, what)) = self.sent_commands.remove(&id) {
-                        self.record_result(device, what, ok, message);
+                        self.record_result(&peer, device, what, ok, message);
                     }
                 }
             }
@@ -3049,6 +3111,11 @@ impl Core {
     }
 
     fn on_transfer(&mut self, u: TransferUpdate) {
+        // Sent just before the link heard that the device was unpaired: the file has
+        // stopped, and would look like it's on its way (or waiting) forever.
+        if !u.state.finished() && !self.shared.is_paired(&u.key.peer) {
+            return;
+        }
         let peer_name = self.name_of(&u.key.peer);
         if u.state.finished() && !u.key.incoming {
             self.unqueue(&u.key);
@@ -3177,9 +3244,10 @@ impl Core {
                     self.send_files(id, paths, Some(dest));
                 } else {
                     let device = self.name_of(&id);
-                    self.notice(format!(
-                        "{device} doesn't let this computer add files there."
-                    ));
+                    self.notice_about(
+                        &id,
+                        format!("{device} doesn't let this computer add files there."),
+                    );
                 }
             }
             Command::SendText(id, text) => {
@@ -3279,8 +3347,8 @@ impl Core {
                     return;
                 }
                 if !self.links.contains_key(&id) {
-                    self.record_result(device.clone(), what, false, "not connected".into());
-                    self.notice(format!("{device} is not connected."));
+                    self.record_result(&id, device.clone(), what, false, "not connected".into());
+                    self.notice_about(&id, format!("{device} is not connected."));
                     return;
                 }
                 let cid = self.remember_sent(&id, &device, &what);
@@ -3291,7 +3359,7 @@ impl Core {
                         action: action.to_wire(),
                     },
                 );
-                self.notice(format!("Sent \"{what}\" to {device}…"));
+                self.notice_about(&id, format!("Sent \"{what}\" to {device}…"));
             }
             Command::SetScripts(scripts) => {
                 self.settings.update(|s| s.scripts = scripts);
@@ -3344,7 +3412,7 @@ impl Core {
                 let paths: Vec<PathBuf> =
                     files.iter().filter_map(|f| access.file(f).ok()).collect();
                 if paths.len() < files.len() {
-                    self.notice("Some of those files are not there anymore.".into());
+                    self.notice_about(&id, "Some of those files are not there anymore.".into());
                 }
                 if !paths.is_empty() {
                     self.command(if folder.is_empty() {
@@ -3697,7 +3765,7 @@ impl Core {
         let what = format!("Get {}", if name.is_empty() { "file" } else { name });
         if let Some(why) = self.files_unreachable(&id) {
             if self.shared.is_paired(&id) {
-                self.record_result(device, what, false, why);
+                self.record_result(&id, device, what, false, why);
             }
             return;
         }
@@ -4005,6 +4073,7 @@ impl Core {
                 break;
             };
             self.sent_commands.remove(&oldest);
+            self.sent_links.remove(&oldest);
         }
         cid
     }
@@ -4021,13 +4090,20 @@ impl Core {
         }
     }
 
-    fn record_result(&mut self, device: String, command: String, ok: bool, message: String) {
+    fn record_result(
+        &mut self,
+        id: &str,
+        device: String,
+        command: String,
+        ok: bool,
+        message: String,
+    ) {
         let text = if ok {
             format!("{device}: {command} ✔")
         } else {
             format!("{device}: {command} failed ({message})")
         };
-        self.notice(text);
+        self.notice_about(id, text);
         self.command_results.push(CommandResult {
             at: now_unix(),
             device,
@@ -4064,7 +4140,10 @@ impl Core {
                 .map_or_else(|| "script".into(), |s| s.name.clone()),
             a => a.label().into(),
         };
-        self.notice(format!("{} ran \"{what}\" here.", self.name_of(&peer)));
+        self.notice_about(
+            &peer,
+            format!("{} ran \"{what}\" here.", self.name_of(&peer)),
+        );
         // Answer first for actions that may end this program before it can reply.
         let early = matches!(action, Run::Restart | Run::Shutdown | Run::Sleep);
         if early {
@@ -4089,27 +4168,48 @@ impl Core {
             return;
         }
         let device = self.name_of(&id);
-        let url = match links::normalize(&url) {
+        let typed = url;
+        let url = match links::normalize(&typed) {
             Ok(u) => u,
             Err(e) => {
-                self.notice(format!("Can't send that link: {e}."));
+                self.link_failed(&id, typed);
+                self.notice_about(&id, format!("Can't send that link: {e}."));
                 return;
             }
         };
         let what = format!("Open {}", links::short(&url));
         if !self.links.contains_key(&id) {
-            self.record_result(device.clone(), what, false, "not connected".into());
-            self.notice(format!("{device} is not connected."));
+            self.link_failed(&id, typed);
+            self.record_result(&id, device.clone(), what, false, "not connected".into());
+            self.notice_about(&id, format!("{device} is not connected."));
             return;
         }
         if !self.remote_links.contains_key(&id) {
+            self.link_failed(&id, typed);
             let msg = "update hubba on that computer to open links there".to_string();
-            self.record_result(device, what, false, msg);
+            self.record_result(&id, device, what, false, msg);
             return;
         }
         let cid = self.remember_sent(&id, &device, &what);
+        self.sent_links.insert(cid, (id.clone(), typed));
         self.send_to(&id, Msg::OpenLink { id: cid, url });
-        self.notice(format!("Sent \"{what}\" to {device}…"));
+        self.notice_about(&id, format!("Sent \"{what}\" to {device}…"));
+    }
+
+    /// The device said whether it opened a link we sent, if `id` is one.
+    fn link_answered(&mut self, id: u64, ok: bool) {
+        if let Some((peer, url)) = self.sent_links.remove(&id).filter(|_| !ok) {
+            self.link_failed(&peer, url);
+        }
+    }
+
+    /// Tell the page, so the person doesn't have to find the link again.
+    fn link_failed(&mut self, device: &str, url: String) {
+        self.failed_link = FailedLink {
+            count: self.failed_link.count + 1,
+            device: device.to_owned(),
+            url,
+        };
     }
 
     /// A paired device asked us to open a link.
@@ -4126,11 +4226,10 @@ impl Core {
         let result = links::normalize(url).and_then(|u| links::open(&u).map(|()| u));
         let msg = match result {
             Ok(u) => {
-                self.notice(format!(
-                    "{} opened {} here.",
-                    self.name_of(&peer),
-                    links::short(&u)
-                ));
+                self.notice_about(
+                    &peer,
+                    format!("{} opened {} here.", self.name_of(&peer), links::short(&u)),
+                );
                 reply(true, "opened in the browser".into())
             }
             Err(e) => reply(false, e),
@@ -4179,7 +4278,7 @@ impl Core {
             p.insert(id.to_owned());
         }
         self.update_known_ips();
-        self.notice(format!("Paired with {name}."));
+        self.notice_about(id, format!("Paired with {name}."));
         // What we allow here (commands, links, mouse and keyboard) is only sent to paired
         // devices: the link came up before the pairing, so send it now. Otherwise the
         // other side only learns it at the next reconnect. The same goes for a new name.
@@ -4220,7 +4319,17 @@ impl Core {
         if let Ok(mut p) = self.shared.paired.write() {
             p.remove(id);
         }
-        self.chats.gone(id);
+        // The connection may stay (to pair again), but nothing it said counts any more.
+        self.forget_told(id, link::NOT_PAIRED);
+        if let Some(l) = self.links.get(id) {
+            let _ = l.tx.send(LinkCmd::Unpaired);
+        }
+        for t in &mut self.transfers {
+            if t.key.peer == id && !t.state.finished() {
+                t.state = TransferState::Failed(link::NOT_PAIRED.into());
+                t.finished_at = now_unix();
+            }
+        }
         self.update_known_ips();
         self.queued.remove(id);
         self.save_queue();
@@ -4369,10 +4478,16 @@ impl Core {
     fn drop_device(&mut self, id: &str) {
         self.send_to(id, Msg::Unpair);
         self.remove_paired(id);
-        if let Some(l) = self.links.remove(id) {
-            let _ = l.tx.send(LinkCmd::Close);
-        }
+        self.cut_link(id);
         self.pair_when_up.remove(id);
+    }
+
+    /// Close the connection to a device now.
+    fn cut_link(&mut self, id: &str) {
+        if let Some(l) = self.links.get(id) {
+            let _ = l.tx.send(LinkCmd::Close);
+            self.forget_link(id);
+        }
     }
 
     /// A paired device passed on its list of lost devices.
@@ -4452,7 +4567,20 @@ impl Core {
     }
 
     fn notice(&mut self, text: String) {
-        self.notices.push((now_unix(), text));
+        self.add_notice(None, text);
+    }
+
+    /// The same about a paired device: shown on its card.
+    fn notice_about(&mut self, id: &str, text: String) {
+        self.add_notice(Some(id.to_owned()), text);
+    }
+
+    fn add_notice(&mut self, about: Option<String>, text: String) {
+        self.notices.push(Notice {
+            at: now_unix(),
+            text,
+            about,
+        });
         if self.notices.len() > 5 {
             self.notices.remove(0);
         }
@@ -4601,6 +4729,7 @@ impl Core {
             problems,
             not_synced: self.not_synced.len(),
             notices: self.notices.clone(),
+            failed_link: self.failed_link.clone(),
             last_clipboard_from: self.last_clipboard_from.clone(),
             controlled_by: self
                 .controlled_by

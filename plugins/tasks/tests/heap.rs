@@ -54,7 +54,9 @@ fn check(name: &str, budget: &Budget, run: impl FnOnce()) {
 // 2026-12-24, T-199 steps: every task has room for a list of steps (24 bytes), fill peak
 // 0.50 -> 0.52 MB.
 // 2026-12-28, T-237 short notes: room for one more list (24 bytes a task), and the notes in
-// an answer are numbered (4 allocations each), fill -> 30 166, peak 0.535 -> 0.548 MB.)
+// an answer are numbered (4 allocations each), fill -> 30 166, peak 0.535 -> 0.548 MB.
+// 2026-12-30, T-248: the search knows every task's number by itself, to put the one typed
+// first (one short text a task), search -> 0.226 MB.)
 #[test]
 fn heap_budget() {
     let dir = common::temp_dir("heap");
@@ -73,7 +75,7 @@ fn heap_budget() {
         &Budget {
             blocks: 8_700,
             bytes: 600_000,
-            peak: 220_000,
+            peak: 237_000,
         },
         || {
             std::hint::black_box(common::type_search(&p));

@@ -37,6 +37,7 @@ mod sync;
 mod ui;
 mod versions_ui;
 mod view;
+mod waiting;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -52,7 +53,8 @@ use hubba_core::plugin::{args, Banner, BannerTone};
 use hubba_core::serde_json::{json, Value};
 use hubba_core::storage::Rescue;
 use hubba_core::{
-    JsonStore, Plugin, PluginContext, SearchAction, SearchItem, ToolResult, ToolSpec,
+    JsonStore, NavStatus, Notice, Plugin, PluginContext, SearchAction, SearchItem, ToolResult,
+    ToolSpec,
 };
 
 pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
@@ -107,6 +109,8 @@ pub struct TasksPlugin {
     rescue: Option<Rescue>,
     /// Whose pictures are fetched from the other devices.
     pictures_of: PicturesOf,
+    /// What waits for the person's answer, on every board (T-246).
+    waiting: waiting::Waiting,
 }
 
 /// See [`TasksPlugin::pictures_of`].
@@ -240,6 +244,7 @@ impl TasksPlugin {
             reminded_quiet: HashSet::new(),
             reminded_open: HashSet::new(),
             pictures_of: PicturesOf::Every,
+            waiting: waiting::Waiting::default(),
         }
     }
 
@@ -262,6 +267,7 @@ impl TasksPlugin {
             reminded_quiet: HashSet::new(),
             reminded_open: HashSet::new(),
             pictures_of: PicturesOf::Every,
+            waiting: waiting::Waiting::default(),
         }
     }
 
@@ -293,7 +299,10 @@ impl TasksPlugin {
         let view = self.view.get();
         let mut v = view_json(view);
         let board = self.open_board_for_agent();
-        let hidden = |b: &String| self.board().hidden_by(b, &view.filter);
+        let hidden = |b: &String| -> usize {
+            let on = |s| self.board().hidden_by(b, s, &view.filter);
+            Status::ALL.into_iter().map(on).sum()
+        };
         v["hidden_by_filter"] = json!(board.as_ref().map_or(0, hidden));
         v["board"] = json!(board);
         v
@@ -693,16 +702,23 @@ impl TasksPlugin {
         n
     }
 
+    /// This computer's view follows a board to its new name.
+    pub(crate) fn board_renamed(&mut self, old: &str, new: &str) {
+        let mut v = self.view.get().clone();
+        v.board_renamed(old, new);
+        if v != *self.view.get() {
+            self.view.update(|view| view.board_renamed(old, new));
+        }
+    }
+
     pub(crate) fn rename_tag(&mut self, old: &str, new: &str) -> Result<model::RenamedTag, String> {
         let r = self.store.update(|b| b.rename_tag(old, new))?;
         let (ok, nk) = (model::tag_key(old), model::tag_key(&r.name));
         let v = self.view.get();
         let open = v.board.as_deref().is_some_and(|b| model::tag_key(b) == ok);
-        if open || v.is_filtered_by(old) {
+        if open || v.recent_boards.contains(&ok) || v.is_filtered_by(old) {
             self.view.update(|v| {
-                if open {
-                    v.board = Some(r.name.clone());
-                }
+                v.board_renamed(old, &r.name);
                 let mut seen = false;
                 v.filter.retain_mut(|t| {
                     let k = model::tag_key(t);
@@ -1487,6 +1503,11 @@ impl Plugin for TasksPlugin {
                         (true, Status::InProgress) => "Archived, was In progress",
                         (true, Status::Todo) => "Archived, was To do",
                     };
+                    let mut codes = key.clone();
+                    for old in &t.was {
+                        codes.push(' ');
+                        codes.push_str(old);
+                    }
                     let subtitle = match scopes.first() {
                         Some(board) => format!("{key} · {column} · {board}"),
                         None => format!("{key} · {column}"),
@@ -1509,6 +1530,7 @@ impl Plugin for TasksPlugin {
                                 .join(" ")
                         ),
                         scopes,
+                        codes,
                     }
                 }),
         );
@@ -1518,6 +1540,30 @@ impl Plugin for TasksPlugin {
     fn open_item(&mut self, item_id: &str) {
         if let Some(t) = self.board().find_key(item_id) {
             self.ui.selected = Some(t.id);
+        }
+    }
+
+    fn nav_status(&self) -> NavStatus {
+        match self.questions().len() {
+            0 => NavStatus::Idle,
+            n => NavStatus::Waiting(u32::try_from(n).unwrap_or(u32::MAX)),
+        }
+    }
+
+    fn next_waiting(&mut self) {
+        self.open_next_question();
+    }
+
+    fn take_notice(&mut self) -> Option<Notice> {
+        self.new_question()
+    }
+
+    fn notice_clicked(&mut self, item: &str) {
+        let b = self.store.get();
+        let Some(t) = b.find_key(item) else { return };
+        let (id, board) = (t.id, b.boards_of(t).next().cloned());
+        if let Some(board) = board {
+            self.open_on_its_board(id, board);
         }
     }
 
@@ -1841,7 +1887,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_boards",
-                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. Each board numbers its own tasks: key_prefix \"WEB\" means WEB-1, WEB-2 … A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. The person doesn't see board tags in hubba, only which board a task is on. To move a task, use move_task.",
+                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, how many of them wait for the person's answer, and which one is open on this computer. Each board numbers its own tasks: key_prefix \"WEB\" means WEB-1, WEB-2 … A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. The person doesn't see board tags in hubba, only which board a task is on. To move a task, use move_task.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -1963,6 +2009,11 @@ impl Plugin for TasksPlugin {
 
     fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         ui::show(self, ui);
+        // Whatever opened the board: the picker, a card, the search bar, an AI (T-270).
+        let open = self.view.get().board.clone();
+        if let Some(b) = open.filter(|b| !self.view.get().is_latest(b)) {
+            self.view.update(|v| v.opened(&b));
+        }
         self.sync_soon(ui.ctx());
     }
 }
@@ -2725,13 +2776,15 @@ impl TasksPlugin {
             }
             "list_boards" => {
                 let b = self.board();
+                let questions = b.questions();
                 let list: Vec<Value> = b
                     .board_list()
                     .into_iter()
                     .map(|d| {
-let (n, archived) = b.board_counts(&d.name);
+                        let (n, archived) = b.board_counts(&d.name);
+                        let waiting = questions.iter().filter(|q| q.board == d.name).count();
                         json!({"name": d.name, "key_prefix": d.prefix, "tasks": n, "archived": archived,
-                            "archive_after_days": b.archive_days(&d.name)})
+                            "archive_after_days": b.archive_days(&d.name), "waiting_for_person": waiting})
                     })
                     .collect();
                 Ok(json!({ "boards": list, "open": self.open_board_for_agent() }))
@@ -2757,6 +2810,10 @@ let (n, archived) = b.board_counts(&d.name);
                 let n = self
                     .store
                     .update(|b| b.create_board_with(&name, &tags, false, prefix.as_deref()))?;
+                // What the agent sees was looked up before the board was there.
+                if self.agent_view.is_some() {
+                    self.agent_view = Some(self.store.get().without_private());
+                }
                 let tags: Vec<String> = self
                     .board()
                     .board_tags(&n)
@@ -2772,15 +2829,7 @@ let (n, archived) = b.board_counts(&d.name);
                 let old = args::required_str(&a, "name")?.to_owned();
                 let new = args::required_str(&a, "new_name")?.to_owned();
                 let n = self.store.update(|b| b.rename_board(&old, &new))?;
-                if self
-                    .view
-                    .get()
-                    .board
-                    .as_deref()
-                    .is_some_and(|c| model::tag_key(c) == model::tag_key(&old))
-                {
-                    self.view.update(|v| v.board = Some(n.clone()));
-                }
+                self.board_renamed(&old, &n);
                 Ok(json!({ "board": n }))
             }
             "delete_board" => {
@@ -3599,6 +3648,13 @@ mod tests {
             p.board().get(2).unwrap().tags,
             ["diary", "shared", "secret-tag"]
         );
+        // A new board is told about in full, also with a private one beside it.
+        let r = p
+            .call_tool("create_board", json!({"name": "Harbour", "tags": ["boat"]}))
+            .unwrap();
+        assert_eq!(r["key_prefix"], "HARB");
+        assert_eq!(r["first_task"], "HARB-1");
+        assert_eq!(r["tags"], json!(["boat"]));
         // The person makes it visible again: the agent sees it.
         p.store.update(|b| b.set_board_private("diary", false));
         assert!(p.call_tool("get_task", json!({"id": "DIAR-1"})).is_ok());
@@ -3947,7 +4003,7 @@ mod tests {
         let l = p.call_tool("list_boards", json!({})).unwrap();
         assert_eq!(
             l["boards"],
-            json!([{"name": "home", "key_prefix": "HOME", "tasks": 1, "archived": 0, "archive_after_days": 14}, {"name": "hubba", "key_prefix": "T", "tasks": 2, "archived": 0, "archive_after_days": 14}])
+            json!([{"name": "home", "key_prefix": "HOME", "tasks": 1, "archived": 0, "archive_after_days": 14, "waiting_for_person": 0}, {"name": "hubba", "key_prefix": "T", "tasks": 2, "archived": 0, "archive_after_days": 14, "waiting_for_person": 0}])
         );
         // Every board numbers its own tasks (T-158).
         assert_eq!(p.board().get(1).unwrap().key(), "T-1");

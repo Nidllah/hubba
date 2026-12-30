@@ -20,7 +20,7 @@ use crate::settings::{
     Settings, BACK, FORWARD, GO_DEVICES, GO_SETTINGS, GO_TASKS, NEW_TASK, SEARCH,
 };
 use crate::sidebar;
-use crate::tray::{Request, Requests, Tray};
+use crate::tray::{Dot, Request, Requests, Tray};
 use crate::updater::{Note, Refusal, State};
 use crate::window_place::WindowPlace;
 
@@ -151,6 +151,8 @@ pub struct HubApp {
     tray: Option<Tray>,
     /// Set by "Quit hubba": let the next close go through instead of hiding.
     quitting: bool,
+    /// The plugin and [`hubba_core::Notice::item`] of a notification that was clicked.
+    notice_clicked: std::sync::Arc<std::sync::Mutex<Option<(&'static str, String)>>>,
     /// The window can really be hidden (false on Wayland without Xwayland, see
     /// [`Backend`]); otherwise closing it quits instead of doing nothing.
     can_hide: bool,
@@ -168,6 +170,8 @@ pub struct HubApp {
     unfold_plugin_settings: Option<String>,
     settings_section: SettingsSection,
     theme_previews: crate::theme_ui::Previews,
+    /// The picture behind the page, in a theme that is drawn in glass.
+    backdrop: crate::glass::Backdrop,
     data_dir: std::path::PathBuf,
     /// Installing, updating and logging in to the own plugins.
     manager: hubba_wasm::manage::Manager,
@@ -285,6 +289,7 @@ impl HubApp {
             last_update_check: None,
             requests,
             tray,
+            notice_clicked: std::sync::Arc::default(),
             quitting: false,
             can_hide: true,
             ai: crate::ai_ui::AiPanel::new(ctx.data_dir()),
@@ -297,6 +302,7 @@ impl HubApp {
             ),
             settings_section: SettingsSection::General,
             theme_previews: crate::theme_ui::Previews::default(),
+            backdrop: crate::glass::Backdrop::default(),
             fold_plugin_settings: true,
             unfold_plugin_settings: None,
             data_dir: ctx.data_dir().to_path_buf(),
@@ -318,6 +324,16 @@ impl HubApp {
     fn palette(&mut self, ctx: &egui::Context) -> Palette {
         let settings = self.settings.get();
         let (theme, p) = (settings.theme(), settings.palette());
+        let p = match settings.glass(settings.dark, &self.data_dir) {
+            Some(wanted) => {
+                let (window, scale) = (ctx.content_rect(), ctx.pixels_per_point());
+                self.backdrop.dress(ctx, &p, &wanted, window, scale)
+            }
+            None => {
+                self.backdrop.clear();
+                p
+            }
+        };
         if self.applied_palette != Some(p) {
             p.apply(ctx);
             // This frame has already begun in the old style. Without another one, a
@@ -330,7 +346,7 @@ impl HubApp {
             if !self.applied_theme.is_empty() {
                 hubba_core::fonts::install(ctx, &theme.fonts);
             }
-            self.pictures = Pictures::load(ctx, &theme.pictures);
+            self.pictures = Pictures::load(ctx, &theme.pictures, p.sidebar);
             self.applied_theme = theme.id;
         }
         p
@@ -367,12 +383,21 @@ impl HubApp {
             return;
         };
         let enabled = self.settings.get();
-        let note = self
-            .plugins
-            .iter()
-            .filter(|p| enabled.is_enabled(p.id()) && !self.crashed.contains_key(p.id()))
-            .find_map(|p| p.tray_note());
-        tray.set_note(note);
+        let on = || {
+            let all = self.plugins.iter().map(AsRef::as_ref);
+            all.filter(|p: &&dyn Plugin| {
+                enabled.is_enabled(p.id()) && !self.crashed.contains_key(p.id())
+            })
+        };
+        let waiting: u32 = on()
+            .map(|p| match p.nav_status() {
+                NavStatus::Waiting(n) => n,
+                _ => 0,
+            })
+            .sum();
+        let note = on().find_map(Plugin::tray_note).map(|n| (Dot::Note, n));
+        let waiting = (waiting > 0).then(|| (Dot::Waiting, format!("{waiting} waiting for you")));
+        tray.set_note(note.or(waiting));
     }
 
     /// A plugin file in `my-plugins` was added, replaced or removed: load the own plugins
@@ -419,6 +444,63 @@ impl HubApp {
             }
         } else {
             self.select(i);
+        }
+    }
+
+    /// The page's row in the sidebar was clicked, or the number on it.
+    fn nav_clicked(&mut self, i: usize, on: NavClick) {
+        match on {
+            NavClick::Page => self.page_clicked(i),
+            NavClick::Waiting => {
+                self.select(i);
+                self.with_plugin(i, |p| p.next_waiting());
+            }
+        }
+    }
+
+    fn with_plugin(&mut self, i: usize, run: impl FnOnce(&mut dyn Plugin)) {
+        let plugin = &mut self.plugins[i];
+        if let Err(e) = crate::guard::guard(|| run(plugin.as_mut())) {
+            self.crashed.insert(plugin.id(), e);
+        }
+    }
+
+    /// New things that wait for the person (T-246), as a quiet notification while they are
+    /// somewhere else than in this window. In the window the sidebar's number is enough.
+    fn tell_notices(&mut self, ctx: &egui::Context) {
+        let away = self.hidden
+            || ctx.input(|i| {
+                let v = i.viewport();
+                v.focused == Some(false) || v.minimized == Some(true)
+            });
+        for i in 0..self.plugins.len() {
+            if !self.enabled(i) || self.crashed.contains_key(self.plugins[i].id()) {
+                continue;
+            }
+            let mut notice = None;
+            self.with_plugin(i, |p| notice = p.take_notice());
+            let Some(n) = notice.filter(|_| away) else {
+                continue;
+            };
+            let id = self.plugins[i].id();
+            let (clicked, requests) = (self.notice_clicked.clone(), self.requests.sender());
+            hubba_devices::quietly(n.title, n.text, move || {
+                if let Ok(mut c) = clicked.lock() {
+                    *c = Some((id, n.item.clone()));
+                }
+                requests.send(Request::Show);
+            });
+        }
+    }
+
+    /// The window is shown again: because a notification was clicked?
+    fn open_notice(&mut self) {
+        let clicked = self.notice_clicked.lock().ok().and_then(|mut c| c.take());
+        let Some((id, item)) = clicked else { return };
+        let page = self.plugins.iter().position(|p| p.id() == id);
+        if let Some(i) = page.filter(|&i| self.enabled(i)) {
+            self.select(i);
+            self.with_plugin(i, |p| p.notice_clicked(&item));
         }
     }
 
@@ -614,12 +696,11 @@ impl HubApp {
                 continue;
             }
             let on = i == self.selected && !self.show_settings;
-            if nav_row(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on) {
-                clicked = Some(i);
-            }
+            let row = nav_row(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on);
+            clicked = row.map(|c| (i, c)).or(clicked);
         }
-        if let Some(i) = clicked {
-            self.page_clicked(i);
+        if let Some((i, c)) = clicked {
+            self.nav_clicked(i, c);
         }
         let end = ui.cursor().top();
 
@@ -649,7 +730,7 @@ impl HubApp {
                 });
             });
             ui.add_space(6.0);
-            if nav_row(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
+            if nav_row(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings).is_some() {
                 self.open_settings();
             }
             self.update_banner(ui, p);
@@ -829,13 +910,20 @@ impl HubApp {
             (&NEW_TASK, "tasks"),
             (&GO_DEVICES, "devices"),
         ] {
-            if !shortcuts::pressed(ctx, s) {
+            let pressed = if *s == NEW_TASK {
+                shortcuts::pressed_anywhere(ctx, s)
+            } else {
+                shortcuts::pressed(ctx, s)
+            };
+            if !pressed {
                 continue;
             }
             let page = self.plugins.iter().position(|p| p.id() == id);
             if let Some(i) = page.filter(|&i| self.enabled(i)) {
                 self.select(i);
                 if *s == NEW_TASK {
+                    // It may be the search bar that was left.
+                    self.end_search();
                     hubba_tasks::start_new_task(ctx);
                 }
             }
@@ -968,12 +1056,11 @@ impl HubApp {
                 continue;
             }
             let on = i == self.selected && !self.show_settings;
-            if nav_icon(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on) {
-                clicked = Some(i);
-            }
+            let icon = nav_icon(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on);
+            clicked = icon.map(|c| (i, c)).or(clicked);
         }
-        if let Some(i) = clicked {
-            self.page_clicked(i);
+        if let Some((i, c)) = clicked {
+            self.nav_clicked(i, c);
         }
         let end = ui.cursor().top();
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
@@ -983,13 +1070,13 @@ impl HubApp {
             ui.add_space(4.0);
             self.marks(ui, p, egui::vec2(38.0, 30.0));
             ui.add_space(4.0);
-            if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings) {
+            if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings).is_some() {
                 self.open_settings();
             }
             match self.updater.state() {
                 State::Available { build, .. } => {
                     let text = format!("Update to {}", crate::updater::version_for(Some(build)));
-                    if nav_icon(ui, p, "⬆", &text, NavStatus::Idle, true) {
+                    if nav_icon(ui, p, "⬆", &text, NavStatus::Idle, true).is_some() {
                         self.updater.install();
                     }
                 }
@@ -1001,12 +1088,14 @@ impl HubApp {
                         "Restart to finish update",
                         NavStatus::Idle,
                         true,
-                    ) =>
+                    )
+                    .is_some() =>
                 {
                     self.restart();
                 }
                 State::Refused { .. }
-                    if nav_icon(ui, p, "⚠", "Update not installed", NavStatus::Idle, true) =>
+                    if nav_icon(ui, p, "⚠", "Update not installed", NavStatus::Idle, true)
+                        .is_some() =>
                 {
                     self.open_updates();
                 }
@@ -1060,20 +1149,14 @@ impl HubApp {
         let k = size.y / 20.0;
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let hot = resp.hovered();
-        let bg = if hot {
-            p.sidebar_icon_hover()
-        } else {
-            p.sidebar
-        };
+        let bg = p.sidebar_icon_back(hot);
         let fg = if hot { p.text } else { p.muted };
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             painter.rect_filled(rect, p.corner.icon, bg);
             let c = rect.center();
             if dark {
-                // A crescent: a disc with a disc of the background cut out of it.
-                painter.circle_filled(c, 5.5 * k, fg);
-                painter.circle_filled(c + egui::vec2(3.0, -2.5) * k, 5.0 * k, bg);
+                moon(painter, c, k, fg);
             } else {
                 painter.text(
                     c,
@@ -1150,7 +1233,8 @@ impl HubApp {
                                         ui.set_max_width(width);
                                         let (settings, shown) =
                                             (&mut self.settings, &mut self.theme_previews);
-                                        previews(ui, p, settings, shown, true);
+                                        let dir = &self.data_dir;
+                                        previews(ui, p, settings, shown, dir, true);
                                     });
                                 }
                             });
@@ -1181,11 +1265,12 @@ impl HubApp {
             }
             SettingsSection::Appearance => {
                 group(ui, p, "☀", "Theme", "", |ui| {
-                    crate::theme_ui::chooser(ui, p, &mut self.settings);
+                    let small = self.theme_previews.small(ui.ctx());
+                    crate::theme_ui::chooser(ui, p, &mut self.settings, small);
                 });
                 if !previews_beside {
                     let (settings, shown) = (&mut self.settings, &mut self.theme_previews);
-                    crate::theme_ui::previews(ui, p, settings, shown, false);
+                    crate::theme_ui::previews(ui, p, settings, shown, &self.data_dir, false);
                 }
             }
             SettingsSection::Plugin(id) => {
@@ -1598,7 +1683,9 @@ impl HubApp {
         if let Some(frame) = theme::search_frame(p, focused) {
             field = field.frame(frame);
         }
+        let back = ui.painter().add(egui::Shape::Noop);
         let resp = ui.add(field);
+        ui.painter().set(back, p.frost(resp.rect, p.corner.search));
         theme::search_line(ui.painter(), p, resp.rect, focused);
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.end_search();
@@ -1708,8 +1795,13 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
     r.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), highlighted, &h.title)
     });
-    if highlighted || r.hovered() {
+    // Only the row Enter opens is filled, so there are never two of them.
+    if highlighted {
         ui.painter().rect_filled(rect, p.corner.button, p.chip);
+    } else if r.hovered() {
+        let line = Stroke::new(1.0, p.line);
+        ui.painter()
+            .rect_stroke(rect, p.corner.button, line, egui::StrokeKind::Inside);
     }
     let left = rect.left_center() + egui::vec2(10.0, 0.0);
     ui.painter().text(
@@ -1814,6 +1906,7 @@ impl eframe::App for HubApp {
             }
             self.last_refresh = Instant::now();
             self.sync_arrivals = arrivals;
+            self.tell_notices(ctx);
         }
         self.update_icons(ctx, frame);
         if self.hidden || ctx.input(|i| i.viewport().minimized == Some(true)) {
@@ -1864,6 +1957,7 @@ impl eframe::App for HubApp {
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.open_notice();
                 }
                 Request::Hide if self.tray.is_some() && self.can_hide => {
                     self.hidden = true;
@@ -1921,17 +2015,19 @@ impl eframe::App for HubApp {
             .sidebar_moving
             .unwrap_or(saved)
             .width_in(ui.ctx().content_rect().width());
+        ui.painter().add(p.page(ui.ctx().content_rect()));
         let side = egui::Panel::left("hubba-sidebar")
             .resizable(false)
             .exact_size(width)
             .frame(
                 Frame::new()
-                    .fill(p.sidebar)
                     .inner_margin(Margin::same(14))
                     .stroke(p.panel_edge()),
             )
             .show(ui, |ui| {
                 let whole = ui.max_rect().expand(14.0);
+                let back = p.panel_back(whole, egui::CornerRadius::ZERO, p.sidebar_fill());
+                ui.painter().add(back);
                 let art = ui.painter().add(egui::Shape::Noop);
                 let free = if width < sidebar::NARROWEST {
                     self.sidebar_icons(ui, &p)
@@ -1951,14 +2047,14 @@ impl eframe::App for HubApp {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(p.bg)
+                    .fill(p.page_fill())
                     .inner_margin(Margin::symmetric(24, 14))
                     .stroke(p.panel_edge()),
             )
             .show(ui, |ui| ui.horizontal(|ui| self.search_bar(ui, &p)));
 
         egui::CentralPanel::no_frame()
-            .frame(Frame::new().fill(p.bg))
+            .frame(Frame::new().fill(p.page_fill()))
             .show(ui, |ui| {
                 if self.show_settings {
                     self.settings_page(ui, &p);
@@ -2032,15 +2128,47 @@ fn banner_sign(tone: BannerTone) -> &'static str {
     }
 }
 
+/// A crescent: a disc of 5.5 points with a smaller one cut out of it. Drawn as what is left,
+/// so it can lie on anything.
+fn moon(painter: &egui::Painter, center: egui::Pos2, k: f32, color: Color32) {
+    const STEPS: u16 = 24;
+    let (big, small) = (5.5, 5.0);
+    let away = egui::vec2(3.0, -2.5);
+    let apart = away.length();
+    // The two circles cross this far (as angles) from the line between their middles.
+    let on_big = ((big * big + apart * apart - small * small) / (2.0 * big * apart)).acos();
+    let on_small = ((small * small + apart * apart - big * big) / (2.0 * small * apart)).acos();
+    let toward = away.angle();
+    let back = toward + std::f32::consts::PI;
+    let mut mesh = egui::Mesh::default();
+    let mut edge = Vec::new();
+    let mut inner = Vec::new();
+    for i in 0..=STEPS {
+        let t = f32::from(i) / f32::from(STEPS) * 2.0 - 1.0;
+        let outer = toward + std::f32::consts::PI + t * (std::f32::consts::PI - on_big);
+        let hollow = back + t * on_small;
+        let a = center + egui::Vec2::angled(outer) * big * k;
+        let b = center + (away + egui::Vec2::angled(hollow) * small) * k;
+        mesh.colored_vertex(a, color);
+        mesh.colored_vertex(b, color);
+        edge.push(a);
+        inner.push(b);
+    }
+    for i in 0..u32::from(STEPS) {
+        mesh.add_triangle(2 * i, 2 * i + 1, 2 * i + 2);
+        mesh.add_triangle(2 * i + 1, 2 * i + 2, 2 * i + 3);
+    }
+    painter.add(mesh);
+    // Smooth edges.
+    edge.extend(inner.into_iter().rev());
+    painter.add(egui::Shape::closed_line(edge, Stroke::new(0.5, color)));
+}
+
 /// A plugin's sign in the sidebar.
 fn mark_sign(ui: &mut egui::Ui, p: &Palette, m: &Mark, size: egui::Vec2) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let bg = if resp.hovered() {
-            p.sidebar_icon_hover()
-        } else {
-            p.sidebar
-        };
+        let bg = p.sidebar_icon_back(resp.hovered());
         ui.painter().rect_filled(rect, p.corner.sign, bg);
         let color = banner_color(p, m.tone);
         let draw = match m.sign {
@@ -2048,7 +2176,12 @@ fn mark_sign(ui: &mut egui::Ui, p: &Palette, m: &Mark, size: egui::Vec2) -> egui
             Sign::Cable => cable_sign,
         };
         draw(ui.painter(), rect.center(), color);
-        tone_sign(ui.painter(), rect.center(), color, bg, m.tone);
+        let gap = if bg == Color32::TRANSPARENT {
+            p.sidebar
+        } else {
+            bg
+        };
+        tone_sign(ui.painter(), rect.center(), color, gap, m.tone);
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) {
@@ -2218,7 +2351,51 @@ fn attention_mark(painter: &egui::Painter, p: &Palette, pos: egui::Pos2, size: f
     );
 }
 
-/// One row in the sidebar (icon, name, status look). Returns true when clicked.
+/// What was clicked on a page's row in the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavClick {
+    Page,
+    /// The number of [`NavStatus::Waiting`].
+    Waiting,
+}
+
+impl NavClick {
+    fn of(page: bool, waiting: bool) -> Option<Self> {
+        let page = page.then_some(Self::Page);
+        waiting.then_some(Self::Waiting).or(page)
+    }
+}
+
+/// The number of [`NavStatus::Waiting`] on a page's row or icon. It is a button of its own
+/// on top of the row, `click` big, and says so under the mouse. Returns true when clicked.
+fn waiting_button(
+    ui: &egui::Ui,
+    p: &Palette,
+    center: egui::Pos2,
+    click: egui::Rect,
+    n: u32,
+) -> bool {
+    let id = ui.scope_id().with(("hubba-waiting", center.y as i32));
+    let resp = ui
+        .interact(click, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if n == 1 {
+            "An AI needs your answer. Click to open the task".to_owned()
+        } else {
+            format!("{n} tasks need your answer. Click to open them one by one")
+        });
+    let lift = ui.ctx().animate_bool(id, resp.hovered());
+    // Pressed: it sinks back.
+    let lift = if resp.is_pointer_button_down_on() {
+        lift * 0.3
+    } else {
+        lift
+    };
+    theme::waiting_count(ui.painter(), p, center, n as usize, lift);
+    resp.clicked()
+}
+
+/// One row in the sidebar (icon, name, status look). Returns what was clicked.
 fn nav_row(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -2226,7 +2403,7 @@ fn nav_row(
     name: &str,
     status: NavStatus,
     on: bool,
-) -> bool {
+) -> Option<NavClick> {
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
     theme::nav_back(
@@ -2250,7 +2427,11 @@ fn nav_row(
     let at = left + egui::vec2(26.0, 0.0);
     let mut job =
         egui::text::LayoutJob::simple_singleline(name.into(), nav_font(p, p.size.nav, on), fg);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - at.x - 6.0);
+    let count = match status {
+        NavStatus::Waiting(n) => theme::waiting_count_size(p, n as usize).x + 14.0,
+        _ => 0.0,
+    };
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - at.x - 6.0 - count);
     let text = painter.layout_job(job);
     painter.galley(at - egui::vec2(0.0, text.size().y / 2.0), text, fg);
     active_ticks(painter, p, left + egui::vec2(7.0, 0.0), status);
@@ -2262,8 +2443,17 @@ fn nav_row(
             p.size.body,
         );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    let mut waiting = false;
+    if let NavStatus::Waiting(n) = status {
+        let size = theme::waiting_count_size(p, n as usize);
+        let center = rect.right_center() - egui::vec2(10.0 + size.x / 2.0, 0.0);
+        let click = egui::Rect::from_center_size(center, egui::vec2(size.x + 12.0, rect.height()));
+        waiting = waiting_button(ui, p, center, click, n);
+    }
+    let page = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked();
+    NavClick::of(page, waiting)
 }
 
 /// How wide the version line must be for the link to GitHub to fit too.
@@ -2272,7 +2462,7 @@ const ROOM_FOR_LINK: f32 = 190.0;
 /// How much of a plugin's settings shows before it is unfolded.
 const PLUGIN_SETTINGS_FOLDED: f32 = 140.0;
 
-/// One icon in the narrow sidebar; its name shows on hover. Returns true when clicked.
+/// One icon in the narrow sidebar; its name shows on hover. Returns what was clicked.
 fn nav_icon(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -2280,7 +2470,7 @@ fn nav_icon(
     name: &str,
     status: NavStatus,
     on: bool,
-) -> bool {
+) -> Option<NavClick> {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
     theme::nav_back(
         ui.painter(),
@@ -2306,9 +2496,17 @@ fn nav_icon(
             p.size.label,
         );
     }
-    resp.on_hover_text(name)
+    let mut waiting = false;
+    if let NavStatus::Waiting(n) = status {
+        let center = rect.right_top() + egui::vec2(-6.0, 6.0);
+        let click = egui::Rect::from_center_size(center, theme::waiting_count_size(p, n as usize));
+        waiting = waiting_button(ui, p, center, click.expand(2.0), n);
+    }
+    let page = resp
+        .on_hover_text(name)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+        .clicked();
+    NavClick::of(page, waiting)
 }
 
 /// How many lines of release notes show before "Show all".

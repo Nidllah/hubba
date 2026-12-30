@@ -850,6 +850,70 @@ pub fn resolve(b: &mut Board, id: u64, keep: Keep, by: &str) -> Result<String, S
     Ok(summary)
 }
 
+/// What [`undo_resolve`] needs to take an answer back.
+#[derive(Clone, Debug)]
+pub struct Settled {
+    /// The task's number.
+    pub id: u64,
+    /// The new task, if both were kept.
+    pub copy: Option<u64>,
+    /// The questions, as they were.
+    open: Vec<Conflict>,
+    /// The fields asked about, as they were.
+    was: Vec<(String, Value)>,
+}
+
+/// [`resolve`] for a person, who can take it back. Also returns what to tell them.
+pub fn settle(b: &mut Board, id: u64, keep: Keep, by: &str) -> Result<(String, Settled), String> {
+    let t = b.get(id).ok_or("no such task")?;
+    let open: Vec<Conflict> = b.open_conflicts(Some(&t.uid)).cloned().collect();
+    let fields = open.iter().filter(|c| c.field != DELETED);
+    let was = fields
+        .map(|c| (c.field.clone(), get(t, &c.field)))
+        .collect();
+    let newest = b.tasks.iter().map(|t| t.id).max();
+    let mut text = resolve(b, id, keep, by)?;
+    let copy = b.tasks.iter().find(|t| Some(t.id) > newest);
+    if let Some(copy) = copy {
+        text = format!("Kept both, the copy is {}", copy.key());
+    }
+    let copy = copy.map(|t| t.id);
+    let settled = Settled {
+        id,
+        copy,
+        open,
+        was,
+    };
+    Ok((text, settled))
+}
+
+/// Take back [`settle`]: the task is as it was, and the question is open again. It is asked
+/// as a new question, because other devices may know already that the old one was answered.
+pub fn undo_resolve(b: &mut Board, s: &Settled) {
+    if let Some(copy) = s.copy {
+        b.remove(copy);
+    }
+    if b.get(s.id).is_none() {
+        b.restore(s.id);
+    }
+    let Some(t) = b.get_mut(s.id) else { return };
+    for (field, value) in &s.was {
+        let picked = s.open.iter().find(|c| c.field == *field);
+        // Not what has been written there since.
+        if picked.is_some_and(|c| get(t, field) == c.versions[1].value) {
+            set(t, field, value);
+        }
+    }
+    t.touch();
+    let now = now_unix();
+    for c in &s.open {
+        b.conflicts.push(Conflict {
+            id: conflict_id(&c.task, &c.field, hash64(c.id.as_bytes()), now as u64),
+            ..c.clone()
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1036,6 +1100,49 @@ mod tests {
         let o = a.conflicts[0].outcome.as_ref().expect("outcome synced");
         assert_eq!(o.name, "B");
         assert_eq!(o.how, msg);
+    }
+
+    #[test]
+    fn an_answer_can_be_taken_back_on_every_device() {
+        for keep in [Keep::Current, Keep::Other, Keep::Both] {
+            let (mut a, ma, mut b, mb) = setup();
+            a.get_mut(1).unwrap().title = "A title".into();
+            a.get_mut(1).unwrap().updated_at += 10;
+            b.get_mut(1).unwrap().title = "B title".into();
+            b.get_mut(1).unwrap().updated_at += 20;
+            sync(&mut a, &ma, &mut b, &mb);
+            let (text, settled) = settle(&mut b, 1, keep, "B").unwrap();
+            assert_eq!(text.contains("the copy is T-2"), keep == Keep::Both);
+            sync(&mut a, &ma, &mut b, &mb);
+            assert_eq!(a.open_conflicts(None).count(), 0);
+            undo_resolve(&mut b, &settled);
+            sync(&mut a, &ma, &mut b, &mb);
+            for x in [&a, &b] {
+                assert_eq!(x.tasks.len(), 1, "{keep:?}");
+                assert_eq!(x.get(1).unwrap().title, "B title", "{keep:?}");
+                assert_eq!(x.open_conflicts(None).count(), 1, "{keep:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_as_the_answer_can_be_taken_back() {
+        let (mut a, ma, mut b, mb) = setup();
+        a.remove(1);
+        let t = b.get_mut(1).unwrap();
+        t.title = "Changed".into();
+        t.updated_at += 20;
+        sync(&mut a, &ma, &mut b, &mb);
+        assert_eq!(a.open_conflicts(None).count(), 1);
+        let (_, settled) = settle(&mut a, 1, Keep::Other, "A").unwrap();
+        sync(&mut a, &ma, &mut b, &mb);
+        assert!(b.get(1).is_none());
+        undo_resolve(&mut a, &settled);
+        sync(&mut a, &ma, &mut b, &mb);
+        for x in [&a, &b] {
+            assert_eq!(x.get(1).unwrap().title, "Changed");
+            assert_eq!(x.open_conflicts(None).count(), 1);
+        }
     }
 
     #[test]

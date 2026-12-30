@@ -20,6 +20,71 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.43 (2026-12-30)
+
+### Features
+
+- **Glass in all six themes.** Cards, columns and the sidebar are frosted glass over a picture.
+  - Each theme has a picture of its own. hubba dark and hubba light look the same as before.
+- **You decide how much glass.** Settings → Appearance has a Background and a Glass slider for each theme.
+  - Reset takes a slider back to where it was from the start.
+- **Your own picture behind hubba.** Pick one for each theme with "Own picture…".
+  - "Theme's picture" brings the old one back.
+  - A picture that would make text hard to read is toned down.
+- **Your AI can change the look too.** Ask it for more glass, less background or another picture.
+
+### Improvements
+
+- **A smaller menu for boards.** It is only as wide as the names need.
+  - The three boards you used last are on top, and an arrow shows the rest.
+  - New board and the trash are at the bottom.
+- **Small grey text is easier to read.** This goes for the six themes with glass.
+
+### Bug fixes
+
+- **Files stop for good when you unpair.** One could look like it was waiting forever, now it says it stopped.
+  - A half file could also be left in the download folder.
+
+## 0.2.42 (2026-12-30)
+
+### Features
+
+- **See when something waits for you.** An orange number at Tasks and on each board counts the questions.
+  - Click the number to open the next question.
+  - hubba's icon by the clock has an orange dot for as long as something waits.
+- **A quiet box when your AI asks something.** It shows up when you are in another program.
+  - Click it to open the task. It makes no sound, leaves the keyboard where it is, and stays away
+    while a game or a film fills the screen.
+
+### Improvements
+
+- **Each column says what a filter hides.** A button there shows the hidden tasks again.
+- **Undo for "Keep this" and "Keep both".** hubba also says what the copy is called.
+- **Your whole answer is on the card.** The card used to stop after the letter you picked.
+  - For example "B. Keep the words." instead of only "B."
+- **Restore says where the task went.** You see which task came back, and on which board it is.
+- **One clear choice in the search.** Only the row that Enter opens is filled in.
+- **Devices tells you more.** Messages about a device are on its own card, so the buttons stay still.
+  - When hubba is hidden on the network, the page no longer asks you to look for computers.
+- **Unpairing is complete.** Unpairing a device ends everything with it at once.
+
+### Bug fixes
+
+- **Task numbers in Ctrl+K.** The right task was not always first, now it is.
+  - "WEB-12", "web12" and just "12" all work.
+  - A number a task had before it moved to another board finds it too, also for your AI.
+- **New boards and your AI.** It could get the wrong numbers and tags right after making one.
+- **Tasks open at the top.** The next task could open scrolled down, with the question out of sight.
+- **The shortcut for a new task.** It did nothing while you were writing in Notes, now it works.
+- **Many tags.** The list under Add could hide New tag, now the list scrolls.
+- **Very long titles.** They could cover the task or hide Restore in the trash, now they scroll.
+- **Paste picture.** It said nothing when there was no picture to paste, now it does.
+- **The first board's name.** It is called "hubba" from the start, not only after the first task.
+- **New boards in a narrow window.** They now open in To do.
+- **Last seen.** It counts from when the device went away.
+- **Links that could not be opened.** The link stays in the field, so you can try again.
+- **Refresh in a narrow window.** It lay on top of Cancel while you typed an address in Devices.
+
 ## 0.2.41 (2026-12-29)
 
 ### Features

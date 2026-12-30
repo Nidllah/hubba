@@ -20,7 +20,7 @@ use crate::glide::{Glide, Way};
 use crate::links;
 use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
-    Version, DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
+    Version, DAYS_LONG, DAYS_SHOWN, DEFAULT_BOARD, TAG_COLORS,
 };
 use crate::sync;
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE, PANEL_RANGE};
@@ -47,7 +47,7 @@ pub struct UiState {
     draft: Draft,
     pub safety: crate::safety_ui::Safety,
     /// The task whose "changed on two devices" dialog is open.
-    conflict: Option<u64>,
+    pub(crate) conflict: Option<u64>,
     pictures: crate::pictures_ui::Pictures,
     /// The task panel's "?" box is open.
     /// The "?" whose box is open: its name in [`View::help_seen`].
@@ -61,6 +61,8 @@ pub struct UiState {
     pub versions: Option<crate::versions_ui::Versions>,
     /// Board picker: search text, and a board being renamed (old name, new name).
     board_search: String,
+    /// All boards are listed in it, not only the last ones used (T-270).
+    all_boards: bool,
     renaming: Option<(String, String)>,
     board_error: Option<String>,
     /// The "New board" and "Board settings" windows (T-144), when open.
@@ -425,6 +427,9 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     if plugin.ui.selected.is_none() && crate::pictures_ui::picture_arrives(ui.ctx()) {
         crate::safety_ui::notice(plugin, ui.ctx(), "Open a task first to add a picture to it");
     }
+    if plugin.ui.pictures.nothing_to_paste(ui.ctx()) {
+        crate::safety_ui::notice(plugin, ui.ctx(), "There is no picture on the clipboard");
+    }
 
     // Narrow page: one column at a time, and the task panel slides in over the board
     // instead of taking room from it (T-57). Decided from the whole page width, so
@@ -446,14 +451,16 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .exact_size(width)
             .frame(
                 Frame::new()
-                    .fill(p.side)
                     .corner_radius(theme::side_corners(&p))
                     .inner_margin(Margin::same(20))
                     .stroke(p.panel_edge()),
             )
             .show_separator_line(p.style.side == SideEdge::Line)
             .show(ui, |ui| {
-                theme::side_edge(ui.painter(), &p, ui.max_rect().expand(20.0));
+                let whole = ui.max_rect().expand(20.0);
+                let corners = theme::side_corners(&p);
+                ui.painter().add(p.panel_back(whole, corners, p.side));
+                theme::side_edge(ui.painter(), &p, whole);
                 detail_panel(plugin, ui, &p);
             })
             .response
@@ -497,7 +504,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
             .fixed_pos(rect.min)
             .constrain(false)
             .show(ui.ctx(), |ui| {
-                Frame::new()
+                let frame = Frame::new()
                     .fill(p.side)
                     .corner_radius(theme::side_corners(&p))
                     .inner_margin(Margin::same(20))
@@ -507,13 +514,13 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
                         blur: 18,
                         spread: 0,
                         color: p.shadow,
-                    })
-                    .show(ui, |ui| {
-                        theme::side_edge(ui.painter(), &p, rect);
-                        ui.set_width(w - 40.0);
-                        ui.set_height(page.height() - 40.0);
-                        detail_panel(plugin, ui, &p);
                     });
+                theme::pane(ui, &p, frame, |ui| {
+                    theme::side_edge(ui.painter(), &p, rect);
+                    ui.set_width(w - 40.0);
+                    ui.set_height(page.height() - 40.0);
+                    detail_panel(plugin, ui, &p);
+                });
                 size_panel(plugin, ui, &p, rect, dragged, most);
             });
     }
@@ -525,13 +532,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         };
         match choice {
             Some(Choice::Keep(keep)) => {
-                let by = plugin.device_name();
-                if let Err(e) = plugin
-                    .store
-                    .update(|b| crate::sync::resolve(b, id, keep, &by))
-                {
-                    eprintln!("hubba: {e}");
-                }
+                crate::safety_ui::settle(plugin, ui.ctx(), id, keep);
                 plugin.ui.conflict = None;
                 plugin.ui.external_change = true;
             }
@@ -718,8 +719,8 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             };
             board_title(ui, p, b, page)
         }
-        // No board yet (no tasks either): the first task makes one.
-        None => RichText::new("Tasks ⏷").size(p.size.page).title(p).into(),
+        // No board yet (no tasks either): the first task makes this one.
+        None => board_title(ui, p, DEFAULT_BOARD, ""),
     };
     let btn = ui
         .add(
@@ -729,98 +730,247 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         )
         .on_hover_text("Switch board")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut open: Option<Option<String>> = None;
-    let mut create = false;
-    let mut open_trash = false;
+    if btn.clicked() {
+        plugin.ui.board_search.clear();
+        plugin.ui.all_boards = false;
+    }
+    let mut picked = None;
+    let under = btn.rect.bottom();
     egui::Popup::menu(&btn)
-        .id(egui::Id::unique("hubba-tasks-board-picker"))
+        .id(picker_id())
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(240.0);
-            // egui's menus squeeze buttons to 2 px of side padding, which put the
-            // selected board's name right on the edge of its pill (T-67). Give every
-            // row, the field and Trash the same inset so their text lines up.
-            ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
-            let st = &mut plugin.ui;
-            let boards = plugin.store.get().board_list();
-            let count = |name: &str| plugin.store.get().board_counts(name).0;
-            if boards.len() > 5 {
-                ui.add(
-                    TextEdit::singleline(&mut st.board_search)
-                        .hint_text("Find board…")
-                        .margin(egui::vec2(PICKER_PAD, 5.0))
-                        .desired_width(f32::INFINITY),
-                );
-            }
-            let q = st.board_search.trim().to_lowercase();
-            let row = |ui: &mut egui::Ui, name: &str, n: usize, on: bool| {
-                let private = plugin
-                    .store
-                    .get()
-                    .find_board(name)
-                    .is_some_and(|b| b.private);
-                let lock = if private { "  🔒" } else { "" };
-                let text = RichText::new(format!("{name}{lock}   ")).bold(p);
-                let r = ui.add(
-                    egui::Button::selectable(on, text)
-                        .right_text(RichText::new(n.to_string()).color(p.muted)),
-                );
-                r
-            };
-            for b in boards {
-                if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
-                    continue;
+        .show(|ui| picked = picker_menu(plugin, ui, p, under));
+    plugin.ui.board_error = None;
+    match picked {
+        Some(Picked::Board(b)) => plugin.go_to_board(b),
+        Some(Picked::New) => {
+            let first = plugin.board().presets().first().map(|p| p.name.clone());
+            plugin.ui.new_board = Some(crate::board_ui::NewBoard::new(first));
+        }
+        Some(Picked::Trash) => {
+            plugin.ui.safety.trash_open = true;
+            plugin.ui.archive_open = false;
+            plugin.ui.versions = None;
+            plugin.ui.selected = None;
+        }
+        None => return,
+    }
+    plugin.ui.board_search.clear();
+    egui::Popup::close_id(ui.ctx(), picker_id());
+}
+
+fn picker_id() -> egui::Id {
+    egui::Id::unique("hubba-tasks-board-picker")
+}
+
+/// What was clicked in the board picker.
+enum Picked {
+    Board(String),
+    New,
+    Trash,
+}
+
+/// How many boards the picker shows before "2 more" is pressed (T-270).
+const RECENT_SHOWN: usize = 3;
+
+/// Which boards the picker lists, of `others` (all but the one on screen, the last used
+/// first), and how many are behind the arrow. One alone is listed instead of the arrow.
+fn listed(others: usize, all: bool) -> (usize, usize) {
+    if all || others <= RECENT_SHOWN + 1 {
+        (others, 0)
+    } else {
+        (RECENT_SHOWN, others - RECENT_SHOWN)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn picker_lists_the_last_boards() {
+    assert_eq!(listed(0, false), (0, 0));
+    assert_eq!(listed(3, false), (3, 0));
+    assert_eq!(
+        listed(4, false),
+        (4, 0),
+        "one more is no reason for an arrow"
+    );
+    assert_eq!(listed(5, false), (3, 2));
+    assert_eq!(listed(5, true), (5, 0));
+}
+
+/// The board picker's menu (T-270): the boards used last, the rest behind an arrow, and
+/// "New board" and the trash at the bottom. `under` = where the title ends.
+fn picker_menu(
+    plugin: &mut TasksPlugin,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    under: f32,
+) -> Option<Picked> {
+    // egui's menus squeeze buttons to 2 px of side padding, which put the selected board's
+    // name right on the edge of its pill (T-67). Give every row and the field the same
+    // inset so their text lines up.
+    ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let mut picked = None;
+    let st = &mut plugin.ui;
+    let store = plugin.store.get();
+    let view = plugin.view.get();
+    let open = view.board.as_deref().map(tag_key);
+    let is_open = |name: &str| open.as_deref() == Some(tag_key(name).as_str());
+    let names = store.board_list().iter().map(|b| b.name.clone()).collect();
+    // The open board first: it is the one opened last.
+    let names: Vec<String> = view.by_recent(names);
+    let questions = store.questions();
+    let waits = |name: &str| questions.iter().filter(|q| q.board == name).count();
+    // The numbers of what waits stand in a column of their own.
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let painter = ui.painter().clone();
+    let wide = |text: String, font: &egui::FontId| {
+        let text = painter.layout_no_wrap(text, font.clone(), p.muted);
+        text.size().x
+    };
+    let count = |name: &str| store.board_counts(name).0;
+    let number = |name: &str| wide(count(name).to_string(), &font);
+    let widest = names.iter().map(|b| number(b)).fold(0.0, f32::max);
+    let private = |name: &str| store.find_board(name).is_some_and(|b| b.private);
+    let label = |name: &str| format!("{name}{}", if private(name) { "  🔒" } else { "" });
+    // As wide as the longest name needs, also of the boards behind the arrow: the menu
+    // doesn't change its width when they are shown.
+    let bold = p.bold_font(font.size);
+    let longest = names.iter().map(|b| wide(label(b), &bold));
+    let longest = longest.fold(0.0, f32::max);
+    let waiting_width = theme::waiting_count_size(p, 1).x;
+    let need = longest + widest + waiting_width + 2.0 * PICKER_PAD + 28.0;
+    ui.set_width(need.clamp(236.0, 300.0));
+
+    // On another page (trash, archive…) the open board is a way back, so it is listed.
+    let elsewhere = st.safety.trash_open || st.archive_open || st.versions.is_some();
+    let with_open = elsewhere || names.len() < 2;
+    let others = names.len().saturating_sub(1);
+    let (shown, hidden) = listed(others, st.all_boards);
+    let many = listed(others, false).1 > 0;
+    if many {
+        ui.add(
+            TextEdit::singleline(&mut st.board_search)
+                .hint_text("Find board…")
+                .margin(egui::vec2(PICKER_PAD, 5.0))
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+    }
+    let q = st.board_search.trim().to_lowercase();
+    let list: Vec<&String> = if many && !q.is_empty() {
+        let found = |b: &&String| b.to_lowercase().contains(&q);
+        names.iter().filter(found).collect()
+    } else {
+        let rest = names.iter().filter(|b| !is_open(b)).take(shown);
+        let first = names.iter().filter(|b| is_open(b));
+        let first = first.filter(|_| with_open || (many && st.all_boards));
+        first.chain(rest).collect()
+    };
+    // A row with the count of what waits, and then `n`, which is `less` narrower than the
+    // widest number.
+    let waiting_row = |ui: &mut egui::Ui, b: egui::Button<'_>, waiting: usize, n, less: f32| {
+        let n: RichText = n;
+        let id = egui::IdSalt::new("waiting");
+        let size = theme::waiting_count_size(p, waiting);
+        // No higher than the text, so every row is as high as the others.
+        let place = egui::Atom::custom(id, egui::vec2(size.x + 4.0 + less, 1.0));
+        let r = b.right_text((place, n)).atom_ui(ui);
+        if let Some(at) = r.rect(id) {
+            let center = at.left_center() + egui::vec2(size.x / 2.0, 0.0);
+            theme::waiting_count(ui.painter(), p, center, waiting, 0.0);
+        }
+        r.response.on_hover_text(waiting_text(waiting))
+    };
+    let row = |ui: &mut egui::Ui, name: &str| {
+        let on = is_open(name) && !elsewhere;
+        let text = RichText::new(label(name)).bold(p);
+        let less = widest - number(name);
+        let n = RichText::new(count(name).to_string()).color(p.muted);
+        let b = egui::Button::selectable(on, text).truncate();
+        let r = match waits(name) {
+            0 => ui.add(b.right_text(n)),
+            w => waiting_row(ui, b, w, n, less),
+        };
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
+    // Below the list: the arrow, the line, the bottom row and the menu's own edge. The list
+    // scrolls when the window is too low for all boards; the rest stays in place.
+    let below = if many { 100.0 } else { 65.0 };
+    let top = if many { 45.0 } else { 10.0 };
+    let room = ui.ctx().content_rect().bottom() - under - top - below;
+    egui::ScrollArea::vertical()
+        .max_height(room.max(96.0))
+        .show(ui, |ui| {
+            for b in list.iter().copied() {
+                if row(ui, b).clicked() {
+                    picked = Some(Picked::Board(b.clone()));
                 }
-                let on = current
-                    .as_deref()
-                    .is_some_and(|c| tag_key(c) == tag_key(&b.name));
-                if row(ui, &b.name, count(&b.name), on).clicked() {
-                    open = Some(Some(b.name.clone()));
-                }
             }
-            ui.separator();
-            let part = |s: &str| RichText::new(s).size(p.size.body).color(p.accent);
-            let new = theme::icon_row(part("+"), part("New board…")).frame_when_inactive(false);
-            if (ui.add(new).on_hover_cursor(egui::CursorIcon::PointingHand))
-                .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
-                .clicked()
-            {
-                create = true;
+            if names.is_empty() {
+                // Made with the first task, but already the one that is open.
+                let _ = row(ui, DEFAULT_BOARD);
+            } else if list.is_empty() {
+                let none = RichText::new("No board with that name").color(p.muted);
+                ui.horizontal(|ui| {
+                    ui.add_space(PICKER_PAD);
+                    ui.label(none.size(p.size.note));
+                });
             }
-            if let Some(err) = &st.board_error {
-                ui.label(RichText::new(err).size(p.size.small).color(p.warning));
-            }
-            if q.is_empty() {
-                let n = plugin.store.get().trash_len(now_unix());
-                if crate::safety_ui::trash_row(ui, p, n, st.safety.trash_open)
-                    .on_hover_text("Deleted tasks, kept for 30 days")
-                    .clicked()
-                {
-                    open_trash = true;
-                }
+            hubba_core::focus::follow(ui);
+        });
+    if many && q.is_empty() {
+        let text = if hidden > 0 {
+            format!("⏷  {hidden} more")
+        } else {
+            "⏶  Fewer".to_owned()
+        };
+        let text = RichText::new(text).size(p.size.note).color(p.muted);
+        let b = egui::Button::new(text)
+            .frame_when_inactive(false)
+            .min_size(egui::vec2(ui.available_width(), 0.0));
+        // What waits on a board that isn't listed must not go unseen.
+        let behind = names.iter().filter(|b| !list.contains(b) && !is_open(b));
+        let r = match behind.map(|b| waits(b)).sum() {
+            0 => ui.add(b),
+            w => waiting_row(ui, b, w, RichText::new(""), widest),
+        };
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            st.all_boards = !st.all_boards;
+        }
+    }
+    ui.add(egui::Separator::default().spacing(6.0));
+    ui.horizontal(|ui| {
+        let part = |s: &str| RichText::new(s).size(p.size.note).color(p.accent);
+        let new = theme::icon_row(part("+"), part("New board")).frame_when_inactive(false);
+        if (ui.add(new).on_hover_cursor(egui::CursorIcon::PointingHand))
+            .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
+            .clicked()
+        {
+            picked = Some(Picked::New);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let n = store.trash_len(now_unix());
+            if crate::safety_ui::trash_icon(ui, p, n, st.safety.trash_open).clicked() {
+                picked = Some(Picked::Trash);
             }
         });
-    plugin.ui.board_error = None;
-    if create {
-        let first = plugin.board().presets().first().map(|p| p.name.clone());
-        plugin.ui.new_board = Some(crate::board_ui::NewBoard::new(first));
-        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
+    });
+    if let Some(err) = &st.board_error {
+        ui.label(RichText::new(err).size(p.size.small).color(p.warning));
     }
-    if open_trash {
-        plugin.ui.safety.trash_open = true;
-        plugin.ui.archive_open = false;
-        plugin.ui.versions = None;
-        plugin.ui.selected = None;
-        plugin.ui.board_search.clear();
-        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
-    }
-    if let Some(b) = open {
-        plugin.ui.safety.trash_open = false;
-        plugin.ui.archive_open = false;
-        plugin.ui.versions = None;
-        plugin.view.update(|v| v.board = b);
-        plugin.ui.board_search.clear();
-        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
+    picked
+}
+
+impl TasksPlugin {
+    /// Show a board, whatever the page shows now.
+    pub(crate) fn go_to_board(&mut self, board: String) {
+        self.ui.safety.trash_open = false;
+        self.ui.archive_open = false;
+        self.ui.versions = None;
+        if self.view.get().board.as_ref() != Some(&board) {
+            self.view.update(|v| v.board = Some(board));
+        }
     }
 }
 
@@ -1177,9 +1327,9 @@ pub(crate) fn color_picker(
     pick
 }
 
-/// Above the board while a tag filter is on: how many tasks it hides, which tags it is, and
-/// a button that clears it. A filter left on looked like lost tasks (T-243).
-fn filter_strip(
+/// Above the board while a tag filter is on, quietly: which tags it is. What it hides is
+/// said where the tasks are missed, in the columns ([`hidden_note`]).
+fn filter_line(
     ui: &mut egui::Ui,
     p: &Palette,
     board: &Board,
@@ -1189,39 +1339,48 @@ fn filter_strip(
     if view.filter.is_empty() {
         return;
     }
-    let hidden = view
-        .board
-        .as_deref()
-        .map_or(0, |b| board.hidden_by(b, &view.filter));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new("Showing only").color(p.muted));
+        for tag in &view.filter {
+            let r = tag_chip(ui, p, tag, board.tag_color(tag), true);
+            let resp = ui
+                .interact(
+                    r,
+                    egui::Id::unique(("hubba-filter-tag", tag)),
+                    Sense::click(),
+                )
+                .on_hover_text("Click to remove from the filter");
+            if resp.clicked() {
+                actions.push(Action::Tag(tag.clone(), true));
+            }
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if theme::text_button(ui, "Clear filter", p.size.item, theme::Tone::Link).clicked() {
+            actions.push(Action::ClearFilter);
+        }
+    });
+    ui.add_space(8.0);
+}
+
+/// On top of a column's cards: how many of its tasks the filter hides, and a button that
+/// shows them. A filter left on looked like lost tasks (T-243), also with a notice above
+/// the board: people look for a task in its column.
+fn hidden_note(ui: &mut egui::Ui, p: &Palette, hidden: usize, actions: &mut Vec<Action>) {
+    if hidden == 0 {
+        return;
+    }
     let frame = Frame::new()
         .fill(p.accent.gamma_multiply(0.12))
         .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.6)))
         .corner_radius(p.corner.card)
-        .inner_margin(Margin::symmetric(12, 6));
+        .inner_margin(Margin::symmetric(12, 8));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // In a narrow column the button moves to the next line.
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // Each text moves to the next line as a whole in a narrow window.
-            let label = |ui: &mut egui::Ui, text| ui.add(egui::Label::new(text).extend());
-            label(ui, RichText::new(hidden_text(hidden)).bold(p).color(p.text));
-            ui.add_space(6.0);
-            label(ui, RichText::new("Showing only").color(p.muted));
-            for tag in &view.filter {
-                let r = tag_chip(ui, p, tag, board.tag_color(tag), true);
-                let resp = ui
-                    .interact(
-                        r,
-                        egui::Id::unique(("hubba-filter-tag", tag)),
-                        Sense::click(),
-                    )
-                    .on_hover_text("Click to remove from the filter");
-                if resp.clicked() {
-                    actions.push(Action::Tag(tag.clone(), true));
-                }
-                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            ui.add_space(6.0);
+            let text = RichText::new(format!("{hidden} hidden by filter")).bold(p);
+            ui.add(egui::Label::new(text.color(p.text)).extend());
             if theme::main_button(ui, p, "Clear filter")
                 .on_hover_text("Show all tasks on this board")
                 .clicked()
@@ -1230,15 +1389,7 @@ fn filter_strip(
             }
         });
     });
-    ui.add_space(8.0);
-}
-
-fn hidden_text(n: usize) -> String {
-    match n {
-        0 => "No tasks hidden by filter".into(),
-        1 => "1 task hidden by filter".into(),
-        n => format!("{n} tasks hidden by filter"),
-    }
+    ui.add_space(4.0);
 }
 
 fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
@@ -1254,7 +1405,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
     let mut column = plugin.ui.column;
 
-    filter_strip(ui, p, board, view, &mut actions);
+    filter_line(ui, p, board, view, &mut actions);
 
     // T-57: in narrow windows cards, headers and tags drew over each other. Now a
     // narrow page shows one column at a time, with a switch above it.
@@ -1322,7 +1473,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     let folded = view.collapsed(status);
                     let cards = board.column(status, sort, &shown);
                     // Like egui's dnd_drop_zone, but keeps the board's colours while dragging.
-                    let mut prepared = frame.begin(col);
+                    let mut back_of = theme::Back::new(col, frame);
+                    let mut prepared = back_of.frame().begin(col);
                     // Folded: how much of its cards shows, and how much there is.
                     let mut fold_sizes: Option<(f32, f32)> = None;
                     let (back, head);
@@ -1429,6 +1581,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             ui.add_space(8.0);
                         }
                         ui.add_space(2.0);
+                        let on = view.board.as_deref().filter(|_| !view.filter.is_empty());
+                        let hidden = on.map_or(0, |b| board.hidden_by(b, status, &view.filter));
+                        hidden_note(ui, p, hidden, &mut actions);
                         // "142 archived" in Done's bottom right corner (T-159).
                         let archived = if status == Status::Done { archived } else { 0 };
                         let no_cards = |ui: &mut egui::Ui| {
@@ -1527,9 +1682,9 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                             )
                         });
                     if drop.as_ref().is_some_and(egui::Response::contains_pointer) {
-                        prepared.frame.stroke = Stroke::new(1.5, p.accent);
+                        back_of.stroke(Stroke::new(1.5, p.accent));
                     }
-                    prepared.paint(col);
+                    back_of.paint(col, p, response.rect);
                     let band = theme::column_back(p, response.rect, head, status_color(p, status));
                     col.painter().set(back, band);
                     if let Some(id) = drop.and_then(|d| d.dnd_release_payload::<u64>()) {
@@ -2067,17 +2222,16 @@ fn strip(
         Stroke::new(1.0, p.line)
     };
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        p.corner.column,
-        if resp.hovered() {
-            lk.card
-        } else {
-            lk.columns[place(status)]
-        },
-        stroke,
-        egui::StrokeKind::Inside,
-    );
+    let fill = if resp.hovered() {
+        lk.card
+    } else {
+        lk.columns[place(status)]
+    };
+    let frame = Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(p.corner.column);
+    painter.add(p.pane(&frame, rect));
     let cx = rect.center().x;
     painter.circle_filled(
         egui::pos2(cx, rect.top() + 22.0),
@@ -2136,15 +2290,7 @@ fn fold_footer(
             egui::pos2(shown.min.x, shown.max.y - (shown.height() * 0.4).min(80.0)),
             shown.max,
         );
-        let mut mesh = egui::Mesh::default();
-        let (clear, column) = (Color32::TRANSPARENT, lk.columns[place(status)]);
-        mesh.colored_vertex(fade.left_top(), clear);
-        mesh.colored_vertex(fade.right_top(), clear);
-        mesh.colored_vertex(fade.right_bottom(), column);
-        mesh.colored_vertex(fade.left_bottom(), column);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().add(egui::Shape::mesh(mesh));
+        ui.painter().add(p.fade(fade, lk.columns[place(status)]));
         clicked |= ui
             .interact(
                 fade,
@@ -2384,8 +2530,7 @@ fn waiting_badge(
     click.clicked().then(|| next_waiting(cards, open)).flatten()
 }
 
-/// What an empty column says: that a filter hides its cards, or how a new board gets its
-/// first task.
+/// What an empty column says: how a new board gets its first task.
 fn why_no_cards(
     board: &Board,
     view: &View,
@@ -2394,9 +2539,6 @@ fn why_no_cards(
 ) -> Option<&'static str> {
     if !cards.is_empty() {
         return None;
-    }
-    if !view.filter.is_empty() {
-        return Some("No cards with these tags");
     }
     let name = view.board.as_deref();
     if status != Status::Todo || board.has_tasks(name) {
@@ -2459,7 +2601,7 @@ fn capital(mut text: String) -> String {
     text
 }
 
-fn who_waits(w: &crate::model::Waiting<'_>) -> String {
+pub(crate) fn who_waits(w: &crate::model::Waiting<'_>) -> String {
     let who = match w.note.author.trim() {
         "" | "agent" => "An AI",
         name => name,
@@ -2878,6 +3020,10 @@ fn tear_line(ui: &mut egui::Ui, p: &Palette, t: &Task, line: Color32, selected: 
         3.0,
         3.0,
     ));
+    if p.glass.is_some() {
+        // A notch shows the column behind the card, which glass does already.
+        return;
+    }
     // Out to the card's edges: its margins (see `card_frame`) and its line.
     let (left, right) = (r.left() - 15.0, r.right() + 13.0);
     let hole = p.board.columns[place(t.status)];
@@ -2930,7 +3076,8 @@ pub(crate) fn card_face(
     ui.scope(|ui| {
         ui.multiply_opacity(opacity);
         let shadow = ui.painter().add(egui::Shape::Noop);
-        let inner = card_frame(p, lk, t, c, hovered, false).show(ui, |ui| {
+        let frame = card_frame(p, lk, t, c, hovered, false);
+        let inner = theme::pane(ui, p, frame, |ui| {
             ui.set_width(ui.available_width());
             card_body(ui, p, board, view, t, c)
         });
@@ -3034,7 +3181,8 @@ fn card(
                 .fixed_pos(pos - grab)
                 .interactable(false)
                 .show(ui.ctx(), |ui| {
-                    let inner = card_frame(p, lk, t, c, false, true).show(ui, |ui| {
+                    let frame = card_frame(p, lk, t, c, false, true);
+                    let inner = theme::pane(ui, p, frame, |ui| {
                         // Frame margins: 14 + 12 and the 1.5 stroke on both sides.
                         ui.set_width(width - 29.0);
                         if t.status == Status::Done {
@@ -3229,16 +3377,23 @@ fn tag_picker(
                             .size(p.size.small)
                             .color(p.muted),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        for t in others {
-                            if tag_button(ui, p, &t.name, t.color).clicked() {
-                                let mut v = task.tags.clone();
-                                v.push(t.name.clone());
-                                out = Some(v);
-                            }
-                        }
-                    });
+                    // The field under them stays in sight, however many they are.
+                    let room = ui.ctx().content_rect().height() / 2.0 - 110.0;
+                    ScrollArea::vertical()
+                        .max_height(room.clamp(90.0, 360.0))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                                for t in others {
+                                    if tag_button(ui, p, &t.name, t.color).clicked() {
+                                        let mut v = task.tags.clone();
+                                        v.push(t.name.clone());
+                                        out = Some(v);
+                                    }
+                                }
+                            });
+                            hubba_core::focus::follow(ui);
+                        });
                     ui.separator();
                 }
                 let field = ui.add(
@@ -3354,6 +3509,9 @@ pub(crate) fn settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     });
 }
 
+/// How many lines of a task's title show at once in its panel.
+const TITLE_LINES: f32 = 5.0;
+
 fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let Some(id) = plugin.ui.selected else { return };
     let Some(task) = plugin.board().get(id).cloned() else {
@@ -3361,7 +3519,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     };
 
     let typing = edit::typing(ui.ctx());
-    if plugin.ui.draft.id != Some(id) || (plugin.ui.external_change && !typing) {
+    let opened = plugin.ui.draft.id != Some(id);
+    if opened || (plugin.ui.external_change && !typing) {
         let saved_note = plugin.view.get().note_drafts.get(&id);
         plugin.ui.draft.load(&task, saved_note);
         plugin.ui.external_change = false;
@@ -3401,17 +3560,27 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
         });
     });
-    let title = ui.add(
-        // Multiline so long titles wrap; Enter doesn't add a line break.
-        // Its own id per task, so Ctrl+Z never brings in another task's text.
-        TextEdit::multiline(&mut draft.title)
-            .id_salt(("task-title", id))
-            .desired_rows(1)
-            .return_key(None)
-            .font(p.title_font(p.size.task))
-            .frame(Frame::NONE)
-            .desired_width(f32::INFINITY),
-    );
+    // A very long one scrolls, so there is always room for the rest of the task.
+    let font = p.title_font(p.size.task);
+    let row_height = ui.fonts_mut(|f| f.row_height(&font));
+    let title = ScrollArea::vertical()
+        .id_salt(("task-title-scroll", id))
+        .max_height(row_height * TITLE_LINES)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(
+                // Multiline so long titles wrap; Enter doesn't add a line break.
+                // Its own id per task, so Ctrl+Z never brings in another task's text.
+                TextEdit::multiline(&mut draft.title)
+                    .id_salt(("task-title", id))
+                    .desired_rows(1)
+                    .return_key(None)
+                    .font(font)
+                    .frame(Frame::NONE)
+                    .desired_width(f32::INFINITY),
+            )
+        })
+        .inner;
     if title.gained_focus() {
         draft.title_before.clone_from(&draft.title);
     }
@@ -3449,6 +3618,11 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut removed_step: Option<String> = None;
     let mut removed_ai_note: Option<String> = None;
     let mut answered = false;
+    if opened {
+        // Every task is read from its top, however far down the last one was.
+        let id = ui.make_persistent_id(egui::IdSalt::new("task-detail-body"));
+        egui::scroll_area::State::default().store(ui.ctx(), id);
+    }
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -3705,8 +3879,6 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     if follow.is_some() {
         plugin.ui.selected = follow;
-        // The other task is read from its top.
-        egui::scroll_area::State::default().store(ui.ctx(), out.id);
     }
     let now = out.state.clamped_offset().y > 0.5;
     if now != scrolled {
@@ -3931,6 +4103,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The next task opens at its top, however far down the last one was read (T-258).
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn another_task_opens_at_its_top() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("task-top");
+        let ctx = egui::Context::default();
+        for id in [1, 2] {
+            p.store.update(|b| {
+                b.get_mut(id).unwrap().description = "line\n".repeat(200);
+            });
+        }
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        let down = |ctx: &egui::Context| {
+            let id = egui::Id::unique("task-detail-scrolled");
+            ctx.data(|d| d.get_temp::<bool>(id)) == Some(true)
+        };
+        assert!(!down(&ctx));
+        let over = egui::Event::PointerMoved(egui::pos2(1050.0, 600.0));
+        frame(&mut p, &ctx, vec![over]);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -900.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut p, &ctx, vec![wheel]);
+        for _ in 0..30 {
+            frame(&mut p, &ctx, vec![]);
+        }
+        assert!(down(&ctx), "the same task stays where it was");
+        p.ui.selected = Some(2);
+        frame(&mut p, &ctx, vec![]);
+        assert!(!down(&ctx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The first task is open with the cursor in its description, where "a" was written.
     fn writing(name: &str) -> (std::path::PathBuf, TasksPlugin, egui::Context) {
         let (dir, mut p) = crate::safety_ui::tests::plugin(name);
@@ -4131,28 +4341,6 @@ mod tests {
         view.board = Some("Web".into());
         b.create("A").tags = vec!["Web".into()];
         assert_eq!(todo(&b, &view), None);
-        view.filter = vec!["api".into()];
-        assert_eq!(todo(&b, &view), Some("No cards with these tags"));
-    }
-
-    #[test]
-    fn a_filter_says_how_many_tasks_it_hides() {
-        let mut b = Board::default();
-        b.create_board("Web").unwrap();
-        b.create_board("Garden").unwrap();
-        for tags in [&["Web", "api"][..], &["Web"], &["Web", "docs"], &["Garden"]] {
-            b.create("x").tags = tags.iter().map(|t| (*t).to_owned()).collect();
-        }
-        let hidden = |b: &Board, tags: &[&str]| {
-            let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
-            super::hidden_text(b.hidden_by("web", &tags))
-        };
-        assert_eq!(hidden(&b, &["API"]), "2 tasks hidden by filter");
-        assert_eq!(hidden(&b, &["api", "docs"]), "3 tasks hidden by filter");
-        assert_eq!(hidden(&b, &[]), "No tasks hidden by filter");
-        // One in the archive isn't on the board, with or without the filter.
-        b.get_mut(2).unwrap().archived = Some(true);
-        assert_eq!(hidden(&b, &["api"]), "1 task hidden by filter");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! sizes (`p.size.note`) and corners (`p.corner.button`), or the helpers below (`card`,
 //! `chip`, `section_label`, `group`). Never write a colour, size or corner of your own: a
 //! theme ([`Theme`]) can change them all. What a theme is made of is in `look.rs`, how it
-//! draws things in `style.rs`, and each theme has a file of its own (`fjord.rs`).
+//! draws things in `style.rs`, its glass in `glass.rs`, and each theme has a file of its own (`fjord.rs`).
 
 use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui};
 
@@ -13,6 +13,7 @@ mod dialog;
 mod draw;
 mod fjord;
 mod folio;
+mod glass;
 mod ink;
 mod look;
 mod offset;
@@ -25,6 +26,7 @@ pub use dialog::{answers, Dialog};
 pub use draw::*;
 pub use fjord::FJORD;
 pub use folio::FOLIO;
+pub use glass::{pane, round_off, Back, Glass, GlassAmount, GlassLook};
 pub use ink::Ink;
 pub use look::*;
 pub use offset::OFFSET;
@@ -53,7 +55,9 @@ impl Palette {
     /// The empty part of a progress bar: clear on a card and on the page, and easy to read
     /// text on. (A light theme may have nearly black lines, a dark one chips like its cards.)
     pub fn unfilled(&self) -> Color32 {
-        if self.dark {
+        if self.glass.is_some() {
+            self.muted.gamma_multiply(0.3)
+        } else if self.dark {
             self.line
         } else {
             self.chip
@@ -160,13 +164,41 @@ pub const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// A rounded "card" frame (like the task cards). Use `.show(ui, |ui| …)`.
-pub fn card(p: &Palette, selected: bool) -> Frame {
-    Frame::new()
-        .fill(p.panel)
-        .stroke(Stroke::new(1.0, if selected { p.accent } else { p.line }))
-        .corner_radius(p.corner.card)
-        .inner_margin(Margin::same(12))
+/// A rounded "card" on the page (like the task cards), as frosted glass in a theme that is
+/// drawn in that. Use `.show(ui, |ui| …)`.
+pub fn card(p: &Palette, selected: bool) -> Card<'_> {
+    let line = if selected { p.accent } else { p.sheet_line };
+    Card {
+        p,
+        frame: Frame::new()
+            .fill(p.sheet)
+            .stroke(Stroke::new(1.0, line))
+            .corner_radius(p.corner.card)
+            .inner_margin(Margin::same(12)),
+    }
+}
+
+/// See [`card`].
+pub struct Card<'a> {
+    p: &'a Palette,
+    frame: Frame,
+}
+
+impl Card<'_> {
+    #[must_use]
+    pub fn fill(mut self, fill: Color32) -> Self {
+        self.frame = self.frame.fill(fill);
+        self
+    }
+
+    pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+        pane(ui, self.p, self.frame, add)
+    }
+
+    /// For contents that can't be drawn in one function: show [`Back::frame`] and paint after.
+    pub fn back(self, ui: &Ui) -> Back {
+        Back::new(ui, self.frame)
+    }
 }
 
 /// Add a progress bar. Its empty part is as visible on a card as on the page: egui paints it
@@ -207,6 +239,45 @@ pub fn badge(ui: &mut Ui, p: &Palette, text: RichText, fill: Color32) -> egui::R
     ui.painter()
         .galley(rect.min + egui::vec2(6.0, 0.0), galley, p.text);
     response
+}
+
+/// How wide and high [`waiting_count`] is for `n`.
+pub fn waiting_count_size(p: &Palette, n: usize) -> egui::Vec2 {
+    let high = p.size.small + 7.0;
+    let digits = if n < 10 { 0.0 } else { 7.0 };
+    egui::vec2(high + digits, high)
+}
+
+/// The number of things that wait for the person's answer, in the warning colour (T-246).
+/// `lift` 0 to 1: how much the mouse is on it, where it can be clicked. Then it grows, gets
+/// lighter and has a ring around it.
+pub fn waiting_count(
+    painter: &egui::Painter,
+    p: &Palette,
+    center: egui::Pos2,
+    n: usize,
+    lift: f32,
+) {
+    let size = waiting_count_size(p, n) + egui::Vec2::splat(3.0 * lift);
+    let rect = egui::Rect::from_center_size(center, size);
+    if lift > 0.0 {
+        let ring = p.warning.gamma_multiply(0.4 * lift);
+        painter.rect_filled(rect.expand(3.0), p.corner.pill, ring);
+    }
+    let fill = p.warning.lerp_to_gamma(p.text, 0.25 * lift);
+    painter.rect_filled(rect, p.corner.pill, fill);
+    let text = if n < 100 {
+        n.to_string()
+    } else {
+        "99+".to_owned()
+    };
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        text,
+        p.bold_font(p.size.small),
+        p.on_warning(),
+    );
 }
 
 /// A page's title with a first word some themes tone down: "Tasks: Garden app".
@@ -314,33 +385,31 @@ pub fn group_with<R>(
     beside: impl FnOnce(&mut Ui),
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let r = Frame::new()
-        .fill(p.panel)
-        .stroke(Stroke::new(1.0, p.line))
+    let frame = Frame::new()
+        .fill(p.sheet)
+        .stroke(Stroke::new(1.0, p.sheet_line))
         .corner_radius(p.corner.card)
-        .inner_margin(Margin::symmetric(16, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(RichText::new(icon).size(p.size.group).color(p.accent));
-                ui.label(
-                    RichText::new(title)
-                        .size(p.size.group)
-                        .title(p)
-                        .color(p.text),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), beside);
-            });
-            if !about.is_empty() {
-                ui.add(
-                    egui::Label::new(RichText::new(about).size(p.size.note).color(p.muted)).wrap(),
-                );
-            }
-            ui.add_space(6.0);
-            add(ui)
-        })
-        .inner;
+        .inner_margin(Margin::symmetric(16, 14));
+    let r = pane(ui, p, frame, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new(icon).size(p.size.group).color(p.accent));
+            ui.label(
+                RichText::new(title)
+                    .size(p.size.group)
+                    .title(p)
+                    .color(p.text),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), beside);
+        });
+        if !about.is_empty() {
+            ui.add(egui::Label::new(RichText::new(about).size(p.size.note).color(p.muted)).wrap());
+        }
+        ui.add_space(6.0);
+        add(ui)
+    })
+    .inner;
     ui.add_space(14.0);
     r
 }
@@ -644,14 +713,7 @@ pub fn fade_fold(
             egui::pos2(area.left(), area.bottom() - fade_h),
             area.right_bottom(),
         );
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(r.left_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(r.right_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(r.right_bottom(), p.panel);
-        mesh.colored_vertex(r.left_bottom(), p.panel);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().add(mesh);
+        ui.painter().add(p.fade(r, p.sheet));
         if !open
             && ui
                 .interact(r, id.with("fade"), egui::Sense::click())

@@ -50,6 +50,9 @@ pub struct Pictures {
     error: Option<String>,
     /// The picture shown full size.
     open: Option<String>,
+    /// "Paste picture" was pressed in this frame; what was on the clipboard comes with a
+    /// later one.
+    asked: Option<u64>,
 }
 
 impl Default for Pictures {
@@ -63,6 +66,7 @@ impl Default for Pictures {
             adding: 0,
             error: None,
             open: None,
+            asked: None,
         }
     }
 }
@@ -100,6 +104,16 @@ impl Pictures {
             }
         }
         added
+    }
+
+    /// "Paste picture" was pressed, and there was no picture to paste. Asked every frame.
+    pub fn nothing_to_paste(&mut self, ctx: &egui::Context) -> bool {
+        let Some(at) = self.asked else { return false };
+        if ctx.cumulative_frame_nr() <= at {
+            return false;
+        }
+        self.asked = None;
+        !picture_arrives(ctx)
     }
 
     /// A picture another device sent may have arrived: try missing ones again.
@@ -231,6 +245,8 @@ impl Pictures {
                 .clicked()
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                self.asked = Some(ctx.cumulative_frame_nr());
+                ctx.request_repaint();
             }
             let hint = if self.adding > 0 {
                 "Adding picture…"

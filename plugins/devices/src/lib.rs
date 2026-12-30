@@ -30,6 +30,8 @@ mod cursor;
 mod desk;
 mod docs;
 mod files_ui;
+#[cfg(not(feature = "phone"))]
+mod fullscreen;
 mod guard;
 mod input;
 mod link;
@@ -39,6 +41,8 @@ mod net;
 mod networks_ui;
 #[cfg(not(feature = "phone"))]
 mod notify;
+#[cfg(not(feature = "phone"))]
+pub use notify::quietly;
 #[cfg(feature = "phone")]
 #[path = "phone/notify.rs"]
 mod notify;
@@ -1562,18 +1566,23 @@ mod end_to_end {
     use hubba_core::PluginContext;
 
     /// What `on` shows about device `id`, checked by `ok`.
-    fn sb_view(on: &Service, id: &str, ok: impl Fn(&DeviceView) -> bool) -> bool {
+    pub(crate) fn sb_view(on: &Service, id: &str, ok: impl Fn(&DeviceView) -> bool) -> bool {
         on.status().devices.iter().any(|d| d.id == id && ok(d))
     }
 
-    fn temp(name: &str) -> PathBuf {
+    pub(crate) fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hubba-e2e-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
-    fn wait_for(a: &Service, b: &Service, what: &str, ok: impl Fn(&Status, &Status) -> bool) {
+    pub(crate) fn wait_for(
+        a: &Service,
+        b: &Service,
+        what: &str,
+        ok: impl Fn(&Status, &Status) -> bool,
+    ) {
         let start = Instant::now();
         loop {
             a.heartbeat();
@@ -1605,7 +1614,7 @@ mod end_to_end {
     }
 
     /// A asks to pair, both see the same code, both confirm.
-    fn pair(a: &Service, b: &Service, a_id: &str, b_id: &str) {
+    pub(crate) fn pair(a: &Service, b: &Service, a_id: &str, b_id: &str) {
         a.send(Command::Pair(b_id.to_owned()));
         wait_for(a, b, "both show the code", |_, _| {
             let ca = code_on(a, b_id);
@@ -2120,7 +2129,7 @@ mod end_to_end {
             crate::commands::Run::Script("s1".into()),
         ));
         wait_for(&a, &b, "script result", |sa, _| {
-            sa.notices.iter().any(|(_, n)| n.contains("Touch ✔"))
+            sa.notices.iter().any(|n| n.text.contains("Touch ✔"))
         });
         assert!(marker.exists());
         // Turned off on B: A is told no, and nothing runs.
@@ -2138,7 +2147,7 @@ mod end_to_end {
         wait_for(&a, &b, "refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("doesn't let this one run commands"))
+                .any(|n| n.text.contains("doesn't let this one run commands"))
         });
         assert!(!marker.exists());
         b.send(Command::SetAccess(a_id.clone(), Access::Commands, true));
@@ -2158,7 +2167,7 @@ mod end_to_end {
         wait_for(&a, &b, "link opened", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("Open example.com ✔"))
+                .any(|n| n.text.contains("Open example.com ✔"))
         });
         let opened = || crate::links::OPENED.lock().unwrap().clone();
         assert!(opened().contains(&"https://example.com/hej?a=1&b=2".to_string()));
@@ -2175,8 +2184,9 @@ mod end_to_end {
         wait_for(&a, &b, "link refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("doesn't let this one open links"))
+                .any(|n| n.text.contains("doesn't let this one open links"))
         });
+        assert_eq!(a.status().failed_link.url, "https://example.org");
         assert!(!opened().iter().any(|u| u.contains("example.org")));
 
         // Send a 3 MB file (several chunks) from A to B.
@@ -2301,7 +2311,7 @@ mod end_to_end {
         wait_for(&a, &b, "hidden file refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("Get .secret failed"))
+                .any(|n| n.text.contains("Get .secret failed"))
         });
         assert!(!da.join("in").join("secret").exists());
         // Adding files: off until B allows it, then copies land in the folder, and a
@@ -2316,7 +2326,7 @@ mod end_to_end {
         wait_for(&a, &b, "adding refused", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("doesn't let this computer add files"))
+                .any(|n| n.text.contains("doesn't let this computer add files"))
         });
         b.send(Command::SetAddFiles(a_id.clone(), true));
         wait_for(&a, &b, "adding allowed", |sa, _| {
@@ -2439,7 +2449,7 @@ mod end_to_end {
         wait_for(&a, &b, "old requests thrown away", |sa, _| {
             sa.notices
                 .iter()
-                .any(|(_, n)| n.contains("1 old request from an AI"))
+                .any(|n| n.text.contains("1 old request from an AI"))
         });
         outbox.reload_if_changed();
         assert!(outbox.get().actions.is_empty());
@@ -2529,6 +2539,9 @@ mod end_to_end {
         });
         pair(&a, &b, &a_id, &b_id);
 
+        // Connected for a while: it was last seen when it went, not when it came (T-258).
+        std::thread::sleep(Duration::from_millis(2100));
+        let gone = hubba_core::time::now_unix();
         drop(b);
         let start = Instant::now();
         while sb_view(&a, &b_id, |d| d.connected) {
@@ -2536,6 +2549,7 @@ mod end_to_end {
             a.heartbeat();
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(sb_view(&a, &b_id, |d| d.last_seen >= gone));
         a.send(Command::Unpair(b_id.clone()));
         wait_for(&a, &a, "unpaired on A", |_, _| {
             !sb_view(&a, &b_id, |d| d.paired)
@@ -2553,6 +2567,113 @@ mod end_to_end {
         drop((a, b));
         for d in [da, db] {
             let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// Unpaired while still connected: nothing it said about itself is kept, also not when
+    /// it's paired again and hasn't said anything yet.
+    #[test]
+    fn unpairing_forgets_what_a_device_allowed() {
+        let (da, db) = (temp("forget-a"), temp("forget-b"));
+        let (a, b, a_id, b_id) = linked(&da, &db);
+        pair(&a, &b, &a_id, &b_id);
+        b.send(Command::SetScripts(vec![crate::model::Script {
+            id: "1".into(),
+            name: "Backup".into(),
+            command: "true".into(),
+        }]));
+        for what in [Access::Commands, Access::Links] {
+            b.send(Command::SetAccess(a_id.clone(), what, true));
+        }
+        b.send(Command::SetBrowseFiles(a_id.clone(), true));
+        b.send(Command::SetAddFiles(a_id.clone(), true));
+        let allows = |d: &DeviceView| {
+            d.commands_allowed == Some(true)
+                && d.links_allowed == Some(true)
+                && d.files_browsable == Some(true)
+                && d.files_addable
+                && d.scripts.len() == 1
+        };
+        wait_for(&a, &b, "A may do things on B", |_, _| {
+            sb_view(&a, &b_id, allows)
+        });
+
+        a.send(Command::Unpair(b_id.clone()));
+        wait_for(&a, &b, "unpaired", |_, _| !sb_view(&a, &b_id, |d| d.paired));
+        assert!(sb_view(&a, &b_id, |d| {
+            d.connected
+                && d.commands_allowed.is_none()
+                && d.links_allowed.is_none()
+                && d.files_browsable.is_none()
+                && !d.files_addable
+                && d.scripts.is_empty()
+                && d.sends_input.is_none()
+                && d.screen.is_none()
+                && d.battery.is_none()
+        }));
+        wait_for(&a, &b, "B heard it", |_, _| {
+            !sb_view(&b, &a_id, |d| d.paired)
+                && sb_view(&b, &a_id, |d| d.commands_allowed.is_none())
+        });
+
+        // Paired again on the same connection: it says what it allows now (nothing yet).
+        pair(&a, &b, &a_id, &b_id);
+        wait_for(&a, &b, "told again", |_, _| {
+            sb_view(&a, &b_id, |d| {
+                d.commands_allowed == Some(false) && d.files_browsable == Some(false)
+            })
+        });
+        drop((a, b));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A file on its way stops when the device is unpaired.
+    #[test]
+    fn unpairing_stops_a_file_on_its_way() {
+        for sender_unpairs in [true, false] {
+            let (da, db) = (temp("stop-a"), temp("stop-b"));
+            let (a, b, a_id, b_id) = linked(&da, &db);
+            let into = db.join("in");
+            b.send(Command::SetDownloadDir(into.to_string_lossy().into_owned()));
+            pair(&a, &b, &a_id, &b_id);
+            let big = da.join("big.bin");
+            let file = std::fs::File::create(&big).unwrap();
+            file.set_len(3_000_000_000).unwrap();
+            a.send(Command::SendFiles(b_id.clone(), vec![big]));
+            let state = |s: &Status| s.transfers.first().map(|t| t.state.clone());
+            wait_for(&a, &b, "on its way", |sa, sb| {
+                state(sa) == Some(TransferState::Running)
+                    && state(sb) == Some(TransferState::Running)
+            });
+            if sender_unpairs {
+                a.send(Command::Unpair(b_id.clone()));
+            } else {
+                b.send(Command::Unpair(a_id.clone()));
+            }
+            let stopped = |s: &Status| matches!(state(s), Some(TransferState::Failed(_)));
+            wait_for(&a, &b, "stopped", |sa, sb| stopped(sa) && stopped(sb));
+            // And it stays so, also when news from before the unpairing comes in late.
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                let (sa, sb) = (a.status(), b.status());
+                assert!(
+                    stopped(&sa) && stopped(&sb),
+                    "{:?} {:?}",
+                    state(&sa),
+                    state(&sb)
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The part that came is gone too.
+            wait_for(&a, &b, "nothing left", |_, _| {
+                std::fs::read_dir(&into).map_or(0, Iterator::count) == 0
+            });
+            drop((a, b));
+            for d in [da, db] {
+                let _ = std::fs::remove_dir_all(d);
+            }
         }
     }
 
@@ -2656,7 +2777,7 @@ mod end_to_end {
     }
 
     /// Two devices on this computer, connected but not paired: (a, b, their ids).
-    fn linked(da: &Path, db: &Path) -> (Service, Service, String, String) {
+    pub(crate) fn linked(da: &Path, db: &Path) -> (Service, Service, String, String) {
         let ctx_a = PluginContext::new(da.join("data"));
         // Bigger than a stranger may send: it goes out right behind the last yes.
         ctx_a.sync_hub().publish("tasks", "x".repeat(300_000));
@@ -2682,11 +2803,11 @@ mod end_to_end {
         wait_for(&a, &b, "the question on A", |_, _| asked(&a, &b_id));
         a.send(Command::RejectPair(b_id.clone()));
         wait_for(&a, &b, "the no", |_, sb| {
-            sb.notices.iter().any(|(_, n)| n.contains("did not accept"))
+            sb.notices.iter().any(|n| n.text.contains("did not accept"))
         });
         b.send(Command::Pair(a_id.clone()));
         wait_for(&a, &b, "told to wait", |_, sb| {
-            sb.notices.iter().any(|(_, n)| n.contains("isn't taking"))
+            sb.notices.iter().any(|n| n.text.contains("isn't taking"))
         });
         assert!(!asked(&a, &b_id), "A isn't bothered again");
         pair(&a, &b, &a_id, &b_id);

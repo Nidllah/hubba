@@ -101,16 +101,19 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
     }
     let deleted = open.iter().find(|c| c.field == DELETED);
     let mut choice = None;
-    let modal = theme::Dialog::new(("hubba-task-conflict", &task.uid), 980.0).show(
-        ui.ctx(),
-        |ui| {
+    let modal =
+        theme::Dialog::new(("hubba-task-conflict", &task.uid), 980.0).show(ui.ctx(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 Frame::new()
                     .fill(p.warning)
                     .corner_radius(p.corner.pill)
                     .inner_margin(Margin::symmetric(10, 3))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Conflict").size(p.size.small).color(p.on_warning()));
+                        ui.label(
+                            RichText::new("Conflict")
+                                .size(p.size.small)
+                                .color(p.on_warning()),
+                        );
                     });
                 ui.label(RichText::new(task.key()).number(p).color(p.muted));
                 ui.label(RichText::new(&task.title).size(p.size.task).title(p));
@@ -221,7 +224,9 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                 });
             });
             ui.add_space(4.0);
-            let hint = if crate::ui::just_copied_for(ui, copied_key(task), COPIED_FOR) {
+            let hint = if deleted.is_some() {
+                RichText::new("")
+            } else if crate::ui::just_copied_for(ui, copied_key(task), COPIED_FOR) {
                 RichText::new(
                     "Copied to the clipboard. Paste it to your AI agent (it needs hubba connected: \
                      Settings → AI). This box can stay open or close with Later.",
@@ -229,13 +234,12 @@ pub fn dialog(ui: &mut egui::Ui, p: &Palette, board: &Board, task: &Task) -> Opt
                 .color(p.accent)
             } else {
                 RichText::new(
-                    "The version you don't pick stays in the task history, so it can be brought back.",
+                    "“Keep this” drops the other version. “Keep both” makes it a task of its own.",
                 )
                 .color(p.muted)
             };
             ui.label(hint.size(p.size.small));
-        },
-    );
+        });
     if modal.should_close() && choice.is_none() {
         choice = Some(Choice::Close);
     }

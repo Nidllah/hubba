@@ -24,6 +24,10 @@ egui-winit = { version = "0.38", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true
+# The picture behind the page. The tasks plugin has it already.
+image.workspace = true
+# Picking a picture of your own (the devices plugin has it already).
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 jsonc-parser.workspace = true
 toml_edit.workspace = true
 saphyr-parser.workspace = true

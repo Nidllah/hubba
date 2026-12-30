@@ -9,7 +9,7 @@ use super::look::{
 use super::style::{
     Author, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, SideEdge, Statuses, Style, Tag,
 };
-use super::{hex, Ink};
+use super::{hex, GlassLook, Ink};
 
 /// Nunito (SIL OFL 1.1, see `OFL.txt` beside it), every weight in one file.
 const NUNITO: &[u8] = include_bytes!("../../assets/themes/sorbet/nunito.ttf");
@@ -54,6 +54,15 @@ pub static SORBET: Theme = Theme {
             small: include_bytes!("../../assets/themes/sorbet/icon-small.png"),
         }),
     },
+    glass: Some(GlassLook {
+        picture: include_bytes!("../../assets/themes/sorbet/background.jpg"),
+        small: include_bytes!("../../assets/themes/sorbet/background-small.jpg"),
+        card: hex(0xFFFFFF),
+        side: hex(0xE8F0FF),
+        open: hex(0xFFFFFF),
+        open_cover: [0.98, 0.6],
+        lift: 1.0,
+    }),
     name_font: Some(include_bytes!("../../assets/themes/sorbet/name.ttf")),
 };
 

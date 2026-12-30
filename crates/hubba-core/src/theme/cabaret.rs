@@ -10,7 +10,7 @@ use super::style::{
     Author, ColumnHead, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, SideEdge, Statuses,
     Style, Tag, TitleStart,
 };
-use super::{hex, Ink};
+use super::{hex, GlassLook, Ink};
 
 /// Outfit and Fraunces (SIL OFL 1.1, see the licences beside them). The Fraunces files hold
 /// one weight each, cut from the original ones.
@@ -58,6 +58,15 @@ pub static CABARET: Theme = Theme {
             small: include_bytes!("../../assets/themes/cabaret/icon-small.png"),
         }),
     },
+    glass: Some(GlassLook {
+        picture: include_bytes!("../../assets/themes/cabaret/background.jpg"),
+        small: include_bytes!("../../assets/themes/cabaret/background-small.jpg"),
+        card: hex(0x5C303A),
+        side: hex(0x341821),
+        open: hex(0xC48C54),
+        open_cover: [0.42, 0.26],
+        lift: 1.7,
+    }),
     name_font: Some(include_bytes!("../../assets/themes/cabaret/name.ttf")),
 };
 

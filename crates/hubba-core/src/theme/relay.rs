@@ -10,7 +10,7 @@ use super::style::{
     Author, ColumnHead, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, Statuses, Style,
     Tag, TitleStart,
 };
-use super::{hex, Ink};
+use super::{hex, GlassLook, Ink};
 
 /// IBM Plex and Barlow Condensed (SIL OFL 1.1, see the licences beside them). In `capitals.ttf`,
 /// cut from Barlow Condensed, small letters look like capitals: titles are in capitals, but
@@ -61,6 +61,15 @@ pub static RELAY: Theme = Theme {
             small: include_bytes!("../../assets/themes/relay/icon-small.png"),
         }),
     },
+    glass: Some(GlassLook {
+        picture: include_bytes!("../../assets/themes/relay/background.jpg"),
+        small: include_bytes!("../../assets/themes/relay/background-small.jpg"),
+        card: hex(0x343A2C),
+        side: hex(0x141712),
+        open: hex(0x96AA28),
+        open_cover: [0.42, 0.26],
+        lift: 2.1,
+    }),
     name_font: Some(include_bytes!("../../assets/themes/relay/name.ttf")),
 };
 

@@ -1,8 +1,14 @@
 //! App-wide settings, saved in `<data>/settings.json`. Shared by the window and `hubba mcp`.
 
 use hubba_core::shortcuts::{self, Shortcut};
-use hubba_core::theme::{self, Palette, Strength, Theme};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use hubba_core::theme::{self, GlassAmount, Palette, Strength, Theme};
 use hubba_core::{JsonStore, Plugin, PluginContext};
+
+use crate::backgrounds;
+use crate::glass::Wanted;
 
 pub const ACCENTS: [(u32, &str); 4] = [
     (0x5b6cff, "Indigo"),
@@ -88,6 +94,9 @@ pub struct Settings {
     /// The same for the light theme. `None` until one of them was changed: as the dark one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_strength: Option<Strength>,
+    /// What the person changed about a theme's picture and glass, by [`Theme::id`] (T-260).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub looks: BTreeMap<String, Look>,
     /// How wide the sidebar is, and whether it shows only icons ([`crate::sidebar`]).
     pub sidebar_width: f32,
     pub sidebar_icons: bool,
@@ -112,6 +121,20 @@ pub struct Settings {
     pub assistant_host: Option<String>,
     /// Keyboard shortcuts the user changed (T-101).
     pub shortcuts: shortcuts::Saved,
+}
+
+/// A person's own settings for one theme. `None` = the theme's.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Look {
+    /// See [`GlassAmount`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glass: Option<u8>,
+    /// A picture of their own: the name of a file in `<data>/backgrounds`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 /// A mouse button that can be bound to back or forward in Settings (T-71).
@@ -158,6 +181,7 @@ impl Default for Settings {
             accent: ACCENTS[0].0,
             strength: Strength::default(),
             light_strength: None,
+            looks: BTreeMap::new(),
             sidebar_width: crate::sidebar::WIDEST,
             sidebar_icons: false,
             last_plugin: String::new(),
@@ -228,6 +252,46 @@ impl Settings {
             .palette(theme::hex(self.accent), self.strength_of(dark))
     }
 
+    /// How the dark or the light theme is drawn in glass. `None`: it isn't.
+    pub fn glass(&self, dark: bool, data_dir: &Path) -> Option<Wanted<'static>> {
+        let theme = self.theme_of(dark);
+        let own = self.own_picture(theme);
+        Some(Wanted {
+            theme: theme.id,
+            look: theme.glass.as_ref()?,
+            amount: self.amount_of(theme),
+            own: own.and_then(|name| backgrounds::path(data_dir, name)),
+        })
+    }
+
+    /// How much of its picture a theme shows and how clear its glass is.
+    pub fn amount_of(&self, theme: &Theme) -> GlassAmount {
+        let usual = GlassAmount::default();
+        let look = self.looks.get(theme.id);
+        let set = |value: Option<u8>, usual| value.map_or(usual, |v| v.min(100));
+        GlassAmount {
+            background: set(look.and_then(|l| l.background), usual.background),
+            glass: set(look.and_then(|l| l.glass), usual.glass),
+        }
+    }
+
+    /// The person's own picture behind a theme: the name of hubba's copy of it.
+    pub fn own_picture(&self, theme: &Theme) -> Option<&str> {
+        self.looks.get(theme.id)?.picture.as_deref()
+    }
+
+    /// Change a theme's own settings. What is as usual is not saved.
+    pub fn change_look(&mut self, theme: &Theme, change: impl FnOnce(&mut Look)) {
+        let look = self.looks.entry(theme.id.to_owned()).or_default();
+        change(look);
+        let usual = GlassAmount::default();
+        look.background = look.background.filter(|v| *v != usual.background);
+        look.glass = look.glass.filter(|v| *v != usual.glass);
+        if *look == Look::default() {
+            self.looks.remove(theme.id);
+        }
+    }
+
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
         !self.disabled.iter().any(|d| d == plugin_id)
     }
@@ -288,6 +352,36 @@ mod tests {
         let s: Settings = serde_json::from_str(&saved).unwrap();
         assert_eq!(s.strength_of(true), Strength::Light);
         assert_eq!(s.strength_of(false), Strength::Medium);
+    }
+
+    #[test]
+    fn each_theme_has_its_own_glass() {
+        let mut s = Settings::default();
+        let dir = Path::new("data");
+        assert!(s.glass(true, dir).is_none(), "hubba's own has none");
+        s.pick_theme(&theme::FJORD);
+        let usual = GlassAmount::default();
+        assert_eq!(s.glass(true, dir).unwrap().amount, usual);
+        s.change_look(&theme::FJORD, |l| l.glass = Some(10));
+        assert_eq!(s.amount_of(&theme::FJORD).glass, 10);
+        assert_eq!(s.amount_of(&theme::RELAY), usual, "not touched");
+
+        // Back to the usual is as if it was never changed, so nothing is saved.
+        s.change_look(&theme::FJORD, |l| l.glass = Some(usual.glass));
+        assert!(!serde_json::to_string(&s).unwrap().contains("looks"));
+
+        s.change_look(&theme::FJORD, |l| {
+            l.picture = Some("fjord-1.jpg".to_owned());
+        });
+        let saved = serde_json::to_string(&s).unwrap();
+        let mut s: Settings = serde_json::from_str(&saved).unwrap();
+        let own = s.glass(true, dir).unwrap().own.unwrap();
+        assert!(own.ends_with("backgrounds/fjord-1.jpg"));
+        // Changed by hand to something that isn't hubba's.
+        s.change_look(&theme::FJORD, |l| {
+            l.picture = Some("../../x.jpg".to_owned());
+        });
+        assert!(s.glass(true, dir).unwrap().own.is_none());
     }
 
     #[test]

@@ -943,6 +943,7 @@ impl Plugin for WasmPlugin {
                 subtitle: clean::line(&i.subtitle, 300),
                 keywords: clean::line(&i.keywords, 2000),
                 scopes: i.scopes.into_iter().take(20).collect(),
+                codes: String::new(),
             })
             .collect()
     }
@@ -1024,6 +1025,9 @@ impl Plugin for WasmPlugin {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         const MARGIN: egui::Margin = egui::Margin::symmetric(24, 20);
+        // What a plugin draws lies mostly loose on the page.
+        let p = theme::palette(ui.ctx());
+        ui.painter().add(p.calm_page(ui.clip_rect()));
         let height = ui.available_height();
         egui::ScrollArea::vertical()
             .auto_shrink(false)

@@ -11,8 +11,10 @@ use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, epaint, pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
 use egui_system_font_provider::SystemFontProvider;
-use hubba_core::theme::{Palette, Theme};
+use hubba_core::theme::{self, Palette, Theme};
 use hubba_tasks::ExampleBoard;
+
+use crate::glass::{Backdrop, Wanted};
 
 /// How big things are in it, compared to the real board: in a narrow and a wide place.
 const SCALE: [f32; 2] = [0.55, 0.7];
@@ -25,13 +27,17 @@ pub struct ThemePreview {
     /// The small egui.
     ctx: egui::Context,
     board: ExampleBoard,
+    /// Its picture, no bigger than the preview.
+    backdrop: Backdrop,
     theme: &'static str,
     drawn: Option<Drawn>,
     textures: Textures,
 }
 
 struct Drawn {
+    /// Before it was dressed in glass, and that glass.
     palette: Palette,
+    glass: Option<Wanted<'static>>,
     size: Vec2,
     pixels_per_point: f32,
     /// What to paint and the part of it that shows, from the picture's top left corner.
@@ -97,6 +103,7 @@ impl ThemePreview {
         Self {
             ctx,
             board: ExampleBoard::default(),
+            backdrop: Backdrop::default(),
             theme: theme.id,
             drawn: None,
             textures: Textures {
@@ -111,8 +118,15 @@ impl ThemePreview {
         self.theme
     }
 
-    /// Show it, `size` big. `look`: the theme's palette; `p`: the window's, for the frame.
-    pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, look: &Palette, size: Vec2) {
+    /// Show it, `size` big. `look`: the theme's palette, and the glass to draw it in; `p`: the
+    /// window's, for the frame.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        look: (&Palette, Option<Wanted<'static>>),
+        size: Vec2,
+    ) {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Image, true, "Preview of the task board")
@@ -122,7 +136,10 @@ impl ThemePreview {
         }
         let ppp = ui.ctx().pixels_per_point();
         let same = |d: &Drawn| {
-            d.palette == *look && d.size == size && (d.pixels_per_point - ppp).abs() < 0.001
+            d.palette == *look.0
+                && d.glass == look.1
+                && d.size == size
+                && (d.pixels_per_point - ppp).abs() < 0.001
         };
         if !self.drawn.as_ref().is_some_and(same) {
             let largest = ui.input(|i| i.raw.max_texture_side);
@@ -137,22 +154,32 @@ impl ThemePreview {
             let seen = clip.translate(min.to_vec2()).intersect(painter.clip_rect());
             painter.with_clip_rect(seen).add(mesh);
         }
-        // Round corners: what sticks out is painted over in the colour behind it.
-        let cover = Stroke::new(f32::from(p.corner.card), p.panel);
-        ui.painter_at(rect)
-            .rect_stroke(rect, p.corner.card, cover, StrokeKind::Outside);
+        // Round corners: what sticks out is painted over in what is behind it.
+        let radius = f32::from(p.corner.card);
+        ui.painter().add(theme::round_off(p, rect, radius, p.sheet));
         let line = Stroke::new(1.0, p.line);
         ui.painter()
             .rect_stroke(rect, p.corner.card, line, StrokeKind::Inside);
     }
 
-    fn draw(&mut self, look: &Palette, size: Vec2, ppp: f32, max_texture_side: Option<usize>) {
+    fn draw(
+        &mut self,
+        (plain, glass): (&Palette, Option<Wanted<'static>>),
+        size: Vec2,
+        ppp: f32,
+        max_texture_side: Option<usize>,
+    ) {
         let scale = SCALE[usize::from(size.x >= WIDE)];
         let small = ppp * scale;
+        let page = Rect::from_min_size(egui::Pos2::ZERO, size / scale);
+        let look = match &glass {
+            Some(wanted) => self.backdrop.dress(&self.ctx, plain, wanted, page, small),
+            None => *plain,
+        };
         let mut shapes = Vec::new();
         for pass in 0..PASSES {
             let mut input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size / scale)),
+                screen_rect: Some(page),
                 max_texture_side,
                 // Long enough apart for anything that moves to have stopped.
                 time: Some(pass as f64 * 2.0),
@@ -162,8 +189,8 @@ impl ThemePreview {
             viewport.native_pixels_per_point = Some(small);
             let out = self.ctx.run_ui(input, |ui| {
                 look.apply(ui.ctx());
-                ui.painter().rect_filled(ui.max_rect(), 0.0, look.bg);
-                self.board.show(ui, look);
+                ui.painter().add(look.page(page));
+                self.board.show(ui, &look);
             });
             self.textures.take(out.textures_delta);
             shapes = out.shapes;
@@ -181,7 +208,8 @@ impl ThemePreview {
             Some((to_window(part.clip_rect), mesh))
         });
         self.drawn = Some(Drawn {
-            palette: *look,
+            palette: *plain,
+            glass,
             size,
             pixels_per_point: ppp,
             meshes: meshes.collect(),
