@@ -48,6 +48,8 @@ pub enum LinkCmd {
         incoming: bool,
     },
     Close,
+    /// It isn't paired any more: stop what is going on now, not at the next message.
+    Unpaired,
 }
 
 /// The SHA-256 of the first `len` bytes of `file` (or all of it, if it is shorter), which
@@ -154,6 +156,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STRANGER_MESSAGES: u32 = 200;
 const PING_AFTER: Duration = Duration::from_secs(15);
 const DEAD_AFTER: Duration = Duration::from_secs(45);
+/// Why something with a device stopped when it was unpaired.
+pub const NOT_PAIRED: &str = "not paired any more";
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// How many raw chunks the socket reader may run ahead of the link (about 1 MB).
 const READ_AHEAD: usize = 16;
@@ -759,6 +763,7 @@ impl Link {
                     Ok(LinkCmd::SendDoc { doc, data, hash }) => self.docs_out.add(doc, data, hash),
                     Ok(LinkCmd::SendFile { tid, path, dest }) => self.queue_file(tid, path, dest),
                     Ok(LinkCmd::Cancel { tid, incoming }) => self.cancel(tls, tid, incoming)?,
+                    Ok(LinkCmd::Unpaired) => self.not_paired(),
                     Ok(LinkCmd::Close) | Err(TryRecvError::Disconnected) => {
                         return self.last_docs(tls);
                     }
@@ -772,7 +777,7 @@ impl Link {
                     .lock()
                     .map_or_default(|mut q| std::mem::take(&mut *q))
             };
-            if !evs.is_empty() {
+            if !evs.is_empty() && self.shared.is_paired(&self.peer) {
                 self.mouse.sending(&evs);
                 // The other side takes no more than this from one message.
                 for ev in coalesce(evs).chunks(crate::input::MAX_EVENTS) {
@@ -780,6 +785,9 @@ impl Link {
                 }
             }
             // 2. Synced data and files going out, a piece of each.
+            if !self.shared.is_trusted(&self.peer) {
+                self.not_paired();
+            }
             let busy = self.pump_docs(tls)? | self.pump_out(tls)?;
             // 3. What came in. The last messages can arrive in the same read as the
             // other side's goodbye (e.g. an Unpair right before it closes): handle
@@ -806,14 +814,24 @@ impl Link {
         }
     }
 
+    /// Unpaired a moment ago, perhaps: not another word, and nothing more is taken in.
+    fn not_paired(&mut self) {
+        self.docs_out = docs::Outgoing::default();
+        self.doc_in = None;
+        let state = || TransferState::Failed(NOT_PAIRED.into());
+        for f in std::mem::take(&mut self.out) {
+            self.update(f.tid, false, &f.name, f.size, f.sent, state());
+        }
+        for (id, f) in std::mem::take(&mut self.incoming) {
+            drop(f.file);
+            let _ = fs::remove_file(&f.part);
+            self.update(id, true, &f.name, f.size, f.received, state());
+        }
+    }
+
     /// Send the next piece of a plugin's data. Returns true if there is more to send now.
     fn pump_docs(&mut self, tls: &mut Tls) -> io::Result<bool> {
         if self.docs_out.is_empty() || tls.has_plenty() {
-            return Ok(false);
-        }
-        if !self.shared.is_trusted(&self.peer) {
-            // Unpaired a moment ago: not another word.
-            self.docs_out = docs::Outgoing::default();
             return Ok(false);
         }
         let bytes = self.docs_out.next(|| self.shared.next_id())?;

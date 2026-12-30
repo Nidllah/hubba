@@ -10,14 +10,35 @@ esac
 dir="$HOME/.local/bin"
 mkdir -p "$dir"
 echo "Downloading the latest hubba..."
-url="https://github.com/Nidllah/hubba/releases/latest/download/$asset"
+api="https://api.github.com/repos/Nidllah/hubba/releases"
 # A new release gets its macOS file later than the others: until then, take the newest
 # release that has one.
-if [ "$asset" = hubba-macos-arm64 ]; then
-  url="$(curl -fsSL "https://api.github.com/repos/Nidllah/hubba/releases" \
-    | grep -o "https://[^\"]*/$asset" | head -n 1)"
-fi
+[ "$asset" = hubba-macos-arm64 ] || api="$api/latest"
+# The file's address, and the checksum (sha256) GitHub gives for it.
+found="$(curl -fsSL "$api" | tr ',' '\n' | awk -F '"' -v asset="$asset" '
+  $2 == "digest" { sum = $4 }
+  $2 == "browser_download_url" && $4 ~ ("/" asset "$") && !n++ { print sum, $4 }')" || found=
+sum="${found%% *}"
+url="${found#* }"
+case "$sum" in
+  sha256:*) ;;
+  *)
+    echo "Couldn't ask GitHub about the latest hubba. Try again in a while, or see"
+    echo "https://github.com/Nidllah/hubba/releases"
+    exit 1
+    ;;
+esac
+trap 'rm -f "$dir/hubba.tmp"' EXIT
 curl -fL "$url" -o "$dir/hubba.tmp"
+if command -v sha256sum >/dev/null; then
+  got="$(sha256sum "$dir/hubba.tmp")"
+else
+  got="$(shasum -a 256 "$dir/hubba.tmp")"
+fi
+if [ "sha256:${got%% *}" != "$sum" ]; then
+  echo "The download isn't the file GitHub has, so it was not installed. Try again."
+  exit 1
+fi
 chmod +x "$dir/hubba.tmp"
 mv "$dir/hubba.tmp" "$dir/hubba"
 
