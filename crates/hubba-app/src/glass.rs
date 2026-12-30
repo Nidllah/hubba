@@ -1,0 +1,384 @@
+//! The picture behind the page and its frosted copy, for the themes that are drawn in glass
+//! (T-260, see `hubba_core::theme::Glass`). The picture is decoded when the theme is chosen,
+//! and blurred once, small; drawing a frame costs nothing here.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
+use hubba_core::theme::{Glass, GlassAmount, GlassLook, Palette};
+use image::RgbImage;
+
+/// How wide the picture can be as a texture. One not much wider than the window is sharper
+/// (the graphics card skips pixels in one that is far too big) and takes less memory.
+const WIDTHS: [u32; 3] = [640, 1280, 2560];
+/// How wide the frosted copy is. It has no details left to lose.
+const FROST_W: u32 = 480;
+
+/// The textures one window (or one preview) draws a theme's glass with.
+#[derive(Default)]
+pub struct Backdrop {
+    shown: Option<Shown>,
+}
+
+struct Shown {
+    theme: &'static str,
+    own: Option<PathBuf>,
+    width: u32,
+    picture: TextureHandle,
+    aspect: f32,
+    small: Pixels,
+    /// What the frosted copy was made for.
+    amount: GlassAmount,
+    frost: TextureHandle,
+    /// How much of the picture is hidden: what the person chose, and more if text could not
+    /// be read on a picture of their own.
+    hidden: f32,
+}
+
+/// Which theme to draw in glass, and how.
+#[derive(Clone)]
+pub struct Wanted<'a> {
+    pub theme: &'static str,
+    pub look: &'a GlassLook,
+    pub amount: GlassAmount,
+    /// The person's own picture instead of the theme's.
+    pub own: Option<PathBuf>,
+}
+
+/// The same theme always has the same look.
+impl PartialEq for Wanted<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.theme == other.theme && self.amount == other.amount && self.own == other.own
+    }
+}
+
+impl Backdrop {
+    /// `p` in glass over `window`, which has `scale` pixels per point. Loads and blurs only
+    /// what changed since last time.
+    pub fn dress(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        wanted: &Wanted,
+        window: Rect,
+        scale: f32,
+    ) -> Palette {
+        let pixels = window.size() * scale;
+        let needed = pixels.x.max(pixels.y * 16.0 / 9.0).ceil() as u32;
+        let largest = ctx.input(|i| i.max_texture_side) as u32;
+        let fits = WIDTHS.into_iter().filter(|w| *w <= largest);
+        let width = fits
+            .clone()
+            .find(|w| *w >= needed)
+            .or(fits.max())
+            .unwrap_or(WIDTHS[0]);
+        let same = |s: &Shown| s.theme == wanted.theme && s.own == wanted.own && s.width == width;
+        if !self.shown.as_ref().is_some_and(same) {
+            self.shown = load(ctx, p, wanted, width);
+        }
+        let Some(shown) = &mut self.shown else {
+            return *p;
+        };
+        if shown.amount != wanted.amount {
+            shown.amount = wanted.amount;
+            let (frost, hidden) = shown.small.frost(p, wanted);
+            shown.frost.set(frost, TextureOptions::LINEAR);
+            shown.hidden = hidden;
+        }
+        let glass = Glass {
+            picture: shown.picture.id(),
+            frost: shown.frost.id(),
+            area: Glass::cover(window, shown.aspect),
+            veil: p.bg.gamma_multiply(shown.hidden),
+        };
+        p.in_glass(wanted.look, wanted.amount, glass)
+    }
+
+    /// Free the textures, for a theme without glass.
+    pub fn clear(&mut self) {
+        self.shown = None;
+    }
+}
+
+fn load(ctx: &egui::Context, p: &Palette, wanted: &Wanted, width: u32) -> Option<Shown> {
+    let own = wanted.own.as_deref();
+    let picture = own
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        .map(image::DynamicImage::into_rgb8)
+        // Gone or broken: the theme's own is better than none.
+        .or_else(|| {
+            Some(
+                image::load_from_memory(wanted.look.picture)
+                    .ok()?
+                    .into_rgb8(),
+            )
+        })?;
+    let picture = narrower(&picture, width).unwrap_or(picture);
+    let aspect = picture.width() as f32 / picture.height() as f32;
+    let small = Pixels::from(narrower(&picture, FROST_W).as_ref().unwrap_or(&picture));
+    let (frost, hidden) = small.frost(p, wanted);
+    let size = [picture.width() as usize, picture.height() as usize];
+    let picture = ColorImage::from_rgb(size, &picture);
+    Some(Shown {
+        theme: wanted.theme,
+        own: wanted.own.clone(),
+        width,
+        picture: ctx.load_texture("background", picture, TextureOptions::LINEAR),
+        aspect,
+        small,
+        amount: wanted.amount,
+        frost: ctx.load_texture("frost", frost, TextureOptions::LINEAR),
+        hidden,
+    })
+}
+
+/// The picture scaled down to `width` (`None`: it is no wider), each pixel the average of the ones it covers. `image`
+/// can do this too, but takes several times as long, and hubba's first frame waits for it.
+fn narrower(picture: &RgbImage, width: u32) -> Option<RgbImage> {
+    let (w, h) = picture.dimensions();
+    if w <= width {
+        return None;
+    }
+    let height = (u64::from(h) * u64::from(width) / u64::from(w)).max(1) as u32;
+    let across = shares(w, width);
+    let down = shares(h, height);
+    let line_len = w as usize * 3;
+    let mut out = Vec::with_capacity((width * height * 3) as usize);
+    // Rows are added up first: that is long runs of the same simple sum, which the processor
+    // does many of at once.
+    let mut sum = vec![0.0_f32; line_len];
+    for (top, parts) in &down {
+        sum.fill(0.0);
+        let rows = picture.as_raw()[top * line_len..].chunks_exact(line_len);
+        for (row, part) in rows.zip(parts) {
+            for (sum, from) in sum.iter_mut().zip(row) {
+                *sum += f32::from(*from) * part;
+            }
+        }
+        for (left, parts) in &across {
+            let mut color = [0.5_f32; 3];
+            for (from, part) in sum[left * 3..].as_chunks::<3>().0.iter().zip(parts) {
+                (0..3).for_each(|i| color[i] += from[i] * part);
+            }
+            out.extend(color.map(|c| c as u8));
+        }
+    }
+    RgbImage::from_raw(width, height, out)
+}
+
+/// For each of `to` pixels in a row of `from`: the first one it covers, and how much of it is
+/// that one and those after it.
+fn shares(from: u32, to: u32) -> Vec<(usize, Vec<f32>)> {
+    let step = f64::from(from) / f64::from(to);
+    (0..to)
+        .map(|i| {
+            let (start, end) = (f64::from(i) * step, f64::from(i + 1) * step);
+            let first = start.floor() as u32;
+            let last = (end - 1e-6).ceil().min(f64::from(from)) as u32;
+            let part = |x: u32| {
+                let inside = end.min(f64::from(x + 1)) - start.max(f64::from(x));
+                (inside / step) as f32
+            };
+            (first as usize, (first..last).map(part).collect())
+        })
+        .collect()
+}
+
+/// A small picture to do sums on, row by row.
+struct Pixels {
+    width: usize,
+    colors: Vec<[f32; 3]>,
+}
+
+impl From<&RgbImage> for Pixels {
+    fn from(image: &RgbImage) -> Self {
+        Self {
+            width: image.width() as usize,
+            colors: image.pixels().map(|p| p.0.map(f32::from)).collect(),
+        }
+    }
+}
+
+impl Pixels {
+    fn height(&self) -> usize {
+        self.colors.len() / self.width
+    }
+
+    /// The frosted copy, and how much of the picture is to be hidden (0 to 1).
+    fn frost(&self, p: &Palette, wanted: &Wanted) -> (ColorImage, f32) {
+        let amount = wanted.amount;
+        // Three soft steps each way are as good as the real thing (a bell curve).
+        let radius = GlassLook::blur(amount) * self.width as f32 / 1.7;
+        let mut soft = self.blurred(radius);
+        for _ in 0..2 {
+            soft = soft.blurred(radius);
+        }
+        let see = f32::from(amount.background.min(100)) / 100.0;
+        let too_much = match &wanted.own {
+            Some(_) => soft.unreadable(p),
+            None => 0.0,
+        };
+        let hidden = 1.0 - see * (1.0 - too_much);
+        let behind = [p.bg.r(), p.bg.g(), p.bg.b()].map(f32::from);
+        let (lift, color) = wanted.look.light(p.dark, amount);
+        let mut noise = 0x9E37_79B9_u32;
+        let pixels = soft.colors.iter().map(|c| {
+            let c: [f32; 3] = std::array::from_fn(|i| c[i] + (behind[i] - c[i]) * hidden);
+            let grey = luma(c);
+            // A little noise, or slow changes of colour would show as steps.
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let grain = (noise >> 24) as f32 / 256.0;
+            let [r, g, b] = c.map(|c| ((grey + (c - grey) * color) * lift + grain) as u8);
+            Color32::from_rgb(r, g, b)
+        });
+        let image = ColorImage::new([self.width, self.height()], pixels.collect());
+        (image, hidden)
+    }
+
+    /// Every pixel becomes the average of those within `radius` of it, each way.
+    fn blurred(&self, radius: f32) -> Self {
+        self.along_rows(radius).along_rows(radius)
+    }
+
+    /// Blurs along the rows and turns the picture a quarter, so that a second time blurs along
+    /// the columns and turns it back.
+    fn along_rows(&self, radius: f32) -> Self {
+        let (w, h) = (self.width, self.height());
+        let whole = radius.floor() as isize;
+        // The outermost pixels count only in part, so the radius can be any number.
+        let part = radius - whole as f32;
+        let sum_of = 1.0 / (2.0 * radius + 1.0);
+        let mut turned = vec![[0.0; 3]; self.colors.len()];
+        for (y, row) in self.colors.chunks_exact(w).enumerate() {
+            let at = |x: isize| row[x.clamp(0, w as isize - 1) as usize];
+            let mut sum = [0.0; 3];
+            for x in -whole..=whole {
+                let c = at(x);
+                (0..3).for_each(|i| sum[i] += c[i]);
+            }
+            for x in 0..w as isize {
+                let (a, b) = (at(x - whole - 1), at(x + whole + 1));
+                turned[x as usize * h + y] =
+                    std::array::from_fn(|i| (sum[i] + (a[i] + b[i]) * part) * sum_of);
+                let gone = at(x - whole);
+                (0..3).for_each(|i| sum[i] += b[i] - gone[i]);
+            }
+        }
+        Self {
+            width: h,
+            colors: turned,
+        }
+    }
+
+    /// How much of the picture has to be hidden for text to be read on it: in a dark theme its
+    /// brightest parts are the trouble, in a light one the darkest.
+    fn unreadable(&self, p: &Palette) -> f32 {
+        /// As far as the themes' own pictures go.
+        const LIMITS: [f32; 2] = [150.0, 50.0];
+        let mut grey: Vec<f32> = self.colors.iter().map(|c| luma(*c)).collect();
+        let place = grey.len() * if p.dark { 95 } else { 5 } / 100;
+        let (_, worst, _) = grey.select_nth_unstable_by(place, f32::total_cmp);
+        let limit = LIMITS[usize::from(p.dark)];
+        let paper = luma([p.bg.r(), p.bg.g(), p.bg.b()].map(f32::from));
+        if (*worst > limit) == p.dark {
+            ((*worst - limit) / (*worst - paper)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+fn luma([r, g, b]: [f32; 3]) -> f32 {
+    0.299 * r + 0.587 * g + 0.114 * b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hubba_core::theme::{self, Strength, Theme};
+
+    fn wanted(theme: &'static Theme, glass: u8) -> Wanted<'static> {
+        Wanted {
+            theme: theme.id,
+            look: theme.glass.as_ref().unwrap(),
+            amount: GlassAmount {
+                glass,
+                ..GlassAmount::default()
+            },
+            own: None,
+        }
+    }
+
+    fn one_color(grey: f32) -> Pixels {
+        Pixels {
+            width: 40,
+            colors: vec![[grey; 3]; 40 * 20],
+        }
+    }
+
+    #[test]
+    fn blurring_keeps_the_shape_and_the_brightness() {
+        let mut dot = one_color(0.0);
+        dot.colors[40 * 10 + 20] = [255.0; 3];
+        let soft = dot.blurred(2.5);
+        assert_eq!((soft.width, soft.height()), (40, 20));
+        let total: f32 = soft.colors.iter().map(|c| c[0]).sum();
+        assert!((total - 255.0).abs() < 0.1, "{total}");
+        // Spread evenly around the dot, up to 2.5 pixels away.
+        let at = |x: usize, y: usize| soft.colors[40 * y + x][0];
+        assert!((at(20, 10) - 255.0 / 36.0).abs() < 0.01);
+        assert!((at(17, 10) - at(23, 10)).abs() < 0.01 && at(17, 10) > 0.0);
+        assert!((at(20, 7) - at(17, 10)).abs() < 0.01);
+        assert!(at(16, 10).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_smaller_picture_is_the_average_of_the_bigger() {
+        let big = RgbImage::from_fn(40, 20, |x, _| image::Rgb([(x * 6) as u8, 100, 255]));
+        let small = narrower(&big, 15).unwrap();
+        assert_eq!(small.dimensions(), (15, 7));
+        for (x, _, pixel) in small.enumerate_pixels() {
+            // The middle of what it covers, on a slope of 6 for each pixel.
+            let wanted = (x as f32 + 0.5) * 40.0 / 15.0 * 6.0 - 3.0;
+            assert!((f32::from(pixel[0]) - wanted).abs() < 2.0, "{x}: {pixel:?}");
+            assert_eq!((pixel[1], pixel[2]), (100, 255));
+        }
+    }
+
+    #[test]
+    fn an_own_picture_never_makes_text_unreadable() {
+        let p = theme::FJORD.palette(Color32::WHITE, Strength::Medium);
+        assert!(one_color(20.0).unreadable(&p) <= 0.0);
+        let hidden = one_color(255.0).unreadable(&p);
+        assert!(hidden > 0.8 && hidden < 1.0, "a white picture: {hidden}");
+        let p = theme::FOLIO.palette(Color32::WHITE, Strength::Medium);
+        assert!(one_color(240.0).unreadable(&p) <= 0.0);
+        assert!(one_color(0.0).unreadable(&p) > 0.5, "a black one");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // decodes whole pictures
+    fn every_theme_with_glass_can_be_drawn() {
+        let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0));
+        for theme in theme::THEMES.iter().filter(|t| t.glass.is_some()) {
+            let ctx = egui::Context::default();
+            let plain = theme.palette(Color32::WHITE, Strength::Medium);
+            let mut backdrop = Backdrop::default();
+            let p = backdrop.dress(&ctx, &plain, &wanted(theme, 65), window, 1.0);
+            let glass = p.glass.expect(theme.id);
+            assert_eq!(glass.veil, Color32::TRANSPARENT, "{}", theme.id);
+            let shown = backdrop.shown.as_ref().unwrap();
+            assert_eq!(shown.width, 1280, "no bigger than the window needs");
+            // Another strength keeps the textures: they are only filled again.
+            let p = backdrop.dress(&ctx, &plain, &wanted(theme, 10), window, 1.0);
+            let again = p.glass.unwrap();
+            assert_eq!((again.picture, again.frost), (glass.picture, glass.frost));
+
+            let small = image::load_from_memory(theme.glass.as_ref().unwrap().small).unwrap();
+            assert_eq!((small.width(), small.height()), (320, 180), "{}", theme.id);
+        }
+    }
+}

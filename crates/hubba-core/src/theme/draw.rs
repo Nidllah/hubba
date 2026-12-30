@@ -85,6 +85,12 @@ pub fn search_frame(p: &Palette, focused: bool) -> Option<egui::Frame> {
                 spread: 0,
                 color,
             };
+            // It would show through glass.
+            let shadow = if p.glass.is_some() {
+                egui::Shadow::NONE
+            } else {
+                shadow
+            };
             Some(frame.shadow(shadow).stroke(line(Color32::TRANSPARENT)))
         }
     }

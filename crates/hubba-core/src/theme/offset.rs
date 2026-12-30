@@ -9,7 +9,7 @@ use super::look::{
 use super::style::{
     Author, ColumnHead, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, Statuses, Style, Tag,
 };
-use super::{hex, Ink};
+use super::{hex, GlassLook, Ink};
 
 /// Archivo (SIL OFL 1.1, see `OFL.txt` beside it), every weight in one file, with
 /// more room between the lines than the original.
@@ -55,6 +55,15 @@ pub static OFFSET: Theme = Theme {
             small: include_bytes!("../../assets/themes/offset/icon-small.png"),
         }),
     },
+    glass: Some(GlassLook {
+        picture: include_bytes!("../../assets/themes/offset/background.jpg"),
+        small: include_bytes!("../../assets/themes/offset/background-small.jpg"),
+        card: hex(0xFFFFFF),
+        side: hex(0xFFD449),
+        open: hex(0x233EC5),
+        open_cover: [0.97, 0.85],
+        lift: 1.0,
+    }),
     name_font: Some(include_bytes!("../../assets/themes/offset/name.ttf")),
 };
 

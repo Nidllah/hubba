@@ -434,13 +434,11 @@ impl PaneCtx<'_> {
     ) -> Option<String> {
         let p = self.p;
         let mut switch_to = None;
-        ui.painter().rect(
-            rect,
-            p.corner.card,
-            p.panel,
-            Stroke::new(1.0, p.line),
-            egui::StrokeKind::Inside,
-        );
+        let frame = Frame::new()
+            .fill(p.sheet)
+            .stroke(Stroke::new(1.0, p.sheet_line))
+            .corner_radius(p.corner.card);
+        ui.painter().add(p.pane(&frame, rect));
         let inner = rect.shrink2(egui::vec2(10.0, 8.0));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             ui.set_clip_rect(inner.intersect(ui.clip_rect()));
@@ -595,7 +593,7 @@ impl PaneCtx<'_> {
         ui.painter().rect(
             bar,
             p.corner.small,
-            p.bg,
+            p.well(),
             Stroke::new(1.0, if hovered { p.accent } else { p.line }),
             egui::StrokeKind::Inside,
         );

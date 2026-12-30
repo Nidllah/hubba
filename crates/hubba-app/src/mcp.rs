@@ -9,8 +9,7 @@
 //! app open while an agent works: changes show up within a second.
 
 use std::io::{self, BufRead, Write};
-
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hubba_core::plugin::args;
 use hubba_core::search::{Matcher, SearchIndex};
@@ -20,6 +19,7 @@ use hubba_core::{JsonStore, Plugin, PluginContext};
 use serde_json::{json, Value};
 
 use crate::ai_apps;
+use crate::backgrounds;
 use crate::claude::Launch;
 use crate::settings::{all_shortcuts, Settings, ACCENTS};
 use crate::sidebar;
@@ -60,6 +60,8 @@ fn hub_tools() -> Vec<Value> {
         let kind = THEMES.iter().filter(|t| t.dark == dark);
         kind.map(|t| t.id).collect()
     };
+    let in_glass = THEMES.iter().filter(|t| t.glass.is_some());
+    let in_glass: Vec<&str> = in_glass.map(|t| t.id).collect();
     vec![
         json!({
             "name": "hubba_guide",
@@ -96,7 +98,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `assistant`: whether hubba's own assistant (a small AI model on the person's computer, with a chat button in the window's corner) is on; `assistant_status` then says if it works on this computer, or what is missing. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), for each theme with a picture behind the page how much of it shows (`background`, 0 to 100), how clear the glass on it is (`glass`, 0 frosted to 100 clear) and whether it is a picture of the person's own (`own_picture`), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `assistant`: whether hubba's own assistant (a small AI model on the person's computer, with a chat button in the window's corner) is on; `assistant_status` then says if it works on this computer, or what is missing. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -109,6 +111,10 @@ fn hub_tools() -> Vec<Value> {
                 "quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "How much the theme in use tones down tags, task numbers and buttons. Shown only in themes other than hubba's own two"},
                 "dark_quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "The same for the dark theme, also while hubba is in light mode"},
                 "light_quieter_details": {"type": "string", "enum": Strength::ALL.map(quieter), "description": "The same for the light theme, also while hubba is in dark mode"},
+                "background": {"type": "integer", "minimum": 0, "maximum": 100, "description": "How much of the theme's picture shows behind the page, from 0 (hidden) to 100 (full, the usual)"},
+                "glass": {"type": "integer", "minimum": 0, "maximum": 100, "description": "How clear the cards and panels on the picture are, from 0 (frosted) to 100 (clear). Usual: 65"},
+                "background_picture": {"type": "string", "description": "A picture of the person's own behind the page: the full path of a JPG or PNG on this computer. hubba keeps a copy. \"theme\" goes back to the theme's own"},
+                "background_theme": {"type": "string", "enum": in_glass, "description": "Which theme `background`, `glass` and `background_picture` are for. Without it: the one in use. hubba's own two themes have no picture"},
                 "accent": {"type": "string", "enum": accents, "description": "Accent colour of hubba's own two themes; the others have their own"},
                 "sidebar_width": {"type": "integer", "minimum": sidebar::NARROWEST as i64, "maximum": sidebar::WIDEST as i64, "description": "How wide the window's sidebar is"},
                 "sidebar_icons": {"type": "boolean", "description": "The sidebar shows only icons (true) or names too (false). A narrow window always shows only icons"},
@@ -409,7 +415,16 @@ impl Server {
             "dark": s.dark,
             "themes": THEMES
                 .iter()
-                .map(|t| json!({"id": t.id, "name": t.name, "dark": t.dark}))
+                .map(|t| {
+                    let mut theme = json!({"id": t.id, "name": t.name, "dark": t.dark});
+                    if t.glass.is_some() {
+                        let amount = s.amount_of(t);
+                        theme["background"] = json!(amount.background);
+                        theme["glass"] = json!(amount.glass);
+                        theme["own_picture"] = json!(s.own_picture(t).is_some());
+                    }
+                    theme
+                })
                 .collect::<Vec<_>>(),
             "dark_theme": s.theme_of(true).id,
             "light_theme": s.theme_of(false).id,
@@ -504,6 +519,7 @@ impl Server {
         if let Some(on) = a.get("start_at_login").and_then(Value::as_bool) {
             crate::autostart::set(on, &self.data_dir)?;
         }
+        let old_picture = self.change_glass(a, &mut look)?;
         self.settings.update(|s| {
             if let Some(w) = width {
                 s.sidebar_width = w;
@@ -522,6 +538,7 @@ impl Server {
             s.light_theme = look.light_theme;
             s.strength = look.strength;
             s.light_strength = look.light_strength;
+            s.looks = look.looks;
             if let Some(c) = accent {
                 s.accent = c;
             }
@@ -529,7 +546,55 @@ impl Server {
                 s.check_updates = c;
             }
         });
+        if let Some(old) = old_picture {
+            backgrounds::remove(&self.data_dir, &old);
+        }
         Ok(self.get_settings())
+    }
+
+    /// The picture and the glass of a theme. Returns a picture that is no longer used, to be
+    /// removed once the settings are saved.
+    fn change_glass(&self, a: &Value, look: &mut Settings) -> Result<Option<String>, String> {
+        let mut amounts = [None; 2];
+        for (amount, key) in amounts.iter_mut().zip(["background", "glass"]) {
+            *amount = match a.get(key).and_then(Value::as_f64) {
+                Some(n) if (0.0..=100.0).contains(&n) => Some(n.round() as u8),
+                Some(_) => return Err(format!("{key} goes from 0 to 100")),
+                None => None,
+            };
+        }
+        let picture = args::str(a, "background_picture");
+        if amounts == [None; 2] && picture.is_none() {
+            return Ok(None);
+        }
+        let theme = match args::str(a, "background_theme") {
+            Some(id) => find_theme(id, None)?,
+            None => look.theme(),
+        };
+        if theme.glass.is_none() {
+            return Err(format!(
+                "the theme `{}` has no picture and no glass",
+                theme.id
+            ));
+        }
+        let picture = match picture {
+            None => None,
+            Some("theme" | "") => Some(None),
+            Some(file) => {
+                let name = backgrounds::add(&self.data_dir, theme.id, Path::new(file))?;
+                Some(Some(name))
+            }
+        };
+        let old = look.own_picture(theme).map(str::to_owned);
+        let changed = picture.is_some();
+        look.change_look(theme, |l| {
+            l.background = amounts[0].or(l.background);
+            l.glass = amounts[1].or(l.glass);
+            if let Some(picture) = picture {
+                l.picture = picture;
+            }
+        });
+        Ok(old.filter(|_| changed))
     }
 
     fn list_shortcuts(&self) -> Value {
@@ -812,6 +877,48 @@ mod tests {
         assert_eq!(tool(&mut server, "nope", json!({}))["isError"], true);
         let r = call(&mut server, "bogus/method", json!({}));
         assert_eq!(r["error"]["code"], -32601);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // decodes a picture
+    fn an_ai_can_change_a_themes_picture_and_glass() {
+        let dir = temp("glass");
+        let mut server = Server::new(&PluginContext::new(&dir));
+        let set = |server: &mut Server, args| tool(server, "hubba_update_settings", args);
+        let fjord = |server: &mut Server| {
+            let all = server.get_settings()["themes"].clone();
+            let all = all.as_array().unwrap().clone();
+            all.into_iter().find(|t| t["id"] == "fjord").unwrap()
+        };
+        let r = set(&mut server, json!({"glass": 20}));
+        assert_eq!(r["isError"], true, "hubba dark has none");
+        let r = set(
+            &mut server,
+            json!({"glass": 20, "background_theme": "fjord"}),
+        );
+        assert_eq!(r["isError"], false);
+        let now = fjord(&mut server);
+        assert_eq!(
+            (&now["glass"], &now["background"]),
+            (&json!(20), &json!(100))
+        );
+        assert_eq!(
+            set(&mut server, json!({"theme": "fjord", "background": 101}))["isError"],
+            true
+        );
+
+        let file = dir.join("mine.png");
+        image::RgbImage::new(400, 300).save(&file).unwrap();
+        let own = json!({"theme": "fjord", "background_picture": file.to_str().unwrap()});
+        assert_eq!(set(&mut server, own)["isError"], false);
+        assert_eq!(fjord(&mut server)["own_picture"], true);
+        assert_eq!(fjord(&mut server)["glass"], 20, "kept");
+        let copies = || std::fs::read_dir(dir.join("backgrounds")).unwrap().count();
+        assert_eq!(copies(), 1);
+        set(&mut server, json!({"background_picture": "theme"}));
+        assert_eq!(fjord(&mut server)["own_picture"], false);
+        assert_eq!(copies(), 0, "the copy is gone with it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

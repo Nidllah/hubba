@@ -21,15 +21,21 @@ use crate::web::Wish;
 
 /// One open container.
 pub enum Level {
-    Plain(Ui),
-    Card(Prepared),
+    Plain(Box<Ui>),
+    Card(Box<OpenCard>),
+}
+
+/// A card that is being filled, and what will be drawn behind it.
+pub struct OpenCard {
+    back: theme::Back,
+    inside: Prepared,
 }
 
 impl Level {
     fn ui(&mut self) -> &mut Ui {
         match self {
             Level::Plain(ui) => ui,
-            Level::Card(p) => &mut p.content_ui,
+            Level::Card(c) => &mut c.inside.content_ui,
         }
     }
 
@@ -39,8 +45,9 @@ impl Level {
             Level::Plain(ui) => {
                 parent.advance_cursor_after_rect(ui.min_rect());
             }
-            Level::Card(p) => {
-                p.end(parent);
+            Level::Card(c) => {
+                let rect = c.inside.end(parent).rect;
+                c.back.paint(parent, &theme::palette(parent.ctx()), rect);
             }
         }
     }
@@ -64,7 +71,7 @@ pub fn begin(host: &mut Host, ui: &mut Ui, bottom: Option<f32>) {
     host.frame.palette = Some(theme::palette(ui.ctx()));
     host.frame.last = None;
     host.frame.widgets = 0;
-    host.frame.stack = vec![Level::Plain(ui.new_child(UiBuilder::new()))];
+    host.frame.stack = vec![Level::Plain(Box::new(ui.new_child(UiBuilder::new())))];
 }
 
 /// Close everything the plugin left open (also after a crash halfway through a frame).
@@ -490,11 +497,15 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
             };
             let level = match k {
                 kind::CARD | kind::CARD_SELECTED => {
-                    let mut prepared = theme::card(&p, k == kind::CARD_SELECTED).begin(ui);
+                    let back = theme::card(&p, k == kind::CARD_SELECTED).back(ui);
+                    let mut prepared = back.frame().begin(ui);
                     let inner = width.map_or(prepared.content_ui.available_width(), |w| w - 26.0);
                     prepared.content_ui.set_width(inner.max(10.0));
                     prepared.content_ui.visuals_mut().extreme_bg_color = p.field_on_panel();
-                    Level::Card(prepared)
+                    Level::Card(Box::new(OpenCard {
+                        back,
+                        inside: prepared,
+                    }))
                 }
                 _ => {
                     let layout = if k == kind::ROW {
@@ -520,7 +531,7 @@ pub fn add_imports(l: &mut Linker<Host>) -> Result<(), wasmi::Error> {
                     if let Some(w) = width {
                         child.set_width(w);
                     }
-                    Level::Plain(child)
+                    Level::Plain(Box::new(child))
                 }
             };
             let f = &mut c.data_mut().frame;

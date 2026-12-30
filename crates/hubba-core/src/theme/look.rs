@@ -10,6 +10,7 @@
 
 use egui::{Color32, CornerRadius, FontId, RichText, Shadow, Stroke};
 
+use super::glass::{Glass, GlassLook};
 use super::hex;
 use super::ink::Ink;
 use super::style::{OpenCard, OpenNumber, Style, Tag};
@@ -29,6 +30,9 @@ pub struct Theme {
     pub details: [Details; 3],
     pub fonts: Fonts,
     pub pictures: Pictures,
+    /// Its picture behind the page and how the glass on it looks. `None` = one colour, and
+    /// nothing see-through.
+    pub glass: Option<GlassLook>,
     /// A font with only the letters of [`Self::name`], for that name in Settings. The
     /// theme's other fonts are only loaded while it is used.
     pub name_font: Option<&'static [u8]>,
@@ -49,7 +53,7 @@ impl Theme {
             own_bold: self.fonts.bold.is_some(),
             own_mono: self.fonts.mono.is_some(),
             own_italic: self.fonts.italic.is_some(),
-            ..(self.palette)(accent)
+            ..(self.palette)(accent).on_paper()
         }
     }
 }
@@ -63,6 +67,7 @@ pub static HUBBA_DARK: Theme = Theme {
     details: [Details::FULL; 3],
     fonts: Fonts::HUBBA,
     pictures: Pictures::HUBBA,
+    glass: None,
     name_font: None,
 };
 
@@ -81,6 +86,7 @@ pub static HUBBA_LIGHT: Theme = Theme {
         }),
         ..Pictures::HUBBA
     },
+    glass: None,
     name_font: None,
 };
 
@@ -175,7 +181,12 @@ pub struct Palette {
     pub dark: bool,
     pub bg: Color32,
     pub sidebar: Color32,
+    /// Dialogs, menus and notices: what lies on top of the page. Never see-through.
     pub panel: Color32,
+    /// Cards and groups on the page itself, and the line around them. The same as
+    /// [`Self::panel`] and [`Self::line`], unless the theme is drawn in glass.
+    pub sheet: Color32,
+    pub sheet_line: Color32,
     pub column: Color32,
     pub line: Color32,
     pub text: Color32,
@@ -228,6 +239,9 @@ pub struct Palette {
     pub style: Style,
     /// How the user's tag colours are fitted to the theme. `None` = hubba's way.
     pub ink: Option<Ink>,
+    /// The theme is drawn in glass, on a picture ([`super::glass`]).
+    pub glass: Option<Glass>,
+    pub(super) sidebar_film: Color32,
     /// The theme has its own font for headings, bold text and task numbers (see [`Fonts`]).
     pub(super) own_heading: bool,
     pub(super) own_bold: bool,
@@ -507,6 +521,8 @@ impl Palette {
             bg: hex(0x0f1115),
             sidebar: hex(0x14171d),
             panel: hex(0x1a1e26),
+            sheet: hex(0x1a1e26),
+            sheet_line: hex(0x2a2f3a),
             column: hex(0x151920),
             line: hex(0x2a2f3a),
             text: hex(0xe8eaf0),
@@ -558,6 +574,8 @@ impl Palette {
             detail: Details::FULL,
             style: Style::PLAIN,
             ink: None,
+            glass: None,
+            sidebar_film: hex(0x14171d),
             own_heading: false,
             own_bold: false,
             own_mono: false,
@@ -572,6 +590,8 @@ impl Palette {
             bg: hex(0xf6f7f9),
             sidebar: hex(0xffffff),
             panel: hex(0xffffff),
+            sheet: hex(0xffffff),
+            sheet_line: hex(0xdde1e8),
             column: hex(0xeef0f4),
             line: hex(0xdde1e8),
             text: hex(0x161a22),
@@ -614,6 +634,17 @@ impl Palette {
                 card_shadow: card_shadow(28),
             },
             ..Self::dark(accent)
+        }
+    }
+
+    /// Cards on the page look like the panels on top of it. Each theme says what a panel
+    /// looks like; this copies it.
+    fn on_paper(self) -> Self {
+        Self {
+            sheet: self.panel,
+            sheet_line: self.line,
+            sidebar_film: self.sidebar,
+            ..self
         }
     }
 
@@ -721,6 +752,9 @@ impl Palette {
     /// Behind a row of the sidebar under the mouse.
     pub fn nav_hover(&self) -> Color32 {
         if self.style.coloured {
+            if self.glass.is_some() {
+                return self.nav_on.gamma_multiply(0.4);
+            }
             self.nav_on.lerp_to_gamma(self.sidebar, 0.55)
         } else {
             self.chip.gamma_multiply(0.6)
@@ -764,6 +798,18 @@ impl Palette {
             self.on_fill
         } else {
             self.text
+        }
+    }
+
+    /// Behind a small icon in the sidebar that has something cut out of it. Under the mouse,
+    /// or in the sidebar's own colour (which on glass is only nearly the right one).
+    pub fn sidebar_icon_back(&self, hot: bool) -> Color32 {
+        if hot {
+            self.sidebar_icon_hover()
+        } else if self.glass.is_some() {
+            Color32::TRANSPARENT
+        } else {
+            self.sidebar
         }
     }
 
@@ -988,7 +1034,7 @@ mod tests {
             assert_eq!(medium.detail, Details::FULL);
             assert_eq!(medium, theme.palette(accent, Strength::Light));
             assert_eq!(medium, theme.palette(accent, Strength::Strong));
-            assert_eq!(medium, (theme.palette)(accent));
+            assert_eq!(medium, (theme.palette)(accent).on_paper());
         }
     }
 

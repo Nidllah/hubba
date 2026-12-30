@@ -255,13 +255,12 @@ fn row(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) -> (bool, bool)
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = resp.contains_pointer();
-    ui.painter().rect(
-        rect,
-        p.corner.button,
-        if hot { p.panel } else { p.column },
-        Stroke::new(1.0, if selected || hot { p.accent } else { p.line }),
-        egui::StrokeKind::Inside,
-    );
+    let line = if selected || hot { p.accent } else { p.line };
+    let frame = hubba_core::egui::Frame::new()
+        .fill(if hot { p.sheet } else { p.column })
+        .stroke(Stroke::new(1.0, line))
+        .corner_radius(p.corner.button);
+    ui.painter().add(p.pane(&frame, rect));
     let mut put_back = false;
     let inner = UiBuilder::new()
         .max_rect(rect.shrink2(egui::vec2(12.0, 0.0)))

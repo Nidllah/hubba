@@ -314,8 +314,8 @@ fn side_panel(
         .fixed_pos(rect.min)
         .constrain(false)
         .show(ui.ctx(), |ui| {
-            Frame::new()
-                .fill(p.panel)
+            let frame = Frame::new()
+                .fill(p.side)
                 .inner_margin(Margin::same(20))
                 .stroke(Stroke::new(1.0, p.line))
                 .shadow(egui::Shadow {
@@ -323,26 +323,26 @@ fn side_panel(
                     blur: 18,
                     spread: 0,
                     color: p.shadow,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(w - 40.0);
-                    ui.set_height(page_rect.height() - 40.0);
-                    ui.visuals_mut().extreme_bg_color = p.field_on_panel();
-                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        match st_ui.panel_last.clone() {
-                            View::ThisComputer => {
-                                close = this_computer_page(ui, p, st, st_ui, send);
-                            }
-                            View::Device(id) => {
-                                if let Some(d) = st.devices.iter().find(|d| d.id == id) {
-                                    close = device_page(ui, p, st, d, st_ui, send);
-                                }
-                            }
-                            View::List | View::Files(_) | View::Networks => {}
-                        }
-                        hubba_core::focus::follow(ui);
-                    });
                 });
+            theme::pane(ui, p, frame, |ui| {
+                ui.set_width(w - 40.0);
+                ui.set_height(page_rect.height() - 40.0);
+                ui.visuals_mut().extreme_bg_color = p.field_on_panel();
+                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    match st_ui.panel_last.clone() {
+                        View::ThisComputer => {
+                            close = this_computer_page(ui, p, st, st_ui, send);
+                        }
+                        View::Device(id) => {
+                            if let Some(d) = st.devices.iter().find(|d| d.id == id) {
+                                close = device_page(ui, p, st, d, st_ui, send);
+                            }
+                        }
+                        View::List | View::Files(_) | View::Networks => {}
+                    }
+                    hubba_core::focus::follow(ui);
+                });
+            });
         });
     // A click beside the panel closes it, unless that click opened another device.
     let clicked_beside = ui.input(|i| {
@@ -616,7 +616,16 @@ fn refresh_button(ui: &mut egui::Ui, p: &Palette, st_ui: &mut UiState, send: &dy
         ui.ctx().request_repaint_after(Duration::from_millis(200));
         ui.label(RichText::new("Searching…").size(p.size.note).color(p.muted));
         ui.spinner();
-    } else if theme::text_button(ui, "⟳  Refresh", p.size.note, theme::Tone::Quiet)
+        return;
+    }
+    // It lies out on the page, where a theme's picture can have a line right behind it.
+    let back = ui.painter().add(egui::Shape::Noop);
+    let refresh = theme::text_button(ui, "⟳  Refresh", p.size.note, theme::Tone::Quiet);
+    if p.glass.is_some() {
+        let shape = p.panel_back(refresh.rect, p.corner.button, p.button);
+        ui.painter().set(back, shape);
+    }
+    if refresh
         .on_hover_text(
             "Look for your other computers again and reconnect to paired ones. \
              Use it if a computer with hubba open doesn't show up.",
@@ -644,19 +653,19 @@ fn clickable_card(
         } else if hovered {
             p.muted
         } else {
-            p.line
+            p.sheet_line
         };
-        Frame::new()
+        let frame = Frame::new()
             .fill(fill)
             .stroke(Stroke::new(1.0, stroke))
             .corner_radius(p.corner.card)
-            .inner_margin(Margin::symmetric(14, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // A click on a text is a click on the card.
-                ui.style_mut().interaction.selectable_labels = false;
-                add(ui);
-            });
+            .inner_margin(Margin::symmetric(14, 10));
+        theme::pane(ui, p, frame, |ui| {
+            ui.set_width(ui.available_width());
+            // A click on a text is a click on the card.
+            ui.style_mut().interaction.selectable_labels = false;
+            add(ui);
+        });
     });
     let clicked = r.response.clicked();
     let rect = r.response.rect;
@@ -671,7 +680,7 @@ fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut U
     let dir = st.download_dir.display().to_string();
     let mut open = false;
     let selected = st_ui.view == View::ThisComputer;
-    let (_, clicked) = clickable_card(ui, p, p.panel, selected, |ui| {
+    let (_, clicked) = clickable_card(ui, p, p.sheet, selected, |ui| {
         ui.horizontal(|ui| {
             device_icon(ui, p, None);
             ui.vertical(|ui| {
@@ -722,7 +731,7 @@ fn paired_card(
     drag: Option<Drag>,
     send: &dyn Fn(Command),
 ) -> Rect {
-    let fill = if d.connected { p.panel } else { p.column };
+    let fill = if d.connected { p.sheet } else { p.column };
     let mut open = false;
     let compact = ui.available_width() < 600.0;
     let selected = st_ui.view == View::Device(d.id.clone());
@@ -2131,7 +2140,7 @@ fn desk_canvas(
     let blocks = desk_blocks(st, st_ui);
     let size = egui::vec2(ui.available_width(), height);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(area, p.corner.button, p.bg);
+    ui.painter().rect_filled(area, p.corner.button, p.well());
     ui.painter().rect_stroke(
         area,
         p.corner.button,
@@ -2380,86 +2389,84 @@ fn device_icon(ui: &mut egui::Ui, p: &Palette, online: Option<bool>) {
 }
 
 fn found_row(ui: &mut egui::Ui, p: &Palette, d: &DeviceView, send: &dyn Fn(Command)) {
-    Frame::new()
+    let frame = Frame::new()
         .fill(p.column)
         .corner_radius(p.corner.card)
-        .inner_margin(Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                device_icon(ui, p, None);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&d.name).bold(p));
-                    ui.label(
-                        RichText::new(format!("{} · not paired", d.address))
-                            .size(p.size.body)
-                            .color(p.muted),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let busy = d.pairing != Pairing::None;
-                    if ui.add_enabled(!busy, Button::new("Pair")).clicked() {
-                        send(Command::Pair(d.id.clone()));
-                    }
-                });
+        .inner_margin(Margin::symmetric(14, 10));
+    theme::pane(ui, p, frame, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            device_icon(ui, p, None);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&d.name).bold(p));
+                ui.label(
+                    RichText::new(format!("{} · not paired", d.address))
+                        .size(p.size.body)
+                        .color(p.muted),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let busy = d.pairing != Pairing::None;
+                if ui.add_enabled(!busy, Button::new("Pair")).clicked() {
+                    send(Command::Pair(d.id.clone()));
+                }
             });
         });
+    });
 }
 
 fn transfer_row(ui: &mut egui::Ui, p: &Palette, t: &TransferView, send: &dyn Fn(Command)) {
-    Frame::new()
+    let frame = Frame::new()
         .fill(p.column)
         .corner_radius(p.corner.card)
-        .inner_margin(Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let arrow = if t.key.incoming { "from" } else { "to" };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&t.name).bold(p));
-                ui.label(RichText::new(format!("{arrow} {}", t.peer_name)).color(p.muted));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &t.state {
-                    TransferState::Done(path) => {
-                        if t.key.incoming {
-                            if ui.small_button("Show in folder").clicked() {
-                                if let Some(dir) = path.parent() {
-                                    crate::notify::open_path(dir);
-                                }
-                            }
-                            if ui.small_button("Open").clicked() {
-                                crate::notify::open_path(path);
+        .inner_margin(Margin::symmetric(14, 10));
+    theme::pane(ui, p, frame, |ui| {
+        ui.set_width(ui.available_width());
+        let arrow = if t.key.incoming { "from" } else { "to" };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&t.name).bold(p));
+            ui.label(RichText::new(format!("{arrow} {}", t.peer_name)).color(p.muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &t.state {
+                TransferState::Done(path) => {
+                    if t.key.incoming {
+                        if ui.small_button("Show in folder").clicked() {
+                            if let Some(dir) = path.parent() {
+                                crate::notify::open_path(dir);
                             }
                         }
-                        ui.label(
-                            RichText::new(format!("✓ {}", human_size(t.size))).color(p.success),
-                        );
-                    }
-                    TransferState::Failed(why) => {
-                        ui.label(RichText::new(format!("Failed: {why}")).color(p.warning));
-                    }
-                    TransferState::Cancelled => {
-                        ui.label(RichText::new("Cancelled").color(p.muted));
-                    }
-                    TransferState::Waiting | TransferState::Running => {
-                        if ui.small_button("Cancel").clicked() {
-                            send(Command::Cancel(t.key.clone()));
+                        if ui.small_button("Open").clicked() {
+                            crate::notify::open_path(path);
                         }
-                        let text = if t.state == TransferState::Waiting {
-                            "Waiting for the device…".to_string()
-                        } else {
-                            let pct = (t.done * 100).checked_div(t.size).unwrap_or(100);
-                            format!("{pct} % · {}/s", human_size(t.speed() as u64))
-                        };
-                        ui.label(RichText::new(text).color(p.muted));
                     }
-                });
+                    ui.label(RichText::new(format!("✓ {}", human_size(t.size))).color(p.success));
+                }
+                TransferState::Failed(why) => {
+                    ui.label(RichText::new(format!("Failed: {why}")).color(p.warning));
+                }
+                TransferState::Cancelled => {
+                    ui.label(RichText::new("Cancelled").color(p.muted));
+                }
+                TransferState::Waiting | TransferState::Running => {
+                    if ui.small_button("Cancel").clicked() {
+                        send(Command::Cancel(t.key.clone()));
+                    }
+                    let text = if t.state == TransferState::Waiting {
+                        "Waiting for the device…".to_string()
+                    } else {
+                        let pct = (t.done * 100).checked_div(t.size).unwrap_or(100);
+                        format!("{pct} % · {}/s", human_size(t.speed() as u64))
+                    };
+                    ui.label(RichText::new(text).color(p.muted));
+                }
             });
-            if matches!(t.state, TransferState::Running | TransferState::Waiting) && t.size > 0 {
-                let bar = ProgressBar::new(t.done as f32 / t.size as f32)
-                    .desired_height(6.0)
-                    .fill(p.accent);
-                theme::progress(ui, p, bar);
-            }
         });
+        if matches!(t.state, TransferState::Running | TransferState::Waiting) && t.size > 0 {
+            let bar = ProgressBar::new(t.done as f32 / t.size as f32)
+                .desired_height(6.0)
+                .fill(p.accent);
+            theme::progress(ui, p, bar);
+        }
+    });
 }
 
 fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
