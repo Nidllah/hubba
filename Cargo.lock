@@ -1789,6 +1789,7 @@ dependencies = [
  "toml_edit",
  "tray-icon",
  "ureq",
+ "vello_cpu",
  "webview2-com",
  "wgpu",
  "windows 0.62.2",

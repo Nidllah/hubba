@@ -62,8 +62,6 @@ pub static RELAY: Theme = Theme {
         }),
     },
     glass: Some(GlassLook {
-        picture: include_bytes!("../../assets/themes/relay/background.jpg"),
-        small: include_bytes!("../../assets/themes/relay/background-small.jpg"),
         card: hex(0x343A2C),
         side: hex(0x141712),
         open: hex(0x96AA28),

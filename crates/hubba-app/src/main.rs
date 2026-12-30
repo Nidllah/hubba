@@ -24,6 +24,7 @@ mod ai_ui;
 mod ai_yaml;
 mod app;
 mod app_icon;
+mod art;
 mod assistant;
 mod autostart;
 mod backgrounds;

@@ -59,8 +59,6 @@ pub static CABARET: Theme = Theme {
         }),
     },
     glass: Some(GlassLook {
-        picture: include_bytes!("../../assets/themes/cabaret/background.jpg"),
-        small: include_bytes!("../../assets/themes/cabaret/background-small.jpg"),
         card: hex(0x5C303A),
         side: hex(0x341821),
         open: hex(0xC48C54),

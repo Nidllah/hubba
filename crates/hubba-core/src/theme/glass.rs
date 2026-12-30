@@ -17,13 +17,9 @@ use egui::{vec2, Color32, CornerRadius, Frame, InnerResponse, Rect, Shape, Ui};
 use super::look::{Details, Palette};
 use super::style::{ColumnHead, SideEdge};
 
-/// What a theme brings to be drawn in glass.
+/// What a theme brings to be drawn in glass. Its picture is painted in the app (`art`).
 #[derive(Clone, Copy, Debug)]
 pub struct GlassLook {
-    /// The picture behind the page: a JPEG, 2560x1440.
-    pub picture: &'static [u8],
-    /// The same, 320x180, for the theme's tile in Settings.
-    pub small: &'static [u8],
     /// The film on a card.
     pub card: Color32,
     /// The film on the sidebar and, in a dark theme, on the columns and the task panel.
