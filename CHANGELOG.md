@@ -20,6 +20,21 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.44 (2026-12-30)
+
+### Improvements
+
+- **New background pictures in all six themes.** The motifs and colours are the same, but sharp and clean.
+  - hubba now paints the picture itself, at the exact size of your window, also at 1440p and 4K.
+  - When you resize the window, the picture is painted again once the size has settled.
+  - Your own pictures work as before.
+- **A smaller program.** The picture files are gone, which makes hubba about 0.6 MB smaller.
+
+### Bug fixes
+
+- **Broken lines and stains in the backgrounds.** The old pictures had faults that showed on big screens.
+  - They are replaced by the new ones.
+
 ## 0.2.43 (2026-12-30)
 
 ### Features
