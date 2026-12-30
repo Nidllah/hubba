@@ -30,6 +30,8 @@ mod cursor;
 mod desk;
 mod docs;
 mod files_ui;
+#[cfg(not(feature = "phone"))]
+mod fullscreen;
 mod guard;
 mod input;
 mod link;
@@ -39,6 +41,8 @@ mod net;
 mod networks_ui;
 #[cfg(not(feature = "phone"))]
 mod notify;
+#[cfg(not(feature = "phone"))]
+pub use notify::quietly;
 #[cfg(feature = "phone")]
 #[path = "phone/notify.rs"]
 mod notify;

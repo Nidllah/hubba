@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Files that arrive within this time of each other share one notification.
@@ -30,6 +30,23 @@ enum Note {
     Network {
         name: String,
     },
+    Quiet(Shown),
+}
+
+/// What a click on [`quietly`]'s notification does.
+#[derive(Clone)]
+pub struct Then(Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for Then {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Then")
+    }
+}
+
+impl PartialEq for Then {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// What a click on a notification does.
@@ -40,6 +57,7 @@ enum Click {
     File(PathBuf),
     /// Bring up the hubba window.
     Hubba,
+    Do(Then),
 }
 
 impl Click {
@@ -48,6 +66,7 @@ impl Click {
         match self {
             Click::Nothing => {}
             Click::File(path) => show_in_folder(path),
+            Click::Do(then) => then.0(),
             // A second start asks the running window to show itself.
             Click::Hubba => {
                 if let Ok(child) =
@@ -66,6 +85,19 @@ struct Shown {
     title: String,
     body: String,
     click: Click,
+    /// Without a sound.
+    quiet: bool,
+}
+
+/// Something that can wait, for the app itself (T-246): no sound, and nothing at all over a
+/// game or a film in full screen. A notification never takes the keyboard.
+pub fn quietly(title: String, body: String, click: impl Fn() + Send + Sync + 'static) {
+    send(Note::Quiet(Shown {
+        title,
+        body,
+        click: Click::Do(Then(Arc::new(click))),
+        quiet: true,
+    }));
 }
 
 /// A file from another device was saved here.
@@ -109,6 +141,11 @@ fn send(note: Note) {
                         Ok(Note::File { from, name, path }) => files.push((from, name, path)),
                         Ok(Note::Clipboard { from }) => show(&clipboard_text(&from)),
                         Ok(Note::Network { name }) => show(&network_text(&name)),
+                        Ok(Note::Quiet(s)) => {
+                            if !crate::fullscreen::now() {
+                                show(&s);
+                            }
+                        }
                         Err(RecvTimeoutError::Timeout) => {
                             if let Some(s) = files_text(&files) {
                                 show(&s);
@@ -131,6 +168,7 @@ fn clipboard_text(from: &str) -> Shown {
         title: "Clipboard received".into(),
         body: format!("From {from}. Paste it anywhere."),
         click: Click::Nothing,
+        quiet: false,
     }
 }
 
@@ -139,6 +177,7 @@ fn network_text(name: &str) -> Shown {
         title: format!("New network: {name}"),
         body: "hubba is hiding until you say if you trust it. Open hubba to answer.".into(),
         click: Click::Hubba,
+        quiet: false,
     }
 }
 
@@ -166,6 +205,7 @@ fn files_text(files: &[(String, String, PathBuf)]) -> Option<Shown> {
         title,
         body: format!("From {from}. {click}"),
         click: Click::File(last_path.clone()),
+        quiet: false,
     })
 }
 
@@ -211,6 +251,9 @@ fn show(s: &Shown) {
         Toast::POWERSHELL_APP_ID
     };
     let mut toast = Toast::new(app_id).title(&s.title).text1(&s.body);
+    if s.quiet {
+        toast = toast.sound(None);
+    }
     if s.click != Click::Nothing {
         let click = s.click.clone();
         toast = toast.on_activated(move |_| {
@@ -249,15 +292,30 @@ fn register_app_id() -> bool {
     })
 }
 
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn plain(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 #[cfg(not(target_os = "windows"))]
 fn show(s: &Shown) {
     let mut n = notify_rust::Notification::new();
     n.appname("hubba").summary(&s.title).body(&s.body);
     #[cfg(not(target_os = "macos"))]
     {
+        // Most desktops read <b> and links in it, but this is only text.
+        if notify_rust::get_capabilities().is_ok_and(|c| c.iter().any(|c| c == "body-markup")) {
+            n.body(&plain(&s.body));
+        }
+        if s.quiet {
+            n.hint(notify_rust::Hint::SuppressSound(true));
+        }
         let (icon, action) = match s.click {
             Click::File(_) => ("document-save", "Show in folder"),
             Click::Hubba => ("network-wireless", "Open hubba"),
+            Click::Do(_) => ("dialog-question", "Open hubba"),
             Click::Nothing => ("edit-paste", ""),
         };
         n.icon(icon);

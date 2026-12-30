@@ -6,7 +6,8 @@
 //!
 //! While a plugin has something to notice ([`hubba_core::Plugin::tray_note`], e.g. another
 //! device controlling this computer), the icon wears a small dot and the note is its
-//! tooltip. Both pictures are made once per theme (the icon is the theme's, see
+//! tooltip. The dot is orange while something waits for the person's answer
+//! ([`hubba_core::NavStatus::Waiting`]). The pictures are made once per theme (the icon is the theme's, see
 //! [`crate::app_icon`]); switching costs nothing per frame.
 //!
 //! Events arrive on other threads (or inside the OS message loop), so they are put in a
@@ -74,11 +75,32 @@ pub struct Tray {
     // Dropping the icon removes it from the tray.
     icon: TrayIcon,
     plain: Icon,
-    dotted: Icon,
+    /// With each [`Dot`].
+    dotted: [Icon; 2],
     /// The theme they are from ([`Theme::id`]).
     theme: &'static str,
     /// The note shown now (`None` = plain icon, tooltip "hubba").
-    note: Option<String>,
+    note: Option<(Dot, String)>,
+}
+
+/// Why the icon has a dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dot {
+    /// A plugin has something to notice ([`hubba_core::Plugin::tray_note`]).
+    Note,
+    /// Something waits for the person's answer ([`hubba_core::NavStatus::Waiting`]).
+    Waiting,
+}
+
+impl Dot {
+    fn color(self) -> [u8; 3] {
+        match self {
+            // The same light indigo as the dot on the "… is controlling this computer" bar,
+            // so the two read as one signal.
+            Dot::Note => [0x8b, 0x8c, 0xf8],
+            Dot::Waiting => [0xff, 0x8f, 0x57],
+        }
+    }
 }
 
 impl Tray {
@@ -144,13 +166,13 @@ impl Tray {
 impl Tray {
     /// Show `note` as a dot on the icon and as its tooltip, or go back to the plain icon.
     /// Does nothing when the note didn't change, so it can be called on every wake.
-    pub fn set_note(&mut self, note: Option<String>) {
+    pub fn set_note(&mut self, note: Option<(Dot, String)>) {
         if note == self.note {
             return;
         }
         let tooltip = note
             .as_ref()
-            .map_or_else(|| "hubba".to_owned(), |n| format!("hubba: {n}"));
+            .map_or_else(|| "hubba".to_owned(), |(_, n)| format!("hubba: {n}"));
         let _ = self.icon.set_tooltip(Some(tooltip));
         self.note = note;
         self.show_icon();
@@ -169,10 +191,10 @@ impl Tray {
     }
 
     fn show_icon(&self) {
-        let icon = if self.note.is_some() {
-            &self.dotted
-        } else {
-            &self.plain
+        let icon = match self.note {
+            None => &self.plain,
+            Some((Dot::Note, _)) => &self.dotted[0],
+            Some((Dot::Waiting, _)) => &self.dotted[1],
         };
         if let Err(e) = self.icon.set_icon(Some(icon.clone())) {
             eprintln!("hubba: tray icon: {e}");
@@ -180,23 +202,22 @@ impl Tray {
     }
 }
 
-/// The icon pictures for the tray: plain and with the dot.
-fn tray_icons(theme: &Theme) -> Option<(Icon, Icon)> {
+/// The icon pictures for the tray: plain and with each [`Dot`].
+fn tray_icons(theme: &Theme) -> Option<(Icon, [Icon; 2])> {
     let data = crate::app_icon::tray_picture(theme)?;
-    let mut rgba = data.rgba.clone();
-    add_dot(&mut rgba, data.width, data.height);
+    let with = |dot: Dot| {
+        let mut rgba = data.rgba.clone();
+        add_dot(&mut rgba, data.width, data.height, dot.color());
+        Icon::from_rgba(rgba, data.width, data.height).ok()
+    };
+    let dotted = [with(Dot::Note)?, with(Dot::Waiting)?];
     let plain = Icon::from_rgba(data.rgba, data.width, data.height).ok()?;
-    let dotted = Icon::from_rgba(rgba, data.width, data.height).ok()?;
     Some((plain, dotted))
 }
 
-/// The dot's colour: the same light indigo as the dot on the "… is controlling this
-/// computer" bar, so the two read as one signal.
-const DOT: [u8; 3] = [0x8b, 0x8c, 0xf8];
-
 /// Paint the dot into the top right corner of an RGBA picture, with a transparent ring
 /// around it so it stands apart from the icon on light and dark panels alike.
-fn add_dot(rgba: &mut [u8], width: u32, height: u32) {
+fn add_dot(rgba: &mut [u8], width: u32, height: u32, color: [u8; 3]) {
     let size = width.min(height) as f32;
     let r = size * 0.19; // dot radius
     let ring = size * 0.07; // gap cut out of the icon around it
@@ -216,7 +237,7 @@ fn add_dot(rgba: &mut [u8], width: u32, height: u32) {
             // Cut the ring out of the icon, then lay the dot on top.
             let under = f32::from(px[3]) * (1.0 - hole);
             let alpha = dot + under / 255.0 * (1.0 - dot);
-            for (c, d) in px.iter_mut().zip(DOT) {
+            for (c, d) in px.iter_mut().zip(color) {
                 let v = f32::from(d) * dot + f32::from(*c) * under / 255.0 * (1.0 - dot);
                 *c = if alpha > 0.0 {
                     (v / alpha).round().clamp(0.0, 255.0) as u8
@@ -276,14 +297,15 @@ mod tests {
     fn the_dot_sits_top_right_and_leaves_the_rest_alone() {
         let (plain, w) = picture();
         let mut dotted = plain.clone();
-        add_dot(&mut dotted, w, w);
+        let color = Dot::Waiting.color();
+        add_dot(&mut dotted, w, w, color);
         let size = w as f32;
         let r = size * 0.19;
         let (cx, cy) = (size - r - size * 0.02, r + size * 0.02);
         // Centre of the dot: solid dot colour.
         assert_eq!(
             at(&dotted, w, cx as u32, cy as u32),
-            [DOT[0], DOT[1], DOT[2], 255]
+            [color[0], color[1], color[2], 255]
         );
         // Left of the dot, in the ring: the icon was opaque there and is cut away now.
         let x = (cx - r - size * 0.035) as u32;

@@ -115,6 +115,7 @@ plugins/tasks/         The first plugin: a task board
   src/phone.rs           The boards inside the Android app: what a page shows, what a press does
   src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
   src/steps.rs           Steps in a task: each one merged on its own, kept by older hubbas
+  src/waiting.rs         What waits for the person on every board: the sidebar's number, notifications
   src/short_notes.rs     Long notes an AI made shorter: only an AI's, the whole note is kept
   src/steps_ui.rs        The checklist in the open task, "3 of 5" and the bar on its card
   src/example.rs         The made-up board Settings > Appearance shows the themes with
@@ -137,7 +138,9 @@ plugins/devices/       Pair computers over wifi: clipboard + file transfer
   src/clip.rs            The clipboard thread: looks only while sharing is on, reads it
                            only when something was copied
   src/model.rs           Saved data and helpers
-  src/notify.rs          System notifications when a file or sent clipboard arrives
+  src/notify.rs          System notifications when a file or sent clipboard arrives, and the
+                           app's quiet ones (`quietly`)
+  src/fullscreen.rs      Is a game or a film in full screen? Then those stay away
   src/links.rs           "Open link there": check web links, open them in the browser
   src/battery.rs         This computer's battery (Linux /sys, Windows, macOS IOKit)
   src/browse.rs          Other devices browsing this computer's home folder and drives:
@@ -381,7 +384,9 @@ cargo run -- tools        # see its agent tools
 |---|---|---|
 | `id`, `name`, `icon` | always | `id` is permanent (folder name, tool prefix) |
 | `description` | Settings page | one sentence |
-| `nav_status` | every frame | sidebar look: `Idle` grey, `Active(n)` faint green + n dashes, `Attention` "!" (no counts) |
+| `nav_status` | every frame | sidebar look: `Idle` grey, `Active(n)` faint green + n dashes, `Attention` "!", `Waiting(n)` the number of things that wait for the person's answer (the only count there), which also puts an orange dot on the tray icon |
+| `next_waiting` | the number of `Waiting` is clicked | show the next thing that waits |
+| `take_notice` / `notice_clicked` | after every `refresh` / a click on it | something new that waits for the person, once: a quiet notification while they are not in hubba's window, never over full screen |
 | `tray_note` | every frame | one short sentence the person must notice even with the window hidden ("Laptop is controlling this computer"): the tray icon gets a dot, the sentence is its tooltip. Read a field, don't compute |
 | `banner`, `banner_clicked` | every frame | a strip along the top of every page while something is off (hubba is hiding on this network). Rare: one that is always there is soon not seen |
 | `mark`, `mark_clicked` | every frame | the small sign at the bottom of the sidebar, always there (which network this is) |

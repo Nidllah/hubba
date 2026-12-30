@@ -177,6 +177,20 @@ pub enum NavStatus {
     Active(u32),
     /// Wants the user (e.g. a pairing request): a small "!" in the warning colour.
     Attention,
+    /// So many things wait for the person's answer (T-246): the number in the warning
+    /// colour. A click on it is [`Plugin::next_waiting`]. The tray icon has a dot too.
+    Waiting(u32),
+}
+
+/// Something to tell the person while they don't look at hubba: see
+/// [`Plugin::take_notice`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    /// One short sentence.
+    pub text: String,
+    /// What a click opens ([`Plugin::notice_clicked`]).
+    pub item: String,
 }
 
 /// How a [`Banner`] looks. The words must say it too: not everyone sees the colours.
@@ -261,9 +275,27 @@ pub trait Plugin {
 
     /// How this plugin's sidebar entry looks right now (T-53): normal, quietly green
     /// ("something is live", e.g. a device connected) or asking for attention.
-    /// No counts in the sidebar: they are clutter.
+    /// No counts in the sidebar, they are clutter, except of what waits for the person's
+    /// answer ([`NavStatus::Waiting`]). Asked every frame, so keep it cheap.
     fn nav_status(&self) -> NavStatus {
         NavStatus::Idle
+    }
+
+    /// The number of [`NavStatus::Waiting`] was clicked: show the next thing that waits.
+    /// The app has already switched to this plugin's page.
+    fn next_waiting(&mut self) {}
+
+    /// Something new that waits for the person, once. Asked after every
+    /// [`Self::refresh`]. The app shows it as a quiet notification, but only while the
+    /// person is somewhere else than in hubba's window.
+    fn take_notice(&mut self) -> Option<Notice> {
+        None
+    }
+
+    /// That notification was clicked: show [`Notice::item`]. The app has already switched
+    /// to this plugin's page.
+    fn notice_clicked(&mut self, item: &str) {
+        self.open_item(item);
     }
 
     /// Something the person should notice even while the window is hidden, as one short

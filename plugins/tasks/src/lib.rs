@@ -37,6 +37,7 @@ mod sync;
 mod ui;
 mod versions_ui;
 mod view;
+mod waiting;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -52,7 +53,8 @@ use hubba_core::plugin::{args, Banner, BannerTone};
 use hubba_core::serde_json::{json, Value};
 use hubba_core::storage::Rescue;
 use hubba_core::{
-    JsonStore, Plugin, PluginContext, SearchAction, SearchItem, ToolResult, ToolSpec,
+    JsonStore, NavStatus, Notice, Plugin, PluginContext, SearchAction, SearchItem, ToolResult,
+    ToolSpec,
 };
 
 pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
@@ -107,6 +109,8 @@ pub struct TasksPlugin {
     rescue: Option<Rescue>,
     /// Whose pictures are fetched from the other devices.
     pictures_of: PicturesOf,
+    /// What waits for the person's answer, on every board (T-246).
+    waiting: waiting::Waiting,
 }
 
 /// See [`TasksPlugin::pictures_of`].
@@ -240,6 +244,7 @@ impl TasksPlugin {
             reminded_quiet: HashSet::new(),
             reminded_open: HashSet::new(),
             pictures_of: PicturesOf::Every,
+            waiting: waiting::Waiting::default(),
         }
     }
 
@@ -262,6 +267,7 @@ impl TasksPlugin {
             reminded_quiet: HashSet::new(),
             reminded_open: HashSet::new(),
             pictures_of: PicturesOf::Every,
+            waiting: waiting::Waiting::default(),
         }
     }
 
@@ -1524,6 +1530,30 @@ impl Plugin for TasksPlugin {
         }
     }
 
+    fn nav_status(&self) -> NavStatus {
+        match self.questions().len() {
+            0 => NavStatus::Idle,
+            n => NavStatus::Waiting(u32::try_from(n).unwrap_or(u32::MAX)),
+        }
+    }
+
+    fn next_waiting(&mut self) {
+        self.open_next_question();
+    }
+
+    fn take_notice(&mut self) -> Option<Notice> {
+        self.new_question()
+    }
+
+    fn notice_clicked(&mut self, item: &str) {
+        let b = self.store.get();
+        let Some(t) = b.find_key(item) else { return };
+        let (id, board) = (t.id, b.boards_of(t).next().cloned());
+        if let Some(board) = board {
+            self.open_on_its_board(id, board);
+        }
+    }
+
     fn actions(&self, on_page: bool) -> Vec<SearchAction> {
         actions::list(self, on_page)
     }
@@ -1844,7 +1874,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "list_boards",
-                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, and which one is open on this computer. Each board numbers its own tasks: key_prefix \"WEB\" means WEB-1, WEB-2 … A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. The person doesn't see board tags in hubba, only which board a task is on. To move a task, use move_task.",
+                "The task boards (separate workspaces, e.g. one per project) with how many tasks each has, how many of them wait for the person's answer, and which one is open on this computer. Each board numbers its own tasks: key_prefix \"WEB\" means WEB-1, WEB-2 … A board shows the tasks tagged with its name. Every task is on a board: one board tag, locked to it. The person doesn't see board tags in hubba, only which board a task is on. To move a task, use move_task.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
@@ -2728,13 +2758,15 @@ impl TasksPlugin {
             }
             "list_boards" => {
                 let b = self.board();
+                let questions = b.questions();
                 let list: Vec<Value> = b
                     .board_list()
                     .into_iter()
                     .map(|d| {
-let (n, archived) = b.board_counts(&d.name);
+                        let (n, archived) = b.board_counts(&d.name);
+                        let waiting = questions.iter().filter(|q| q.board == d.name).count();
                         json!({"name": d.name, "key_prefix": d.prefix, "tasks": n, "archived": archived,
-                            "archive_after_days": b.archive_days(&d.name)})
+                            "archive_after_days": b.archive_days(&d.name), "waiting_for_person": waiting})
                     })
                     .collect();
                 Ok(json!({ "boards": list, "open": self.open_board_for_agent() }))
@@ -3950,7 +3982,7 @@ mod tests {
         let l = p.call_tool("list_boards", json!({})).unwrap();
         assert_eq!(
             l["boards"],
-            json!([{"name": "home", "key_prefix": "HOME", "tasks": 1, "archived": 0, "archive_after_days": 14}, {"name": "hubba", "key_prefix": "T", "tasks": 2, "archived": 0, "archive_after_days": 14}])
+            json!([{"name": "home", "key_prefix": "HOME", "tasks": 1, "archived": 0, "archive_after_days": 14, "waiting_for_person": 0}, {"name": "hubba", "key_prefix": "T", "tasks": 2, "archived": 0, "archive_after_days": 14, "waiting_for_person": 0}])
         );
         // Every board numbers its own tasks (T-158).
         assert_eq!(p.board().get(1).unwrap().key(), "T-1");
