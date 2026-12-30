@@ -61,6 +61,8 @@ pub struct UiState {
     pub versions: Option<crate::versions_ui::Versions>,
     /// Board picker: search text, and a board being renamed (old name, new name).
     board_search: String,
+    /// All boards are listed in it, not only the last ones used (T-270).
+    all_boards: bool,
     renaming: Option<(String, String)>,
     board_error: Option<String>,
     /// The "New board" and "Board settings" windows (T-144), when open.
@@ -726,125 +728,236 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         )
         .on_hover_text("Switch board")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut open: Option<Option<String>> = None;
-    let mut create = false;
-    let mut open_trash = false;
+    if btn.clicked() {
+        plugin.ui.board_search.clear();
+        plugin.ui.all_boards = false;
+    }
+    let mut picked = None;
+    let under = btn.rect.bottom();
     egui::Popup::menu(&btn)
-        .id(egui::Id::unique("hubba-tasks-board-picker"))
+        .id(picker_id())
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(240.0);
-            // egui's menus squeeze buttons to 2 px of side padding, which put the
-            // selected board's name right on the edge of its pill (T-67). Give every
-            // row, the field and Trash the same inset so their text lines up.
-            ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
-            let st = &mut plugin.ui;
-            let boards = plugin.store.get().board_list();
-            let count = |name: &str| plugin.store.get().board_counts(name).0;
-            let questions = plugin.store.get().questions();
-            // The numbers of what waits stand in a column of their own.
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let painter = ui.painter().clone();
-            let wide = |n: usize| {
-                let text = painter.layout_no_wrap(n.to_string(), font.clone(), p.muted);
-                text.size().x
-            };
-            let widest = boards.iter().map(|b| wide(count(&b.name)));
-            let widest = widest.fold(0.0, f32::max);
-            if boards.len() > 5 {
-                ui.add(
-                    TextEdit::singleline(&mut st.board_search)
-                        .hint_text("Find board…")
-                        .margin(egui::vec2(PICKER_PAD, 5.0))
-                        .desired_width(f32::INFINITY),
-                );
+        .show(|ui| picked = picker_menu(plugin, ui, p, under));
+    plugin.ui.board_error = None;
+    match picked {
+        Some(Picked::Board(b)) => plugin.go_to_board(b),
+        Some(Picked::New) => {
+            let first = plugin.board().presets().first().map(|p| p.name.clone());
+            plugin.ui.new_board = Some(crate::board_ui::NewBoard::new(first));
+        }
+        Some(Picked::Trash) => {
+            plugin.ui.safety.trash_open = true;
+            plugin.ui.archive_open = false;
+            plugin.ui.versions = None;
+            plugin.ui.selected = None;
+        }
+        None => return,
+    }
+    plugin.ui.board_search.clear();
+    egui::Popup::close_id(ui.ctx(), picker_id());
+}
+
+fn picker_id() -> egui::Id {
+    egui::Id::unique("hubba-tasks-board-picker")
+}
+
+/// What was clicked in the board picker.
+enum Picked {
+    Board(String),
+    New,
+    Trash,
+}
+
+/// How many boards the picker shows before "2 more" is pressed (T-270).
+const RECENT_SHOWN: usize = 3;
+
+/// Which boards the picker lists, of `others` (all but the one on screen, the last used
+/// first), and how many are behind the arrow. One alone is listed instead of the arrow.
+fn listed(others: usize, all: bool) -> (usize, usize) {
+    if all || others <= RECENT_SHOWN + 1 {
+        (others, 0)
+    } else {
+        (RECENT_SHOWN, others - RECENT_SHOWN)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn picker_lists_the_last_boards() {
+    assert_eq!(listed(0, false), (0, 0));
+    assert_eq!(listed(3, false), (3, 0));
+    assert_eq!(
+        listed(4, false),
+        (4, 0),
+        "one more is no reason for an arrow"
+    );
+    assert_eq!(listed(5, false), (3, 2));
+    assert_eq!(listed(5, true), (5, 0));
+}
+
+/// The board picker's menu (T-270): the boards used last, the rest behind an arrow, and
+/// "New board" and the trash at the bottom. `under` = where the title ends.
+fn picker_menu(
+    plugin: &mut TasksPlugin,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    under: f32,
+) -> Option<Picked> {
+    // egui's menus squeeze buttons to 2 px of side padding, which put the selected board's
+    // name right on the edge of its pill (T-67). Give every row and the field the same
+    // inset so their text lines up.
+    ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let mut picked = None;
+    let st = &mut plugin.ui;
+    let store = plugin.store.get();
+    let view = plugin.view.get();
+    let open = view.board.as_deref().map(tag_key);
+    let is_open = |name: &str| open.as_deref() == Some(tag_key(name).as_str());
+    let names = store.board_list().iter().map(|b| b.name.clone()).collect();
+    // The open board first: it is the one opened last.
+    let names: Vec<String> = view.by_recent(names);
+    let questions = store.questions();
+    let waits = |name: &str| questions.iter().filter(|q| q.board == name).count();
+    // The numbers of what waits stand in a column of their own.
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let painter = ui.painter().clone();
+    let wide = |text: String, font: &egui::FontId| {
+        let text = painter.layout_no_wrap(text, font.clone(), p.muted);
+        text.size().x
+    };
+    let count = |name: &str| store.board_counts(name).0;
+    let number = |name: &str| wide(count(name).to_string(), &font);
+    let widest = names.iter().map(|b| number(b)).fold(0.0, f32::max);
+    let private = |name: &str| store.find_board(name).is_some_and(|b| b.private);
+    let label = |name: &str| format!("{name}{}", if private(name) { "  🔒" } else { "" });
+    // As wide as the longest name needs, also of the boards behind the arrow: the menu
+    // doesn't change its width when they are shown.
+    let bold = p.bold_font(font.size);
+    let longest = names.iter().map(|b| wide(label(b), &bold));
+    let longest = longest.fold(0.0, f32::max);
+    let waiting_width = theme::waiting_count_size(p, 1).x;
+    let need = longest + widest + waiting_width + 2.0 * PICKER_PAD + 28.0;
+    ui.set_width(need.clamp(236.0, 300.0));
+
+    // On another page (trash, archive…) the open board is a way back, so it is listed.
+    let elsewhere = st.safety.trash_open || st.archive_open || st.versions.is_some();
+    let with_open = elsewhere || names.len() < 2;
+    let others = names.len().saturating_sub(1);
+    let (shown, hidden) = listed(others, st.all_boards);
+    let many = listed(others, false).1 > 0;
+    if many {
+        ui.add(
+            TextEdit::singleline(&mut st.board_search)
+                .hint_text("Find board…")
+                .margin(egui::vec2(PICKER_PAD, 5.0))
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+    }
+    let q = st.board_search.trim().to_lowercase();
+    let list: Vec<&String> = if many && !q.is_empty() {
+        let found = |b: &&String| b.to_lowercase().contains(&q);
+        names.iter().filter(found).collect()
+    } else {
+        let rest = names.iter().filter(|b| !is_open(b)).take(shown);
+        let first = names.iter().filter(|b| is_open(b));
+        let first = first.filter(|_| with_open || (many && st.all_boards));
+        first.chain(rest).collect()
+    };
+    // A row with the count of what waits, and then `n`, which is `less` narrower than the
+    // widest number.
+    let waiting_row = |ui: &mut egui::Ui, b: egui::Button<'_>, waiting: usize, n, less: f32| {
+        let n: RichText = n;
+        let id = egui::IdSalt::new("waiting");
+        let size = theme::waiting_count_size(p, waiting);
+        // No higher than the text, so every row is as high as the others.
+        let place = egui::Atom::custom(id, egui::vec2(size.x + 4.0 + less, 1.0));
+        let r = b.right_text((place, n)).atom_ui(ui);
+        if let Some(at) = r.rect(id) {
+            let center = at.left_center() + egui::vec2(size.x / 2.0, 0.0);
+            theme::waiting_count(ui.painter(), p, center, waiting, 0.0);
+        }
+        r.response.on_hover_text(waiting_text(waiting))
+    };
+    let row = |ui: &mut egui::Ui, name: &str| {
+        let on = is_open(name) && !elsewhere;
+        let text = RichText::new(label(name)).bold(p);
+        let less = widest - number(name);
+        let n = RichText::new(count(name).to_string()).color(p.muted);
+        let b = egui::Button::selectable(on, text).truncate();
+        let r = match waits(name) {
+            0 => ui.add(b.right_text(n)),
+            w => waiting_row(ui, b, w, n, less),
+        };
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
+    // Below the list: the arrow, the line, the bottom row and the menu's own edge. The list
+    // scrolls when the window is too low for all boards; the rest stays in place.
+    let below = if many { 100.0 } else { 65.0 };
+    let top = if many { 45.0 } else { 10.0 };
+    let room = ui.ctx().content_rect().bottom() - under - top - below;
+    egui::ScrollArea::vertical()
+        .max_height(room.max(96.0))
+        .show(ui, |ui| {
+            for b in list.iter().copied() {
+                if row(ui, b).clicked() {
+                    picked = Some(Picked::Board(b.clone()));
+                }
             }
-            let q = st.board_search.trim().to_lowercase();
-            let row = |ui: &mut egui::Ui, name: &str, n: usize, on: bool| {
-                let private = plugin
-                    .store
-                    .get()
-                    .find_board(name)
-                    .is_some_and(|b| b.private);
-                let lock = if private { "  🔒" } else { "" };
-                let text = RichText::new(format!("{name}{lock}   ")).bold(p);
-                let less = widest - wide(n);
-                let n = RichText::new(n.to_string()).color(p.muted);
-                let waiting = questions.iter().filter(|q| q.board == name).count();
-                if waiting == 0 {
-                    return ui.add(egui::Button::selectable(on, text).right_text(n));
-                }
-                let id = egui::IdSalt::new("waiting");
-                let size = theme::waiting_count_size(p, waiting);
-                // No higher than the text, so every row is as high as the others.
-                let place = egui::Atom::custom(id, egui::vec2(size.x + 4.0 + less, 1.0));
-                let r = egui::Button::selectable(on, text)
-                    .right_text((place, n))
-                    .atom_ui(ui);
-                if let Some(at) = r.rect(id) {
-                    let center = at.left_center() + egui::vec2(size.x / 2.0, 0.0);
-                    theme::waiting_count(ui.painter(), p, center, waiting, 0.0);
-                }
-                r.response.on_hover_text(waiting_text(waiting))
-            };
-            if boards.is_empty() {
+            if names.is_empty() {
                 // Made with the first task, but already the one that is open.
-                let _ = row(ui, DEFAULT_BOARD, 0, true);
+                let _ = row(ui, DEFAULT_BOARD);
+            } else if list.is_empty() {
+                let none = RichText::new("No board with that name").color(p.muted);
+                ui.horizontal(|ui| {
+                    ui.add_space(PICKER_PAD);
+                    ui.label(none.size(p.size.note));
+                });
             }
-            for b in boards {
-                if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
-                    continue;
-                }
-                let on = current
-                    .as_deref()
-                    .is_some_and(|c| tag_key(c) == tag_key(&b.name));
-                if row(ui, &b.name, count(&b.name), on).clicked() {
-                    open = Some(Some(b.name.clone()));
-                }
-            }
-            ui.separator();
-            let part = |s: &str| RichText::new(s).size(p.size.body).color(p.accent);
-            let new = theme::icon_row(part("+"), part("New board…")).frame_when_inactive(false);
-            if (ui.add(new).on_hover_cursor(egui::CursorIcon::PointingHand))
-                .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
-                .clicked()
-            {
-                create = true;
-            }
-            if let Some(err) = &st.board_error {
-                ui.label(RichText::new(err).size(p.size.small).color(p.warning));
-            }
-            if q.is_empty() {
-                let n = plugin.store.get().trash_len(now_unix());
-                if crate::safety_ui::trash_row(ui, p, n, st.safety.trash_open)
-                    .on_hover_text("Deleted tasks, kept for 30 days")
-                    .clicked()
-                {
-                    open_trash = true;
-                }
+            hubba_core::focus::follow(ui);
+        });
+    if many && q.is_empty() {
+        let text = if hidden > 0 {
+            format!("⏷  {hidden} more")
+        } else {
+            "⏶  Fewer".to_owned()
+        };
+        let text = RichText::new(text).size(p.size.note).color(p.muted);
+        let b = egui::Button::new(text)
+            .frame_when_inactive(false)
+            .min_size(egui::vec2(ui.available_width(), 0.0));
+        // What waits on a board that isn't listed must not go unseen.
+        let behind = names.iter().filter(|b| !list.contains(b) && !is_open(b));
+        let r = match behind.map(|b| waits(b)).sum() {
+            0 => ui.add(b),
+            w => waiting_row(ui, b, w, RichText::new(""), widest),
+        };
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            st.all_boards = !st.all_boards;
+        }
+    }
+    ui.add(egui::Separator::default().spacing(6.0));
+    ui.horizontal(|ui| {
+        let part = |s: &str| RichText::new(s).size(p.size.note).color(p.accent);
+        let new = theme::icon_row(part("+"), part("New board")).frame_when_inactive(false);
+        if (ui.add(new).on_hover_cursor(egui::CursorIcon::PointingHand))
+            .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
+            .clicked()
+        {
+            picked = Some(Picked::New);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let n = store.trash_len(now_unix());
+            if crate::safety_ui::trash_icon(ui, p, n, st.safety.trash_open).clicked() {
+                picked = Some(Picked::Trash);
             }
         });
-    plugin.ui.board_error = None;
-    if create {
-        let first = plugin.board().presets().first().map(|p| p.name.clone());
-        plugin.ui.new_board = Some(crate::board_ui::NewBoard::new(first));
-        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
+    });
+    if let Some(err) = &st.board_error {
+        ui.label(RichText::new(err).size(p.size.small).color(p.warning));
     }
-    if open_trash {
-        plugin.ui.safety.trash_open = true;
-        plugin.ui.archive_open = false;
-        plugin.ui.versions = None;
-        plugin.ui.selected = None;
-        plugin.ui.board_search.clear();
-        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
-    }
-    if let Some(b) = open {
-        if let Some(b) = b {
-            plugin.go_to_board(b);
-        }
-        plugin.ui.board_search.clear();
-        egui::Popup::close_id(ui.ctx(), egui::Id::unique("hubba-tasks-board-picker"));
-    }
+    picked
 }
 
 impl TasksPlugin {

@@ -702,16 +702,23 @@ impl TasksPlugin {
         n
     }
 
+    /// This computer's view follows a board to its new name.
+    pub(crate) fn board_renamed(&mut self, old: &str, new: &str) {
+        let mut v = self.view.get().clone();
+        v.board_renamed(old, new);
+        if v != *self.view.get() {
+            self.view.update(|view| view.board_renamed(old, new));
+        }
+    }
+
     pub(crate) fn rename_tag(&mut self, old: &str, new: &str) -> Result<model::RenamedTag, String> {
         let r = self.store.update(|b| b.rename_tag(old, new))?;
         let (ok, nk) = (model::tag_key(old), model::tag_key(&r.name));
         let v = self.view.get();
         let open = v.board.as_deref().is_some_and(|b| model::tag_key(b) == ok);
-        if open || v.is_filtered_by(old) {
+        if open || v.recent_boards.contains(&ok) || v.is_filtered_by(old) {
             self.view.update(|v| {
-                if open {
-                    v.board = Some(r.name.clone());
-                }
+                v.board_renamed(old, &r.name);
                 let mut seen = false;
                 v.filter.retain_mut(|t| {
                     let k = model::tag_key(t);
@@ -2002,6 +2009,11 @@ impl Plugin for TasksPlugin {
 
     fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         ui::show(self, ui);
+        // Whatever opened the board: the picker, a card, the search bar, an AI (T-270).
+        let open = self.view.get().board.clone();
+        if let Some(b) = open.filter(|b| !self.view.get().is_latest(b)) {
+            self.view.update(|v| v.opened(&b));
+        }
         self.sync_soon(ui.ctx());
     }
 }
@@ -2817,15 +2829,7 @@ impl TasksPlugin {
                 let old = args::required_str(&a, "name")?.to_owned();
                 let new = args::required_str(&a, "new_name")?.to_owned();
                 let n = self.store.update(|b| b.rename_board(&old, &new))?;
-                if self
-                    .view
-                    .get()
-                    .board
-                    .as_deref()
-                    .is_some_and(|c| model::tag_key(c) == model::tag_key(&old))
-                {
-                    self.view.update(|v| v.board = Some(n.clone()));
-                }
+                self.board_renamed(&old, &n);
                 Ok(json!({ "board": n }))
             }
             "delete_board" => {

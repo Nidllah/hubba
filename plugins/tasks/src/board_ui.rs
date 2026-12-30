@@ -942,10 +942,7 @@ pub fn rename_board(plugin: &mut TasksPlugin, old: &str, new: &str) -> Result<St
         return Ok(old.to_owned());
     }
     let name = plugin.store.update(|b| b.rename_board(old, new))?;
-    let shows = |b: &Option<String>| b.as_deref().is_some_and(|b| tag_key(b) == tag_key(old));
-    if shows(&plugin.view.get().board) {
-        plugin.view.update(|v| v.board = Some(name.clone()));
-    }
+    plugin.board_renamed(old, &name);
     Ok(name)
 }
 

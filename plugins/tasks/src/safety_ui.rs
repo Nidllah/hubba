@@ -973,27 +973,23 @@ pub fn empty_button(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-/// The dim red "Trash" row at the bottom of the board picker.
-pub fn trash_row(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Response {
-    let red = p.danger;
-    let dim = red.gamma_multiply(0.55);
+/// The bin at the bottom of the board picker: grey until the mouse is on it. It is there
+/// and not in the "···" next to the title, because it has the tasks of all boards.
+pub fn trash_icon(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Response {
     let id = ui.next_auto_id();
-    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let c = if hovered || on { red } else { dim };
-    let mut text = RichText::new("Trash").size(p.size.note).color(c);
-    if on {
-        text = text.bold(p);
-    }
-    let right = RichText::new(if n == 0 { String::new() } else { n.to_string() })
-        .size(p.size.small)
-        .color(if hovered { p.muted } else { dim });
-    ui.add(
-        theme::icon_row(RichText::new("🗑").size(p.size.note).color(c), text)
-            .selected(on)
-            .right_text(right)
-            .frame_when_inactive(false),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let r = ui.ctx().read_response(id);
+    let hovered = r.is_some_and(|r| r.hovered() || r.has_focus());
+    let c = if hovered || on { p.danger } else { p.muted };
+    let icon = egui::Button::selectable(on, RichText::new("🗑").size(p.size.item).color(c));
+    let r = ui.add(icon.frame_when_inactive(on).corner_radius(p.corner.button));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "Trash"));
+    let tip = match n {
+        0 => "Trash: empty".to_owned(),
+        1 => "Trash: 1 deleted task, kept for 30 days".to_owned(),
+        n => format!("Trash: {n} deleted tasks, kept for 30 days"),
+    };
+    r.on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]
