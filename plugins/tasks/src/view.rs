@@ -27,6 +27,9 @@ pub struct View {
     /// one is always open (T-59, there is no "all tasks").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
+    /// The boards opened on this computer (their [`tag_key`]), the last one first (T-270).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_boards: Vec<String>,
     /// Is Done folded (T-60): a few cards that fade out? None = the default (folded).
     /// The other columns can't be: they are as long as their cards (T-191).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +57,8 @@ pub struct View {
     pub note_drafts: std::collections::BTreeMap<u64, String>,
 }
 
+/// How many boards [`View::recent_boards`] remembers.
+const RECENT_BOARDS: usize = 20;
 /// A column's width until someone drags its edge.
 pub const NORMAL_WIDTH: f32 = 100.0;
 /// What a column's width can be set to (see [`View::widths`]).
@@ -207,6 +212,46 @@ impl View {
         *self.slot(s) = Some(sort);
     }
 
+    /// Is `board` the one opened last, as far as [`View::opened`] knows?
+    pub fn is_latest(&self, board: &str) -> bool {
+        self.recent_boards.first() == Some(&tag_key(board))
+    }
+
+    /// `board` is on screen now: first among the recent ones.
+    pub fn opened(&mut self, board: &str) {
+        let key = tag_key(board);
+        self.recent_boards.retain(|b| *b != key);
+        self.recent_boards.insert(0, key);
+        self.recent_boards.truncate(RECENT_BOARDS);
+    }
+
+    /// A board got a new name: it is still the open one, and as recent as it was.
+    pub fn board_renamed(&mut self, old: &str, new: &str) {
+        let (from, to) = (tag_key(old), tag_key(new));
+        if self.board.as_deref().is_some_and(|b| tag_key(b) == from) {
+            self.board = Some(new.to_owned());
+        }
+        if from != to && self.recent_boards.contains(&from) {
+            self.recent_boards.retain(|b| *b != to);
+            for b in &mut self.recent_boards {
+                if *b == from {
+                    b.clone_from(&to);
+                }
+            }
+        }
+    }
+
+    /// `names` with the boards opened last first; the others keep their order.
+    pub fn by_recent(&self, mut names: Vec<String>) -> Vec<String> {
+        let place = |n: &String| {
+            let key = tag_key(n);
+            let at = self.recent_boards.iter().position(|b| *b == key);
+            at.unwrap_or(usize::MAX)
+        };
+        names.sort_by_cached_key(place);
+        names
+    }
+
     /// The tags a card must have to be shown: the tag filter plus the open board.
     pub fn shown_tags(&self) -> Vec<String> {
         let mut v = self.filter.clone();
@@ -260,6 +305,35 @@ mod tests {
         v.toggle_tag("agent");
         v.click_tag("ui");
         assert_eq!(v.filter, ["ui"], "a plain click keeps just that tag");
+    }
+
+    #[test]
+    fn recent_boards_come_first() {
+        let names = || {
+            ["Garden", "Home", "Ideas", "Web"]
+                .map(str::to_owned)
+                .to_vec()
+        };
+        let mut v = View::default();
+        assert_eq!(
+            v.by_recent(names()),
+            names(),
+            "nothing opened yet: as they were"
+        );
+        for b in ["Web", "Ideas", "web"] {
+            v.opened(b);
+        }
+        assert!(v.is_latest("Web"));
+        assert_eq!(v.by_recent(names()), ["Web", "Ideas", "Garden", "Home"]);
+        v.board = Some("Web".into());
+        v.board_renamed("Ideas", "Plans");
+        assert_eq!(v.recent_boards, ["web", "plans"]);
+        assert_eq!(v.board.as_deref(), Some("Web"));
+        v.board_renamed("web", "Site");
+        assert_eq!(v.recent_boards, ["site", "plans"]);
+        assert_eq!(v.board.as_deref(), Some("Site"));
+        (0..50).for_each(|i| v.opened(&i.to_string()));
+        assert_eq!(v.recent_boards.len(), RECENT_BOARDS);
     }
 
     #[test]
