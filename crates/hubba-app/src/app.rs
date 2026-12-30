@@ -897,13 +897,20 @@ impl HubApp {
             (&NEW_TASK, "tasks"),
             (&GO_DEVICES, "devices"),
         ] {
-            if !shortcuts::pressed(ctx, s) {
+            let pressed = if *s == NEW_TASK {
+                shortcuts::pressed_anywhere(ctx, s)
+            } else {
+                shortcuts::pressed(ctx, s)
+            };
+            if !pressed {
                 continue;
             }
             let page = self.plugins.iter().position(|p| p.id() == id);
             if let Some(i) = page.filter(|&i| self.enabled(i)) {
                 self.select(i);
                 if *s == NEW_TASK {
+                    // It may be the search bar that was left.
+                    self.end_search();
                     hubba_tasks::start_new_task(ctx);
                 }
             }
@@ -1777,8 +1784,13 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
     r.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), highlighted, &h.title)
     });
-    if highlighted || r.hovered() {
+    // Only the row Enter opens is filled, so there are never two of them.
+    if highlighted {
         ui.painter().rect_filled(rect, p.corner.button, p.chip);
+    } else if r.hovered() {
+        let line = Stroke::new(1.0, p.line);
+        ui.painter()
+            .rect_stroke(rect, p.corner.button, line, egui::StrokeKind::Inside);
     }
     let left = rect.left_center() + egui::vec2(10.0, 0.0);
     ui.painter().text(
