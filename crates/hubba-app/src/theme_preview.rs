@@ -103,7 +103,7 @@ impl ThemePreview {
         Self {
             ctx,
             board: ExampleBoard::default(),
-            backdrop: Backdrop::default(),
+            backdrop: Backdrop::small(),
             theme: theme.id,
             drawn: None,
             textures: Textures {

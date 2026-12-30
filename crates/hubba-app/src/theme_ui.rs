@@ -8,6 +8,7 @@ use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, Str
 use hubba_core::theme::{self, hex, GlassAmount, Palette, Strength, Theme, ThemedText, THEMES};
 use hubba_core::JsonStore;
 
+use crate::art;
 use crate::backgrounds;
 use crate::settings::{Settings, ACCENTS};
 use crate::theme_preview::ThemePreview;
@@ -233,8 +234,7 @@ pub struct SmallPictures(Vec<(&'static str, egui::TextureHandle)>);
 impl SmallPictures {
     fn load(ctx: &egui::Context) -> Self {
         let all = THEMES.iter().filter_map(|t| {
-            let picture = image::load_from_memory(t.glass.as_ref()?.small).ok()?;
-            let picture = picture.into_rgb8();
+            let picture = art::paint(t.id, 320, || true)?;
             let size = [picture.width() as usize, picture.height() as usize];
             let image = egui::ColorImage::from_rgb(size, &picture);
             let texture = ctx.load_texture("theme-small", image, egui::TextureOptions::LINEAR);

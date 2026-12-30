@@ -1,23 +1,36 @@
 //! The picture behind the page and its frosted copy, for the themes that are drawn in glass
-//! (T-260, see `hubba_core::theme::Glass`). The picture is decoded when the theme is chosen,
-//! and blurred once, small; drawing a frame costs nothing here.
+//! (T-260, see `hubba_core::theme::Glass`). The picture is painted or decoded when the theme
+//! is chosen, and blurred once, small; drawing a frame costs nothing here.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
 use hubba_core::theme::{Glass, GlassAmount, GlassLook, Palette};
 use image::RgbImage;
 
-/// How wide the picture can be as a texture. One not much wider than the window is sharper
-/// (the graphics card skips pixels in one that is far too big) and takes less memory.
+use crate::art;
+
+/// How wide a person's own picture can be as a texture. One not much wider than the window is
+/// sharper (the graphics card skips pixels in one that is far too big) and takes less memory.
 const WIDTHS: [u32; 3] = [640, 1280, 2560];
 /// How wide the frosted copy is. It has no details left to lose.
 const FROST_W: u32 = 480;
+/// A theme's own picture is first painted this wide, which takes no time to speak of, and then
+/// again on a thread, pixel for pixel as the window needs it.
+const FIRST_W: u32 = 640;
+/// How long the window has to have kept its size before that is done again.
+const SETTLED: Duration = Duration::from_millis(200);
 
 /// The textures one window (or one preview) draws a theme's glass with.
 #[derive(Default)]
 pub struct Backdrop {
     shown: Option<Shown>,
+    /// For something small, which is drawn once and not every frame: a theme's picture is
+    /// painted at once, about as big as it is needed.
+    small: bool,
 }
 
 struct Shown {
@@ -26,6 +39,8 @@ struct Shown {
     width: u32,
     picture: TextureHandle,
     aspect: f32,
+    /// It is a theme's own, to be painted as big as the window is.
+    sharpen: Option<Sharpen>,
     small: Pixels,
     /// What the frosted copy was made for.
     amount: GlassAmount,
@@ -33,6 +48,69 @@ struct Shown {
     /// How much of the picture is hidden: what the person chose, and more if text could not
     /// be read on a picture of their own.
     hidden: f32,
+}
+
+/// Keeps a theme's picture as sharp as the screen.
+struct Sharpen {
+    /// How wide the window needs it, and since when.
+    needed: (u32, Instant),
+    /// It is being painted, this wide. Whoever paints it stops when this is dropped.
+    painting: Option<(u32, Receiver<ColorImage>, Arc<()>)>,
+    /// The width it was last painted in, or failed to.
+    tried: u32,
+}
+
+impl Sharpen {
+    /// Paint it on a thread when the window needs another size. Returns the picture when it is
+    /// done, and its width.
+    fn next(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &'static str,
+        shown: u32,
+        needed: u32,
+    ) -> Option<(u32, ColorImage)> {
+        if self.needed.0 != needed {
+            self.needed = (needed, Instant::now());
+        }
+        if let Some((width, picture, _)) = &self.painting {
+            let (width, picture) = (*width, picture.try_recv());
+            if matches!(picture, Err(TryRecvError::Empty)) {
+                return None;
+            }
+            self.painting = None;
+            // One that failed isn't tried again until the window gets another size.
+            return Some((width, picture.ok()?));
+        }
+        if self.tried == needed {
+            return None;
+        }
+        // Straight away the first time; while someone drags the window's edge it can wait.
+        let left = SETTLED.saturating_sub(self.needed.1.elapsed());
+        if shown != FIRST_W && !left.is_zero() {
+            ctx.request_repaint_after(left);
+            return None;
+        }
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let alive = Arc::new(());
+        let (wanted, ctx) = (Arc::downgrade(&alive), ctx.clone());
+        let work = move || {
+            let picture = art::paint(theme, needed, || wanted.strong_count() > 0);
+            if let Some(picture) = picture {
+                let _ = send.send(color_image(&picture));
+            }
+            drop(send);
+            ctx.request_repaint();
+        };
+        let started = std::thread::Builder::new()
+            .name("background picture".into())
+            .spawn(work);
+        self.tried = needed;
+        if started.is_ok() {
+            self.painting = Some((needed, receive, alive));
+        }
+        None
+    }
 }
 
 /// Which theme to draw in glass, and how.
@@ -53,6 +131,14 @@ impl PartialEq for Wanted<'_> {
 }
 
 impl Backdrop {
+    /// For something that is drawn once, like a preview.
+    pub fn small() -> Self {
+        Self {
+            shown: None,
+            small: true,
+        }
+    }
+
     /// `p` in glass over `window`, which has `scale` pixels per point. Loads and blurs only
     /// what changed since last time.
     pub fn dress(
@@ -66,15 +152,19 @@ impl Backdrop {
         let pixels = window.size() * scale;
         let needed = pixels.x.max(pixels.y * 16.0 / 9.0).ceil() as u32;
         let largest = ctx.input(|i| i.max_texture_side) as u32;
+        let needed = needed.clamp(1, largest);
         let fits = WIDTHS.into_iter().filter(|w| *w <= largest);
         let width = fits
             .clone()
             .find(|w| *w >= needed)
             .or(fits.max())
             .unwrap_or(WIDTHS[0]);
-        let same = |s: &Shown| s.theme == wanted.theme && s.own == wanted.own && s.width == width;
+        let same = |s: &Shown| {
+            let as_wide = s.sharpen.is_some() || s.width == width;
+            s.theme == wanted.theme && s.own == wanted.own && as_wide
+        };
         if !self.shown.as_ref().is_some_and(same) {
-            self.shown = load(ctx, p, wanted, width);
+            self.shown = load(ctx, p, wanted, width, self.small);
         }
         let Some(shown) = &mut self.shown else {
             return *p;
@@ -85,10 +175,21 @@ impl Backdrop {
             shown.frost.set(frost, TextureOptions::LINEAR);
             shown.hidden = hidden;
         }
+        let mut area = Glass::cover(window, shown.aspect);
+        if let Some(sharpen) = &mut shown.sharpen {
+            if let Some((width, picture)) = sharpen.next(ctx, wanted.theme, shown.width, needed) {
+                shown.picture.set(picture, TextureOptions::LINEAR);
+                shown.width = width;
+            }
+            // Each of its pixels on one of the screen's, or thin lines get blurry.
+            let start = (area.min.to_vec2() * scale).round() / scale;
+            let size = egui::vec2(needed as f32, art::height(needed) as f32) / scale;
+            area = Rect::from_min_size(start.to_pos2(), size);
+        }
         let glass = Glass {
             picture: shown.picture.id(),
             frost: shown.frost.id(),
-            area: Glass::cover(window, shown.aspect),
+            area,
             veil: p.bg.gamma_multiply(shown.hidden),
         };
         p.in_glass(wanted.look, wanted.amount, glass)
@@ -100,32 +201,44 @@ impl Backdrop {
     }
 }
 
-fn load(ctx: &egui::Context, p: &Palette, wanted: &Wanted, width: u32) -> Option<Shown> {
+fn color_image(picture: &RgbImage) -> ColorImage {
+    let size = [picture.width() as usize, picture.height() as usize];
+    ColorImage::from_rgb(size, picture)
+}
+
+fn load(
+    ctx: &egui::Context,
+    p: &Palette,
+    wanted: &Wanted,
+    width: u32,
+    small: bool,
+) -> Option<Shown> {
     let own = wanted.own.as_deref();
-    let picture = own
+    let own = own
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| image::load_from_memory(&bytes).ok())
-        .map(image::DynamicImage::into_rgb8)
-        // Gone or broken: the theme's own is better than none.
-        .or_else(|| {
-            Some(
-                image::load_from_memory(wanted.look.picture)
-                    .ok()?
-                    .into_rgb8(),
-            )
-        })?;
-    let picture = narrower(&picture, width).unwrap_or(picture);
+        .map(image::DynamicImage::into_rgb8);
+    let sharpen = (own.is_none() && !small).then(|| Sharpen {
+        needed: (0, Instant::now()),
+        painting: None,
+        tried: 0,
+    });
+    let width = if sharpen.is_some() { FIRST_W } else { width };
+    let picture = match own {
+        Some(own) => narrower(&own, width).unwrap_or(own),
+        // Also when their own is gone or broken: better than none.
+        None => art::paint(wanted.theme, width, || true)?,
+    };
     let aspect = picture.width() as f32 / picture.height() as f32;
     let small = Pixels::from(narrower(&picture, FROST_W).as_ref().unwrap_or(&picture));
     let (frost, hidden) = small.frost(p, wanted);
-    let size = [picture.width() as usize, picture.height() as usize];
-    let picture = ColorImage::from_rgb(size, &picture);
     Some(Shown {
         theme: wanted.theme,
         own: wanted.own.clone(),
         width,
-        picture: ctx.load_texture("background", picture, TextureOptions::LINEAR),
+        picture: ctx.load_texture("background", color_image(&picture), TextureOptions::LINEAR),
         aspect,
+        sharpen,
         small,
         amount: wanted.amount,
         frost: ctx.load_texture("frost", frost, TextureOptions::LINEAR),
@@ -360,9 +473,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // decodes whole pictures
+    #[cfg_attr(miri, ignore)] // paints whole pictures
     fn every_theme_with_glass_can_be_drawn() {
-        let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0));
+        let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(601.0, 500.0));
         for theme in theme::THEMES.iter().filter(|t| t.glass.is_some()) {
             let ctx = egui::Context::default();
             let plain = theme.palette(Color32::WHITE, Strength::Medium);
@@ -370,15 +483,55 @@ mod tests {
             let p = backdrop.dress(&ctx, &plain, &wanted(theme, 65), window, 1.0);
             let glass = p.glass.expect(theme.id);
             assert_eq!(glass.veil, Color32::TRANSPARENT, "{}", theme.id);
-            let shown = backdrop.shown.as_ref().unwrap();
-            assert_eq!(shown.width, 1280, "no bigger than the window needs");
             // Another strength keeps the textures: they are only filled again.
             let p = backdrop.dress(&ctx, &plain, &wanted(theme, 10), window, 1.0);
             let again = p.glass.unwrap();
             assert_eq!((again.picture, again.frost), (glass.picture, glass.frost));
-
-            let small = image::load_from_memory(theme.glass.as_ref().unwrap().small).unwrap();
-            assert_eq!((small.width(), small.height()), (320, 180), "{}", theme.id);
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // paints whole pictures
+    fn a_themes_picture_gets_as_sharp_as_the_window() {
+        let ctx = egui::Context::default();
+        let plain = theme::FJORD.palette(Color32::WHITE, Strength::Medium);
+        let mut backdrop = Backdrop::default();
+        let mut width_for = |size: egui::Vec2, scale: f32, wanted_width: u32| {
+            let window = Rect::from_min_size(egui::Pos2::ZERO, size);
+            let start = Instant::now();
+            loop {
+                let look = wanted(&theme::FJORD, 65);
+                let p = backdrop.dress(&ctx, &plain, &look, window, scale);
+                let shown = backdrop.shown.as_ref().unwrap();
+                if shown.width == wanted_width {
+                    let area = p.glass.unwrap().area;
+                    assert!(area.expand(0.51 / scale).contains_rect(window), "{area:?}");
+                    let pixels = area.size() * scale;
+                    let texture = shown.picture.resolution_vec2();
+                    assert!((pixels - texture).length() < 0.01, "{pixels:?} {texture:?}");
+                    let corner = area.min.to_vec2() * scale;
+                    assert!((corner - corner.round()).length() < 0.01, "{corner:?}");
+                    return;
+                }
+                assert!(start.elapsed().as_secs() < 60, "{} wide", shown.width);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        width_for(egui::vec2(801.0, 450.0), 1.0, 801);
+        // Moved to a screen with more pixels, and then made higher than it is wide.
+        width_for(egui::vec2(800.0, 450.0), 1.5, 1200);
+        width_for(egui::vec2(400.0, 603.0), 1.0, 1072);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // paints whole pictures
+    fn a_preview_is_painted_at_once() {
+        let ctx = egui::Context::default();
+        let plain = theme::FJORD.palette(Color32::WHITE, Strength::Medium);
+        let mut backdrop = Backdrop::small();
+        let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+        backdrop.dress(&ctx, &plain, &wanted(&theme::FJORD, 65), window, 1.0);
+        let shown = backdrop.shown.as_ref().unwrap();
+        assert_eq!((shown.width, shown.sharpen.is_some()), (1280, false));
     }
 }
