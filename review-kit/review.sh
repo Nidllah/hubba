@@ -20,8 +20,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KIT="${KIT:-/tmp/hubba-review}"
 BIN="${HUBBA_BIN:-$KIT/hubba}"
-RELEASE=https://github.com/Nidllah/hubba/releases/download/build-41/hubba-linux-x64
-SHA=7dd09e1b54f777425e272a4890e87411c308a3a9a62d6e9083ce4c1fbe4f6b04
+RELEASE=https://github.com/Nidllah/hubba/releases/download/build-43/hubba-linux-x64
+SHA=a832094f51269e8c44e3a7b903c8919a9c465dd166ad17d51cd55904c7e04c24
 ON="${ON:-desk}"
 SCREEN="${SCREEN:-91}" # and the two after it
 mkdir -p "$KIT/shots"
