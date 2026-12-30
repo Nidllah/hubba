@@ -5,6 +5,7 @@
 #   review.sh setup              everything: packages, hubba, data, start, first picture
 #   review.sh start | stop       both computers ("desk" and "laptop", paired)
 #   review.sh reset              throw the data away, make it again, start
+#   review.sh newcomer           a third computer, "new", with an empty hubba: the very first start
 #   review.sh shot NAME          picture of the desk computer: $KIT/shots/NAME.png
 #   review.sh click X Y [BUTTON] also: move X Y, drag X1 Y1 X2 Y2, wheel up|down [TIMES]
 #   review.sh type TEXT          also: key ctrl+k, key Escape
@@ -12,19 +13,21 @@
 #   review.sh mcp TOOL [JSON]    call one of the tools an AI has, e.g. mcp tasks_list_boards
 #   review.sh log                what hubba printed
 #
-# Put ON=laptop in front to do it on the other computer.
+# Put ON=laptop (or ON=new) in front to do it on another computer.
+# Several demos on one machine: give each its own KIT=/tmp/name and SCREEN=101 (111, 121 ...).
 # HUBBA_BIN=/path/to/hubba uses your own build instead of the released one.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KIT="${KIT:-/tmp/hubba-review}"
 BIN="${HUBBA_BIN:-$KIT/hubba}"
-RELEASE=https://github.com/Nidllah/hubba/releases/download/build-39/hubba-linux-x64
-SHA=f8ba49b4ab595f2b0adf4124d98369c09b260191b9fd9bc06bb16b5f30f33993
+RELEASE=https://github.com/Nidllah/hubba/releases/download/build-41/hubba-linux-x64
+SHA=7dd09e1b54f777425e272a4890e87411c308a3a9a62d6e9083ce4c1fbe4f6b04
 ON="${ON:-desk}"
+SCREEN="${SCREEN:-91}" # and the two after it
 mkdir -p "$KIT/shots"
 
-screen() { case "$1" in desk) echo :91 ;; laptop) echo :92 ;; *) echo "no computer '$1'" >&2; exit 1 ;; esac; }
-name() { case "$1" in desk) echo "Desk PC" ;; laptop) echo "Travel laptop" ;; esac; }
+screen() { case "$1" in desk) echo ":$SCREEN" ;; laptop) echo ":$((SCREEN + 1))" ;; new) echo ":$((SCREEN + 2))" ;; *) echo "no computer '$1'" >&2; exit 1 ;; esac; }
+name() { case "$1" in desk) echo "Desk PC" ;; laptop) echo "Travel laptop" ;; new) echo "New PC" ;; esac; }
 x() { DISPLAY="$(screen "$ON")" "$@"; }
 window() { x xdotool search --onlyvisible --name '^hubba$' | tail -n 1; }
 
@@ -81,7 +84,17 @@ start() {
   for c in desk laptop; do ON="$c" size 1440 900; done
 }
 
-stop() { quit desk; quit laptop; }
+stop() { quit desk; quit laptop; quit new; }
+
+newcomer() {
+  quit new
+  rm -rf "$KIT/new"
+  mkdir -p "$KIT/new/data"
+  echo '{"check_updates": false}' >"$KIT/new/data/settings.json"
+  run new; wait_window new
+  sleep 1; ON=new size 1440 900
+  ON=new shot newcomer
+}
 
 reset() {
   stop
@@ -134,7 +147,7 @@ setup() {
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
-  setup | start | stop | reset | shot | size | mcp) "$cmd" "$@" ;;
+  setup | start | stop | reset | newcomer | shot | size | mcp) "$cmd" "$@" ;;
   move) x xdotool mousemove "$1" "$2" ;;
   click) focus; x xdotool mousemove "$1" "$2"; sleep 0.15; x xdotool click "${3:-1}"; sleep 0.3 ;;
   drag)
