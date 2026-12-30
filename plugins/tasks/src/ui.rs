@@ -733,7 +733,7 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .id(egui::Id::unique("hubba-tasks-board-picker"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_min_width(240.0);
+            let mock = std::env::var("HUBBA_V").unwrap_or_default();
             // egui's menus squeeze buttons to 2 px of side padding, which put the
             // selected board's name right on the edge of its pill (T-67). Give every
             // row, the field and Trash the same inset so their text lines up.
@@ -751,7 +751,29 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             };
             let widest = boards.iter().map(|b| wide(count(&b.name)));
             let widest = widest.fold(0.0, f32::max);
-            if boards.len() > 5 {
+            // As wide as the longest name needs, within reason.
+            let names = boards.iter().map(|b| {
+                let t = RichText::new(&b.name).bold(p);
+                let t: egui::WidgetText = t.into();
+                let g = t.into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Button,
+                );
+                g.size().x + if b.private { 24.0 } else { 0.0 }
+            });
+            let names = names.fold(0.0, f32::max);
+            let fit = (names + widest + 2.0 * PICKER_PAD + 60.0).clamp(220.0, 340.0);
+            if mock.ends_with('2') {
+                ui.spacing_mut().item_spacing.y = 2.0;
+            }
+            match mock.as_str() {
+                "0" => ui.set_min_width(240.0),
+                "C" => ui.set_width(280.0),
+                _ => ui.set_width(fit),
+            }
+            if boards.len() > if mock.starts_with('B') { 9 } else { 5 } {
                 ui.add(
                     TextEdit::singleline(&mut st.board_search)
                         .hint_text("Find board…")
