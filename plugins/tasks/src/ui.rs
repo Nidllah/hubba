@@ -734,6 +734,9 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             let mock = std::env::var("HUBBA_V").unwrap_or_default();
+            if mock.parse::<u8>().is_ok_and(|n| n > 0) {
+                return crate::mock::show(ui, p, &mock);
+            }
             // egui's menus squeeze buttons to 2 px of side padding, which put the
             // selected board's name right on the edge of its pill (T-67). Give every
             // row, the field and Trash the same inset so their text lines up.

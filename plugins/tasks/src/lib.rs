@@ -19,6 +19,7 @@ mod glide;
 mod images;
 mod keys;
 mod links;
+mod mock;
 mod model;
 mod notes_ui;
 pub mod phone;
