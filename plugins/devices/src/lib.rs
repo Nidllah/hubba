@@ -2186,6 +2186,7 @@ mod end_to_end {
                 .iter()
                 .any(|n| n.text.contains("doesn't let this one open links"))
         });
+        assert_eq!(a.status().failed_link.url, "https://example.org");
         assert!(!opened().iter().any(|u| u.contains("example.org")));
 
         // Send a 3 MB file (several chunks) from A to B.
@@ -2538,6 +2539,9 @@ mod end_to_end {
         });
         pair(&a, &b, &a_id, &b_id);
 
+        // Connected for a while: it was last seen when it went, not when it came (T-258).
+        std::thread::sleep(Duration::from_millis(2100));
+        let gone = hubba_core::time::now_unix();
         drop(b);
         let start = Instant::now();
         while sb_view(&a, &b_id, |d| d.connected) {
@@ -2545,6 +2549,7 @@ mod end_to_end {
             a.heartbeat();
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(sb_view(&a, &b_id, |d| d.last_seen >= gone));
         a.send(Command::Unpair(b_id.clone()));
         wait_for(&a, &a, "unpaired on A", |_, _| {
             !sb_view(&a, &b_id, |d| d.paired)

@@ -17,8 +17,8 @@ use crate::battery::Battery;
 use crate::commands::{self, Run};
 use crate::model::{human_size, Access, Script};
 use crate::service::{
-    Command, Compat, DeviceView, Notice, Pairing, Service, Status, TransferState, TransferView,
-    Whereabouts,
+    Command, Compat, DeviceView, FailedLink, Notice, Pairing, Service, Status, TransferState,
+    TransferView, Whereabouts,
 };
 use crate::wire::ScriptInfo;
 
@@ -56,6 +56,9 @@ pub struct UiState {
     pub stop_trusting: bool,
     /// "Open link there" field: (device id, what is typed).
     link: (String, String),
+    /// The link sent last, as `link`, and [`FailedLink::count`] then: it goes back in the
+    /// field if it couldn't be opened.
+    link_sent: Option<(String, String, u64)>,
     /// "Add a command" form: name and what to run.
     new_script: (String, String),
     /// The "Advanced" fold in this computer's settings is open (T-70).
@@ -81,6 +84,19 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// Put the link that was sent back in its field if it couldn't be opened, unless
+    /// something else is written there by now.
+    fn link_back(&mut self, failed: &FailedLink) {
+        let ours = |(device, url, count): &mut (String, String, u64)| {
+            failed.count > *count && *device == failed.device && *url == failed.url
+        };
+        if let Some((device, url, _)) = self.link_sent.take_if(ours) {
+            if self.link.1.trim().is_empty() {
+                self.link = (device, url);
+            }
+        }
+    }
+
     /// Open a paired device's page (from the global search).
     pub fn open_device(&mut self, id: &str) {
         self.go_to_location(id);
@@ -319,7 +335,7 @@ fn side_panel(
                             }
                             View::Device(id) => {
                                 if let Some(d) = st.devices.iter().find(|d| d.id == id) {
-                                    close = device_page(ui, p, d, st_ui, send);
+                                    close = device_page(ui, p, st, d, st_ui, send);
                                 }
                             }
                             View::List | View::Files(_) | View::Networks => {}
@@ -495,9 +511,11 @@ fn list(
     let paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
     if paired.is_empty() {
         ui.label(
-            RichText::new(
-                "No paired devices yet. Open hubba on your other computer, then pair with it below.",
-            )
+            RichText::new(if is_hiding(st) {
+                "No paired devices yet."
+            } else {
+                "No paired devices yet. Open hubba on your other computer, then pair with it below."
+            })
             .color(p.muted),
         );
     }
@@ -514,6 +532,7 @@ fn list(
     theme::section_label(ui, p, "Found on this network");
     ui.add_space(4.0);
     let found: Vec<&DeviceView> = st.devices.iter().filter(|d| !d.paired).collect();
+    let hiding = is_hiding(st);
     if found.is_empty() {
         let text = match st.whereabouts() {
             Some((Whereabouts::Trusted, _)) => "Looking for other computers running hubba…",
@@ -527,6 +546,14 @@ fn list(
         ui.add_space(6.0);
     }
     ui.add_space(4.0);
+    if hiding {
+        // Nothing to search for until the person trusts the network.
+        let link = "Choose which networks hubba may use";
+        if theme::text_button_first(ui, link, p.size.note, theme::Tone::Link).clicked() {
+            st_ui.view = View::Networks;
+        }
+        return;
+    }
     let mut refresh_fits = true;
     ui.horizontal(|ui| {
         if st_ui.show_address {
@@ -573,6 +600,14 @@ fn list(
             });
         });
     }
+}
+
+/// Is this computer only on networks the person doesn't trust (or hasn't answered about)?
+fn is_hiding(st: &Status) -> bool {
+    matches!(
+        st.whereabouts(),
+        Some((Whereabouts::New | Whereabouts::NotTrusted, _))
+    )
 }
 
 fn refresh_button(ui: &mut egui::Ui, p: &Palette, st_ui: &mut UiState, send: &dyn Fn(Command)) {
@@ -1181,6 +1216,7 @@ fn line(ui: &mut egui::Ui, p: &Palette) {
 fn device_page(
     ui: &mut egui::Ui,
     p: &Palette,
+    st: &Status,
     d: &DeviceView,
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
@@ -1243,7 +1279,7 @@ fn device_page(
         line(ui, p);
 
         ui.add_space(8.0);
-        link_row(ui, d, st_ui, send);
+        link_row(ui, d, &st.failed_link, st_ui, send);
         ui.add_space(8.0);
         line(ui, p);
 
@@ -1428,7 +1464,14 @@ fn files_rows(
 }
 
 /// "Open link there": a link typed or pasted here opens in that device's browser.
-fn link_row(ui: &mut egui::Ui, d: &DeviceView, st_ui: &mut UiState, send: &dyn Fn(Command)) {
+fn link_row(
+    ui: &mut egui::Ui,
+    d: &DeviceView,
+    failed: &FailedLink,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    st_ui.link_back(failed);
     let mut text = if st_ui.link.0 == d.id {
         st_ui.link.1.clone()
     } else {
@@ -1466,8 +1509,10 @@ fn link_row(ui: &mut egui::Ui, d: &DeviceView, st_ui: &mut UiState, send: &dyn F
             b = b.on_disabled_hover_text("Only web links (http or https) can be opened");
         }
         if enabled && valid && (b.clicked() || entered) {
-            send(Command::OpenLink(d.id.clone(), text.trim().to_owned()));
+            let url = text.trim().to_owned();
+            send(Command::OpenLink(d.id.clone(), url.clone()));
             st_ui.link = Default::default();
+            st_ui.link_sent = Some((d.id.clone(), url, failed.count));
         }
     });
 }
@@ -2518,6 +2563,44 @@ fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Co
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn a_link_that_could_not_be_opened_is_back_in_its_field() {
+        let failed = |count, device: &str, url: &str| FailedLink {
+            count,
+            device: device.into(),
+            url: url.into(),
+        };
+        let sent = || UiState {
+            link_sent: Some(("deck".into(), "a.se".into(), 1)),
+            ..Default::default()
+        };
+        let mut st = sent();
+        // An earlier failure, another device, a link an AI sent.
+        for f in [
+            failed(1, "deck", "a.se"),
+            failed(2, "pc", "a.se"),
+            failed(2, "deck", "b.se"),
+        ] {
+            st.link_back(&f);
+            assert_eq!(st.link.1, "");
+        }
+        st.link_back(&failed(2, "deck", "a.se"));
+        assert_eq!(st.link, ("deck".to_owned(), "a.se".to_owned()));
+        // Once only, and never over something else.
+        st.link = Default::default();
+        st.link_back(&failed(2, "deck", "a.se"));
+        assert_eq!(st.link.1, "");
+        let mut st = sent();
+        st.link = ("deck".into(), "new".into());
+        st.link_back(&failed(2, "deck", "a.se"));
+        assert_eq!(st.link.1, "new");
     }
 }
 

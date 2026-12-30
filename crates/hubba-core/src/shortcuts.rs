@@ -341,7 +341,30 @@ pub fn pressed(ctx: &Context, s: &Shortcut) -> bool {
     if !ctx.input(any) || (!s.while_typing && ctx.egui_wants_keyboard_input()) || capturing(ctx) {
         return false;
     }
-    let keys = keys_of(ctx, s);
+    take(ctx, &keys_of(ctx, s))
+}
+
+/// Like [`pressed`], for a command that may have any keys ("N") but starts something new:
+/// keys that can't type or edit text ("Ctrl+N") work in a text field too. Not in a window
+/// on top, which has to be answered first.
+pub fn pressed_anywhere(ctx: &Context, s: &Shortcut) -> bool {
+    if !ctx.egui_wants_keyboard_input() {
+        return pressed(ctx, s);
+    }
+    if capturing(ctx) || ctx.memory(|m| m.top_modal_layer().is_some()) {
+        return false;
+    }
+    let typing = Shortcut {
+        while_typing: true,
+        ..*s
+    };
+    let mut keys = keys_of(ctx, s);
+    keys.retain(|k| k.allowed_for(&typing).is_ok());
+    take(ctx, &keys)
+}
+
+/// Were any of `keys` pressed? Uses the key press up.
+fn take(ctx: &Context, keys: &[Keys]) -> bool {
     ctx.input_mut(|i| {
         let before = i.events.len();
         i.events.retain(|e| {
@@ -475,6 +498,39 @@ mod tests {
         for bad in ["", "Ctrl", "Ctrl+", "K+Ctrl", "Ctrl+Banana", "ShiftLeft"] {
             assert_eq!(Keys::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn a_command_from_anywhere_works_while_typing_unless_its_keys_type() {
+        const NEW: Shortcut = cmd("hubba.new", &["Ctrl+N", "N"], false);
+        let ctx = Context::default();
+        let mut text = String::new();
+        let mut frame = |events, focus: bool, ask: &dyn Fn(&Context) -> bool| {
+            let mut hit = false;
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                hit = ask(ui.ctx());
+                let field = ui.text_edit_singleline(&mut text);
+                if focus {
+                    field.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            hit
+        };
+        let anywhere = |c: &Context| pressed_anywhere(c, &NEW);
+        let ctrl_n = || vec![k("Ctrl+N").press()];
+        let n = || vec![k("N").press()];
+        assert!(frame(ctrl_n(), false, &anywhere));
+        assert!(frame(n(), true, &anywhere));
+        // Now the field has the cursor.
+        assert!(!frame(ctrl_n(), true, &|c| pressed(c, &NEW)));
+        assert!(!frame(n(), true, &anywhere));
+        assert!(frame(ctrl_n(), true, &anywhere));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::glide::{Glide, Way};
 use crate::links;
 use crate::model::{
     claude_prompt, parse_tags, tag_key, Board, Kind, Note, Priority, Sort, Status, TagInfo, Task,
-    Version, DAYS_LONG, DAYS_SHOWN, TAG_COLORS,
+    Version, DAYS_LONG, DAYS_SHOWN, DEFAULT_BOARD, TAG_COLORS,
 };
 use crate::sync;
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE, PANEL_RANGE};
@@ -47,7 +47,7 @@ pub struct UiState {
     draft: Draft,
     pub safety: crate::safety_ui::Safety,
     /// The task whose "changed on two devices" dialog is open.
-    conflict: Option<u64>,
+    pub(crate) conflict: Option<u64>,
     pictures: crate::pictures_ui::Pictures,
     /// The task panel's "?" box is open.
     /// The "?" whose box is open: its name in [`View::help_seen`].
@@ -425,6 +425,9 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     if plugin.ui.selected.is_none() && crate::pictures_ui::picture_arrives(ui.ctx()) {
         crate::safety_ui::notice(plugin, ui.ctx(), "Open a task first to add a picture to it");
     }
+    if plugin.ui.pictures.nothing_to_paste(ui.ctx()) {
+        crate::safety_ui::notice(plugin, ui.ctx(), "There is no picture on the clipboard");
+    }
 
     // Narrow page: one column at a time, and the task panel slides in over the board
     // instead of taking room from it (T-57). Decided from the whole page width, so
@@ -525,13 +528,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
         };
         match choice {
             Some(Choice::Keep(keep)) => {
-                let by = plugin.device_name();
-                if let Err(e) = plugin
-                    .store
-                    .update(|b| crate::sync::resolve(b, id, keep, &by))
-                {
-                    eprintln!("hubba: {e}");
-                }
+                crate::safety_ui::settle(plugin, ui.ctx(), id, keep);
                 plugin.ui.conflict = None;
                 plugin.ui.external_change = true;
             }
@@ -718,8 +715,8 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             };
             board_title(ui, p, b, page)
         }
-        // No board yet (no tasks either): the first task makes one.
-        None => RichText::new("Tasks ⏷").size(p.size.page).title(p).into(),
+        // No board yet (no tasks either): the first task makes this one.
+        None => board_title(ui, p, DEFAULT_BOARD, ""),
     };
     let btn = ui
         .add(
@@ -790,6 +787,10 @@ fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
                 r.response.on_hover_text(waiting_text(waiting))
             };
+            if boards.is_empty() {
+                // Made with the first task, but already the one that is open.
+                let _ = row(ui, DEFAULT_BOARD, 0, true);
+            }
             for b in boards {
                 if !q.is_empty() && !b.name.to_lowercase().contains(&q) {
                     continue;
@@ -3263,16 +3264,23 @@ fn tag_picker(
                             .size(p.size.small)
                             .color(p.muted),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        for t in others {
-                            if tag_button(ui, p, &t.name, t.color).clicked() {
-                                let mut v = task.tags.clone();
-                                v.push(t.name.clone());
-                                out = Some(v);
-                            }
-                        }
-                    });
+                    // The field under them stays in sight, however many they are.
+                    let room = ui.ctx().content_rect().height() / 2.0 - 110.0;
+                    ScrollArea::vertical()
+                        .max_height(room.clamp(90.0, 360.0))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                                for t in others {
+                                    if tag_button(ui, p, &t.name, t.color).clicked() {
+                                        let mut v = task.tags.clone();
+                                        v.push(t.name.clone());
+                                        out = Some(v);
+                                    }
+                                }
+                            });
+                            hubba_core::focus::follow(ui);
+                        });
                     ui.separator();
                 }
                 let field = ui.add(
@@ -3388,6 +3396,9 @@ pub(crate) fn settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     });
 }
 
+/// How many lines of a task's title show at once in its panel.
+const TITLE_LINES: f32 = 5.0;
+
 fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let Some(id) = plugin.ui.selected else { return };
     let Some(task) = plugin.board().get(id).cloned() else {
@@ -3395,7 +3406,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     };
 
     let typing = edit::typing(ui.ctx());
-    if plugin.ui.draft.id != Some(id) || (plugin.ui.external_change && !typing) {
+    let opened = plugin.ui.draft.id != Some(id);
+    if opened || (plugin.ui.external_change && !typing) {
         let saved_note = plugin.view.get().note_drafts.get(&id);
         plugin.ui.draft.load(&task, saved_note);
         plugin.ui.external_change = false;
@@ -3435,17 +3447,27 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             }
         });
     });
-    let title = ui.add(
-        // Multiline so long titles wrap; Enter doesn't add a line break.
-        // Its own id per task, so Ctrl+Z never brings in another task's text.
-        TextEdit::multiline(&mut draft.title)
-            .id_salt(("task-title", id))
-            .desired_rows(1)
-            .return_key(None)
-            .font(p.title_font(p.size.task))
-            .frame(Frame::NONE)
-            .desired_width(f32::INFINITY),
-    );
+    // A very long one scrolls, so there is always room for the rest of the task.
+    let font = p.title_font(p.size.task);
+    let row_height = ui.fonts_mut(|f| f.row_height(&font));
+    let title = ScrollArea::vertical()
+        .id_salt(("task-title-scroll", id))
+        .max_height(row_height * TITLE_LINES)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(
+                // Multiline so long titles wrap; Enter doesn't add a line break.
+                // Its own id per task, so Ctrl+Z never brings in another task's text.
+                TextEdit::multiline(&mut draft.title)
+                    .id_salt(("task-title", id))
+                    .desired_rows(1)
+                    .return_key(None)
+                    .font(font)
+                    .frame(Frame::NONE)
+                    .desired_width(f32::INFINITY),
+            )
+        })
+        .inner;
     if title.gained_focus() {
         draft.title_before.clone_from(&draft.title);
     }
@@ -3483,6 +3505,11 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut removed_step: Option<String> = None;
     let mut removed_ai_note: Option<String> = None;
     let mut answered = false;
+    if opened {
+        // Every task is read from its top, however far down the last one was.
+        let id = ui.make_persistent_id(egui::IdSalt::new("task-detail-body"));
+        egui::scroll_area::State::default().store(ui.ctx(), id);
+    }
     let out = ScrollArea::vertical()
         .id_salt("task-detail-body")
         .auto_shrink([false, false])
@@ -3739,8 +3766,6 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
     if follow.is_some() {
         plugin.ui.selected = follow;
-        // The other task is read from its top.
-        egui::scroll_area::State::default().store(ui.ctx(), out.id);
     }
     let now = out.state.clamped_offset().y > 0.5;
     if now != scrolled {
@@ -3962,6 +3987,44 @@ mod tests {
             assert!(waits(&p), "undone");
             assert_eq!(p.board().get(1).unwrap().notes.len(), 1);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The next task opens at its top, however far down the last one was read (T-258).
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn another_task_opens_at_its_top() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("task-top");
+        let ctx = egui::Context::default();
+        for id in [1, 2] {
+            p.store.update(|b| {
+                b.get_mut(id).unwrap().description = "line\n".repeat(200);
+            });
+        }
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        let down = |ctx: &egui::Context| {
+            let id = egui::Id::unique("task-detail-scrolled");
+            ctx.data(|d| d.get_temp::<bool>(id)) == Some(true)
+        };
+        assert!(!down(&ctx));
+        let over = egui::Event::PointerMoved(egui::pos2(1050.0, 600.0));
+        frame(&mut p, &ctx, vec![over]);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -900.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut p, &ctx, vec![wheel]);
+        for _ in 0..30 {
+            frame(&mut p, &ctx, vec![]);
+        }
+        assert!(down(&ctx), "the same task stays where it was");
+        p.ui.selected = Some(2);
+        frame(&mut p, &ctx, vec![]);
+        assert!(!down(&ctx));
         let _ = std::fs::remove_dir_all(dir);
     }
 

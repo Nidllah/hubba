@@ -735,6 +735,16 @@ pub struct Notice {
     pub about: Option<String>,
 }
 
+/// The last link that couldn't be opened on another device.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FailedLink {
+    /// How many there have been: a new number is a new failure.
+    pub count: u64,
+    pub device: String,
+    /// As it was typed.
+    pub url: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub running: bool,
@@ -752,6 +762,7 @@ pub struct Status {
     pub not_synced: usize,
     /// Short messages for the user ("Desktop declined pairing"), newest last.
     pub notices: Vec<Notice>,
+    pub failed_link: FailedLink,
     /// Last clipboard text that came from another device: that notice, for the page.
     pub last_clipboard_from: Option<Notice>,
     /// The paired device controlling this computer's mouse and keyboard right now
@@ -1045,6 +1056,8 @@ impl Service {
             routes: Arc::default(),
             capture: None,
             sent_commands: HashMap::new(),
+            sent_links: HashMap::new(),
+            failed_link: FailedLink::default(),
             command_results: Vec::new(),
             remote_files: HashMap::new(),
             listings: HashMap::new(),
@@ -1729,6 +1742,9 @@ struct Core {
     capture: Option<input::Capture>,
     /// Commands we sent and wait to hear back about: id -> (device id, name, what).
     sent_commands: HashMap<u64, (String, String, String)>,
+    /// The links among them: the device, and the link as it was typed.
+    sent_links: HashMap<u64, (String, String)>,
+    failed_link: FailedLink,
     command_results: Vec<CommandResult>,
     /// Answers to agents' folder listings (`browse.json`).
     browse_results: JsonStore<BrowseResults>,
@@ -1923,7 +1939,10 @@ impl Core {
         }
         self.shared.stop();
         self.save_queue();
-        for (id, l) in &self.links {
+        let links = std::mem::take(&mut self.links);
+        let here: Vec<&str> = links.keys().map(String::as_str).collect();
+        self.seen_until_now(&here);
+        for (id, l) in &links {
             self.chats.gone(id);
             let _ = l.tx.send(LinkCmd::Close);
         }
@@ -2454,9 +2473,27 @@ impl Core {
         spawn("hubba-link", move || link::run_outgoing(s, addr, expect));
     }
 
+    /// These were connected until now: "last seen" counts from here, not from when they
+    /// connected.
+    fn seen_until_now(&mut self, peers: &[&str]) {
+        let now = now_unix();
+        self.settings.update_if(|s| {
+            let mut any = false;
+            for d in &mut s.paired {
+                if peers.contains(&d.id.as_str()) {
+                    d.last_seen = now;
+                    any = true;
+                }
+            }
+            (any, ())
+        });
+    }
+
     /// A link is gone (closed, failed, or dropped by us): forget what it knew.
     fn forget_link(&mut self, peer: &str) {
-        self.links.remove(peer);
+        if self.links.remove(peer).is_some() {
+            self.seen_until_now(&[peer]);
+        }
         self.forget_told(peer, "lost the connection to the device");
         for t in &mut self.transfers {
             if t.key.peer == peer && !t.state.finished() {
@@ -2474,6 +2511,17 @@ impl Core {
     /// Forget all a device told us, and stop what is going on with it: it's gone, or not
     /// paired any more (`why`).
     fn forget_told(&mut self, peer: &str, why: &str) {
+        let mut unanswered: Vec<u64> = (self.sent_links.iter())
+            .filter(|(_, (to, _))| to == peer)
+            .map(|(id, _)| *id)
+            .collect();
+        unanswered.sort_unstable();
+        for id in unanswered {
+            self.link_answered(id, false);
+            if let Some((_, device, what)) = self.sent_commands.remove(&id) {
+                self.record_result(peer, device, what, false, why.to_owned());
+            }
+        }
         self.chats.gone(peer);
         self.remote_commands.remove(peer);
         self.remote_links.remove(peer);
@@ -2921,6 +2969,7 @@ impl Core {
             Msg::OpenLink { id, url } if paired => self.open_for(peer, id, &url),
             Msg::CommandResult { id, ok, message } => {
                 if self.sent_commands.get(&id).is_some_and(|c| c.0 == peer) {
+                    self.link_answered(id, ok);
                     if let Some((_, device, what)) = self.sent_commands.remove(&id) {
                         self.record_result(&peer, device, what, ok, message);
                     }
@@ -4019,6 +4068,7 @@ impl Core {
                 break;
             };
             self.sent_commands.remove(&oldest);
+            self.sent_links.remove(&oldest);
         }
         cid
     }
@@ -4113,27 +4163,48 @@ impl Core {
             return;
         }
         let device = self.name_of(&id);
-        let url = match links::normalize(&url) {
+        let typed = url;
+        let url = match links::normalize(&typed) {
             Ok(u) => u,
             Err(e) => {
+                self.link_failed(&id, typed);
                 self.notice_about(&id, format!("Can't send that link: {e}."));
                 return;
             }
         };
         let what = format!("Open {}", links::short(&url));
         if !self.links.contains_key(&id) {
+            self.link_failed(&id, typed);
             self.record_result(&id, device.clone(), what, false, "not connected".into());
             self.notice_about(&id, format!("{device} is not connected."));
             return;
         }
         if !self.remote_links.contains_key(&id) {
+            self.link_failed(&id, typed);
             let msg = "update hubba on that computer to open links there".to_string();
             self.record_result(&id, device, what, false, msg);
             return;
         }
         let cid = self.remember_sent(&id, &device, &what);
+        self.sent_links.insert(cid, (id.clone(), typed));
         self.send_to(&id, Msg::OpenLink { id: cid, url });
         self.notice_about(&id, format!("Sent \"{what}\" to {device}…"));
+    }
+
+    /// The device said whether it opened a link we sent, if `id` is one.
+    fn link_answered(&mut self, id: u64, ok: bool) {
+        if let Some((peer, url)) = self.sent_links.remove(&id).filter(|_| !ok) {
+            self.link_failed(&peer, url);
+        }
+    }
+
+    /// Tell the page, so the person doesn't have to find the link again.
+    fn link_failed(&mut self, device: &str, url: String) {
+        self.failed_link = FailedLink {
+            count: self.failed_link.count + 1,
+            device: device.to_owned(),
+            url,
+        };
     }
 
     /// A paired device asked us to open a link.
@@ -4653,6 +4724,7 @@ impl Core {
             problems,
             not_synced: self.not_synced.len(),
             notices: self.notices.clone(),
+            failed_link: self.failed_link.clone(),
             last_clipboard_from: self.last_clipboard_from.clone(),
             controlled_by: self
                 .controlled_by
