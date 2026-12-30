@@ -20,6 +20,31 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.43 (2026-12-30)
+
+### Features
+
+- **Glass in all six themes.** Cards, columns and the sidebar are frosted glass over a picture.
+  - Each theme has a picture of its own. hubba dark and hubba light look the same as before.
+- **You decide how much glass.** Settings → Appearance has a Background and a Glass slider for each theme.
+  - Reset takes a slider back to where it was from the start.
+- **Your own picture behind hubba.** Pick one for each theme with "Own picture…".
+  - "Theme's picture" brings the old one back.
+  - A picture that would make text hard to read is toned down.
+- **Your AI can change the look too.** Ask it for more glass, less background or another picture.
+
+### Improvements
+
+- **A smaller menu for boards.** It is only as wide as the names need.
+  - The three boards you used last are on top, and an arrow shows the rest.
+  - New board and the trash are at the bottom.
+- **Small grey text is easier to read.** This goes for the six themes with glass.
+
+### Bug fixes
+
+- **Files stop for good when you unpair.** One could look like it was waiting forever, now it says it stopped.
+  - A half file could also be left in the download folder.
+
 ## 0.2.42 (2026-12-30)
 
 ### Features

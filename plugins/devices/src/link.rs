@@ -521,6 +521,10 @@ fn run(
     if let Err(e) = &why {
         eprintln!("hubba devices: link to {addr} ended: {e}");
     }
+    // The link may end before it hears about it: a half file must not be left behind.
+    if !shared.is_trusted(&link.peer) {
+        link.not_paired();
+    }
     let _ = shared.input.send(InputIn::Gone(peer_id.clone()));
     tls.close(Duration::from_secs(if why.is_ok() { 10 } else { 1 }));
     let _ = shared.events.send(Event::Down {

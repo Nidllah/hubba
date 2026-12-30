@@ -2654,6 +2654,18 @@ mod end_to_end {
             }
             let stopped = |s: &Status| matches!(state(s), Some(TransferState::Failed(_)));
             wait_for(&a, &b, "stopped", |sa, sb| stopped(sa) && stopped(sb));
+            // And it stays so, also when news from before the unpairing comes in late.
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                let (sa, sb) = (a.status(), b.status());
+                assert!(
+                    stopped(&sa) && stopped(&sb),
+                    "{:?} {:?}",
+                    state(&sa),
+                    state(&sb)
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
             // The part that came is gone too.
             wait_for(&a, &b, "nothing left", |_, _| {
                 std::fs::read_dir(&into).map_or(0, Iterator::count) == 0

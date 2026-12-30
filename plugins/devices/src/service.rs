@@ -3111,6 +3111,11 @@ impl Core {
     }
 
     fn on_transfer(&mut self, u: TransferUpdate) {
+        // Sent just before the link heard that the device was unpaired: the file has
+        // stopped, and would look like it's on its way (or waiting) forever.
+        if !u.state.finished() && !self.shared.is_paired(&u.key.peer) {
+            return;
+        }
         let peer_name = self.name_of(&u.key.peer);
         if u.state.finished() && !u.key.incoming {
             self.unqueue(&u.key);
