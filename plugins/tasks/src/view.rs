@@ -59,6 +59,11 @@ pub struct View {
     /// nothing is lost; added to the task when you leave it (or at the next start).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub note_drafts: std::collections::BTreeMap<u64, String>,
+    /// Those of [`Self::note_drafts`] whose task was closed with Esc, which never sends
+    /// anything (T-261): they wait on their card until the task is opened and left in
+    /// another way.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub kept_drafts: std::collections::BTreeSet<u64>,
 }
 
 /// The boards in the sidebar (T-273), by their [`tag_key`]. It never changes by itself
@@ -227,11 +232,38 @@ pub fn share_room(widths: &[f32], room: f32, min: f32) -> Vec<f32> {
 }
 
 impl View {
+    /// What is written in a task's note field so far. Nothing there: no draft.
+    pub fn set_draft(&mut self, id: u64, text: &str) {
+        if text.trim().is_empty() {
+            self.drop_draft(id);
+        } else {
+            self.note_drafts.insert(id, text.to_owned());
+        }
+    }
+
+    pub fn drop_draft(&mut self, id: u64) {
+        self.note_drafts.remove(&id);
+        self.kept_drafts.remove(&id);
+    }
+
+    /// The unfinished note that waits on a task's card (see [`Self::kept_drafts`]).
+    pub fn kept_draft(&self, id: u64) -> Option<&str> {
+        let kept = self.kept_drafts.contains(&id);
+        self.note_drafts
+            .get(&id)
+            .filter(|_| kept)
+            .map(String::as_str)
+    }
+
     /// Tasks got new numbers, old to new: their unfinished notes stay with them.
     pub fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
         self.note_drafts = std::mem::take(&mut self.note_drafts)
             .into_iter()
             .map(|(id, text)| (moved.get(&id).copied().unwrap_or(id), text))
+            .collect();
+        self.kept_drafts = std::mem::take(&mut self.kept_drafts)
+            .into_iter()
+            .map(|id| moved.get(&id).copied().unwrap_or(id))
             .collect();
     }
 

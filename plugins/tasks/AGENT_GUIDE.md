@@ -112,8 +112,9 @@ Ask yourself one thing: can I go on without an answer?
 What happens then:
 - The card stands out with your name and your question, and the column says "1 waiting for you". The number is in hubba's sidebar too, whatever board is open, and a quiet notification shows your question when the person isn't in hubba. (It is a note that starts with "Waiting for you:". One you write yourself works the same way.)
 - Any newer note takes the question off the card, and so does finishing the task. Did the person answer, in the chat or anywhere else? Write the answer in a note at once, or the card keeps asking. Need them again later? Ask again.
-- The person can press *Answered* on the card. That says that they answered, not what: the task then has `person_answered`, and the log a note "Answered" by "me". Look for the answer in the task, its notes and your chat. Found nothing? Ask again, don't guess.
+- The person answers with *Answer* on the card, which leads to the task's notes, or presses *Already answered*. The second only says that they answered, not what: the task then has `person_answered`, and the log a note "Answered" by "me". Look for the answer in the task, its notes and your chat. Found nothing? Ask again, don't guess.
 - Back in a project: tasks_list_tasks shows `waiting_for_person` on every task still waiting. A question that is gone was answered: read the newest notes with tasks_get_task.
+- Once the task is in Done, its card shows what they answered and the first sentence of your last note. So end with a note that says what came of their choice.
 
 ### Keep the board true without being asked
 

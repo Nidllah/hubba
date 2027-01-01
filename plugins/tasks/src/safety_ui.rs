@@ -187,9 +187,18 @@ fn ask(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
 
 /// Remove for real and show the "Undo" notice.
 fn run(plugin: &mut TasksPlugin, ctx: &egui::Context, r: Removal) {
-    if matches!(r, Removal::Task(_) | Removal::Board(_)) {
-        // An unfinished note goes along to the trash, without a notice of its own.
-        crate::ui::add_note_drafts(plugin, None);
+    // An unfinished note goes along to the trash, without a notice of its own. One in
+    // another task that is open stays where it is.
+    let goes_along = |id: &u64| match &r {
+        Removal::Task(gone) => gone == id,
+        Removal::Board(name) => {
+            let b = plugin.board();
+            b.get(*id).is_some_and(|t| b.on_board(t, &tag_key(name)))
+        }
+        _ => false,
+    };
+    if let Some(open) = plugin.ui.selected.filter(goes_along) {
+        crate::ui::add_note_drafts(plugin, &[open]);
     }
     let undo = match r {
         Removal::Task(id) => plugin.store.update(|b| b.remove(id)).map(|t| {
@@ -1117,33 +1126,107 @@ pub(crate) mod tests {
         undo(p, &egui::Context::default(), u);
     }
 
+    fn notes(p: &TasksPlugin, id: u64) -> usize {
+        p.board().get(id).unwrap().notes.len()
+    }
+
+    fn draft(p: &TasksPlugin, id: u64) -> Option<&str> {
+        p.view.get().note_drafts.get(&id).map(String::as_str)
+    }
+
     #[test]
     fn a_note_left_unfinished_is_added_and_undo_puts_it_back() {
         let (dir, mut p) = plugin("note-undo");
         let ctx = egui::Context::default();
-        let notes = |p: &TasksPlugin, id| p.board().get(id).unwrap().notes.len();
         p.ui.selected = Some(1);
         frame(&mut p, &ctx, vec![]);
-        p.view
-            .update(|v| v.note_drafts.insert(1, "half a thou".into()));
-        // Esc closes the task, like the ✕.
-        let esc = egui::Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(&mut p, &ctx, vec![esc]);
-        assert_eq!((p.ui.selected, notes(&p, 1)), (None, 1));
+        p.view.update(|v| v.set_draft(1, "half a thou"));
+        // The ✕.
+        p.ui.selected = None;
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!(notes(&p, 1), 1);
         undo_toast(&mut p);
         assert_eq!((p.ui.selected, notes(&p, 1)), (Some(1), 0));
         frame(&mut p, &ctx, vec![]);
-        assert_eq!(p.view.get().note_drafts[&1], "half a thou");
+        assert_eq!(draft(&p, 1), Some("half a thou"));
         // Opening another task leaves the first one too.
         p.ui.selected = Some(2);
         frame(&mut p, &ctx, vec![]);
         assert_eq!((notes(&p, 1), notes(&p, 2)), (1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-261: a half-written answer isn't sent when Esc closes the task. It waits, also
+    /// over a restart, until the task is left in another way.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn esc_sends_nothing() {
+        let (dir, mut p) = plugin("esc-draft");
+        let ctx = egui::Context::default();
+        let esc = || {
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let ask = serde_json::json!({"id": 1, "question": "2 or 3 days?"});
+        p.call_tool("ask_person", ask).unwrap();
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        p.view.update(|v| v.set_draft(1, "Maybe"));
+        frame(&mut p, &ctx, esc());
+        let waits = |p: &TasksPlugin| {
+            let asks = p.board().get(1).unwrap().waiting().is_some();
+            (notes(p, 1), asks, draft(p, 1) == Some("Maybe")) == (1, true, true)
+        };
+        assert!(p.ui.selected.is_none() && p.ui.safety.toast.is_none());
+        assert!(waits(&p));
+
+        // Another task comes and goes, and hubba is started again, also with this one open.
+        p.ui.selected = Some(2);
+        frame(&mut p, &ctx, vec![]);
+        p.ui.selected = None;
+        frame(&mut p, &ctx, vec![]);
+        assert!(waits(&p));
+        for open in [None, Some(1)] {
+            p.ui.selected = open;
+            frame(&mut p, &ctx, vec![]);
+            p = TasksPlugin::new(&PluginContext::new(&dir));
+            frame(&mut p, &ctx, vec![]);
+            assert!(waits(&p), "with {open:?} open");
+            assert_eq!(p.view.get().kept_draft(1), Some("Maybe"));
+        }
+
+        // In the trash and back.
+        run(&mut p, &ctx, Removal::Task(1));
+        frame(&mut p, &ctx, vec![]);
+        undo_toast(&mut p);
+        frame(&mut p, &ctx, vec![]);
+        assert!(waits(&p));
+
+        // Left with the ✕: sent, like before.
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        p.ui.selected = None;
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!((notes(&p, 1), draft(&p, 1)), (2, None));
+        assert!(p.view.get().kept_drafts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_task_sends_nothing_from_the_open_one() {
+        let (dir, mut p) = plugin("delete-other");
+        let ctx = egui::Context::default();
+        p.ui.selected = Some(2);
+        p.view.update(|v| v.set_draft(2, "half"));
+        frame(&mut p, &ctx, vec![]);
+        run(&mut p, &ctx, Removal::Task(1));
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!((notes(&p, 2), draft(&p, 2)), (0, Some("half")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

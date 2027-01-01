@@ -9,7 +9,7 @@ use hubba_core::plugin::args;
 use hubba_core::time::now_unix;
 use serde_json::{json, Value};
 
-use crate::model::{question, Board, Note, Status, Task};
+use crate::model::{first_sentence, question, Board, Note, Status, Task};
 use crate::short_notes::LONG_NOTE;
 
 /// What the "Answered" button writes in the person's log.
@@ -44,6 +44,46 @@ impl Board {
             return false;
         };
         self.take_back_note(id, &note)
+    }
+}
+
+/// What a finished task's card tells when an AI had asked the person something (T-252).
+#[derive(Debug, PartialEq)]
+pub struct Choice<'a> {
+    pub answer: String,
+    /// Who went on with it, and the newest thing they said.
+    pub result: Option<(&'a str, String)>,
+}
+
+impl Task {
+    /// The person's own answer to the last question on a task in Done, and what came of it.
+    /// Read from the order of the notes, so no AI can point at the wrong one. `None` too when
+    /// only an AI wrote the answer down, or "Already answered" was pressed: what the person
+    /// said isn't known then.
+    pub fn choice(&self) -> Option<Choice<'_>> {
+        if self.status != Status::Done {
+            return None;
+        }
+        // (A note that was made shorter still asks if it did, see `shorten_note`.)
+        let asks = |n: &Note| n.author != "me" && question(&n.text).is_some();
+        let asked = self.notes.iter().rposition(asks)?;
+        let after = &self.notes[asked + 1..];
+        // All the person wrote before an AI went on: "B." may be followed by "No, A!".
+        let said = after.iter().take_while(|n| n.author == "me");
+        let said = said.filter(|n| !says_answered(n));
+        let said: Vec<String> = said.map(|n| first_sentence(&n.text)).collect();
+        let answer = said.join(" ");
+        if answer.trim().is_empty() {
+            return None;
+        }
+        let result = after.iter().rfind(|n| n.author != "me").map(|n| {
+            let who = match n.author.trim() {
+                "" | "agent" => "AI",
+                name => name,
+            };
+            (who, first_sentence(self.note_text(n)))
+        });
+        Some(Choice { answer, result })
     }
 }
 
@@ -117,5 +157,66 @@ pub fn still_open(t: &Task, asked: &str) -> Option<String> {
         None => Some(format!(
             "Your note took the question “{asked}” off the card of {key}. That is right if the person has answered it. If they haven't, ask it again with ask_person."
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A task in Done with these notes, and what its card tells: the answer and the result.
+    fn told(notes: &[(&str, &str)]) -> Option<(String, Option<String>)> {
+        let mut b = Board::default();
+        let t = b.create("x");
+        for (at, (author, text)) in (1..).zip(notes) {
+            t.notes.push(Note {
+                at,
+                author: (*author).into(),
+                text: (*text).into(),
+                from_device: None,
+            });
+        }
+        assert_eq!(t.choice(), None, "not done yet");
+        t.set_status(Status::Done);
+        let c = t.choice()?;
+        Some((
+            c.answer,
+            c.result.map(|(who, text)| format!("{who}: {text}")),
+        ))
+    }
+
+    #[test]
+    fn a_finished_card_tells_what_was_chosen() {
+        let ask = ("Codex", "Waiting for you: A or B?");
+        let (answer, done) = (
+            ("me", "B. Keep the words. Thanks!"),
+            ("Codex", "Icons and words now. Tested too."),
+        );
+        let b = || "B. Keep the words.".to_owned();
+        let made = || Some("Codex: Icons and words now.".to_owned());
+        assert_eq!(told(&[ask, answer, done]), Some((b(), made())));
+        // What the person says later is no answer, and what they correct at once is.
+        let thanks = ("me", "Looks good");
+        assert_eq!(told(&[ask, answer, done, thanks]), Some((b(), made())));
+        assert_eq!(
+            told(&[ask, ("me", "B"), ("me", "No, A!"), done]),
+            Some(("B No, A!".into(), made()))
+        );
+        assert_eq!(told(&[ask, answer]), Some((b(), None)));
+        assert_eq!(
+            told(&[ask, ("me", ANSWERED), answer, ("agent", "Done")]),
+            Some((b(), Some("AI: Done".into())))
+        );
+        // Only the last question, and only the person's own words.
+        for notes in [
+            &[answer, done] as &[_],
+            &[ask],
+            &[ask, answer, done, ask],
+            &[ask, answer, ask, ("me", ANSWERED), done],
+            &[ask, done, thanks],
+            &[("me", "Waiting for you: my own"), answer, done],
+        ] {
+            assert_eq!(told(notes), None, "{notes:?}");
+        }
     }
 }
