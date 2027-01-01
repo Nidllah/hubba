@@ -41,7 +41,7 @@ impl News {
 
     /// What to show now, if anything. Ask on every frame the window is on screen: the notes
     /// are only fetched when there is something to show. `wanted`: the person's setting.
-    pub fn to_show(
+    pub fn fetch(
         &mut self,
         wanted: bool,
         notes: impl FnOnce() -> CurrentNotes,
@@ -99,7 +99,7 @@ mod tests {
     }
 
     fn shows(dir: &Path, build: u64) -> bool {
-        News::open(dir, Some(build)).to_show(true, here).is_some()
+        News::open(dir, Some(build)).fetch(true, here).is_some()
     }
 
     #[test]
@@ -110,9 +110,9 @@ mod tests {
         assert!(shows(&dir, 46), "an update");
         assert!(shows(&dir, 46), "it was never closed");
         let mut news = News::open(&dir, Some(46));
-        assert!(news.to_show(true, here).is_some());
+        assert!(news.fetch(true, here).is_some());
         news.seen();
-        assert!(news.to_show(true, here).is_none());
+        assert!(news.fetch(true, here).is_none());
         assert!(!shows(&dir, 46));
         assert!(!shows(&dir, 45), "an older one again");
         assert!(!shows(&dir, 46), "and back");
@@ -132,7 +132,7 @@ mod tests {
     fn a_local_build_has_no_news() {
         let dir = temp("local");
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
-        assert!(News::open(&dir, None).to_show(true, here).is_none());
+        assert!(News::open(&dir, None).fetch(true, here).is_none());
         assert!(!dir.join("whats-new.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -142,9 +142,9 @@ mod tests {
         let dir = temp("offline");
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
         let mut news = News::open(&dir, Some(45));
-        assert!(news.to_show(true, || CurrentNotes::Loading).is_none());
-        assert!(news.to_show(true, || CurrentNotes::Failed).is_none());
-        assert!(news.to_show(true, here).is_none(), "not in the middle");
+        assert!(news.fetch(true, || CurrentNotes::Loading).is_none());
+        assert!(news.fetch(true, || CurrentNotes::Failed).is_none());
+        assert!(news.fetch(true, here).is_none(), "not in the middle");
         assert!(shows(&dir, 45));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -154,7 +154,7 @@ mod tests {
         let dir = temp("off");
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
         let mut news = News::open(&dir, Some(45));
-        assert!(news.to_show(false, || unreachable!()).is_none());
+        assert!(news.fetch(false, || unreachable!()).is_none());
         assert!(!shows(&dir, 45), "on again: from the next version");
         assert!(shows(&dir, 46));
         let _ = std::fs::remove_dir_all(&dir);
