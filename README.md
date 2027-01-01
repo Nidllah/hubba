@@ -116,7 +116,8 @@ for you, in a chat in hubba's corner. It is off from the start. To use it:
 3. Tick **Settings → AI → Show the assistant's button in the corner**. If something is
    missing, hubba says so there.
 
-The model is only loaded while the chat is open. To use it from your phone or laptop too,
+Opening the chat starts Ollama if it isn't running, and the model is only loaded while the
+chat is open. To use it from your phone or laptop too,
 open **Devices** on the computer that runs it and tick *Assistant* for that device.
 
 ### What your AI is told

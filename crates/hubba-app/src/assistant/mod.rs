@@ -5,7 +5,8 @@
 //! All work is done on one thread of its own that only exists meanwhile. The chat sends it
 //! [`Command`]s and shows the [`Event`]s that come back.
 //!
-//! - `ollama.rs`: the connection to Ollama, which runs the model
+//! - `ollama.rs`: the connection to Ollama, which runs the model, and how it is started
+//! - `who.rs`: which Ollama answers, when there are two
 //! - `prompt.rs`, `RULES.md`: what the model is told
 //! - `short.rs`, `STYLE.md`: makes a long answer short
 //! - `one_question.rs`: keeps it from asking several things at once
@@ -34,6 +35,7 @@ pub mod terminal;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod who;
 mod wish;
 
 use std::cell::RefCell;
@@ -41,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hubba_core::PluginContext;
 use serde_json::{json, Value};
@@ -49,7 +51,7 @@ use serde_json::{json, Value};
 use crate::mcp::Server;
 pub use hubba_core::chat::{Change, Command, Event, Manner, Question, NO};
 use hubba_core::storage::JsonStore;
-use ollama::{Ollama, Trouble};
+use ollama::{Ollama, Trouble, Way};
 use one_question::one_question;
 
 /// The model, as Ollama calls it. Best of three in the test on everyday requests, in Swedish
@@ -66,11 +68,17 @@ const WAITING: usize = 8;
 /// keep the graphics card here.
 const IDLE: Duration = Duration::from_mins(10);
 
+/// How long Ollama gets to answer once it was started, each way. Right after the computer
+/// was turned on, its app can need more than the five seconds its own command waits.
+const STARTS_IN: Duration = Duration::from_secs(15);
+
 /// What the assistant asks of the computer (tests pretend).
 struct Computer {
     /// Free graphics memory in MiB, if that can be told.
     free: Box<dyn Fn() -> Option<u64> + Send>,
-    start_ollama: Box<dyn Fn() + Send>,
+    start_ollama: Box<dyn Fn(Way) -> Result<(), Trouble> + Send>,
+    /// See [`STARTS_IN`].
+    starts_in: Duration,
     /// How many chats use the model now: the last one takes it off the graphics card.
     chats: Arc<AtomicUsize>,
     /// See [`IDLE`].
@@ -83,6 +91,7 @@ impl Computer {
         Self {
             free: Box::new(ollama::free_graphics_memory),
             start_ollama: Box::new(ollama::start),
+            starts_in: STARTS_IN,
             chats: CHATS.clone(),
             idle: IDLE,
         }
@@ -245,7 +254,8 @@ impl Worker {
     /// Say why it can't go on, also to somebody who isn't at this computer.
     fn failed(&self, trouble: &Trouble) {
         let mut why = trouble.to_string();
-        if self.idle.is_some() && matches!(trouble, Trouble::NoOllama | Trouble::NoModel) {
+        let about_it = !matches!(trouble, Trouble::Stopped | Trouble::Other(_));
+        if self.idle.is_some() && about_it {
             why.insert_str(0, "On the computer the assistant runs on: ");
         }
         self.tell(Event::Failed(why));
@@ -395,11 +405,11 @@ impl Worker {
         let mut needed = self.model.room_needed();
         if needed == Err(Trouble::NoOllama) {
             self.tell(Event::Waking);
-            (computer.start_ollama)();
-            needed = self.model.room_needed();
+            needed = self.start_ollama(computer);
         }
         let needed = match needed {
             Ok(n) => n,
+            Err(Trouble::Stopped) => return Err(Closed),
             Err(e) => {
                 self.failed(&e);
                 return Err(Closed);
@@ -426,6 +436,28 @@ impl Worker {
                 None => return Err(Closed),
             }
         }
+    }
+
+    /// Start Ollama and wait until it answers. Returns what [`Ollama::room_needed`] does.
+    fn start_ollama(&self, computer: &Computer) -> Result<u64, Trouble> {
+        for way in [Way::App, Way::Server] {
+            (computer.start_ollama)(way)?;
+            let started = Instant::now();
+            loop {
+                if self.stop.load(Ordering::Relaxed) {
+                    return Err(Trouble::Stopped);
+                }
+                let needed = self.model.room_needed();
+                if needed != Err(Trouble::NoOllama) {
+                    return needed;
+                }
+                if started.elapsed() >= computer.starts_in {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+        Err(Trouble::NoOllama)
     }
 
     fn obey(&mut self, server: &mut Server, room: u32, command: Command) -> Result<(), Closed> {

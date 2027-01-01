@@ -76,7 +76,8 @@ crates/hubba-app/      The binary `hubba`
                            errand.rs = the other side: what such a chat does on devices is done
                            by the device it is on, with its own permissions, never by the host.
                            bubble.rs = the button and chat in the window, off until
-                           Settings → AI turns it on; setup.rs = what is missing there
+                           Settings → AI turns it on; setup.rs = what is missing there.
+                           ollama.rs also starts Ollama; who.rs = which one answers, if two
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
   src/window_place.rs    The window opens where it was, as big as it was (window.json)
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged

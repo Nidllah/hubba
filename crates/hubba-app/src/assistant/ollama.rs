@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::who;
+
 /// Where Ollama listens unless somebody moved it.
 pub const ADDRESS: &str = "http://127.0.0.1:11434";
 
@@ -27,10 +29,18 @@ const LONGEST_FORM: u32 = 200;
 /// Why the assistant can't be used right now.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Trouble {
-    /// Ollama isn't installed or isn't running.
+    /// Ollama isn't on this computer.
+    NotInstalled,
+    /// Ollama isn't running.
     NoOllama,
     /// Ollama runs, but the model was never downloaded.
     NoModel,
+    /// An Ollama without the model answers, and there is another one on this computer.
+    WrongOllama {
+        version: String,
+        /// The one that answers is in WSL: Linux inside Windows.
+        in_wsl: bool,
+    },
     /// The person closed the chat.
     Stopped,
     Other(String),
@@ -39,9 +49,34 @@ pub enum Trouble {
 impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NotInstalled => f.write_str(
+                "Ollama, the program that runs the assistant, isn't installed. \
+                 Settings → AI shows where to get it.",
+            ),
+            Self::NoOllama if system_starts_it() => write!(
+                f,
+                "Ollama, the program that runs the assistant, isn't running. \
+                 Run this in a terminal, then try again: {START_SERVICE}"
+            ),
             Self::NoOllama => f.write_str(
-                "Ollama, the program that runs the assistant, is missing or isn't running. \
-                 Install or start it, then try again. Settings → AI shows how.",
+                "hubba tried to start Ollama, the program that runs the assistant, but it \
+                 doesn't answer. Start it yourself, then try again.",
+            ),
+            Self::WrongOllama {
+                version,
+                in_wsl: true,
+            } => write!(
+                f,
+                "The Ollama in WSL (Linux inside Windows, version {version}) answered, and it \
+                 doesn't have the assistant's model. Stop it there, then try again, and hubba \
+                 uses the one in Windows. This in the Linux terminal stops it for good: \
+                 sudo systemctl disable --now ollama"
+            ),
+            Self::WrongOllama { version, .. } => write!(
+                f,
+                "The Ollama that answered (version {version}) doesn't have the assistant's \
+                 model, but the model is on this computer. Maybe two Ollama are running. Quit \
+                 Ollama, then try again."
             ),
             Self::NoModel => write!(
                 f,
@@ -116,9 +151,22 @@ impl Ollama {
     /// Is the model downloaded?
     pub fn has_model(&self) -> Result<(), Trouble> {
         let have = self.get("/api/tags")?;
-        named(&have, &self.model)
-            .map(|_| ())
-            .ok_or(Trouble::NoModel)
+        match named(&have, &self.model) {
+            Some(_) => Ok(()),
+            None => Err(self.without_model()),
+        }
+    }
+
+    /// Ollama answers, but doesn't have the model: is it the right Ollama?
+    fn without_model(&self) -> Trouble {
+        let port = self.address.rsplit(':').next().and_then(|p| p.parse().ok());
+        let in_wsl = is_installed() && port.is_some_and(who::is_in_wsl);
+        if !in_wsl && !models_folder().is_some_and(|folder| is_in(&folder, &self.model)) {
+            return Trouble::NoModel;
+        }
+        let version = self.get("/api/version").unwrap_or_default();
+        let version = version["version"].as_str().unwrap_or("unknown").to_owned();
+        Trouble::WrongOllama { version, in_wsl }
     }
 
     /// How much graphics memory (MiB) starting the model takes. 0: it is started already.
@@ -126,7 +174,7 @@ impl Ollama {
         let have = self.get("/api/tags")?;
         let size = (named(&have, &self.model))
             .and_then(|m| m["size"].as_u64())
-            .ok_or(Trouble::NoModel)?;
+            .ok_or_else(|| self.without_model())?;
         let running = self.get("/api/ps")?;
         if named(&running, &self.model).is_some() {
             return Ok(0);
@@ -276,18 +324,83 @@ fn program() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Start Ollama if it is installed. Its own command does that on Windows and macOS, in the
-/// background and with the person's settings (such as where the models are), when it finds
-/// that Ollama isn't running. On Linux Ollama is a service that the system starts.
-pub fn start() {
-    let program = program().unwrap_or_else(|| "ollama".into());
+/// Where Ollama in this system keeps its models, unless the person moved them in a way
+/// that only Ollama knows.
+fn models_folder() -> Option<PathBuf> {
+    if let Some(folder) = std::env::var_os("OLLAMA_MODELS").filter(|f| !f.is_empty()) {
+        return Some(folder.into());
+    }
+    let dirs = directories::BaseDirs::new()?;
+    Some(dirs.home_dir().join(".ollama/models"))
+}
+
+/// Is this model downloaded to that folder?
+fn is_in(models: &Path, model: &str) -> bool {
+    let (name, size) = model.split_once(':').unwrap_or((model, "latest"));
+    (models.join("manifests/registry.ollama.ai/library"))
+        .join(name)
+        .join(size)
+        .is_file()
+}
+
+/// What starts Ollama where it belongs to the system.
+pub const START_SERVICE: &str = "sudo systemctl start ollama";
+
+/// On Linux Ollama's installer makes it a service, with a user and models of its own. Only
+/// an administrator can start that one.
+pub fn system_starts_it() -> bool {
+    const PLACES: [&str; 3] = [
+        "/etc/systemd/system",
+        "/usr/lib/systemd/system",
+        "/lib/systemd/system",
+    ];
+    cfg!(target_os = "linux")
+        && (PLACES.iter()).any(|p| Path::new(p).join("ollama.service").exists())
+}
+
+/// A way to start Ollama.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Way {
+    /// Let Ollama's own command start its app.
+    App,
+    /// Run only the part that answers, for when there is no app or it doesn't start.
+    Server,
+}
+
+/// Start Ollama in the background, with the person's settings (such as where the models
+/// are). It may take a while before it answers.
+pub fn start(way: Way) -> Result<(), Trouble> {
+    let program = program().ok_or(Trouble::NotInstalled)?;
+    if system_starts_it() {
+        return Err(Trouble::NoOllama);
+    }
+    let mut command = Command::new(program);
     // Nothing to read: Ollama itself would keep a pipe open for as long as it runs.
-    let _ = quietly(&mut Command::new(program))
-        .arg("list")
+    quietly(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    match way {
+        // On Windows and macOS every command of Ollama's starts the app, without a window,
+        // when nothing answers. It waits for that, but only five seconds.
+        Way::App if cfg!(not(target_os = "linux")) => {
+            let _ = command.arg("list").status();
+        }
+        // There is no app on Linux.
+        Way::App | Way::Server => {
+            // Ctrl+C in a terminal hubba was started from isn't for Ollama.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            let mut server = command.arg("serve").spawn().map_err(|e| other(&e))?;
+            // It goes on when the chat or hubba is closed, like the app. Somebody has to
+            // wait for it, or Linux keeps what is left of it once it ends.
+            let _ = std::thread::Builder::new()
+                .name("ollama".into())
+                .stack_size(64 << 10)
+                .spawn(move || server.wait());
+        }
+    }
+    Ok(())
 }
 
 /// Without a black window that flashes by.
@@ -323,6 +436,27 @@ mod tests {
     fn reads_free_memory() {
         assert_eq!(most_free("812\r\n10240\r\n"), Some(10240));
         assert_eq!(most_free("[N/A]\n"), None);
+    }
+
+    #[test]
+    fn finds_a_downloaded_model() {
+        let dir = std::env::temp_dir().join(format!("hubba-models-{}", std::process::id()));
+        let library = dir.join("manifests/registry.ollama.ai/library/qwen3.5");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(library.join("9b"), "{}").unwrap();
+        assert!(is_in(&dir, "qwen3.5:9b"));
+        assert!(!is_in(&dir, "qwen3.5:4b"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn says_which_ollama_lacks_the_model() {
+        let text = |in_wsl| {
+            let version = "0.5.1".to_owned();
+            Trouble::WrongOllama { version, in_wsl }.to_string()
+        };
+        assert!(text(true).contains("in WSL") && text(true).contains("0.5.1"));
+        assert!(!text(false).contains("WSL") && text(false).contains("0.5.1"));
     }
 
     #[test]
