@@ -295,8 +295,6 @@ pub struct Manager {
     looks_at: Option<Link>,
     /// They are picking a file.
     picking: Option<Receiver<Option<PathBuf>>>,
-    /// "Advanced" at the end of the list is unfolded.
-    advanced: bool,
 }
 
 impl Manager {
@@ -312,7 +310,6 @@ impl Manager {
             suggestions,
             looks_at: None,
             picking: None,
-            advanced: false,
             ctx: ctx.clone(),
             web,
             open: None,
@@ -442,44 +439,11 @@ impl Manager {
         });
     }
 
-    /// "Advanced", for below the list: adding a plugin that isn't on GitHub.
-    pub fn advanced(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.add_space(4.0);
-        let arrow = if self.advanced { "▾" } else { "▸" };
-        let fold = format!("{arrow}  Advanced");
-        if theme::text_button_first(ui, &fold, p.size.body, Tone::Quiet)
-            .on_hover_text("Add a plugin from a file")
-            .clicked()
-        {
-            self.advanced = !self.advanced;
+    /// Ask for a plugin file on this computer.
+    pub fn add_file(&mut self) {
+        if self.picking.is_none() {
+            self.picking = Some(from_file::pick(&self.ctx));
         }
-        if !self.advanced {
-            return;
-        }
-        ui.add_space(6.0);
-        theme::card(p, false).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::Sides::new().shrink_left().show(
-                ui,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new("Add a plugin from a file").bold(p));
-                        note(
-                            ui,
-                            p,
-                            "A .wasm file that you or your AI built, or that you got from \
-                             someone. You can also drop it on the window.",
-                        );
-                    });
-                },
-                |ui| {
-                    if plain(ui, p, "Choose file…") && self.picking.is_none() {
-                        self.picking = Some(from_file::pick(&self.ctx));
-                    }
-                },
-            );
-        });
     }
 
     /// Files dropped on a page that has no use for them itself. Before the page is drawn.
@@ -524,64 +488,86 @@ impl Manager {
         });
     }
 
-    /// The buttons of one of the user's own plugins, from the right.
-    pub fn buttons(&mut self, ui: &mut Ui, p: &Palette, about: &About) {
-        self.more_menu(ui, p, about);
-        if !about.logins.is_empty() {
-            let b = egui::Button::new("Login").corner_radius(p.corner.button);
-            if pointed(ui.add(b)).clicked() {
-                self.log_in(about);
-            }
-        }
-        let newer = self.newer.get(about.id);
-        let newer = newer.filter(|new| {
-            let have = about.installed.as_ref();
-            have.is_some_and(|have| have.is_older_than(new))
-        });
-        if let Some(new) = newer {
-            let text = format!("Update to {}", number(&new.version));
-            if filled(ui, p, &text, p.accent) {
+    /// "Update to 2", if there is a newer version of one of the user's own plugins.
+    pub fn update_button(&mut self, ui: &mut Ui, p: &Palette, about: &About) {
+        if let Some(new) = self.newer_than(about) {
+            if filled(ui, p, &format!("Update to {new}"), p.accent) {
                 self.update(about);
             }
         }
     }
 
-    fn more_menu(&mut self, ui: &mut Ui, p: &Palette, about: &About) {
-        let b = pointed(ui.add(egui::Button::new(RichText::new("···").bold(p))));
-        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
-        theme::more_dots(ui.painter(), p, b.rect, p.text);
-        egui::Popup::menu(&b)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_min_width(190.0);
-                // A file they put in the folder themselves is open to their AI.
-                if let Some(have) = &about.installed {
-                    let mut ai = self.permissions.ai_may_use(about.id);
-                    ui.horizontal(|ui| {
-                        ui.add_space(ui.spacing().button_padding.x);
-                        if theme::toggle(ui, &mut ai).changed() {
-                            self.permissions.let_ai_use(about.id, ai);
-                        }
-                        ui.label("Let my AI use it");
-                    });
-                    ui.separator();
-                    if !have.is_from_file() && ui.button("See it on GitHub").clicked() {
+    fn newer_than(&self, about: &About) -> Option<String> {
+        let new = self.newer.get(about.id)?;
+        let have = about.installed.as_ref()?;
+        have.is_older_than(new)
+            .then(|| number(&new.version).to_owned())
+    }
+
+    /// Under one of the user's own plugins in the list, above its own settings: a login.
+    pub fn login_settings(&mut self, ui: &mut Ui, p: &Palette, about: &About) {
+        if about.logins.is_empty() {
+            return;
+        }
+        let logins = &mut self.logins;
+        let missing = (about.logins.iter()).any(|l| logins.given(about.id, l).is_none());
+        let (help, button) = if missing {
+            (("It can't log in yet", p.warning), "Log in…")
+        } else {
+            (("Logged in", p.success), "Change…")
+        };
+        if theme::setting(ui, p, "Login", help, 90.0, |ui| at_right(ui, p, button)) {
+            self.log_in(about);
+        }
+        ui.separator();
+    }
+
+    /// The same, below its own settings: whether an AI may use it, where it is from, and the
+    /// way to remove it.
+    pub fn more_settings(&mut self, ui: &mut Ui, p: &Palette, about: &About) {
+        let (name, help) = match &about.installed {
+            // A file they put in the folder themselves is open to their AI.
+            None => (
+                "Your own file".to_owned(),
+                "In hubba's folder for your own plugins",
+            ),
+            Some(have) => {
+                let mut ai = self.permissions.ai_may_use(about.id);
+                let help = "Its tools, and what they give back";
+                if theme::setting_switch(ui, p, "Let my AI use it", help, &mut ai) {
+                    self.permissions.let_ai_use(about.id, ai);
+                }
+                ui.separator();
+                if have.is_from_file() {
+                    ("From a file".to_owned(), "Drop a newer one on the window")
+                } else {
+                    let name = format!("Version {}", number(&have.version));
+                    (name, "From GitHub")
+                }
+            }
+        };
+        let repo = about.installed.as_ref().filter(|i| !i.is_from_file());
+        let width = if repo.is_some() { 190.0 } else { 90.0 };
+        let remove = theme::setting(ui, p, &name, help, width, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let remove = theme::text_button(ui, "Remove…", p.size.body, Tone::Danger).clicked();
+                if let Some(have) = repo {
+                    let see = theme::text_button(ui, "See it →", p.size.body, Tone::Link);
+                    if see.on_hover_text("Open its page on GitHub").clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(page(&have.repo)));
-                        ui.close();
                     }
                 }
-                if ui
-                    .button(RichText::new("Remove…").color(p.danger))
-                    .clicked()
-                {
-                    self.open = Some(Open::Remove {
-                        id: about.id,
-                        name: about.name,
-                        error: None,
-                    });
-                    ui.close();
-                }
+                remove
+            })
+            .inner
+        });
+        if remove {
+            self.open = Some(Open::Remove {
+                id: about.id,
+                name: about.name,
+                error: None,
             });
+        }
     }
 
     fn log_in(&mut self, about: &About) {
@@ -1521,9 +1507,37 @@ fn answers(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     theme::answers(ui, add);
 }
 
-/// "+ Add from GitHub", for beside the list's title. Clicked: [`Manager::add`].
-pub fn add_button(ui: &mut Ui, p: &Palette) -> bool {
-    plain(ui, p, "+ Add from GitHub")
+/// Where to get a plugin from, picked in [`add_button`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Add {
+    /// [`Manager::add`]
+    GitHub,
+    /// [`Manager::add_file`]
+    File,
+}
+
+/// "+ Add" and its menu, for beside the list's title.
+pub fn add_button(ui: &mut Ui, p: &Palette) -> Option<Add> {
+    let b = pointed(ui.add(egui::Button::new("+ Add ▾").corner_radius(p.corner.button)));
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "+ Add"));
+    let menu = egui::Popup::menu(&b).show(|ui| {
+        ui.set_min_width(150.0);
+        if ui.button("From GitHub…").clicked() {
+            return Some(Add::GitHub);
+        }
+        let file = ui.button("From a file…").on_hover_text(
+            "A .wasm file that you or your AI built, or that you got from someone. You can also \
+             drop it on the window.",
+        );
+        file.clicked().then_some(Add::File)
+    });
+    menu.and_then(|m| m.inner)
+}
+
+/// A button at the right end of a setting.
+fn at_right(ui: &mut Ui, p: &Palette, text: &str) -> bool {
+    let layout = Layout::right_to_left(Align::Center);
+    ui.with_layout(layout, |ui| plain(ui, p, text)).inner
 }
 
 fn pointed(r: egui::Response) -> egui::Response {

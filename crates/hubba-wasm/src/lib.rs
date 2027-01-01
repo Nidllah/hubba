@@ -788,38 +788,29 @@ impl WasmPlugin {
     fn network_settings(&self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         let decided = self.network_decisions();
-        theme::section_label(ui, &p, "Network");
         let http = decided.wants_http.iter().filter(|h| self.net.contains(h));
         let entries = self.net.iter().cloned();
-        for host in &entries
-            .chain(http.map(|h| permissions::plain(h)))
-            .collect::<Vec<_>>()
-        {
+        let all = entries.chain(http.map(|h| permissions::plain(h)));
+        for (i, host) in all.collect::<Vec<_>>().iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
             let plain = host.strip_prefix("http://");
             let mut on = decided.allowed_hosts.contains(host)
                 && plain.is_none_or(|h| decided.allowed_hosts.iter().any(|a| a == h));
-            ui.horizontal(|ui| {
-                if theme::toggle(ui, &mut on).changed() {
-                    self.allow_host(host, on);
-                }
-                ui.label(RichText::new(host).monospace());
-                if plain.is_some() {
-                    ui.label(RichText::new("not encrypted").small().color(p.warning))
-                        .on_hover_text(HTTP_WARNING);
-                }
-                if !on && !decided.refused_hosts.contains(host) {
-                    ui.label(RichText::new("not answered yet").small().color(p.muted));
-                }
-            });
+            let help = if plain.is_some() {
+                (HTTP_WARNING, p.warning)
+            } else if on {
+                ("It can reach this address", p.muted)
+            } else if decided.refused_hosts.contains(host) {
+                ("It can't reach this address", p.muted)
+            } else {
+                ("It can't reach this address until you allow it", p.muted)
+            };
+            if theme::setting_switch(ui, &p, host, help, &mut on) {
+                self.allow_host(host, on);
+            }
         }
-        ui.label(
-            RichText::new(format!(
-                "{} can only reach the addresses switched on.",
-                self.name
-            ))
-            .small()
-            .color(p.muted),
-        );
     }
 
     /// The page of a plugin that draws none: what it is and which tools it offers.
@@ -1062,13 +1053,13 @@ impl Plugin for WasmPlugin {
         if !self.net.is_empty() {
             self.network_settings(ui);
             if self.has_settings || !self.web.is_empty() {
-                ui.add_space(12.0);
+                ui.separator();
             }
         }
         if !self.web.is_empty() {
             self.web_settings(ui);
             if self.has_settings {
-                ui.add_space(12.0);
+                ui.separator();
             }
         }
         if !self.has_settings {

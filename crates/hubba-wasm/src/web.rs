@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use hubba_core::egui::{self, RichText, Ui};
+use hubba_core::egui::{self, Align, Layout, RichText, Ui};
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText, Tone};
 use hubba_core::web_page::{self, origin, shown};
 use serde::Deserialize;
@@ -324,48 +324,52 @@ impl WasmPlugin {
     pub(crate) fn web_settings(&self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         let decided = self.network_decisions();
-        theme::section_label(ui, &p, "Web pages");
-        for (origin, web) in self.web_origins() {
+        for (i, (origin, web)) in self.web_origins().into_iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
             let Some(origin) = origin else {
-                let text = format!("{}: not given yet", web.name(&self.logins));
-                ui.label(RichText::new(text).color(p.muted));
+                let name = web.name(&self.logins);
+                theme::setting(ui, &p, &name, "No address given yet", 0.0, |_| ());
                 continue;
             };
             let verdict = decided.web(&origin, &web.also);
             let mut on = verdict == Verdict::Allowed;
-            ui.horizontal(|ui| {
-                if theme::toggle(ui, &mut on).changed() {
-                    self.allow_web(&origin, on);
-                    web_page::close(ui.ctx());
-                }
-                let label = ui.label(RichText::new(shown(&origin)).monospace());
-                if let Some(also) = web.also_text() {
-                    label.on_hover_text(also);
-                }
-                if is_plain(&origin) {
-                    ui.label(RichText::new("not encrypted").small().color(p.warning))
-                        .on_hover_text(HTTP_WARNING);
-                }
-                if verdict == Verdict::Ask {
-                    ui.label(RichText::new("not answered yet").small().color(p.muted));
-                }
-                let data = data(self.ctx.data_dir(), self.id, &origin);
-                if web_page::has_data(&data)
-                    && theme::text_button(ui, "Forget sign-in", p.size.body, Tone::Danger)
-                        .on_hover_text("Signs you out of the page and deletes its cookies.")
-                        .clicked()
-                {
-                    web_page::close(ui.ctx());
-                    web_page::forget(&data);
-                }
+            let help = if is_plain(&origin) {
+                (HTTP_WARNING, p.warning)
+            } else if on {
+                let help = "Its pages can open here. The plugin can't see what is on them.";
+                (help, p.muted)
+            } else if verdict == Verdict::Ask {
+                ("Its pages can't open here until you allow it", p.muted)
+            } else {
+                ("Its pages can't open here", p.muted)
+            };
+            let data = data(self.ctx.data_dir(), self.id, &origin);
+            let signed_in = web_page::has_data(&data);
+            let width = if signed_in { 150.0 } else { 34.0 };
+            theme::setting(ui, &p, shown(&origin), help, width, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let toggle = theme::toggle(ui, &mut on);
+                    let toggle = match web.also_text() {
+                        Some(also) => toggle.on_hover_text(also),
+                        None => toggle,
+                    };
+                    if toggle.changed() {
+                        self.allow_web(&origin, on);
+                        web_page::close(ui.ctx());
+                    }
+                    if signed_in
+                        && theme::text_button(ui, "Forget sign-in", p.size.body, Tone::Danger)
+                            .on_hover_text("Signs you out of the page and deletes its cookies.")
+                            .clicked()
+                    {
+                        web_page::close(ui.ctx());
+                        web_page::forget(&data);
+                    }
+                });
             });
         }
-        let text = format!(
-            "{} can only show pages from the addresses switched on, and can't see what is on \
-             them.",
-            self.name
-        );
-        ui.label(RichText::new(text).small().color(p.muted));
     }
 }
 

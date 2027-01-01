@@ -1,5 +1,5 @@
 //! A plugin file the person has on their computer: picked under Settings > Plugins >
-//! Advanced, or dropped on the window. It leads to the same dialog as one from GitHub (see
+//! Add, or dropped on the window. It leads to the same dialog as one from GitHub (see
 //! `manage.rs`), but nobody can say who made it, and there is nowhere to look for updates.
 
 use std::path::{Path, PathBuf};

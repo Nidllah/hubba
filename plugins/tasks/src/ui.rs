@@ -3824,36 +3824,18 @@ pub(crate) fn settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let view = plugin.view.get();
     let (mut notes, mut sound) = (!view.hide_card_notes, view.done_sound);
     let help = "The first sentence of a task's newest note, right on its card.";
-    if switch(ui, &p, "Latest note on the cards", help, &mut notes) {
+    if theme::setting_switch(ui, &p, "Latest note on the cards", help, &mut notes) {
         plugin.view.update(|v| v.hide_card_notes = !notes);
     }
-    ui.add_space(10.0);
+    ui.separator();
     let help = "A soft click when you drop a card there.";
-    if switch(ui, &p, "Sound in Done", help, &mut sound) {
+    if theme::setting_switch(ui, &p, "Sound in Done", help, &mut sound) {
         plugin.view.update(|v| v.done_sound = sound);
         if sound {
             // This is what it sounds like.
             crate::sound::click();
         }
     }
-}
-
-/// A setting with its switch to the right. Returns whether it was pressed.
-fn switch(ui: &mut egui::Ui, p: &Palette, name: &str, help: &str, on: &mut bool) -> bool {
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let tip = if *on { "On" } else { "Off" };
-            let pressed = theme::toggle(ui, on).on_hover_text(tip).changed();
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(RichText::new(name).bold(p));
-                let help = RichText::new(help).size(p.size.note).color(p.muted);
-                ui.add(egui::Label::new(help).wrap());
-            });
-            pressed
-        })
-        .inner
-    })
-    .inner
 }
 
 /// The answer to a question, until the person writes another: see the ring they drew.

@@ -90,12 +90,12 @@ crates/hubba-app/      The binary `hubba`
   src/motion.rs          The computer's "less movement" setting (plugins ask `theme::still`)
   src/theme_ui.rs        Settings > Appearance: the small pictures of the themes, the previews
   src/theme_preview.rs   The example board in a theme hubba isn't drawn in, with its fonts
-  src/shortcuts_ui.rs    Settings > Shortcuts: the keyboard list and its "press keys" window
+  src/shortcuts_ui.rs    Settings > Shortcuts: a list per place they work in, and its "press keys" window
   src/ai_apps.rs         Other AI apps (Codex, Cursor, VS Code…): where each keeps its settings
   src/ai_config.rs       Changes only hubba's entry in such a file (JSON with comments, TOML)
   src/ai_text.rs         Adds "keep the board up to date" to the instructions an AI app reads
   src/ai_yaml.rs         The same for YAML files (Hermes)
-  src/ai_ui.rs           Settings → AI: a card per connected app, a list of the others
+  src/ai_ui.rs           Settings → AI: the list of AI apps, the connected ones first
   src/plugins.rs         THE LIST OF PLUGINS (add yours here); own plugins reload on change
   src/new_plugin.rs      `hubba new-plugin` template + `hubba install-plugin`
   src/app_icon.rs        The theme's icon in the taskbar, tray, Start menu / app menu
@@ -220,7 +220,8 @@ android/               The Android app, with its own versions: see android/READM
    frame of your own that lies on the page with `theme::pane(ui, &p, frame, …)`, filled with
    `p.sheet`. `p.panel` is for what lies on top of the page and is never see-through.
    A question or a window on top is a `theme::Dialog` with its buttons in `theme::answers`
-   (it fits small windows by itself), a box to tick is `theme::checkbox`, a menu row with
+   (it fits small windows by itself), a box to tick is `theme::checkbox`, a row in
+   Settings is `theme::setting_switch` or `theme::setting`, a menu row with
    an icon is `theme::icon_row`, and a text button first on its line is
    `theme::text_button_first`. Call `focus::follow(ui)` last in a `ScrollArea`, so Tab can
    scroll it. Everything that can be clicked reacts to the mouse: a pointing hand and a
@@ -422,7 +423,7 @@ cargo run -- tools        # see its agent tools
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
 | `go_home` | the page's row in the sidebar is clicked while it is open | back to the start view: close sub-pages and what is open |
 | `location`, `has_location`, `go_to_location` | after every frame / going back or forward | where on your page the person is, as a short text of your own (the open board and task). Every change is a step for the mouse's back and forward buttons and Alt+arrows; a place that is gone is skipped |
-| `has_settings` / `settings_page` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, shown in its own card (the plugin's icon + `settings_title`, default: the plugin's name) under Plugins, folded, or on a page of its own in the Settings menu with `settings_page`; to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
+| `has_settings` / `settings_page` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, shown under the plugin's row in Settings > Plugins when it is pressed, or on a page of its own in the Settings menu (named `settings_title`, default: the plugin's name) with `settings_page`; draw each as a row with `theme::setting_switch` or `theme::setting`; to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
 
 ## Teach the AI your plugin
 
@@ -560,7 +561,7 @@ link to the full notes on GitHub. No task ids, PR numbers or internals. `python3
 ## MCP (how agents use the running app's data)
 
 `hubba mcp` starts an MCP server on stdin/stdout. It shares the data folder with the
-window. Users connect it with **Settings → AI → Connect to Claude** (or
+window. Users connect it with **Settings → AI → Connect** next to Claude (or
 `hubba connect-claude`), which edits Claude Desktop's config (merge only, backup first)
 and runs `claude mcp add`. Any other AI app that speaks MCP over stdio just runs
 `/path/to/hubba mcp`. By hand, for example Claude Code:

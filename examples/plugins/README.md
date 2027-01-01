@@ -274,7 +274,7 @@ fn keep_up(&mut self) {
         match done {
             Ok(res) if res.ok() => self.job = res.json().unwrap_or_default(),
             Ok(res) if res.status == 401 || res.status == 403 => {
-                self.error = Some("The key is wrong. Change it under Settings > Plugins > Login.".into());
+                self.error = Some("The key is wrong. Change it under Settings > Plugins.".into());
             }
             Ok(res) => self.error = Some(format!("The printer answered with an error ({}).", res.status)),
             // Not logged in yet: hubba already shows a "Log in" card above your page.
@@ -339,7 +339,7 @@ fn heard(&mut self, text: &str) {
         }
         // Say it in your own words: what follows is only "the server closed the connection".
         Some("auth_invalid") => {
-            self.error = Some("The key is wrong. Change it under Settings > Plugins > Login.".into());
+            self.error = Some("The key is wrong. Change it under Settings > Plugins.".into());
         }
         _ => {}
     }
@@ -447,7 +447,7 @@ person can do that: an AI has to ask them. `cargo test` has no network, so read 
 function of their own and test it with one you made up:
 `http::Response { status: 200, body: "{}".into(), ..Default::default() }`.
 
-**To remove your own copy:** Settings → Plugins → **···** → Remove… (hubba 0.2.34). What the
+**To remove your own copy:** Settings → Plugins → press the plugin → Remove… (hubba 0.2.34). What the
 plugin saved is put aside in the data folder, in `plugins/.removed`.
 
 If the plugin doesn't appear, `hubba install-plugin` or the AI tool `hubba_list_plugins`
@@ -456,10 +456,10 @@ If the plugin doesn't appear, `hubba install-plugin` or the AI tool `hubba_list_
 ## 5. Give someone the file
 
 For trying a plugin before it is on GitHub, or for one that never will be. They need **hubba
-0.2.34** or later (Settings → About shows the version). Tell them this, and nothing about folders:
+0.2.34** or later (Settings → General shows the version). Tell them this, and nothing about folders:
 
 > 1. Download `weather.wasm`.
-> 2. Drop the file on hubba's window. (Or: Settings → Plugins → Advanced → Choose file…)
+> 2. Drop the file on hubba's window. (Or: Settings → Plugins → + Add → From a file…)
 > 3. Look at what it wants to reach, and press **Install**.
 
 - On the Devices and Files pages, and while a task is open, a dropped file means something
@@ -476,7 +476,7 @@ For trying a plugin before it is on GitHub, or for one that never will be. They 
 ## 6. Share it on GitHub
 
 Others install your plugin by pasting the link to its repository in
-**Settings → Plugins → + Add from GitHub**. For that it needs:
+**Settings → Plugins → + Add → From GitHub…**. For that it needs:
 
 - a **public repository** of its own, one plugin in each;
 - a **release** (not a draft or pre-release) with **exactly one `.wasm` file** in it;
@@ -538,8 +538,8 @@ new". People press **Update** themselves; nothing updates on its own.
 - hubba compares the file with GitHub's checksum. Don't replace a file in a release: make a
   new release.
 
-To try it as others get it, first remove your own copy (Settings → Plugins → **···** →
-Remove…), then add it from GitHub.
+To try it as others get it, first remove your own copy (Settings → Plugins → press the
+plugin → Remove…), then add it from GitHub.
 
 ## What hubba protects you from
 

@@ -33,10 +33,10 @@ There are two kinds of plugins:
   > reading list.
 
   Somebody gave you a plugin as a `.wasm` file? Drop it on hubba's window (or **Settings →
-  Plugins → Advanced → Choose file…**). hubba shows what it wants to reach before you press
+  Plugins → + Add → From a file…**). hubba shows what it wants to reach before you press
   Install. A newer file updates it the same way.
 
-  To install a plugin somebody shares on GitHub: **Settings → Plugins → + Add from GitHub**
+  To install a plugin somebody shares on GitHub: **Settings → Plugins → + Add → From GitHub…**
   and paste the link. hubba shows what it wants to reach before anything is installed, and
   your AI can't use it until you say so. Each plugin has its own **Update** button; nothing
   updates by itself, and hubba asks again when an update wants more. Your AI can suggest a
@@ -113,7 +113,7 @@ for you, in a chat in hubba's corner. It is off from the start. To use it:
 1. Install [Ollama](https://ollama.com/download), the free program that runs the model.
 2. Run `ollama pull qwen3.5:9b` in a terminal. It downloads about 7 GB, and the model needs
    about 8 GB of free graphics memory.
-3. Tick **Settings → AI → Show the assistant's button in the corner**. If something is
+3. Switch on **Settings → AI → Show its button in the corner**. If something is
    missing, hubba says so there.
 
 Opening the chat starts Ollama if it isn't running, and the model is only loaded while the
@@ -156,8 +156,8 @@ the version you have and hubba tells you. On a Mac a new version can arrive a da
 than on Windows and Linux.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md), the
-[Releases page](https://github.com/Nidllah/hubba/releases), or **Settings → What's new**
-in the app.
+[Releases page](https://github.com/Nidllah/hubba/releases), or **Settings → General →
+What's new** in the app.
 
 Versions look like `0.2.13`. The last number goes up with every release. **1.0** is the
 goal: full KDE Connect-style features between your own computers.
@@ -165,7 +165,7 @@ goal: full KDE Connect-style features between your own computers.
 ### Uninstall
 
 - **Windows:** *Settings → Apps → Installed apps → hubba → Uninstall*.
-- **In hubba:** *Settings → Uninstall → Uninstall hubba…* (all systems).
+- **In hubba:** *Settings → General → Uninstall…* (all systems).
 - **Terminal:** `hubba uninstall` (asks first), or `hubba uninstall --yes`
   (add `--delete-data` to remove your data too).
 
