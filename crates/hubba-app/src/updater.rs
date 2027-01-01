@@ -145,9 +145,8 @@ impl From<String> for Stopped {
 #[derive(Clone)]
 pub struct Updater {
     state: Arc<Mutex<State>>,
-    /// "What's new" of the running version: None = not asked yet, Some(None) = fetching.
-    #[expect(clippy::option_option, reason = "three states, documented above")]
-    current_notes: Arc<Mutex<Option<Option<Vec<Note>>>>>,
+    /// "What's new" of the running version. `None`: not asked for yet.
+    current_notes: Arc<Mutex<Option<CurrentNotes>>>,
     ctx: egui::Context,
 }
 
@@ -195,6 +194,10 @@ impl Updater {
             return;
         }
         self.set(State::Checking);
+        if let Ok(mut n) = self.current_notes.lock() {
+            // There may be internet by now.
+            n.take_if(|n| *n == CurrentNotes::Failed);
+        }
         let me = self.clone();
         std::thread::spawn(move || {
             let result = latest_release();
@@ -240,28 +243,40 @@ impl Updater {
 
 impl Updater {
     /// "What's new" for the version that is running. Starts a background fetch the first
-    /// time it is called and returns `None` until it has arrived.
-    pub fn current_notes(&self) -> Option<Vec<Note>> {
+    /// time it is called. `None`: a local build, which has none.
+    pub fn current_notes(&self) -> Option<CurrentNotes> {
         let build = current_build()?;
         let mut guard = self.current_notes.lock().ok()?;
         if let Some(n) = guard.as_ref() {
-            return n.clone();
+            return Some(n.clone());
         }
-        *guard = Some(None); // fetching; don't start twice
+        *guard = Some(CurrentNotes::Loading); // don't start twice
         drop(guard);
         let me = self.clone();
         std::thread::spawn(move || {
-            let notes = get_release(&format!("tags/build-{build}"))
-                .ok()
-                .flatten()
-                .map_or_default(|v| notes_lines(v["body"].as_str().unwrap_or_default()));
+            let notes = match get_release(&format!("tags/build-{build}")) {
+                Ok(v) => CurrentNotes::Here(
+                    v.map_or_default(|v| notes_lines(v["body"].as_str().unwrap_or_default())),
+                ),
+                Err(_) => CurrentNotes::Failed,
+            };
             if let Ok(mut g) = me.current_notes.lock() {
-                *g = Some(Some(notes));
+                *g = Some(notes);
             }
             me.ctx.request_repaint();
         });
-        None
+        Some(CurrentNotes::Loading)
     }
+}
+
+/// How it goes with fetching the notes of the running version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CurrentNotes {
+    Loading,
+    /// Empty if that version has none.
+    Here(Vec<Note>),
+    /// GitHub could not be reached.
+    Failed,
 }
 
 /// One line of "What's new" in Settings.

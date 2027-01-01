@@ -40,6 +40,7 @@ mod logo;
 mod mcp;
 mod motion;
 mod new_plugin;
+mod news;
 mod pictures;
 mod plugins;
 mod settings;

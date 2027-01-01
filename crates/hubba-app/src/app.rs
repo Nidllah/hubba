@@ -1722,7 +1722,7 @@ impl HubApp {
     /// Short "What's new" from the release notes on GitHub: the running version, plus
     /// what the available update brings.
     fn whats_new(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        use crate::updater::{version_for, version_label};
+        use crate::updater::{version_for, version_label, CurrentNotes};
         use hubba_core::theme::group;
         if let State::Available { build, notes, .. } = self.updater.state() {
             let title = format!("Coming in {}", version_for(Some(build)));
@@ -1734,11 +1734,14 @@ impl HubApp {
         let title = format!("What's new in {}", version_label());
         group(ui, p, "★", &title, "", |ui| {
             match self.updater.current_notes() {
-                Some(n) if !n.is_empty() => notes_list(ui, p, "current", &n),
-                Some(_) => {
+                Some(CurrentNotes::Here(n)) if !n.is_empty() => notes_list(ui, p, "current", &n),
+                Some(CurrentNotes::Here(_)) => {
                     ui.label(RichText::new("No notes for this version.").color(p.muted));
                 }
-                None if crate::updater::current_build().is_some() => {
+                Some(CurrentNotes::Failed) => {
+                    ui.label(RichText::new("Could not reach GitHub.").color(p.muted));
+                }
+                Some(CurrentNotes::Loading) => {
                     ui.label(RichText::new("Loading…").color(p.muted));
                 }
                 None => {
@@ -1802,6 +1805,10 @@ impl HubApp {
         let mut auto = self.settings.get().check_updates;
         if theme::checkbox(ui, &mut auto, "Check for updates automatically").changed() {
             self.settings.update(|s| s.check_updates = auto);
+        }
+        let mut news = self.settings.get().show_whats_new;
+        if theme::checkbox(ui, &mut news, "Show what's new after an update").changed() {
+            self.settings.update(|s| s.show_whats_new = news);
         }
     }
 
