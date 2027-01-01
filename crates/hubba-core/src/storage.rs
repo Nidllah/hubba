@@ -950,6 +950,9 @@ mod tests {
     #[test]
     fn many_writers_at_once_lose_nothing() {
         const EACH: u32 = if cfg!(miri) { 10 } else { 50 };
+        /// Nobody pauses between saves here, so on a slow disk one of the four can be unlucky
+        /// for longer than [`TURN_WAIT`]. This is about taking turns, not about giving up.
+        const TURN: Duration = Duration::from_secs(600);
         let dir = temp_dir("many-writers");
         let path = dir.join("data.json");
         let writers: Vec<_> = (0..4)
@@ -958,7 +961,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut s: JsonStore<List> = JsonStore::open(path);
                     for n in 0..EACH {
-                        s.update(|d| d.items.push(w * 100 + n));
+                        s.update_within(TURN, |d| d.items.push(w * 100 + n));
                     }
                 })
             })
