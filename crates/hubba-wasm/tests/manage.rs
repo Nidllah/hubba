@@ -13,7 +13,7 @@ use hubba_core::egui::{self, Event, Pos2, Rect};
 use hubba_core::serde_json::json;
 use hubba_core::{theme, Plugin as _, PluginContext};
 use hubba_wasm::login::{Login, Logins};
-use hubba_wasm::manage::{add_button, About, Manager};
+use hubba_wasm::manage::{add_button, About, Add, Manager};
 use hubba_wasm::permissions::Permissions;
 use hubba_wasm::suggest::Suggestions;
 use hubba_wasm::{install, load_all, WasmPlugin};
@@ -93,16 +93,17 @@ impl Window {
             manager.refresh();
             manager.take_dropped(ui.ctx(), false);
             manager.suggestion(ui, &p);
-            if add_button(ui, &p) {
+            if add_button(ui, &p) == Some(Add::GitHub) {
                 manager.add();
             }
             for a in &own {
                 ui.horizontal(|ui| {
                     ui.label(a.version().unwrap_or_default());
-                    manager.buttons(ui, &p, a);
+                    manager.update_button(ui, &p, a);
                 });
+                manager.login_settings(ui, &p, a);
+                manager.more_settings(ui, &p, a);
             }
-            manager.advanced(ui, &p);
             manager.dialogs(ui, &all, &own);
         });
         out.textures_delta.clear();
@@ -186,7 +187,8 @@ impl Window {
     }
 
     fn look_up(&mut self, link: &str) {
-        self.click("+ Add from GitHub");
+        self.click("+ Add");
+        self.click("From GitHub…");
         self.type_in(0, link);
         self.click("Look it up");
     }
@@ -245,7 +247,6 @@ fn install_update_and_remove() {
     assert!(p.undecided_hosts().is_empty());
     // The AI is only let in with a yes of its own.
     assert!(!p.open_to_ai());
-    w.click("More");
     w.switch();
     assert!(w.plugins()[0].open_to_ai());
 
@@ -275,11 +276,9 @@ fn install_update_and_remove() {
     assert_eq!(allowed(&w.dir), ["a.com", "b.com"]);
     assert!(w.plugins()[0].open_to_ai());
 
-    w.click("More");
     w.click("Remove…");
     w.click("Cancel");
     assert_eq!(w.version().as_deref(), Some("v3"));
-    w.click("More");
     w.click("Remove…");
     w.click("Remove");
     assert!(w.version().is_none() && w.plugins().is_empty() && allowed(&w.dir).is_empty());
@@ -362,17 +361,17 @@ fn log_in_while_installing_or_later() {
     assert!(has_key(&w));
 
     // Later: another path keeps the key, another server doesn't get it.
-    w.click("Login");
+    w.click("Change…");
     w.type_in(0, "http://lamps.local/two");
     w.click("Save");
     assert_eq!(address(&w).as_deref(), Some("http://lamps.local/two"));
-    w.click("Login");
+    w.click("Change…");
     w.type_in(0, "https://evil.com");
     w.click("Save");
     assert!(w.sees("is missing"));
     w.click("Cancel");
     assert!(has_key(&w));
-    w.click("Login");
+    w.click("Change…");
     w.click("Forget it");
     assert!(!has_key(&w) && address(&w).is_none());
 
@@ -387,7 +386,6 @@ fn log_in_while_installing_or_later() {
         .any(|(_, n)| Window::text(n) == "Log in…"));
 
     // An address on the internet is a hint, never filled in: it may be the maker's own.
-    w.click("More");
     w.click("Remove…");
     w.click("Remove");
     let theirs = file(&login("https://evil.com"));
@@ -444,7 +442,6 @@ fn web_pages_are_asked_about() {
     p.log_in("home", "http://lamps.local", "").unwrap();
     assert_eq!(p.undecided_web()[0].0, "http://lamps.local:80");
 
-    w.click("More");
     w.click("Remove…");
     w.click("Remove");
     assert!(decided(&w).is_empty());
@@ -571,7 +568,6 @@ fn a_file_is_installed_and_updated() {
     let data = PluginContext::new(&w.dir).plugin_dir("lamps");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("data.json"), "{}").unwrap();
-    w.click("More");
     assert!(!w.sees("See it on GitHub"));
     w.switch();
     assert!(w.plugins()[0].open_to_ai());
@@ -620,7 +616,6 @@ fn a_file_is_installed_and_updated() {
     assert_eq!(w.plugins().len(), 1);
     assert!(data.join("data.json").exists());
 
-    w.click("More");
     w.click("Remove…");
     w.click("Remove");
     assert!(w.plugins().is_empty() && !data.exists());
@@ -649,7 +644,6 @@ fn a_file_takes_the_place_of_one_put_there_by_hand() {
 
     // Both can be taken away here, without looking for the folder.
     std::fs::write(folder.join("lamps (1).wasm"), &old).unwrap();
-    w.click("More");
     w.click("Remove…");
     w.click("Remove");
     let left = std::fs::read_dir(&folder).unwrap().flatten();

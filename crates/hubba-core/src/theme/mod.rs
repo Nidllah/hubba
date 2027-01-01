@@ -460,6 +460,119 @@ pub fn group_with<R>(
     r
 }
 
+/// The line about a [`setting`], quiet or in a colour that says how it is going.
+#[derive(Clone, Copy)]
+pub struct Help<'a>(&'a str, Option<Color32>);
+
+impl<'a> From<&'a str> for Help<'a> {
+    fn from(text: &'a str) -> Self {
+        Self(text, None)
+    }
+}
+
+impl<'a> From<(&'a str, Color32)> for Help<'a> {
+    fn from((text, color): (&'a str, Color32)) -> Self {
+        Self(text, Some(color))
+    }
+}
+
+/// One setting: its name with a line about it to the left, and what changes it to the right,
+/// `width` wide (drawn from the left). Under the name if there is no room beside it: then it
+/// has the whole row. `help` can
+/// have a colour: `(text, color)`.
+pub fn setting<'a, R>(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    help: impl Into<Help<'a>>,
+    width: f32,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    const APART: f32 = 12.0;
+    /// Less than this for the words, and what changes it goes under them.
+    const WORDS: f32 = 170.0;
+    let Help(help, color) = help.into();
+    let room = ui.available_width();
+    let under = room < width + APART + WORDS;
+    let words = if under { room } else { room - width - APART };
+    let text = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(name).bold(p));
+        if !help.is_empty() {
+            let help = RichText::new(help)
+                .size(p.size.note)
+                .color(color.unwrap_or(p.muted));
+            ui.add(egui::Label::new(help).wrap());
+        }
+    };
+    let beside = Layout::left_to_right(Align::Center);
+    let line = ui.spacing().interact_size.y;
+    if under {
+        ui.vertical(text);
+        let size = egui::vec2(room, line);
+        return ui.allocate_ui_with_layout(size, beside, control).inner;
+    }
+    // As high as the words, so that both are in the middle of the row.
+    let lines = |text: &str, font: egui::FontId| {
+        let galley = ui
+            .painter()
+            .layout(text.to_owned(), font, p.text, words.max(1.0));
+        galley.size().y
+    };
+    let mut high = lines(name, p.bold_font(p.size.body));
+    if !help.is_empty() {
+        high += 2.0 + lines(help, egui::FontId::proportional(p.size.note));
+    }
+    let over = ((line - high) / 2.0).max(0.0);
+    let high = high.max(line);
+    ui.allocate_ui_with_layout(egui::vec2(room, high), beside, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.set_min_height(high);
+        ui.allocate_ui_with_layout(
+            egui::vec2(words, high),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_min_width(words);
+                ui.add_space(over);
+                text(ui);
+            },
+        );
+        ui.add_space(APART);
+        ui.allocate_ui_with_layout(egui::vec2(width, high), beside, |ui| {
+            ui.reset_style();
+            control(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// A [`setting`] that is on or off. Returns whether it was pressed.
+pub fn setting_switch<'a>(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    help: impl Into<Help<'a>>,
+    on: &mut bool,
+) -> bool {
+    setting(ui, p, name, help, 34.0, |ui| {
+        let tip = if *on { "On" } else { "Off" };
+        toggle(ui, on).on_hover_text(tip).changed()
+    })
+}
+
+/// The "···" button: what else can be done here.
+pub fn more_button(ui: &mut Ui, p: &Palette) -> egui::Response {
+    let mut text = RichText::new("···").bold(p);
+    if p.style.coloured {
+        text = text.color(more_text(p, p.text));
+    }
+    let b = ui.add(egui::Button::new(text));
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
+    more_dots(ui.painter(), p, b.rect, p.text);
+    b.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// How a [`text_button`] looks at rest and on hover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tone {
@@ -709,81 +822,6 @@ pub fn swatch_button(
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Shows `add_contents` partly, about `folded` points high, with the bottom fading out
-/// and a small "▾" under it (T-73). Clicking the arrow or the faded part shows it all;
-/// "▴" folds it again. Content no taller than `folded` shows in full with no arrow.
-/// `set_open` forces it open or folded this frame (e.g. folded each time a page opens).
-pub fn fade_fold(
-    ui: &mut Ui,
-    id: egui::Id,
-    folded: f32,
-    set_open: Option<bool>,
-    add_contents: impl FnOnce(&mut Ui),
-) {
-    let p = palette(ui.ctx());
-    let mut open = set_open.unwrap_or_else(|| ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)));
-    let full = ui.data(|d| d.get_temp::<f32>(id.with("height")));
-    let t = ui.ctx().animate_bool_responsive(id.with("anim"), open);
-    let limit = match full {
-        Some(h) if h > folded + 1.0 => egui::lerp(folded..=h, t),
-        // First frame: height unknown yet, show it folded.
-        None if !open => folded,
-        Some(_) | None => f32::INFINITY,
-    };
-    let top = ui.cursor().min;
-    let w = ui.available_width();
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_size(top, egui::vec2(w, 100_000.0)))
-            .id_salt(id),
-    );
-    let clip = egui::Rect::from_min_size(top, egui::vec2(w, limit.min(100_000.0)));
-    child.set_clip_rect(clip.intersect(ui.clip_rect()));
-    add_contents(&mut child);
-    let content = child.min_rect();
-    let h = content.height();
-    ui.data_mut(|d| d.insert_temp(id.with("height"), h));
-    let shown = h.min(limit);
-    // As wide as the card, also when what is in it isn't: the arrow is in the middle.
-    let area = egui::Rect::from_min_size(top, egui::vec2(w.max(content.width()), shown));
-    ui.allocate_rect(area, egui::Sense::hover());
-    if h <= folded + 1.0 {
-        return;
-    }
-    if shown < h - 0.5 {
-        // Fade the last bit into the card it is in (see [`group`]).
-        let fade_h = 40.0f32.min(shown);
-        let r = egui::Rect::from_min_max(
-            egui::pos2(area.left(), area.bottom() - fade_h),
-            area.right_bottom(),
-        );
-        ui.painter().add(p.fade(r, p.sheet));
-        if !open
-            && ui
-                .interact(r, id.with("fade"), egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-        {
-            open = true;
-        }
-    }
-    let clicked = ui
-        .allocate_ui_with_layout(
-            egui::vec2(area.width(), 20.0),
-            Layout::top_down(Align::Center),
-            |ui| {
-                text_button(ui, if open { "▴" } else { "▾" }, p.size.icon, Tone::Quiet)
-                    .on_hover_text(if open { "Show less" } else { "Show all" })
-                    .clicked()
-            },
-        )
-        .inner;
-    if clicked {
-        open = !open;
-    }
-    ui.data_mut(|d| d.insert_temp(id, open));
 }
 
 #[cfg(test)]

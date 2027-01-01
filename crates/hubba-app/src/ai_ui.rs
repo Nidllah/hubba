@@ -1,6 +1,6 @@
-//! The AI section of the Settings page. Every AI app that has hubba gets its own card;
-//! the ones that don't are rows in "Other AI apps" with a Connect button. No app is
-//! special: which cards you see depends only on what you connected.
+//! The AI section of the Settings page: one list of AI apps, those that have hubba first. A
+//! row says so and has a menu, or a Connect button. No app is special: the order depends only
+//! on what you connected.
 //!
 //! Reading and changing the apps' settings happens in background threads (see
 //! `ai_apps.rs` and `claude.rs`), so the window never waits for a disk or for the
@@ -125,20 +125,14 @@ impl AiPanel {
             .cloned()
             .partition(|a| matches!(a.state, State::Connected | State::Outdated));
         let mut clicked = None;
-        for app in &mine {
-            theme::group(ui, p, "✚", app.target.name(), "", |ui| {
-                self.card(ui, p, app, &launch, &mut clicked);
-            });
-        }
-        let title = if mine.is_empty() {
-            "AI apps"
-        } else {
-            "Other AI apps"
-        };
         let about = "Let an AI app use hubba: your tasks, devices, files and settings. \
                      Nothing else in the app's settings is changed, and a copy of the old \
                      settings is kept.";
-        theme::group(ui, p, "⚙", title, about, |ui| {
+        theme::group(ui, p, "✚", "AI apps", about, |ui| {
+            for app in &mine {
+                self.connected(ui, p, app, &launch, &mut clicked);
+                ui.separator();
+            }
             self.list(ui, p, &others, &launch, &mut clicked);
         });
         if let Some(work) = clicked {
@@ -147,7 +141,7 @@ impl AiPanel {
     }
 
     /// An app that has hubba.
-    fn card(
+    fn connected(
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
@@ -155,59 +149,68 @@ impl AiPanel {
         launch: &Launch,
         clicked: &mut Option<Work>,
     ) {
-        let name = app.target.name();
-        ui.label(
-            RichText::new(
-                "Can use your tasks, devices, files and settings. One board per project works \
-                 best.",
-            )
-            .color(p.muted),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let again = if app.target == Target::Claude {
-                "Connect to Claude again"
-            } else {
-                "Connect again"
-            };
-            let idle = self.busy.is_none();
-            if ui.add_enabled(idle, egui::Button::new(again)).clicked() {
-                *clicked = Some((app.target, ai_apps::connect_lines));
-            }
-            if self.busy == Some(app.target) {
-                ui.spinner();
-            } else if app.state == State::Outdated {
-                ui.label(
-                    RichText::new("Set up for another copy of hubba. Connect again to fix it.")
-                        .color(p.warning),
-                );
-            } else {
-                ui.label(RichText::new("✔").color(p.success));
-                ui.label(RichText::new(&app.detail).color(p.muted));
-            }
-            // Not at the right edge: "Connect" was there a moment ago, and a double click
-            // on it would disconnect again.
-            ui.add_enabled_ui(idle, |ui| {
-                if theme::text_button(ui, "Disconnect", p.size.note, Tone::Quiet)
-                    .on_hover_text(format!(
-                        "Take hubba's tools out of {name}, from the next time it starts"
-                    ))
-                    .clicked()
-                {
-                    self.ask = None;
-                    *clicked = Some((app.target, ai_apps::disconnect_lines));
+        let old = app.state == State::Outdated;
+        let says = if old {
+            "Set up for another copy of hubba. Connect again to fix it.".to_owned()
+        } else if app.detail.is_empty() {
+            "✔ Connected".to_owned()
+        } else {
+            format!("✔ Connected · {}", app.detail)
+        };
+        let color = if old { p.warning } else { p.success };
+        let width = if old { 180.0 } else { 40.0 };
+        let help = (says.as_str(), color);
+        theme::setting(ui, p, app.target.name(), help, width, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.busy == Some(app.target) {
+                    ui.spinner();
+                    return;
                 }
+                ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                    self.menu(ui, p, app, clicked);
+                    if old && ui.button("Connect again").clicked() {
+                        *clicked = Some((app.target, ai_apps::connect_lines));
+                    }
+                });
             });
         });
         self.outcome(ui, p, app.target);
-        self.instructions(ui, p, app, clicked);
-        if app.target == Target::Claude {
-            ui.add_space(4.0);
-            theme::checkbox(ui, &mut self.claude_by_hand, "Show how to do it by hand");
-            if self.claude_by_hand {
-                claude_by_hand(ui, p, launch);
+        ui.horizontal(|ui| {
+            ui.add_space(18.0);
+            ui.vertical(|ui| {
+                self.instructions(ui, p, app, clicked);
+                if app.target == Target::Claude && self.claude_by_hand {
+                    claude_by_hand(ui, p, launch);
+                }
+            });
+        });
+    }
+
+    /// "···" on a connected app's row.
+    fn menu(&mut self, ui: &mut egui::Ui, p: &Palette, app: &Status, clicked: &mut Option<Work>) {
+        egui::Popup::menu(&theme::more_button(ui, p)).show(|ui| {
+            ui.set_min_width(170.0);
+            if ui.button("Connect again").clicked() {
+                *clicked = Some((app.target, ai_apps::connect_lines));
             }
-        }
+            if app.target == Target::Claude {
+                let text = if self.claude_by_hand {
+                    "Hide how to do it by hand"
+                } else {
+                    "How to do it by hand"
+                };
+                if ui.button(text).clicked() {
+                    self.claude_by_hand = !self.claude_by_hand;
+                }
+            }
+            let name = app.target.name();
+            let off = ui.button(RichText::new("Disconnect").color(p.danger));
+            let tip = format!("Take hubba's tools out of {name}, from the next time it starts");
+            if off.on_hover_text(tip).clicked() {
+                self.ask = None;
+                *clicked = Some((app.target, ai_apps::disconnect_lines));
+            }
+        });
     }
 
     /// Whether the app keeps the board up to date by itself: a question right after
@@ -228,29 +231,35 @@ impl AiPanel {
             self.question(ui, p, app.target, by_hand, clicked);
             return;
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if by_hand {
-                ui.label("Can keep the board up to date by itself");
-            } else {
-                let mut on = added.is_some();
-                let text = "Keeps the board up to date by itself";
-                let check =
-                    ui.add_enabled_ui(self.busy.is_none(), |ui| theme::checkbox(ui, &mut on, text));
-                if check.inner.changed() {
-                    let work = if on {
-                        ai_apps::add_instructions
-                    } else {
-                        ai_apps::remove_instructions
-                    };
-                    *clicked = Some((app.target, work));
+        ui.separator();
+        let name = if by_hand {
+            "Can keep the board up to date by itself"
+        } else {
+            "Keeps the board up to date by itself"
+        };
+        theme::setting(ui, p, name, "", 130.0, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !by_hand {
+                    let mut on = added.is_some();
+                    let switch = ui
+                        .add_enabled_ui(self.busy.is_none(), |ui| theme::toggle(ui, &mut on))
+                        .inner
+                        .on_hover_text(if on { "On" } else { "Off" });
+                    if switch.changed() {
+                        let work = if on {
+                            ai_apps::add_instructions
+                        } else {
+                            ai_apps::remove_instructions
+                        };
+                        *clicked = Some((app.target, work));
+                    }
                 }
-            }
-            let shown = self.text_of == Some(app.target);
-            let show = if shown { "Hide text" } else { "Show text" };
-            if theme::text_button(ui, show, p.size.body, Tone::Link).clicked() {
-                self.text_of = (!shown).then_some(app.target);
-            }
+                let shown = self.text_of == Some(app.target);
+                let show = if shown { "Hide text" } else { "Show text" };
+                if theme::text_button(ui, show, p.size.note, Tone::Link).clicked() {
+                    self.text_of = (!shown).then_some(app.target);
+                }
+            });
         });
         if self.text_of == Some(app.target) {
             let about = if by_hand {
@@ -335,10 +344,7 @@ impl AiPanel {
             .iter()
             .partition(|a| a.installed || a.target == Target::Claude);
         for app in here {
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.set_min_height(30.0);
-                ui.label(app.target.name());
+            theme::setting(ui, p, app.target.name(), "", 100.0, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let button = egui::Button::new("Connect");
                     if ui.add_enabled(self.busy.is_none(), button).clicked() {
@@ -351,17 +357,26 @@ impl AiPanel {
                 });
             });
             self.outcome(ui, p, app.target);
+            ui.separator();
         }
-        ui.separator();
-        if !missing.is_empty() {
-            let names: Vec<&str> = missing.iter().map(|a| a.target.name()).collect();
-            ui.label(
-                RichText::new(format!("Not found on this computer: {}", names.join(", ")))
-                    .size(p.size.note)
-                    .color(p.muted),
-            );
-        }
-        theme::checkbox(ui, &mut self.other_by_hand, "Show how to do it by hand");
+        let names: Vec<&str> = missing.iter().map(|a| a.target.name()).collect();
+        let help = if names.is_empty() {
+            "Any AI app that supports MCP".to_owned()
+        } else {
+            format!("Not found on this computer: {}", names.join(", "))
+        };
+        theme::setting(ui, p, "Another app", help.as_str(), 120.0, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let text = if self.other_by_hand {
+                    "Hide"
+                } else {
+                    "Do it by hand"
+                };
+                if theme::text_button(ui, text, p.size.note, Tone::Link).clicked() {
+                    self.other_by_hand = !self.other_by_hand;
+                }
+            });
+        });
         if self.other_by_hand {
             if apps.iter().any(|a| a.target == Target::Claude) {
                 claude_by_hand(ui, p, launch);

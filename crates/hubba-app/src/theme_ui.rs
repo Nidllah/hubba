@@ -1,11 +1,14 @@
-//! Settings → Appearance: a small picture of every theme (T-180), and the task board in the
-//! two that are picked, with how much each tones down the details (T-192).
+//! Settings → Appearance: how hubba looks in dark mode and in light mode, a tab each. On it a
+//! small picture of every theme (T-180) and what can be changed about the picked one, and
+//! beside it the task board in that theme (T-192).
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, StrokeKind};
-use hubba_core::theme::{self, hex, GlassAmount, Palette, Strength, Theme, ThemedText, THEMES};
+use eframe::egui::{
+    self, pos2, vec2, Color32, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
+};
+use hubba_core::theme::{self, hex, GlassAmount, Palette, Strength, Theme, THEMES};
 use hubba_core::JsonStore;
 
 use crate::art;
@@ -13,37 +16,185 @@ use crate::backgrounds;
 use crate::settings::{Settings, ACCENTS};
 use crate::theme_preview::ThemePreview;
 
-/// The themes to choose from, dark ones first. One is picked for each mode; the mode hubba
-/// is in stays.
-pub fn chooser(
+/// Everything about how hubba looks in one of its two modes, and a tab for the other. Changing
+/// something never switches the mode hubba is in.
+pub fn themes(
     ui: &mut egui::Ui,
     p: &Palette,
     settings: &mut JsonStore<Settings>,
-    small: &SmallPictures,
+    previews: &mut Previews,
+    data_dir: &Path,
 ) {
+    previews.take_picked(settings, data_dir);
+    let frame = Frame::new()
+        .fill(p.sheet)
+        .stroke(Stroke::new(1.0, p.sheet_line))
+        .corner_radius(p.corner.card);
+    theme::pane(ui, p, frame, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let now = previews.shown(settings.get());
+        if let Some(dark) = tabs(ui, p, settings.get(), previews.small(ui.ctx()), now) {
+            previews.tab = Some(dark);
+        }
+        let dark = previews.shown(settings.get());
+        ui.reset_style();
+        Frame::new()
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                look(ui, p, settings, previews, data_dir, dark);
+            });
+    });
+    ui.add_space(14.0);
+}
+
+/// What is on a tab: the themes of that mode, and what can be changed about the picked one.
+fn look(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    settings: &mut JsonStore<Settings>,
+    previews: &mut Previews,
+    data_dir: &Path,
+    dark: bool,
+) {
+    let about = format!("How hubba looks in {}.", mode_name(dark).to_lowercase());
+    ui.label(RichText::new(about).size(p.size.note).color(p.muted));
+    ui.add_space(4.0);
     let mut pick = None;
-    for (name, dark) in [("Dark", true), ("Light", false)] {
-        ui.label(RichText::new(name).size(p.size.note).bold(p).color(p.muted));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(GAP, 8.0);
-            let size = tile_size(ui.available_width());
-            for t in THEMES.iter().filter(|t| t.dark == dark) {
-                let on = settings.get().theme_of(dark).id == t.id;
-                let picture = small.of(t);
-                if tile(ui, p, t, settings.get(), picture, on, size) {
-                    pick = Some(*t);
-                }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, 8.0);
+        let size = tile_size(ui.available_width());
+        for t in THEMES.iter().filter(|t| t.dark == dark) {
+            let on = settings.get().theme_of(dark).id == t.id;
+            let picture = previews.small(ui.ctx()).of(t);
+            if tile(ui, p, t, settings.get(), picture, on, size) {
+                pick = Some(*t);
             }
-        });
-        ui.add_space(6.0);
-    }
+        }
+    });
     if let Some(t) = pick {
         settings.update(|s| s.pick_theme(t));
     }
-    let own = |dark| settings.get().theme_of(dark).is_hubbas_own();
-    if own(true) || own(false) {
-        accents(ui, p, settings);
+    ui.add_space(4.0);
+    let theme = settings.get().theme_of(dark);
+    // Each theme its own, so a slider that is dragged never goes on in another one.
+    ui.push_id(theme.id, |ui| {
+        if theme.is_hubbas_own() {
+            ui.separator();
+            accents(ui, p, settings);
+        } else {
+            ui.separator();
+            strength(ui, p, settings, dark);
+        }
+        if theme.glass.is_some() {
+            previews.amounts(ui, p, settings, data_dir, theme);
+        }
+    });
+}
+
+fn mode_name(dark: bool) -> &'static str {
+    if dark {
+        "Dark mode"
+    } else {
+        "Light mode"
     }
+}
+
+/// The two tabs, as wide as the box they are the top of. Returns the one that was clicked.
+/// They say what is changed below, so they look nothing like a switch for the mode.
+fn tabs(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    settings: &Settings,
+    small: &SmallPictures,
+    shown: bool,
+) -> Option<bool> {
+    const HEIGHT: f32 = 62.0;
+    let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    let mut clicked = None;
+    for (i, dark) in MODES.into_iter().enumerate() {
+        let half = strip.width() / 2.0;
+        let left = strip.left() + if i == 0 { 0.0 } else { half };
+        let rect = Rect::from_min_size(pos2(left, strip.top()), vec2(half, HEIGHT));
+        let on = dark == shown;
+        let t = settings.theme_of(dark);
+        let in_use = settings.dark == dark;
+        let r = ui.interact(rect, ui.scope_id().with(("mode-tab", dark)), Sense::click());
+        r.widget_info(|| {
+            let name = format!("{}: {}", mode_name(dark), t.name);
+            egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), on, name)
+        });
+        let hot = r.hovered() || r.has_focus();
+        let painter = ui.painter();
+        // Inside the box's own line.
+        let inner = Rect::from_min_max(
+            rect.min + vec2(if i == 0 { 1.0 } else { 0.0 }, 1.0),
+            rect.max - vec2(if i == 0 { 0.0 } else { 1.0 }, 0.0),
+        );
+        let corner = p.corner.card.saturating_sub(1);
+        let corner = egui::CornerRadius {
+            nw: if i == 0 { corner } else { 0 },
+            ne: if i == 0 { 0 } else { corner },
+            sw: 0,
+            se: 0,
+        };
+        if on {
+            let top = Rect::from_min_size(inner.min, vec2(inner.width(), 3.0));
+            painter
+                .with_clip_rect(top.intersect(painter.clip_rect()))
+                .rect_filled(inner, corner, p.accent);
+        } else {
+            let back = if hot { p.chip } else { p.bg };
+            painter.rect_filled(inner, corner, back.gamma_multiply(0.75));
+            let line = Stroke::new(1.0, p.sheet_line);
+            painter.hline(inner.x_range(), inner.bottom() - 0.5, line);
+            let side = if i == 0 { rect.right() } else { rect.left() };
+            painter.vline(side, inner.y_range(), line);
+        }
+
+        let wide = half >= 250.0;
+        let mut x = rect.left() + 16.0;
+        if wide {
+            let picture = Rect::from_center_size(pos2(x + 29.0, rect.center().y), vec2(58.0, 36.0));
+            picture_of(painter, p, t, settings, small.of(t), picture);
+            x = picture.right() + 12.0;
+        }
+        let color = if on || hot { p.text } else { p.muted };
+        let y = rect.center().y - 9.0;
+        let sign = pos2(x + 6.0, y);
+        if dark {
+            crate::app::moon(painter, sign, 1.0, color);
+        } else {
+            let font = egui::FontId::proportional(p.size.body);
+            painter.text(sign, egui::Align2::CENTER_CENTER, "☀", font, color);
+        }
+        let middle = egui::Align2::LEFT_CENTER;
+        let font = p.bold_font(p.size.item);
+        painter.text(pos2(x + 18.0, y), middle, mode_name(dark), font, color);
+        let under = if in_use && !wide {
+            format!("{} · in use now", t.name)
+        } else {
+            t.name.to_owned()
+        };
+        let note = egui::FontId::proportional(p.size.note);
+        painter.text(pos2(x, y + 20.0), middle, under, note, p.muted);
+        if in_use && wide {
+            let place = Rect::from_min_max(rect.min, rect.max - vec2(14.0, 0.0));
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            let place = egui::UiBuilder::new().max_rect(place).layout(layout);
+            in_use_now(&mut ui.new_child(place), p);
+        }
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            clicked = Some(dark);
+        }
+    }
+    clicked
+}
+
+fn in_use_now(ui: &mut egui::Ui, p: &Palette) {
+    let text = RichText::new("In use now").size(p.size.small);
+    theme::badge(ui, p, text.color(p.accent), p.accent.gamma_multiply(0.14));
 }
 
 const GAP: f32 = 10.0;
@@ -80,23 +231,11 @@ fn tile(
             (Color32::TRANSPARENT, Stroke::NONE)
         };
         painter.rect(rect, p.corner.card, fill, line, StrokeKind::Inside);
-        let look = t.palette(hex(settings.accent), settings.strength_of(t.dark));
         let picture = Rect::from_min_max(
             rect.min + vec2(6.0, 6.0),
             pos2(rect.right() - 6.0, rect.bottom() - 28.0),
         );
-        match small {
-            Some(texture) => {
-                let corner = f32::from(p.corner.card).min(6.0);
-                let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                let shape = egui::epaint::RectShape::filled(picture, corner, Color32::WHITE)
-                    .with_texture(texture, crop(whole, 16.0 / 9.0, picture.aspect_ratio()));
-                painter.add(shape);
-                let line = Stroke::new(1.0, p.line);
-                painter.rect_stroke(picture, corner, line, StrokeKind::Inside);
-            }
-            None => miniature(painter, &look, picture, p.line),
-        }
+        picture_of(painter, p, t, settings, small, picture);
         let y = rect.bottom() - 15.0;
         let font = egui::FontId::new(p.size.row, hubba_core::fonts::theme_name(t));
         painter.text(
@@ -118,6 +257,28 @@ fn tile(
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
+}
+
+/// A theme's picture in `rect`, or hubba in its colours if it has none.
+fn picture_of(
+    painter: &egui::Painter,
+    p: &Palette,
+    t: &Theme,
+    settings: &Settings,
+    small: Option<egui::TextureId>,
+    rect: Rect,
+) {
+    let Some(texture) = small else {
+        let look = t.palette(hex(settings.accent), settings.strength_of(t.dark));
+        return miniature(painter, &look, rect, p.line);
+    };
+    let corner = f32::from(p.corner.card).min(6.0);
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let shape = egui::epaint::RectShape::filled(rect, corner, Color32::WHITE)
+        .with_texture(texture, crop(whole, 16.0 / 9.0, rect.aspect_ratio()));
+    painter.add(shape);
+    let line = Stroke::new(1.0, p.line);
+    painter.rect_stroke(rect, corner, line, StrokeKind::Inside);
 }
 
 /// The middle part of `whole` that has this shape, of a picture with another one.
@@ -190,9 +351,9 @@ fn miniature(painter: &egui::Painter, t: &Palette, rect: Rect, line: Color32) {
 /// The accent colour, for hubba's own two themes.
 fn accents(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings>) {
     let accent = settings.get().accent;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Accent colour").color(p.muted));
-        ui.add_space(4.0);
+    let help = "For buttons and what is chosen, in hubba dark and hubba light";
+    theme::setting(ui, p, "Accent colour", help, 120.0, |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         for (c, name) in ACCENTS {
             let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
             let on = accent == c;
@@ -213,10 +374,12 @@ fn accents(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings>) {
     });
 }
 
-/// The previews on the Appearance page: dark, light. Empty while the page isn't open, so
-/// their fonts and pictures don't stay in memory.
+/// What the Appearance page has open: the previews (dark, light), the tab. Empty while the
+/// page isn't open, so their fonts and pictures don't stay in memory.
 #[derive(Default)]
 pub struct Previews {
+    /// The tab that was clicked, `true` for dark. `None`: the mode hubba is in.
+    tab: Option<bool>,
     boards: [Option<ThemePreview>; 2],
     small: Option<SmallPictures>,
     /// A picture is being picked, for this theme.
@@ -260,10 +423,9 @@ pub fn beside(room: f32) -> Option<f32> {
     (left >= 420.0).then_some(left.min(700.0))
 }
 
-/// The task board in the dark and the light theme that are picked, each with its own
-/// "Quieter details" (T-192). `beside` the settings they are under each other. Under the
-/// themes they are side by side, so both are on the screen at the same time.
-pub fn previews(
+/// The task board in the theme that is picked on the open tab, and the way to switch to that
+/// mode if hubba isn't in it. `beside` the settings there is room for more of the board.
+pub fn preview(
     ui: &mut egui::Ui,
     p: &Palette,
     settings: &mut JsonStore<Settings>,
@@ -271,82 +433,67 @@ pub fn previews(
     data_dir: &Path,
     beside: bool,
 ) {
-    previews.take_picked(settings, data_dir);
-    let quieter = MODES.map(|dark| !settings.get().theme_of(dark).is_hubbas_own());
-    let about = if quieter.contains(&true) {
-        "Quieter details tones down tags, numbers and small tools."
-    } else {
-        ""
-    };
-    theme::group(ui, p, "◆", "Preview", about, |ui| {
-        if beside || ui.available_width() < 440.0 {
-            for (i, dark) in MODES.into_iter().enumerate() {
-                if i > 0 {
-                    ui.add_space(8.0);
-                }
-                ui.horizontal(|ui| {
-                    ui.set_min_height(44.0);
-                    preview_name(ui, p, settings.get(), dark);
-                    if quieter[i] {
-                        let width = ui.available_width().min(250.0);
-                        ui.add_space(ui.available_width() - width);
-                        strength(ui, p, settings, dark, width);
-                    }
-                });
-                previews.show(ui, p, settings.get(), data_dir, i);
-                previews.amounts(ui, p, settings, data_dir, i);
+    let dark = previews.shown(settings.get());
+    let mut switch = false;
+    theme::group_with(
+        ui,
+        p,
+        "◆",
+        mode_name(dark),
+        "",
+        |ui| {
+            if settings.get().dark == dark {
+                in_use_now(ui, p);
+            } else {
+                let text = if dark {
+                    "Switch to dark"
+                } else {
+                    "Switch to light"
+                };
+                switch = theme::text_button(ui, text, p.size.note, theme::Tone::Link).clicked();
             }
-            return;
-        }
-        // Row by row, so the two pictures start at the same height.
-        ui.columns(2, |uis| {
-            for (ui, dark) in uis.iter_mut().zip(MODES) {
-                ui.horizontal(|ui| preview_name(ui, p, settings.get(), dark));
-            }
-        });
-        if quieter.contains(&true) {
-            ui.columns(2, |uis| {
-                for (i, ui) in uis.iter_mut().enumerate().filter(|(i, _)| quieter[*i]) {
-                    let width = ui.available_width();
-                    strength(ui, p, settings, MODES[i], width);
-                }
-            });
-        }
-        ui.columns(2, |uis| {
-            for (i, ui) in uis.iter_mut().enumerate() {
-                previews.show(ui, p, settings.get(), data_dir, i);
-            }
-        });
-        ui.columns(2, |uis| {
-            for (i, ui) in uis.iter_mut().enumerate() {
-                previews.amounts(ui, p, settings, data_dir, i);
-            }
-        });
-    });
+        },
+        |ui| previews.show(ui, p, settings.get(), data_dir, dark, beside),
+    );
+    if switch {
+        settings.update(|s| s.dark = dark);
+    }
 }
 
-/// Dark first, like the themes above. In the order of [`Previews`].
+/// The tabs, and the order of [`Previews::boards`].
 const MODES: [bool; 2] = [true, false];
 
 impl Previews {
-    /// Draw number `i` as wide as there is room.
+    /// The mode whose look is shown: that of the open tab.
+    fn shown(&self, settings: &Settings) -> bool {
+        self.tab.unwrap_or(settings.dark)
+    }
+
+    /// Draw the board in the theme of a mode, as wide as there is room.
     fn show(
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
         settings: &Settings,
         data_dir: &Path,
-        i: usize,
+        dark: bool,
+        beside: bool,
     ) {
-        let theme = settings.theme_of(MODES[i]);
+        let i = usize::from(dark != MODES[0]);
+        let theme = settings.theme_of(dark);
         let preview = match &mut self.boards[i] {
             Some(preview) if preview.theme() == theme.id => preview,
             old => old.insert(ThemePreview::new(ui.ctx(), theme)),
         };
         let width = ui.available_width().floor();
-        let size = vec2(width, (width * 0.45).round().max(210.0));
-        let glass = settings.glass(MODES[i], data_dir);
-        preview.show(ui, p, (&settings.palette_of(MODES[i]), glass), size);
+        let size = vec2(
+            width,
+            (width * if beside { 0.85 } else { 0.45 })
+                .round()
+                .max(210.0),
+        );
+        let glass = settings.glass(dark, data_dir);
+        preview.show(ui, p, (&settings.palette_of(dark), glass), size);
     }
 
     /// The pictures for the tiles, loaded the first time.
@@ -354,58 +501,49 @@ impl Previews {
         self.small.get_or_insert_with(|| SmallPictures::load(ctx))
     }
 
-    /// Under preview number `i`: how much of the picture shows, how clear the glass is, and a
-    /// picture of one's own (T-260). Nothing for a theme without glass.
+    /// How much of the picture shows, how clear the glass is, and a picture of one's own
+    /// (T-260). For a theme with glass.
     fn amounts(
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
         settings: &mut JsonStore<Settings>,
         data_dir: &Path,
-        i: usize,
+        theme: &'static Theme,
     ) {
-        const BUTTON_W: f32 = 116.0;
-        const APART: f32 = 18.0;
-        let theme = settings.get().theme_of(MODES[i]);
-        if theme.glass.is_none() {
-            return;
-        }
-        ui.add_space(4.0);
-        let room = ui.available_width();
-        // The button beside the sliders, or under them.
-        let wide = room >= 440.0;
-        let sliders = if wide { room - BUTTON_W - APART } else { room };
-        let width = ((sliders - APART) / 2.0).floor();
         let before = settings.get().amount_of(theme);
         let mut now = before;
         let mut done = false;
         let usual = GlassAmount::default();
-        ui.push_id(("glass", theme.id), |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = APART;
-                for (name, ends, value, usual) in [
-                    (
-                        "Background",
-                        ["Hidden", "Full"],
-                        &mut now.background,
-                        usual.background,
-                    ),
-                    ("Glass", ["Frosted", "Clear"], &mut now.glass, usual.glass),
-                ] {
-                    done |= slider(ui, p, width, (name, ends), value, usual);
-                }
-                if wide {
-                    let button = |ui: &mut egui::Ui| {
-                        ui.set_width(BUTTON_W);
-                        ui.add_space(8.0);
-                        self.own_picture(ui, p, settings, data_dir, theme);
-                    };
-                    ui.vertical(button);
-                }
-            });
-            if !wide {
-                ui.horizontal(|ui| self.own_picture(ui, p, settings, data_dir, theme));
-            }
+        for (name, help, ends, value, usual) in [
+            (
+                "Background",
+                "How much of the picture you see",
+                ["Hidden", "Full"],
+                &mut now.background,
+                usual.background,
+            ),
+            (
+                "Glass",
+                "How much shines through the cards",
+                ["Frosted", "Clear"],
+                &mut now.glass,
+                usual.glass,
+            ),
+        ] {
+            ui.separator();
+            done |= slider(ui, p, (name, help, ends), value, usual);
+        }
+        ui.separator();
+        let own = settings.get().own_picture(theme).is_some();
+        let help = if own {
+            "Your own".to_owned()
+        } else {
+            format!("{}'s own", theme.name)
+        };
+        let width = if own { 230.0 } else { 116.0 };
+        theme::setting(ui, p, "Picture", help.as_str(), width, |ui| {
+            self.own_picture(ui, p, settings, data_dir, theme);
         });
         let change = |s: &mut Settings| {
             s.change_look(theme, |look| {
@@ -433,17 +571,6 @@ impl Previews {
         data_dir: &Path,
         theme: &'static Theme,
     ) {
-        let picking = self.picking.is_some();
-        let button =
-            egui::Button::new("Own picture…").min_size(vec2(ui.available_width().min(116.0), 0.0));
-        let button = ui.add_enabled(!picking, button);
-        if button
-            .on_hover_text("A JPG or PNG behind the page in this theme. hubba keeps a copy of it")
-            .clicked()
-        {
-            self.trouble = None;
-            self.picking = Some((theme, pick(ui.ctx(), theme.id, data_dir)));
-        }
         let own = settings.get().own_picture(theme).map(str::to_owned);
         if let Some(own) = own {
             let text = "Theme's picture";
@@ -455,6 +582,16 @@ impl Previews {
                 settings.update(|s| s.change_look(theme, |look| look.picture = None));
                 backgrounds::remove(data_dir, &own);
             }
+        }
+        let picking = self.picking.is_some();
+        let button = egui::Button::new("Own picture…");
+        let button = ui.add_enabled(!picking, button);
+        if button
+            .on_hover_text("A JPG or PNG behind the page in this theme. hubba keeps a copy of it")
+            .clicked()
+        {
+            self.trouble = None;
+            self.picking = Some((theme, pick(ui.ctx(), theme.id, data_dir)));
         }
     }
 
@@ -511,40 +648,47 @@ fn pick(ctx: &egui::Context, theme: &'static str, data_dir: &Path) -> Receiver<P
     told
 }
 
-/// From 0 to 100, with its name above it, a mark at the `usual` value and a way back to that.
-/// True when the value is to be saved: not all the time while it is dragged.
+/// A setting from 0 to 100, with what its ends mean, a mark at the `usual` value and a way back
+/// to that. True when the value is to be saved: not all the time while it is dragged.
 fn slider(
     ui: &mut egui::Ui,
     p: &Palette,
-    width: f32,
-    (name, ends): (&str, [&str; 2]),
+    (name, help, ends): (&str, &str, [&str; 2]),
     value: &mut u8,
     usual: u8,
 ) -> bool {
     const KNOB: f32 = 8.0;
     /// This close to the usual value it is that one.
     const CATCH: u8 = 2;
+    /// "Reset", the words at the ends, and what is left for the rail.
+    const PARTS: [f32; 3] = [58.0, 54.0, 38.0];
+    const WIDTH: f32 = 350.0;
     let mut done = false;
-    ui.push_id(name, |ui| {
-        ui.vertical(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.spacing_mut().interact_size.y = 22.0;
-            let layout = egui::Layout::right_to_left(egui::Align::Center);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(name).size(p.size.body).bold(p).color(p.text));
-                ui.with_layout(layout, |ui| {
-                    if *value == usual {
-                        let text = RichText::new("Default").size(p.size.small).color(p.muted);
-                        ui.add(egui::Label::new(text).selectable(false));
-                    } else if theme::text_button(ui, "⟲ Reset", p.size.small, theme::Tone::Link)
-                        .clicked()
-                    {
-                        *value = usual;
-                        done = true;
-                    }
+    let [low, high] = ends.map(|t| RichText::new(t).size(p.size.note).color(p.muted));
+    theme::setting(ui, p, name, help, WIDTH, |ui| {
+        ui.push_id(name, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let part = |ui: &mut egui::Ui, width, add: &mut dyn FnMut(&mut egui::Ui)| {
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                let size = vec2(width, ui.available_height());
+                ui.allocate_ui_with_layout(size, layout, |ui| {
+                    ui.set_min_width(width);
+                    add(ui);
                 });
+            };
+            let size = p.size.note;
+            part(ui, PARTS[0], &mut |ui| {
+                if *value != usual
+                    && theme::text_button(ui, "⟲ Reset", size, theme::Tone::Link).clicked()
+                {
+                    *value = usual;
+                    done = true;
+                }
             });
+            part(ui, PARTS[1], &mut |ui| {
+                ui.add(egui::Label::new(low.clone()).selectable(false));
+            });
+            let width = (ui.available_width() - PARTS[2] - 8.0).max(60.0);
             let sense = Sense::click_and_drag();
             let (rect, mut r) = ui.allocate_exact_size(vec2(width, 20.0), sense);
             let rail = rect.x_range().shrink(KNOB);
@@ -594,44 +738,19 @@ fn slider(
             painter.circle(pos2(at(*value), y), radius, Color32::WHITE, ring);
             r.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-            let [low, high] = ends.map(|t| RichText::new(t).size(p.size.small).color(p.muted));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = 16.0;
-                ui.add(egui::Label::new(low).selectable(false));
-                ui.with_layout(layout, |ui| {
-                    ui.add(egui::Label::new(high).selectable(false))
-                });
-            });
+            ui.add(egui::Label::new(high).selectable(false));
         });
     });
     done
 }
 
-/// "Dark  Fjord  In use now"
-fn preview_name(ui: &mut egui::Ui, p: &Palette, settings: &Settings, dark: bool) {
-    let mode = if dark { "Dark" } else { "Light" };
-    ui.label(RichText::new(mode).size(p.size.note).bold(p).color(p.muted));
-    let name = settings.theme_of(dark).name;
-    ui.label(RichText::new(name).size(p.size.row).bold(p).color(p.text));
-    if settings.dark == dark {
-        let text = RichText::new("In use now").size(p.size.small);
-        theme::badge(ui, p, text.color(p.accent), p.accent.gamma_multiply(0.14));
-    }
-}
-
 /// "Quieter details" for the dark or the light theme.
-fn strength(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    settings: &mut JsonStore<Settings>,
-    dark: bool,
-    width: f32,
-) {
+fn strength(ui: &mut egui::Ui, p: &Palette, settings: &mut JsonStore<Settings>, dark: bool) {
     let now = settings.get().strength_of(dark);
     let names = Strength::ALL.map(Strength::name);
     let on = Strength::ALL.iter().position(|s| *s == now).unwrap_or(1);
-    ui.push_id(dark, |ui| {
-        ui.set_max_width(width);
+    let help = "Tones down tags, numbers and small tools";
+    theme::setting(ui, p, "Quieter details", help, 250.0, |ui| {
         if let Some(i) = theme::switch(ui, p, &names, on, p.accent) {
             settings.update(|s| s.set_strength(dark, Strength::ALL[i]));
         }

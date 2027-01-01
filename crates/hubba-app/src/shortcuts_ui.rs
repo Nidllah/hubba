@@ -1,4 +1,4 @@
-//! Settings > Shortcuts > Keyboard: the commands with their keys, and the small window
+//! Settings > Shortcuts: the commands with their keys, and the small window
 //! that waits for new keys when one is clicked (T-101).
 
 use eframe::egui::{self, CursorIcon, FontId, Frame, Margin, RichText, Sense, Stroke};
@@ -6,7 +6,7 @@ use hubba_core::shortcuts::{self, Bindings, Captured, Keys, Saved, Shortcut};
 use hubba_core::theme::{self, text_button_first, FilledButton, Palette, ThemedText, Tone};
 use hubba_core::JsonStore;
 
-use crate::settings::Settings;
+use crate::settings::{MouseButton, Settings, BACK, FORWARD};
 
 /// The command whose new keys the small window waits for.
 pub struct Editing {
@@ -62,90 +62,246 @@ fn save(all: &[Shortcut], saved: &Saved, s: &Shortcut, wanted: Wanted) -> Saved 
     saved
 }
 
-/// The list. `all` is every command, `shown` the ones to list (of switched-on plugins).
-pub fn list(
+/// The commands that work in one place.
+pub struct Group {
+    icon: &'static str,
+    pub name: &'static str,
+    /// Each with its name here: without the place.
+    rows: Vec<(Shortcut, String)>,
+}
+
+impl Group {
+    pub fn new(icon: &'static str, name: &'static str) -> Self {
+        Self {
+            icon,
+            name,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, s: Shortcut, name: &str) {
+        let mut letters = name.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        self.rows.push((s, first.chain(letters).collect()));
+    }
+}
+
+/// Settings > Shortcuts. `all` is every command, `groups` the ones to list (of switched-on
+/// plugins), the ones that work everywhere first.
+pub fn page(
     ui: &mut egui::Ui,
     p: &Palette,
     all: &[Shortcut],
-    shown: &[Shortcut],
+    groups: &[Group],
     settings: &mut JsonStore<Settings>,
     editing: &mut Option<Editing>,
 ) {
     let now = Bindings::new(all, &settings.get().shortcuts);
-    for s in shown {
-        if row(ui, p, &label(now.get(s)), s.name, true) {
-            *editing = Some(Editing {
-                shortcut: *s,
-                tried: None,
-            });
-        }
+    for (i, group) in groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !g.rows.is_empty())
+    {
+        let about = if i == 0 {
+            "Click one to change its keys."
+        } else {
+            ""
+        };
+        theme::group(ui, p, group.icon, group.name, about, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (n, (s, name)) in group.rows.iter().enumerate() {
+                if row(ui, p, now.get(s), name, n > 0, mouse_for(s, settings)) {
+                    *editing = Some(Editing {
+                        shortcut: *s,
+                        tried: None,
+                    });
+                }
+            }
+            if i == 0 {
+                fixed_row(ui, p, "Esc", "Close a panel, popup or the search");
+            }
+        });
     }
-    row(ui, p, "Esc", "Close a panel, popup or the search", false);
-    if !settings.get().shortcuts.is_empty() {
-        ui.add_space(6.0);
-        if text_button_first(ui, "Reset all to default", p.size.note, Tone::Link).clicked() {
-            settings.update(|s| s.shortcuts.clear());
-        }
+    if !settings.get().shortcuts.is_empty()
+        && text_button_first(ui, "Reset all keys to default", p.size.note, Tone::Link).clicked()
+    {
+        settings.update(|s| s.shortcuts.clear());
     }
     window(ui, p, all, settings, editing);
 }
 
-/// Where a command's name starts, after its keys.
-const NAME_AT: f32 = 170.0;
+/// The mouse button that does the same as `s`, to choose on its row.
+fn mouse_for<'a>(
+    s: &Shortcut,
+    settings: &'a mut JsonStore<Settings>,
+) -> Option<(bool, &'a mut JsonStore<Settings>)> {
+    [(&BACK, true), (&FORWARD, false)]
+        .into_iter()
+        .find(|(x, _)| *x == s)
+        .map(|(_, back)| (back, settings))
+}
 
-/// One command. Returns `true` when it was clicked.
-fn row(ui: &mut egui::Ui, p: &Palette, keys: &str, name: &str, can_change: bool) -> bool {
-    let sense = if can_change {
-        Sense::click()
+/// The box that says which mouse button goes back, or forward.
+fn mouse_button(ui: &mut egui::Ui, back: bool, settings: &mut JsonStore<Settings>) {
+    let s = settings.get();
+    let now = if back {
+        s.back_button
     } else {
-        Sense::hover()
+        s.forward_button
     };
-    // In a narrow window a long name takes two lines.
-    let color = if can_change { p.text } else { p.muted };
-    let name_text = ui.painter().layout(
-        name.to_owned(),
-        FontId::proportional(p.size.row),
-        color,
-        (ui.available_width() - NAME_AT).max(80.0),
-    );
-    let height = 34.0_f32.max(name_text.size().y + 10.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
-    let hot = can_change && (resp.hovered() || resp.has_focus());
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(("mouse-button", back))
+        .selected_text(now.name())
+        .width(MOUSE_W)
+        .show_ui(ui, |ui| {
+            for b in MouseButton::ALL {
+                if ui.selectable_label(b == now, b.name()).clicked() && b != now {
+                    chosen = Some(b);
+                }
+            }
+        })
+        .response
+        .on_hover_text("The mouse button that does the same")
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let Some(b) = chosen else { return };
+    settings.update(|s| {
+        // A button the other one has: they change places.
+        let (this, other) = if back {
+            (&mut s.back_button, &mut s.forward_button)
+        } else {
+            (&mut s.forward_button, &mut s.back_button)
+        };
+        if *other == b && b != MouseButton::Off {
+            *other = *this;
+        }
+        *this = b;
+    });
+}
+
+const MOUSE_W: f32 = 180.0;
+const ROW_H: f32 = 38.0;
+
+/// The line over a row that isn't the first.
+fn line_over(ui: &egui::Ui, p: &Palette, rect: egui::Rect) {
+    let line = Stroke::new(1.0, p.line);
+    ui.painter().hline(rect.x_range(), rect.top(), line);
+}
+
+/// What a command is called, at the left of its row, and the row's height: a long name takes
+/// two lines in a narrow window.
+fn name_of(
+    ui: &egui::Ui,
+    name: &str,
+    size: f32,
+    color: egui::Color32,
+    taken: f32,
+) -> (std::sync::Arc<egui::Galley>, f32) {
+    let room = (ui.available_width() - taken - 12.0).max(80.0);
+    let font = FontId::proportional(size);
+    let text = ui.painter().layout(name.to_owned(), font, color, room);
+    let height = ROW_H.max(text.size().y + 12.0);
+    (text, height)
+}
+
+/// One command: its name, and its keys to the right. Returns `true` when it was clicked.
+fn row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    keys: &[Keys],
+    name: &str,
+    line: bool,
+    mouse: Option<(bool, &mut JsonStore<Settings>)>,
+) -> bool {
+    const AIR: f32 = 10.0;
+    const APART: f32 = 6.0;
+    let small = FontId::proportional(p.size.note);
+    let pills: Vec<_> = keys
+        .iter()
+        .map(|k| {
+            let text = k.label();
+            ui.painter().layout_no_wrap(text, small.clone(), p.text)
+        })
+        .collect();
+    let add = (pills.is_empty()).then(|| {
+        let text = "Add keys".to_owned();
+        ui.painter()
+            .layout_no_wrap(text, small.clone(), egui::Color32::PLACEHOLDER)
+    });
+    let wide: f32 = pills.iter().map(|g| g.size().x + 2.0 * AIR + APART).sum();
+    let wide = wide + add.as_ref().map_or(0.0, |g| g.size().x);
+    // In a narrow window the mouse button goes under the keys.
+    let below = mouse.is_some() && ui.available_width() < wide + MOUSE_W + 130.0;
+    let mouse_w = if mouse.is_some() && !below {
+        MOUSE_W + 24.0
+    } else {
+        0.0
+    };
+    let (text, height) = name_of(ui, name, p.size.row, p.text, wide + mouse_w);
+    let extra = if below { ROW_H } else { 0.0 };
+    let size = egui::vec2(ui.available_width(), height + extra);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if line {
+        line_over(ui, p, rect);
+    }
+    let hot = resp.hovered() || resp.has_focus();
     let painter = ui.painter();
     if hot {
-        painter.rect_filled(rect, p.corner.button, p.chip.gamma_multiply(0.5));
+        let around = rect.expand2(egui::vec2(6.0, 0.0));
+        painter.rect_filled(around, p.corner.button, p.chip.gamma_multiply(0.5));
     }
-    let keys = if keys.is_empty() { "None" } else { keys };
-    let galley =
-        painter.layout_no_wrap(keys.to_owned(), FontId::proportional(p.size.note), p.muted);
-    let pill = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 4.0, rect.center().y - 13.0),
-        egui::vec2(galley.size().x + 20.0, 26.0),
-    );
-    if can_change {
+    let y = rect.top() + height / 2.0;
+    let at = egui::pos2(rect.left(), y - text.size().y / 2.0);
+    painter.galley(at, text, p.text);
+    let mut right = rect.right() - mouse_w;
+    if let Some(add) = add {
+        let color = if hot { p.accent } else { p.muted };
+        let at = egui::pos2(right - add.size().x, y - add.size().y / 2.0);
+        painter.galley(at, add, color);
+    }
+    for galley in pills.into_iter().rev() {
+        let size = egui::vec2(galley.size().x + 2.0 * AIR, 26.0);
+        let pill = egui::Rect::from_min_size(egui::pos2(right - size.x, y - 13.0), size);
         painter.rect_filled(pill, p.corner.pill, p.chip);
         if hot {
-            painter.rect_stroke(
-                pill,
-                p.corner.pill,
-                Stroke::new(1.0, p.accent),
-                egui::StrokeKind::Inside,
-            );
+            let line = Stroke::new(1.0, p.accent);
+            painter.rect_stroke(pill, p.corner.pill, line, egui::StrokeKind::Inside);
         }
+        painter.galley(pill.center() - galley.size() / 2.0, galley, p.text);
+        right = pill.left() - APART;
     }
-    painter.galley(pill.center() - galley.size() / 2.0, galley, p.muted);
-    let at = egui::pos2(
-        rect.left() + NAME_AT,
-        rect.center().y - name_text.size().y / 2.0,
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let clicked = resp.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    if let Some((back, settings)) = mouse {
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut at = rect;
+        if below {
+            at.min.y += height - 4.0;
+        }
+        let place = egui::UiBuilder::new().max_rect(at).layout(layout);
+        mouse_button(&mut ui.new_child(place), back, settings);
+    }
+    clicked
+}
+
+/// Keys that can't be changed.
+fn fixed_row(ui: &mut egui::Ui, p: &Palette, keys: &str, name: &str) {
+    let font = FontId::proportional(p.size.note);
+    let keys = (ui.painter()).layout_no_wrap(keys.to_owned(), font, p.muted);
+    let (text, height) = name_of(ui, name, p.size.row, p.muted, keys.size().x);
+    let size = egui::vec2(ui.available_width(), height);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    line_over(ui, p, rect);
+    let y = rect.center().y;
+    let right = rect.right() - 10.0 - keys.size().x;
+    let painter = ui.painter();
+    painter.galley(
+        egui::pos2(rect.left(), y - text.size().y / 2.0),
+        text,
+        p.muted,
     );
-    painter.galley(at, name_text, color);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_change, name));
-    if can_change {
-        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-    } else {
-        resp.on_hover_text("Esc can't be changed");
-        false
-    }
+    painter.galley(egui::pos2(right, y - keys.size().y / 2.0), keys, p.muted);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+    resp.on_hover_text("Esc can't be changed");
 }
 
 /// The small window that waits for the keys. Keys nobody has are saved at once and it
