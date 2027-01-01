@@ -67,7 +67,7 @@ impl Run {
         matches!(self, Run::Restart | Run::Shutdown)
     }
 
-    /// For buttons and menus: "🔒  Lock", "↻  Restart…" (… = asks first).
+    /// For buttons and menus: "Lock", "Restart…" (… = asks first).
     pub fn button_text(&self) -> String {
         let dots = if self.asks_first() { "…" } else { "" };
         format!("{}{dots}", self.label())
@@ -75,8 +75,8 @@ impl Run {
 
     pub fn icon(&self) -> &'static str {
         match self {
-            Run::Lock => "🔒",
-            Run::Sleep => "🌙",
+            Run::Lock => hubba_core::signs::LOCK,
+            Run::Sleep => hubba_core::signs::MOON,
             Run::Restart => "↻",
             Run::Shutdown => "⏻",
             Run::Script(_) => "▶",

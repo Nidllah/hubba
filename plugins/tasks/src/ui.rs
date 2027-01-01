@@ -9,6 +9,7 @@ use hubba_core::egui::{
     TextEdit,
 };
 use hubba_core::shortcuts::{self, Shortcut};
+use hubba_core::signs;
 use hubba_core::theme::{
     self, soft, BoardColors, ColumnHead, Count, FilledButton, OpenCard, OpenNumber, Palette,
     SideEdge, Statuses, Tag, ThemedText,
@@ -941,7 +942,7 @@ pub(crate) fn board_menu(
         .add_enabled(
             !last,
             theme::icon_row(
-                RichText::new("🗑").color(color),
+                RichText::new(signs::BIN).color(color),
                 RichText::new("Delete board…").color(color),
             ),
         )
@@ -2922,7 +2923,7 @@ fn card_body(
             // Beside a mark there is no room for both counts.
             if !t.notes.is_empty() && c.mark.is_none() {
                 ui.label(
-                    RichText::new(format!("💬 {}", t.notes.len()))
+                    RichText::new(format!("{} {}", signs::CHAT, t.notes.len()))
                         .size(p.size.small)
                         .color(soft(p.muted, p.detail.numbers)),
                 );
@@ -3482,8 +3483,11 @@ fn card(
                     .max_height(300.0)
                     .show(ui, |ui| {
                         for d in others {
-                            let lock = if d.private { "  🔒" } else { "" };
-                            if ui.button(format!("{}{lock}", d.name)).clicked() {
+                            let lock = if d.private { signs::LOCK } else { "" };
+                            if ui
+                                .button(format!("{}  {lock}", d.name).trim_end())
+                                .clicked()
+                            {
                                 actions.push(Action::ToBoard(t.id, d.name.clone()));
                                 ui.close();
                             }

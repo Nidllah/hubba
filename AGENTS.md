@@ -42,6 +42,7 @@ crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/web_page.rs        A web page on a plugin's page: its place, how it is doing, its cookies
   src/fonts.rs           Bundled symbol font (icons look the same on every OS), and the
                            fonts a theme brings
+  src/signs.rs           The lock, bin, folder… as thin lines: use these, never an emoji
 crates/hubba-plugin/   The Rust SDK for your own plugins (.wasm files), ABI.md = the contract
 crates/hubba-wasm/     Runs those files (wasmi sandbox) as ordinary `Plugin`s
   src/github.rs          Find and download a plugin from its own GitHub repository

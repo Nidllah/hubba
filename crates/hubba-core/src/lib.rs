@@ -28,6 +28,7 @@ pub mod history;
 pub mod plugin;
 pub mod search;
 pub mod shortcuts;
+pub mod signs;
 pub mod storage;
 pub mod sync;
 pub mod theme;

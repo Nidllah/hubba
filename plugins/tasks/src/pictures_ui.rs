@@ -14,6 +14,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use hubba_core::egui::{self, Color32, RichText, Sense, Stroke, TextureHandle};
+use hubba_core::signs;
 use hubba_core::theme::{self, soft, Palette, ThemedText};
 
 use crate::images::{Images, Rings, EDGE, EDGE_SEEN, RING};
@@ -268,7 +269,7 @@ impl Pictures {
         }
         ui.horizontal(|ui| {
             let paste = theme::quiet(ui, p.detail.panel, |ui| {
-                ui.button(RichText::new("📋 Paste picture").button(p))
+                ui.button(RichText::new(format!("{} Paste picture", signs::CLIPBOARD)).button(p))
             });
             if paste
                 .on_hover_text("Adds the picture on your clipboard, e.g. a screenshot")
