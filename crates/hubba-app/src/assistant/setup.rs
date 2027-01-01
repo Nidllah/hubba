@@ -173,7 +173,8 @@ impl Setup {
                 say(
                     ui,
                     "Or use the assistant on another computer of yours: turn it on in hubba \
-                     there, and tick Assistant for this computer under Devices.",
+                     there, then open Devices there, click this computer and turn on \
+                     “Chat with the assistant”.",
                     p.muted,
                 );
             }

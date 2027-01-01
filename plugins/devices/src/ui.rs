@@ -1051,15 +1051,8 @@ enum More {
 /// "⋯": the device's name, browse its files, open a link there, then lock, sleep, restart,
 /// shut down and that computer's own commands.
 fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
-    let mut text = RichText::new("···").bold(p);
-    if p.style.coloured {
-        text = text.color(theme::more_text(p, p.text));
-    }
-    let b = ui
-        .add_enabled(d.connected, Button::new(text))
+    let b = theme::more_button(ui, p)
         .on_hover_text("Browse its files, open a link there, lock, sleep, restart, shut down");
-    let color = if d.connected { p.text } else { p.muted };
-    theme::more_dots(ui.painter(), p, b.rect, color);
     let mut picked = None;
     egui::Popup::menu(&b).show(|ui| {
         ui.set_min_width(190.0);
@@ -1230,9 +1223,10 @@ fn row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, right: impl FnOn
         ui,
         |ui| {
             ui.vertical(|ui| {
-                ui.label(title);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(title).bold(p));
                 if !help.is_empty() {
-                    ui.label(RichText::new(help).size(p.size.small).color(p.muted));
+                    ui.label(RichText::new(help).size(p.size.note).color(p.muted));
                 }
             });
         },
@@ -1259,9 +1253,10 @@ fn opening_row(
             ui,
             |ui| {
                 ui.vertical(|ui| {
-                    ui.label(title);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(title).bold(p));
                     let fmt = |color| {
-                        egui::TextFormat::simple(egui::FontId::proportional(p.size.small), color)
+                        egui::TextFormat::simple(egui::FontId::proportional(p.size.note), color)
                     };
                     let mut line = egui::text::LayoutJob::default();
                     if let Some((mark, color)) = mark {
@@ -1291,10 +1286,9 @@ fn opening_row(
 /// A row with an on/off switch. Returns the new value when it was flipped.
 fn toggle_row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, on: bool) -> Option<bool> {
     let mut v = on;
-    let mut changed = false;
-    row(ui, p, title, help, |ui| {
-        changed = theme::toggle(ui, &mut v).changed();
-    });
+    ui.add_space(8.0);
+    let changed = theme::setting_switch(ui, p, title, help, &mut v);
+    ui.add_space(8.0);
     changed.then_some(v)
 }
 
