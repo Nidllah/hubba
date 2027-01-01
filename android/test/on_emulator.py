@@ -338,7 +338,9 @@ press("Restart to update")
 until("the new version is there, without another question",
       lambda: f"versionName={Github.version}" in sh(f"dumpsys package {APP}"))
 assert any(Github.ranges), "the download never went on where it stopped"
-until("it tells that it is", lambda: "hubba is updated" in sh("dumpsys notification --noredact"), 30)
+# Right after an update Android sometimes fails to list its notifications: ask again.
+until("it tells that it is",
+      lambda: "hubba is updated" in sh("dumpsys notification --noredact", check=False))
 sh("cmd statusbar expand-notifications")
 time.sleep(2)
 picture("0-updated")

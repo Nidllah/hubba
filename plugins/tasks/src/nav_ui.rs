@@ -777,6 +777,28 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // draws text
+    fn a_new_name_is_saved_before_going_back() {
+        let mut w = Window::new("leave", 2);
+        BoardPick::Rename.run(&mut w.p, "Ada", false);
+        w.frame(vec![]);
+        w.frame(vec![]);
+        w.write("Zoe");
+        // The mouse's back button, pressed on the field itself.
+        let field = w.ctx.memory(egui::Memory::focused).unwrap();
+        let field = w.ctx.read_response(field).unwrap().rect.center();
+        w.frame(vec![Event::PointerMoved(field)]);
+        w.button(field, PointerButton::Extra1, true);
+        assert!(!edit::leave(&w.ctx));
+        w.button(field, PointerButton::Extra1, false);
+        assert_eq!(w.open(), "Ada");
+        assert!(!edit::leave(&w.ctx), "it saves in the next frame");
+        w.frame(vec![]);
+        assert_eq!(w.open(), "Zoe");
+        assert!(edit::leave(&w.ctx));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
     fn boards_keep_the_order_they_are_dragged_to() {
         let mut w = Window::new("drag", 4);
         let hold = |w: &mut Window, from: Pos2, to: Pos2| {

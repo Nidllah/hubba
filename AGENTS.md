@@ -421,6 +421,7 @@ cargo run -- tools        # see its agent tools
 | `agent_guide` | when an AI connects, and by `hubba_guide` | plain-English how-to for AIs; first paragraph = the short version (see below) |
 | `ui` | every frame while selected | immediate-mode egui: draw from state each frame |
 | `go_home` | the page's row in the sidebar is clicked while it is open | back to the start view: close sub-pages and what is open |
+| `location`, `has_location`, `go_to_location` | after every frame / going back or forward | where on your page the person is, as a short text of your own (the open board and task). Every change is a step for the mouse's back and forward buttons and Alt+arrows; a place that is gone is skipped |
 | `has_settings` / `settings_page` / `settings_title` / `settings_ui` | Settings page, while the plugin is on | optional settings, shown in its own card (the plugin's icon + `settings_title`, default: the plugin's name) under Plugins, folded, or on a page of its own in the Settings menu with `settings_page`; to jump there from the plugin (e.g. a ⚙ button), call `hubba_core::plugin::open_settings(ctx, ID)`; still give each setting an agent tool |
 
 ## Teach the AI your plugin
