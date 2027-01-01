@@ -1782,19 +1782,41 @@ impl HubApp {
             if busy {
                 return;
             }
-            self.news_box = Some(NewsBox { notes, stop: false });
+            self.news_box = Some(NewsBox {
+                notes,
+                stop: false,
+                around: 150.0,
+            });
         }
         let Some(news) = &mut self.news_box else {
             return;
         };
+        let room = theme::Dialog::room(ctx).y;
         let modal = theme::Dialog::new("hubba-news", 480.0).show(ctx, |ui| {
+            let top = ui.cursor().top();
             let title = format!("What's new in {}", crate::updater::version_label());
             ui.label(RichText::new(title).size(p.size.section).title(p));
             ui.add_space(8.0);
-            notes_list(ui, p, "news", &news.notes);
+            // Only the list scrolls: the title and the buttons are always there.
+            let most = (room - news.around).max(60.0);
+            let list = ui.cursor().top();
+            egui::ScrollArea::vertical()
+                .max_height(most)
+                .min_scrolled_height(most)
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin {
+                            right: 12,
+                            ..Margin::ZERO
+                        })
+                        .show(ui, |ui| notes_list(ui, p, "news", &news.notes));
+                    hubba_core::focus::follow(ui);
+                });
+            // From the cursor: a list shorter than `most` says it is as tall as that.
+            let list = ui.cursor().top() - ui.spacing().item_spacing.y - list;
             full_notes_link(ui, crate::updater::current_build());
             ui.add_space(12.0);
-            theme::answers(ui, |ui| {
+            let close = theme::answers(ui, |ui| {
                 let close = theme::main_button(ui, p, "Got it")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked();
@@ -1803,8 +1825,13 @@ impl HubApp {
                         .on_hover_text("You can turn it on again in Settings, under Updates.");
                 });
                 close
-            })
-            .inner
+            });
+            let around = close.response.rect.bottom() - top - list;
+            if (around - news.around).abs() > 0.5 {
+                news.around = around;
+                ui.ctx().request_repaint();
+            }
+            close.inner
         });
         // Not with a click beside it: it opens by itself, maybe just as the person clicks.
         let esc = modal.is_top_modal && ctx.input(|i| i.key_pressed(Key::Escape));
@@ -2908,6 +2935,8 @@ struct NewsBox {
     notes: Vec<Note>,
     /// "Don't show again" is ticked. It counts once the box is closed.
     stop: bool,
+    /// How tall everything but the list was in the last frame.
+    around: f32,
 }
 
 /// How many lines of release notes show before "Show all".
@@ -2929,6 +2958,13 @@ fn full_notes_link(ui: &mut egui::Ui, build: Option<u64>) {
     };
 }
 
+/// How many of the lines show at first. Not a heading last, with nothing under it.
+fn preview_of(lines: &[Note]) -> usize {
+    let most = lines.len().min(NOTES_PREVIEW);
+    let item = |l: &Note| matches!(l, Note::Item { .. });
+    lines[..most].iter().rposition(item).map_or(most, |i| i + 1)
+}
+
 /// Release notes, short form: group headings, and per change its bold title and one
 /// short sentence. The first few lines show, with a button to show (or hide) the rest.
 /// `key` keeps each list's open/closed state apart.
@@ -2936,11 +2972,8 @@ fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[Note]) {
     let id = egui::Id::unique(("notes_open", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     ui.vertical(|ui| {
-        let shown = if open {
-            lines.len()
-        } else {
-            lines.len().min(NOTES_PREVIEW)
-        };
+        let preview = preview_of(lines);
+        let shown = if open { lines.len() } else { preview };
         for (i, l) in lines[..shown].iter().enumerate() {
             match l {
                 Note::Group(name) => {
@@ -2971,7 +3004,9 @@ fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[Note]) {
                 }
             }
         }
-        let hidden = lines.len() - lines.len().min(NOTES_PREVIEW);
+        let hidden = (lines[preview..].iter())
+            .filter(|l| matches!(l, Note::Item { .. }))
+            .count();
         if hidden > 0 {
             ui.add_space(4.0);
             let text = if open {
