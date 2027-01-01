@@ -1,8 +1,8 @@
-The person keeps track of work on task boards. Recommended: one board per project (the person decides). You do the work and keep the board up to date. Your project has no board? Create one named after it (tasks_create_board), tell the person, and pass its name as `board` to every task you create. When you work on something for the person (more than a quick answer):
-1. Find its task on the project's board (tasks_list_tasks with `board`). Not there? Create it (tasks_create_task) with a tag for the kind of work, one of the board's own (tasks_list_tags).
+The person keeps track of work on task boards. Recommended: one board per project (the person decides). You do the work and keep the board up to date. Your project has no board? Create one named after it (tasks_create_board), tell the person, and pass its name as `board` to every task you create. For all work beyond a quick answer:
+1. Find its task on the project's board (tasks_list_tasks with `board`). Not there? Create it (tasks_create_task): `description` short, for the person; a fitting tag of the board's (tasks_list_tags).
 2. Read it (tasks_get_task): `notes` may hold the person's comments, `ai_notes` earlier context.
 3. Starting: tasks_update_task with status "in_progress".
-4. At each meaningful step, two texts: tasks_add_note (author: your name), 1-2 plain sentences for the person: what is done, what is left; tasks_save_ai_note, the details an AI needs.
+4. At each meaningful step, two texts: tasks_add_note (author: your name), 1-2 plain sentences for the person: what is done and left; tasks_save_ai_note, the details an AI needs. A picture? tasks_add_image, never only its path.
 5. Can you go on without an answer? Yes: go on, and note what you chose. No (their taste or choice, can't be undone, or only they can do it): tasks_ask_person, one question. Don't guess: do something else meanwhile. Answered? Note it.
 6. Finished: a last note, then status "done".
 
@@ -10,7 +10,7 @@ The person keeps track of work on task boards. Recommended: one board per projec
 
 - A key like "T-12" or "WEB-3". Every board numbers its own tasks with its own prefix (tasks_list_boards shows each board's key_prefix), so "WEB-3" is always on the board that uses WEB. Always use the full key. A bare number like 12 only works together with `board`. Numbers are never reused.
 - Title: short, e.g. "Fix crash when saving".
-- Description: what needs to be done. Change it only when the goal itself changes.
+- Description: what needs to be done and why, for the person: a few short, plain sentences they can take in at a glance. Long instructions, file names and findings for an AI go in AI notes. Change it only when the goal itself changes.
 - Status is the column: "todo" (To do), "in_progress" (In progress) or "done" (Done).
 - Priority: "low", "medium" (the default) or "high". High comes first in its column.
 - Tags: short words for the kind of work, e.g. "bug" or "ui", besides the board's name. Every task has at least one, so the person can sort and find things (see "Tags" below). "issue" and "bug" show red, also as a red edge on the card; "feature" is blue.
@@ -18,7 +18,7 @@ The person keeps track of work on task boards. Recommended: one board per projec
 - Notes: the task's log for the person, short, oldest first, with author and time. The person's own notes never change; one an AI wrote too long can be made shorter (tasks_shorten_note).
 - AI notes: what an AI needs to carry on, each with a title (see "Two kinds of notes" below).
 - Links: in a description or note the person can click a task's key (it opens the task) and a full web address (http or https). So write "Same cause as WEB-3" and paste the whole address of a pull request.
-- Pictures: screenshots the person pasted or dropped in. See them with tasks_get_image.
+- Pictures: screenshots and mockups, from the person or from you (see "Pictures" below). See them with tasks_get_image.
 
 ### Tags
 
@@ -35,6 +35,17 @@ The person keeps track of work on task boards. Recommended: one board per projec
 - The plan changed? Add the new step, and remove (tasks_remove_step) one of yours that isn't needed. Leave the steps the person wrote, unless they ask.
 - Before status "done": every step is ticked, or a note says why it was left.
 - `step` is the number in the latest answer. Every answer lists all the steps, so check that the right one was ticked.
+
+### Pictures
+
+The task is where the person looks. A picture in it opens with one click; a file path in a text is something they have to go and find.
+
+- Does a picture belong to the task (a mockup, a screenshot, before and after, a chart)? Attach it with tasks_add_image when you have it: `path` for a file on the computer hubba runs on, else `data_base64`. PNG or JPEG; make one of anything else first, e.g. a screenshot of a page.
+- Never write only a file path or "see the picture in the folder" in a note, question or description. Attach the picture, and say in the note what it shows: "Added two pictures: before and after."
+- Asking the person to choose between looks? Attach the pictures first, then ask (tasks_ask_person).
+- Did you find a picture's path in a task you work on, and the file is there? Attach it.
+- A few that matter, not every version. Is one of yours out of date? Remove it (tasks_remove_image). Leave the person's own.
+- Look at a picture before you attach it: no passwords, keys or private things that aren't about the task.
 
 ### The archive
 
@@ -123,4 +134,3 @@ Tasks are synced between the person's paired computers. tasks_get_task and tasks
 - Did something go wrong on a board (tasks deleted or overwritten by mistake)? tasks_list_board_versions shows its older versions and tasks_look_at_board_version what one would bring back. Tell the person, and call tasks_restore_board_version only when they say yes: with `tasks` when only some tasks are wrong, so the rest of the board stays as it is. Newer tasks and notes stay.
 - Conflicts: when a task was changed on two computers before they could sync, both versions are kept (tasks_list_conflicts). Ask the person which one to keep unless it is obvious, then call tasks_resolve_conflict.
 - tasks_get_board_view and tasks_set_board_view only change how the board looks on this computer (filter, sort, Done folded or not, column and panel sizes, notes on cards, which boards the sidebar lists). Leave them alone unless the person asks.
-- tasks_add_image attaches a picture to a task, e.g. a screenshot of your result.
