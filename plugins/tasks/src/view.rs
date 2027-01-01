@@ -27,9 +27,13 @@ pub struct View {
     /// one is always open (T-59, there is no "all tasks").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
-    /// The boards opened on this computer (their [`tag_key`]), the last one first (T-270).
+    /// The boards opened on this computer (their [`tag_key`]), the last one first. Kept
+    /// until T-273; now only read once, to choose the first ones for [`Self::menu`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_boards: Vec<String>,
+    /// The list of boards in the sidebar (T-273).
+    #[serde(default, skip_serializing_if = "Menu::is_new")]
+    pub menu: Menu,
     /// Is Done folded (T-60): a few cards that fade out? None = the default (folded).
     /// The other columns can't be: they are as long as their cards (T-191).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,8 +61,101 @@ pub struct View {
     pub note_drafts: std::collections::BTreeMap<u64, String>,
 }
 
-/// How many boards [`View::recent_boards`] remembers.
-const RECENT_BOARDS: usize = 20;
+/// The boards in the sidebar (T-273), by their [`tag_key`]. It never changes by itself
+/// because of which board is used: only new boards are added, where there is room.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Menu {
+    /// Listed, in the order the person gave them. May name boards that are in the trash:
+    /// they get their place back when they are restored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<String>,
+    /// Put away under "10 more".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
+    /// The whole list is folded away with the arrow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
+}
+
+/// So many boards are listed by themselves; the next ones are put under "more". The person
+/// can list more than that.
+pub const MENU_FULL: usize = 5;
+
+impl Menu {
+    fn is_new(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.shown.iter().chain(&self.more).any(|k| k == key)
+    }
+
+    /// Give the boards that have none a place. `boards`: the keys of all there are.
+    /// `recent`: which ones to list if there never was a list.
+    fn settle(&mut self, boards: &[String], recent: &[String]) {
+        if self.shown.is_empty() && self.more.is_empty() {
+            let age = |b: &&String| recent.iter().position(|r| r == *b).unwrap_or(usize::MAX);
+            let mut first: Vec<&String> = boards.iter().collect();
+            first.sort_by_key(age);
+            first.truncate(MENU_FULL);
+            let (shown, more) = boards.iter().cloned().partition(|b| first.contains(&b));
+            (self.shown, self.more) = (shown, more);
+            return;
+        }
+        for b in boards {
+            if !self.has(b) {
+                let listed = self.shown.iter().filter(|k| boards.contains(k)).count();
+                let to = if listed < MENU_FULL {
+                    &mut self.shown
+                } else {
+                    &mut self.more
+                };
+                to.push(b.clone());
+            }
+        }
+    }
+
+    fn take(&mut self, key: &str) {
+        self.shown.retain(|k| k != key);
+        self.more.retain(|k| k != key);
+    }
+
+    /// "Hide under More". No other board takes its place.
+    pub fn hide(&mut self, key: &str) {
+        self.take(key);
+        self.more.push(key.to_owned());
+    }
+
+    /// "Show in menu": last in the list.
+    pub fn show(&mut self, key: &str) {
+        self.take(key);
+        self.shown.push(key.to_owned());
+    }
+
+    /// Dragged to just before `before`, or last.
+    pub fn move_before(&mut self, key: &str, before: Option<&str>) {
+        if before == Some(key) {
+            return;
+        }
+        self.take(key);
+        let at = before.and_then(|b| self.shown.iter().position(|k| k == b));
+        let at = at.unwrap_or(self.shown.len());
+        self.shown.insert(at, key.to_owned());
+    }
+
+    fn renamed(&mut self, from: &str, to: &str) {
+        if from == to || !self.has(from) {
+            return;
+        }
+        self.take(to);
+        for k in self.shown.iter_mut().chain(&mut self.more) {
+            if k == from {
+                to.clone_into(k);
+            }
+        }
+    }
+}
+
 /// A column's width until someone drags its edge.
 pub const NORMAL_WIDTH: f32 = 100.0;
 /// What a column's width can be set to (see [`View::widths`]).
@@ -212,44 +309,19 @@ impl View {
         *self.slot(s) = Some(sort);
     }
 
-    /// Is `board` the one opened last, as far as [`View::opened`] knows?
-    pub fn is_latest(&self, board: &str) -> bool {
-        self.recent_boards.first() == Some(&tag_key(board))
+    /// Every board has its place in the sidebar's list ([`Menu`]). `boards`: their keys.
+    pub fn settle_menu(&mut self, boards: &[String]) {
+        let recent = std::mem::take(&mut self.recent_boards);
+        self.menu.settle(boards, &recent);
     }
 
-    /// `board` is on screen now: first among the recent ones.
-    pub fn opened(&mut self, board: &str) {
-        let key = tag_key(board);
-        self.recent_boards.retain(|b| *b != key);
-        self.recent_boards.insert(0, key);
-        self.recent_boards.truncate(RECENT_BOARDS);
-    }
-
-    /// A board got a new name: it is still the open one, and as recent as it was.
+    /// A board got a new name: it is still the open one, and at its place in the sidebar.
     pub fn board_renamed(&mut self, old: &str, new: &str) {
         let (from, to) = (tag_key(old), tag_key(new));
         if self.board.as_deref().is_some_and(|b| tag_key(b) == from) {
             self.board = Some(new.to_owned());
         }
-        if from != to && self.recent_boards.contains(&from) {
-            self.recent_boards.retain(|b| *b != to);
-            for b in &mut self.recent_boards {
-                if *b == from {
-                    b.clone_from(&to);
-                }
-            }
-        }
-    }
-
-    /// `names` with the boards opened last first; the others keep their order.
-    pub fn by_recent(&self, mut names: Vec<String>) -> Vec<String> {
-        let place = |n: &String| {
-            let key = tag_key(n);
-            let at = self.recent_boards.iter().position(|b| *b == key);
-            at.unwrap_or(usize::MAX)
-        };
-        names.sort_by_cached_key(place);
-        names
+        self.menu.renamed(&from, &to);
     }
 
     /// The tags a card must have to be shown: the tag filter plus the open board.
@@ -307,33 +379,55 @@ mod tests {
         assert_eq!(v.filter, ["ui"], "a plain click keeps just that tag");
     }
 
+    fn keys(names: &str) -> Vec<String> {
+        names.split(' ').map(str::to_owned).collect()
+    }
+
     #[test]
-    fn recent_boards_come_first() {
-        let names = || {
-            ["Garden", "Home", "Ideas", "Web"]
-                .map(str::to_owned)
-                .to_vec()
+    fn the_sidebar_lists_the_boards_used_last_and_then_stays_as_it_is() {
+        let boards = keys("a b c d e f g");
+        let mut v = View {
+            recent_boards: keys("g f c"),
+            ..View::default()
         };
+        v.settle_menu(&boards);
+        assert_eq!(v.menu.shown, keys("a b c f g"), "in the usual order");
+        assert_eq!(v.menu.more, keys("d e"));
+        assert!(v.recent_boards.is_empty());
+        let before = v.clone();
+        v.settle_menu(&boards);
+        assert_eq!(v, before);
+
+        // A hidden board leaves a shorter list, and room for a new one.
+        v.menu.hide("b");
+        v.settle_menu(&boards);
+        assert_eq!(v.menu.shown, keys("a c f g"));
+        v.settle_menu(&keys("a b c d e f g new newer"));
+        assert_eq!(v.menu.shown, keys("a c f g new"));
+        assert_eq!(v.menu.more, keys("d e b newer"));
+        // The person may list as many as they like.
+        v.menu.show("d");
+        assert_eq!(v.menu.shown, keys("a c f g new d"));
+    }
+
+    #[test]
+    fn boards_in_the_sidebar_are_moved_and_renamed_where_they_are() {
         let mut v = View::default();
-        assert_eq!(
-            v.by_recent(names()),
-            names(),
-            "nothing opened yet: as they were"
-        );
-        for b in ["Web", "Ideas", "web"] {
-            v.opened(b);
-        }
-        assert!(v.is_latest("Web"));
-        assert_eq!(v.by_recent(names()), ["Web", "Ideas", "Garden", "Home"]);
-        v.board = Some("Web".into());
-        v.board_renamed("Ideas", "Plans");
-        assert_eq!(v.recent_boards, ["web", "plans"]);
-        assert_eq!(v.board.as_deref(), Some("Web"));
-        v.board_renamed("web", "Site");
-        assert_eq!(v.recent_boards, ["site", "plans"]);
-        assert_eq!(v.board.as_deref(), Some("Site"));
-        (0..50).for_each(|i| v.opened(&i.to_string()));
-        assert_eq!(v.recent_boards.len(), RECENT_BOARDS);
+        v.settle_menu(&keys("a b c d"));
+        v.menu.move_before("d", Some("b"));
+        assert_eq!(v.menu.shown, keys("a d b c"));
+        v.menu.move_before("a", None);
+        v.menu.move_before("b", Some("b"));
+        assert_eq!(v.menu.shown, keys("d b c a"));
+        v.board = Some("B".into());
+        v.board_renamed("b", "Plans");
+        assert_eq!(v.menu.shown, keys("d plans c a"));
+        assert_eq!(v.board.as_deref(), Some("Plans"));
+        // "c" is in the trash: its place is kept, and a new board comes last.
+        v.settle_menu(&keys("a d plans x"));
+        assert_eq!(v.menu.shown, keys("d plans c a x"));
+        let back: View = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(back, v);
     }
 
     #[test]

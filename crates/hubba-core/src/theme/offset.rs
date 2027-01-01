@@ -96,7 +96,6 @@ fn palette(_: Color32) -> Palette {
         nav_on: text,
         nav_on_text: white,
         side: white,
-        title_start: muted,
         high: warning,
         note: NoteColors {
             fill: [Color32::TRANSPARENT; 2],

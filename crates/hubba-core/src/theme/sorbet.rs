@@ -95,7 +95,6 @@ fn palette(_: Color32) -> Palette {
         nav_on: accent,
         nav_on_text: white,
         side: white,
-        title_start: muted,
         high: warning,
         high_fill: hex(0xFFE8D9),
         note: NoteColors {

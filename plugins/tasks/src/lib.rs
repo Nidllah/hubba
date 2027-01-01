@@ -20,6 +20,7 @@ mod images;
 mod keys;
 mod links;
 mod model;
+mod nav_ui;
 mod notes_ui;
 pub mod phone;
 mod pictures_ui;
@@ -53,8 +54,8 @@ use hubba_core::plugin::{args, Banner, BannerTone};
 use hubba_core::serde_json::{json, Value};
 use hubba_core::storage::Rescue;
 use hubba_core::{
-    JsonStore, NavStatus, Notice, Plugin, PluginContext, SearchAction, SearchItem, ToolResult,
-    ToolSpec,
+    JsonStore, NavList, NavListLook, NavStatus, Notice, Plugin, PluginContext, SearchAction,
+    SearchItem, ToolResult, ToolSpec,
 };
 
 pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
@@ -131,7 +132,7 @@ fn rescue_banner(r: Rescue) -> Banner {
                 "The file with your tasks was damaged. hubba went back to how it was {}",
                 versions_ui::when(t)
             ),
-            "Other times to go back to are in a board's ··· menu, under Older versions. The \
+            "Right-click a board's name for Older versions: other times to go back to. The \
              damaged file is kept.",
         ),
         None => (
@@ -304,8 +305,49 @@ impl TasksPlugin {
             Status::ALL.into_iter().map(on).sum()
         };
         v["hidden_by_filter"] = json!(board.as_ref().map_or(0, hidden));
+        let names = |keys: &[String]| -> Vec<String> {
+            let known = |k: &String| Some(self.board().find_board(k)?.name.clone());
+            keys.iter().filter_map(known).collect()
+        };
+        v["menu"] = json!(names(&view.menu.shown));
+        v["menu_more"] = json!(names(&view.menu.more));
+        v["menu_folded"] = json!(view.menu.folded);
         v["board"] = json!(board);
         v
+    }
+
+    /// The sidebar's list of boards as `set_board_view`'s `menu` wants it. Boards the agent
+    /// may not see stay where they are, and it isn't told about them.
+    fn menu_for_agent(&self, a: &Value) -> Result<Option<view::Menu>, String> {
+        if a.get("menu").is_none_or(Value::is_null) {
+            return Ok(None);
+        }
+        let names = args::string_list(a, "menu").ok_or("`menu` must be a list of board names")?;
+        let mut shown: Vec<String> = Vec::new();
+        for n in names {
+            let board = self.board().find_board(&n);
+            let board = board.ok_or_else(|| format!("no board called `{n}` (see list_boards)"))?;
+            let key = model::tag_key(&board.name);
+            if !shown.contains(&key) {
+                shown.push(key);
+            }
+        }
+        let mut menu = self.view.get().menu.clone();
+        let listed = menu.shown.clone();
+        for key in listed.iter().filter(|k| !shown.contains(k)) {
+            if self.board().find_board(key).is_some() {
+                menu.hide(key);
+            }
+        }
+        // What is left and not asked for is out of the agent's sight: it keeps its place.
+        for (at, key) in listed.iter().enumerate() {
+            if menu.shown.contains(key) && !shown.contains(key) {
+                shown.insert(at.min(shown.len()), key.clone());
+            }
+        }
+        menu.more.retain(|k| !shown.contains(k));
+        menu.shown = shown;
+        Ok(Some(menu))
     }
 
     /// Before an agent's tool runs when there are private boards (T-144): refuse
@@ -332,7 +374,7 @@ impl TasksPlugin {
             name,
             "create_task" | "update_task" | "set_board_view" | "list_tasks"
         ) {
-            for k in ["tags", "filter"] {
+            for k in ["tags", "filter", "menu"] {
                 for v in args::string_list(a, k).unwrap_or_default() {
                     names.push((k, v));
                 }
@@ -344,7 +386,7 @@ impl TasksPlugin {
                     (_, "create_board") | ("new_name", "rename_board") => {
                         format!("there is already a board called “{}”", v.trim())
                     }
-                    ("board" | "to_board" | "name" | "copy_tags_from", _) => {
+                    ("board" | "to_board" | "name" | "copy_tags_from" | "menu", _) => {
                         format!("no board called `{v}` (see list_boards)")
                     }
                     _ => format!("the tag `{v}` can't be used"),
@@ -634,6 +676,20 @@ impl TasksPlugin {
         if want != open {
             self.view.update(|v| v.board = want);
         }
+        self.settle_menu();
+    }
+
+    /// Every board has its place in the sidebar's list (T-273).
+    pub(crate) fn settle_menu(&mut self) {
+        let b = self.store.get();
+        let menu = &self.view.get().menu;
+        let mut all = b.boards.iter().filter(|(_, d)| !d.removed);
+        if all.all(|(key, _)| menu.has(key)) {
+            return;
+        }
+        let list = b.board_list();
+        let keys: Vec<String> = list.iter().map(|d| model::tag_key(&d.name)).collect();
+        self.view.update(|v| v.settle_menu(&keys));
     }
 
     /// Rename a tag everywhere (see [`Board::rename_tag`]) and in this computer's
@@ -716,7 +772,7 @@ impl TasksPlugin {
         let (ok, nk) = (model::tag_key(old), model::tag_key(&r.name));
         let v = self.view.get();
         let open = v.board.as_deref().is_some_and(|b| model::tag_key(b) == ok);
-        if open || v.recent_boards.contains(&ok) || v.is_filtered_by(old) {
+        if open || v.menu.has(&ok) || v.is_filtered_by(old) {
             self.view.update(|v| {
                 v.board_renamed(old, &r.name);
                 let mut seen = false;
@@ -1551,7 +1607,20 @@ impl Plugin for TasksPlugin {
     }
 
     fn next_waiting(&mut self) {
-        self.open_next_question();
+        self.open_next_question(None);
+    }
+
+    fn nav_list(&self) -> Option<NavList> {
+        let folded = self.view.get().menu.folded;
+        Some(NavList { folded })
+    }
+
+    fn fold_nav_list(&mut self, folded: bool) {
+        self.view.update(|v| v.menu.folded = folded);
+    }
+
+    fn nav_list_ui(&mut self, ui: &mut hubba_core::egui::Ui, look: NavListLook) -> bool {
+        nav_ui::show(self, ui, look)
     }
 
     fn take_notice(&mut self) -> Option<Notice> {
@@ -1827,12 +1896,12 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "get_board_view",
-                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown), hidden_by_filter (how many tasks on the open board it hides), each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points. panel_width: how wide the open task's panel to the right is, in points (a small window shows it narrower).",
+                "How the board is shown on this computer: the open task board (one is always open), the tag filter (only cards with all these tags are shown), hidden_by_filter (how many tasks on the open board it hides), each column's sort order, whether done is folded (collapsed: only the first cards show, fading out; todo and in_progress are always as long as their cards) and which columns are set aside (aside: a slim strip with just the name and count). width: how wide each column is compared to the others (100 is normal). folded_height: how much of done's cards shows while it is folded, in points. panel_width: how wide the open task's panel to the right is, in points (a small window shows it narrower). menu: the boards listed under Tasks in the sidebar, in order; menu_more: the other boards, under \"more\" there; menu_folded: the list is folded away.",
                 json!({"type": "object", "properties": {}}),
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). panel_width: how wide the open task's panel to the right is, in points (380 is normal). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). panel_width: how wide the open task's panel to the right is, in points (380 is normal). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. menu: the boards listed in the sidebar, in order; the rest go under \"more\" there. Only what you pass changes.",
                 json!({"type": "object", "properties": {
                     "board": {"type": "string", "description": "The board to open (a name from list_boards)"},
                     "filter": {"type": "array", "items": {"type": "string"}, "description": "Tags a card must all have to be shown; [] shows everything"},
@@ -1850,6 +1919,8 @@ impl Plugin for TasksPlugin {
                     }},
                     "panel_width": {"type": "number", "description": "How wide the open task's panel is, 300 to 600 points, e.g. 500; 380 is normal, 0 resets"},
                     "card_notes": {"type": "boolean", "description": "Show the first sentence of the newest note on every card"},
+                    "menu": {"type": "array", "items": {"type": "string"}, "description": "The boards to list under Tasks in the sidebar, in this order, e.g. [\"Web\", \"Garden\"]; every other board goes under \"more\" there, nothing is deleted"},
+                    "menu_folded": {"type": "boolean", "description": "Fold the sidebar's list of boards away (true) or show it (false)"},
                     "folded_height": {"type": "object", "description": "How much of done shows while it is folded, 80 to 5000 points, e.g. {\"done\": 400}; 0 resets", "properties": {
                         "done": {"type": "number"}
                     }}
@@ -2009,11 +2080,6 @@ impl Plugin for TasksPlugin {
 
     fn ui(&mut self, ui: &mut hubba_core::egui::Ui) {
         ui::show(self, ui);
-        // Whatever opened the board: the picker, a card, the search bar, an AI (T-270).
-        let open = self.view.get().board.clone();
-        if let Some(b) = open.filter(|b| !self.view.get().is_latest(b)) {
-            self.view.update(|v| v.opened(&b));
-        }
         self.sync_soon(ui.ctx());
     }
 }
@@ -2987,7 +3053,19 @@ impl TasksPlugin {
                         }
                     },
                 };
+                let menu = self.menu_for_agent(&a)?;
+                let menu_folded = match a.get("menu_folded") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(on)) => Some(*on),
+                    Some(_) => return Err("`menu_folded` must be true or false".into()),
+                };
                 self.view.update(|v| {
+                    if let Some(menu) = menu {
+                        v.menu = menu;
+                    }
+                    if let Some(folded) = menu_folded {
+                        v.menu.folded = folded;
+                    }
                     if let Some(w) = panel {
                         v.set_panel_width(w);
                     }
@@ -3630,6 +3708,7 @@ mod tests {
             ("delete_board", json!({"name": "diary"})),
             ("create_board", json!({"name": "Diary"})),
             ("set_board_view", json!({"board": "diary"})),
+            ("set_board_view", json!({"menu": ["work", "diary"]})),
             ("set_tag_color", json!({"tag": "diary", "color": "red"})),
             ("empty_trash", json!({})),
         ] {
@@ -3655,6 +3734,21 @@ mod tests {
         assert_eq!(r["key_prefix"], "HARB");
         assert_eq!(r["first_task"], "HARB-1");
         assert_eq!(r["tags"], json!(["boat"]));
+        // The sidebar's list is set around it, and it isn't told about.
+        p.view.update(|v| v.menu.move_before("diary", Some("work")));
+        let menu = json!({"menu": ["Harbour", "work"], "menu_folded": true});
+        let r = p.call_tool("set_board_view", menu).unwrap();
+        assert_eq!(r["menu"], json!(["Harbour", "work"]));
+        assert_eq!(
+            (&r["menu_more"], &r["menu_folded"]),
+            (&json!([]), &json!(true))
+        );
+        assert_eq!(p.view.get().menu.shown, ["diary", "harbour", "work"]);
+        let r = p
+            .call_tool("set_board_view", json!({"menu": ["work"]}))
+            .unwrap();
+        assert_eq!(r["menu_more"], json!(["Harbour"]));
+        assert_eq!(p.view.get().menu.shown, ["diary", "work"]);
         // The person makes it visible again: the agent sees it.
         p.store.update(|b| b.set_board_private("diary", false));
         assert!(p.call_tool("get_task", json!({"id": "DIAR-1"})).is_ok());

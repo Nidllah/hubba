@@ -89,7 +89,6 @@ fn palette(_: Color32) -> Palette {
         side: hex(0x14212E),
         label: muted,
         nav_text: muted,
-        title_start: muted,
         high: warning,
         high_fill: hex(0x3C3030),
         note: NoteColors {

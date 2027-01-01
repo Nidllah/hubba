@@ -7,8 +7,7 @@ use super::look::{
     TextSizes, Theme, Wordmark,
 };
 use super::style::{
-    Author, ColumnHead, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, Statuses, Style,
-    Tag, TitleStart,
+    Author, ColumnHead, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, Statuses, Style, Tag,
 };
 use super::{hex, GlassLook, Ink};
 
@@ -103,7 +102,6 @@ fn palette(_: Color32) -> Palette {
         nav_on: accent,
         nav_on_text: hex(0x191B13),
         side: hex(0x191B19),
-        title_start: muted,
         high: hex(0x191B13),
         high_fill: warning,
         note: NoteColors {
@@ -166,7 +164,6 @@ fn palette(_: Color32) -> Palette {
             note: Note::Edge,
             author: Author::Bold,
             search: Search::Outline(line),
-            title_start: TitleStart::Title,
             loud_high: true,
             title_spacing: 0.3,
             coloured: true,

@@ -8,10 +8,10 @@ use eframe::egui::{
 };
 use hubba_core::search::{Matcher, SearchIndex};
 use hubba_core::shortcuts::{self, Bindings, Shortcut};
-use hubba_core::theme::{self, soft, FilledButton, Nav, Palette, ThemedText};
+use hubba_core::theme::{self, FilledButton, Nav, Palette, ThemedText};
 use hubba_core::{
-    Banner, BannerTone, JsonStore, Mark, MarkBox, NavStatus, Plugin, PluginContext, SearchAction,
-    Sign,
+    Banner, BannerTone, JsonStore, Mark, MarkBox, NavListLook, NavStatus, Plugin, PluginContext,
+    SearchAction, Sign,
 };
 
 use crate::commands::{self, Doer};
@@ -143,6 +143,8 @@ pub struct HubApp {
     crashed: std::collections::HashMap<&'static str, String>,
     /// The sidebar's edge is being dragged: what it is until the person lets go.
     sidebar_moving: Option<sidebar::Choice>,
+    /// How its rows fit between the logo and what is at its bottom.
+    sidebar_rows: sidebar::Rows,
     updater: crate::updater::Updater,
     last_update_check: Option<Instant>,
     /// "Open hubba" / "Quit hubba" from the tray or from a second start.
@@ -285,6 +287,7 @@ impl HubApp {
             icon_theme: "",
             crashed: std::collections::HashMap::new(),
             sidebar_moving: None,
+            sidebar_rows: sidebar::Rows::default(),
             updater: crate::updater::Updater::new(egui_ctx),
             last_update_check: None,
             requests,
@@ -455,7 +458,57 @@ impl HubApp {
                 self.select(i);
                 self.with_plugin(i, |p| p.next_waiting());
             }
+            NavClick::Fold(folded) => self.with_plugin(i, |p| p.fold_nav_list(folded)),
         }
+    }
+
+    /// The plugins' rows in the sidebar, each with its own list under it ([`Plugin::nav_list`]).
+    /// Returns where they end.
+    fn nav_rows(&mut self, ui: &mut egui::Ui, p: &Palette, icons: bool) -> f32 {
+        let mut rows = std::mem::take(&mut self.sidebar_rows);
+        let end = rows.show(ui, |ui| {
+            for i in 0..self.plugins.len() {
+                let id = self.plugins[i].id();
+                if !self.settings.get().is_enabled(id) {
+                    continue;
+                }
+                let on_page = i == self.selected && !self.show_settings;
+                let plugin = &self.plugins[i];
+                let fold = if self.crashed.contains_key(id) {
+                    None
+                } else {
+                    plugin.nav_list().map(|l| l.folded)
+                };
+                let row = NavRow {
+                    icon: plugin.icon(),
+                    name: plugin.name(),
+                    status: plugin.nav_status(),
+                    on: on_page,
+                    fold,
+                };
+                let clicked = if icons {
+                    nav_icon(ui, p, &row)
+                } else {
+                    nav_row(ui, p, &row)
+                };
+                if fold == Some(false) {
+                    let look = NavListLook { icons, on_page };
+                    let plugin = &mut self.plugins[i];
+                    match crate::guard::guard(|| plugin.nav_list_ui(ui, look)) {
+                        Ok(true) => self.select(i),
+                        Ok(false) => {}
+                        Err(e) => {
+                            self.crashed.insert(id, e);
+                        }
+                    }
+                }
+                if let Some(c) = clicked {
+                    self.nav_clicked(i, c);
+                }
+            }
+        });
+        self.sidebar_rows = rows;
+        end
     }
 
     fn with_plugin(&mut self, i: usize, run: impl FnOnce(&mut dyn Plugin)) {
@@ -690,21 +743,9 @@ impl HubApp {
         theme::section_label(ui, p, "Plugins");
         ui.add_space(2.0);
 
-        let mut clicked = None;
-        for (i, plugin) in self.plugins.iter().enumerate() {
-            if !self.settings.get().is_enabled(plugin.id()) {
-                continue;
-            }
-            let on = i == self.selected && !self.show_settings;
-            let row = nav_row(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on);
-            clicked = row.map(|c| (i, c)).or(clicked);
-        }
-        if let Some((i, c)) = clicked {
-            self.nav_clicked(i, c);
-        }
-        let end = ui.cursor().top();
+        let end = self.nav_rows(ui, p, false);
 
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        let foot = ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             // bottom_up: the first thing added sits lowest, so the version is in the corner.
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -730,11 +771,12 @@ impl HubApp {
                 });
             });
             ui.add_space(6.0);
-            if nav_row(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings).is_some() {
+            if nav_row(ui, p, &NavRow::new("⚙", "Settings", self.show_settings)).is_some() {
                 self.open_settings();
             }
             self.update_banner(ui, p);
         });
+        self.sidebar_rows.foot(ui.ctx(), foot.response.rect);
         end
     }
 
@@ -1050,51 +1092,32 @@ impl HubApp {
             self.go_home();
         }
         ui.add_space(18.0);
-        let mut clicked = None;
-        for (i, plugin) in self.plugins.iter().enumerate() {
-            if !self.settings.get().is_enabled(plugin.id()) {
-                continue;
-            }
-            let on = i == self.selected && !self.show_settings;
-            let icon = nav_icon(ui, p, plugin.icon(), plugin.name(), plugin.nav_status(), on);
-            clicked = icon.map(|c| (i, c)).or(clicked);
-        }
-        if let Some((i, c)) = clicked {
-            self.nav_clicked(i, c);
-        }
-        let end = ui.cursor().top();
-        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+        let end = self.nav_rows(ui, p, true);
+        let foot = ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(2.0);
             // The same icon as on the version line, sized like the other sidebar icons.
             self.mode_icon(ui, p, egui::vec2(38.0, 30.0));
             ui.add_space(4.0);
             self.marks(ui, p, egui::vec2(38.0, 30.0));
             ui.add_space(4.0);
-            if nav_icon(ui, p, "⚙", "Settings", NavStatus::Idle, self.show_settings).is_some() {
+            if nav_icon(ui, p, &NavRow::new("⚙", "Settings", self.show_settings)).is_some() {
                 self.open_settings();
             }
             match self.updater.state() {
                 State::Available { build, .. } => {
                     let text = format!("Update to {}", crate::updater::version_for(Some(build)));
-                    if nav_icon(ui, p, "⬆", &text, NavStatus::Idle, true).is_some() {
+                    if nav_icon(ui, p, &NavRow::new("⬆", &text, true)).is_some() {
                         self.updater.install();
                     }
                 }
                 State::Installed { .. }
-                    if nav_icon(
-                        ui,
-                        p,
-                        "↻",
-                        "Restart to finish update",
-                        NavStatus::Idle,
-                        true,
-                    )
-                    .is_some() =>
+                    if nav_icon(ui, p, &NavRow::new("↻", "Restart to finish update", true))
+                        .is_some() =>
                 {
                     self.restart();
                 }
                 State::Refused { .. }
-                    if nav_icon(ui, p, "⚠", "Update not installed", NavStatus::Idle, true)
+                    if nav_icon(ui, p, &NavRow::new("⚠", "Update not installed", true))
                         .is_some() =>
                 {
                     self.open_updates();
@@ -1102,6 +1125,7 @@ impl HubApp {
                 _ => {}
             }
         });
+        self.sidebar_rows.foot(ui.ctx(), foot.response.rect);
         end
     }
 
@@ -2303,20 +2327,7 @@ fn nav_fg(p: &Palette, status: NavStatus, on: bool, hot: bool) -> Color32 {
     if matches!(status, NavStatus::Active(_)) {
         return lerp_color(base, p.success, if own { 1.0 } else { 0.6 });
     }
-    if on || hot {
-        base
-    } else {
-        soft(base, p.detail.nav)
-    }
-}
-
-/// The font of a row in the sidebar or in Settings' menu.
-fn nav_font(p: &Palette, size: f32, on: bool) -> egui::FontId {
-    if on {
-        p.bold_font(size)
-    } else {
-        p.label_font(size)
-    }
+    theme::nav_color(p, on, hot)
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -2357,103 +2368,134 @@ enum NavClick {
     Page,
     /// The number of [`NavStatus::Waiting`].
     Waiting,
+    /// The arrow: fold the plugin's list away (`true`) or show it.
+    Fold(bool),
 }
 
-impl NavClick {
-    fn of(page: bool, waiting: bool) -> Option<Self> {
-        let page = page.then_some(Self::Page);
-        waiting.then_some(Self::Waiting).or(page)
+/// What a row or icon in the sidebar shows.
+struct NavRow<'a> {
+    icon: &'a str,
+    name: &'a str,
+    status: NavStatus,
+    /// Its page is open.
+    on: bool,
+    /// It has a list under it, folded or not.
+    fold: Option<bool>,
+}
+
+impl<'a> NavRow<'a> {
+    fn new(icon: &'a str, name: &'a str, on: bool) -> Self {
+        Self {
+            icon,
+            name,
+            status: NavStatus::Idle,
+            on,
+            fold: None,
+        }
+    }
+
+    /// An unfolded list shows itself what is open and what waits, so the row doesn't.
+    /// Returns the status and whether the row is lit.
+    fn shown(&self) -> (NavStatus, bool) {
+        match (self.fold, self.status) {
+            (Some(false), NavStatus::Waiting(_)) => (NavStatus::Idle, false),
+            (Some(false), status) => (status, false),
+            (_, status) => (status, self.on),
+        }
     }
 }
 
-/// The number of [`NavStatus::Waiting`] on a page's row or icon. It is a button of its own
-/// on top of the row, `click` big, and says so under the mouse. Returns true when clicked.
-fn waiting_button(
-    ui: &egui::Ui,
-    p: &Palette,
-    center: egui::Pos2,
-    click: egui::Rect,
-    n: u32,
-) -> bool {
-    let id = ui.scope_id().with(("hubba-waiting", center.y as i32));
-    let resp = ui
-        .interact(click, id, Sense::click())
+/// The arrow on a row with a list, `click` big: a button of its own on top of the row.
+/// Returns what it does when it was clicked.
+fn fold_button(ui: &egui::Ui, p: &Palette, click: egui::Rect, row: &NavRow) -> Option<NavClick> {
+    let folded = row.fold?;
+    let id = egui::Id::unique(("hubba-nav-fold", row.name));
+    let r = ui.interact(click, id, Sense::click());
+    r.widget_info(|| {
+        let what = format!("List under {}", row.name);
+        egui::WidgetInfo::selected(egui::Role::Button, true, !folded, what)
+    });
+    let hot = r.hovered() || r.has_focus();
+    if hot {
+        let back =
+            egui::Rect::from_center_size(click.center(), click.size().min(egui::vec2(22.0, 22.0)));
+        ui.painter()
+            .rect_filled(back, p.corner.icon, p.sidebar_icon_back(true));
+    }
+    let color = theme::nav_color(p, folded && row.on, hot);
+    theme::chevron(ui.painter(), click.center(), !folded, color);
+    let clicked = r
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if n == 1 {
-            "An AI needs your answer. Click to open the task".to_owned()
+        .on_hover_text(if folded {
+            "Show the list"
         } else {
-            format!("{n} tasks need your answer. Click to open them one by one")
-        });
-    let lift = ui.ctx().animate_bool(id, resp.hovered());
-    // Pressed: it sinks back.
-    let lift = if resp.is_pointer_button_down_on() {
-        lift * 0.3
-    } else {
-        lift
-    };
-    theme::waiting_count(ui.painter(), p, center, n as usize, lift);
-    resp.clicked()
+            "Fold the list"
+        })
+        .clicked();
+    clicked.then_some(NavClick::Fold(!folded))
 }
 
+/// How wide the arrow of a row with a list is.
+const FOLD_WIDTH: f32 = 30.0;
+
 /// One row in the sidebar (icon, name, status look). Returns what was clicked.
-fn nav_row(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    icon: &str,
-    name: &str,
-    status: NavStatus,
-    on: bool,
-) -> Option<NavClick> {
+fn nav_row(ui: &mut egui::Ui, p: &Palette, row: &NavRow) -> Option<NavClick> {
+    let (status, on) = row.shown();
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
+    let arrow = if row.fold.is_some() { FOLD_WIDTH } else { 0.0 };
     theme::nav_back(
         ui.painter(),
         p,
         rect,
         p.corner.nav.into(),
         (on, resp.hovered()),
-        true,
+        row.fold.is_none(),
     );
-    let fg = nav_fg(p, status, on, resp.hovered());
+    let listed = row.fold == Some(false);
+    let fg = nav_fg(p, status, on, resp.hovered() || listed);
     let left = rect.left_center() + egui::vec2(12.0, 0.0);
     let painter = ui.painter();
     painter.text(
         left,
         egui::Align2::LEFT_CENTER,
-        icon,
+        row.icon,
         egui::FontId::proportional(p.size.nav_icon),
         fg,
     );
     let at = left + egui::vec2(26.0, 0.0);
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(name.into(), nav_font(p, p.size.nav, on), fg);
+    let font = theme::nav_font(p, p.size.nav, on);
+    let mut job = egui::text::LayoutJob::simple_singleline(row.name.into(), font, fg);
     let count = match status {
         NavStatus::Waiting(n) => theme::waiting_count_size(p, n as usize).x + 14.0,
         _ => 0.0,
     };
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - at.x - 6.0 - count);
+    let room = rect.right() - at.x - 6.0 - count - arrow;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let text = painter.layout_job(job);
     painter.galley(at - egui::vec2(0.0, text.size().y / 2.0), text, fg);
     active_ticks(painter, p, left + egui::vec2(7.0, 0.0), status);
+    // What is at the end of the row, before the arrow.
+    let end = rect.right_center() - egui::vec2(arrow, 0.0);
     if status == NavStatus::Attention {
-        attention_mark(
-            painter,
-            p,
-            rect.right_center() - egui::vec2(16.0, 0.0),
-            p.size.body,
-        );
+        attention_mark(painter, p, end - egui::vec2(16.0, 0.0), p.size.body);
     }
     let mut waiting = false;
     if let NavStatus::Waiting(n) = status {
         let size = theme::waiting_count_size(p, n as usize);
-        let center = rect.right_center() - egui::vec2(10.0 + size.x / 2.0, 0.0);
-        let click = egui::Rect::from_center_size(center, egui::vec2(size.x + 12.0, rect.height()));
-        waiting = waiting_button(ui, p, center, click, n);
+        let gap = if row.fold.is_some() { 2.0 } else { 10.0 };
+        let center = end - egui::vec2(gap + size.x / 2.0, 0.0);
+        let wide = size.x + if row.fold.is_some() { 4.0 } else { 12.0 };
+        let click = egui::Rect::from_center_size(center, egui::vec2(wide, rect.height()));
+        let id = egui::Id::unique(("hubba-waiting", row.name));
+        waiting = theme::waiting_button(ui, p, id, center, click, n as usize);
     }
+    let fold = fold_button(ui, p, rect.with_min_x(rect.right() - arrow), row);
     let page = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
-    NavClick::of(page, waiting)
+    fold.or(waiting.then_some(NavClick::Waiting))
+        .or(page.then_some(NavClick::Page))
 }
 
 /// How wide the version line must be for the link to GitHub to fit too.
@@ -2463,14 +2505,8 @@ const ROOM_FOR_LINK: f32 = 190.0;
 const PLUGIN_SETTINGS_FOLDED: f32 = 140.0;
 
 /// One icon in the narrow sidebar; its name shows on hover. Returns what was clicked.
-fn nav_icon(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    icon: &str,
-    name: &str,
-    status: NavStatus,
-    on: bool,
-) -> Option<NavClick> {
+fn nav_icon(ui: &mut egui::Ui, p: &Palette, row: &NavRow) -> Option<NavClick> {
+    let (status, on) = row.shown();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
     theme::nav_back(
         ui.painter(),
@@ -2480,12 +2516,13 @@ fn nav_icon(
         (on, resp.hovered()),
         false,
     );
+    let listed = row.fold == Some(false);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
-        icon,
+        row.icon,
         egui::FontId::proportional(p.size.nav_icon),
-        nav_fg(p, status, on, resp.hovered()),
+        nav_fg(p, status, on, resp.hovered() || listed),
     );
     active_ticks(ui.painter(), p, rect.center(), status);
     if status == NavStatus::Attention {
@@ -2499,14 +2536,22 @@ fn nav_icon(
     let mut waiting = false;
     if let NavStatus::Waiting(n) = status {
         let center = rect.right_top() + egui::vec2(-6.0, 6.0);
-        let click = egui::Rect::from_center_size(center, theme::waiting_count_size(p, n as usize));
-        waiting = waiting_button(ui, p, center, click.expand(2.0), n);
+        let size = theme::waiting_count_size(p, n as usize);
+        let click = egui::Rect::from_center_size(center, size).expand(2.0);
+        let id = egui::Id::unique(("hubba-waiting", row.name));
+        waiting = theme::waiting_button(ui, p, id, center, click, n as usize);
     }
     let page = resp
-        .on_hover_text(name)
+        .on_hover_text(row.name)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
-    NavClick::of(page, waiting)
+    // The arrow has a line of its own here.
+    let fold = row.fold.and_then(|_| {
+        let (line, _) = ui.allocate_exact_size(egui::vec2(38.0, 14.0), Sense::hover());
+        fold_button(ui, p, line, row)
+    });
+    fold.or(waiting.then_some(NavClick::Waiting))
+        .or(page.then_some(NavClick::Page))
 }
 
 /// How many lines of release notes show before "Show all".
@@ -2605,7 +2650,7 @@ fn settings_menu_item(ui: &mut egui::Ui, p: &Palette, name: &str, on: bool) -> b
         rect.left_center() + egui::vec2(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         name,
-        nav_font(p, p.size.item, on),
+        theme::nav_font(p, p.size.item, on),
         if on { p.nav_on_text } else { p.muted },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

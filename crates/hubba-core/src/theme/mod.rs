@@ -280,27 +280,73 @@ pub fn waiting_count(
     );
 }
 
-/// A page's title with a first word some themes tone down: "Tasks: Garden app".
-pub fn page_title(ui: &Ui, p: &Palette, start: &str, rest: &str) -> egui::WidgetText {
-    let size = p.size.page;
-    if p.title_start == p.bold {
-        return RichText::new(format!("{start} {rest}"))
-            .size(size)
-            .title(p)
-            .into();
+/// The number of [`waiting_count`] as a button of its own on top of a row, `click` big. It
+/// says so under the mouse. Returns true when it was clicked.
+pub fn waiting_button(
+    ui: &Ui,
+    p: &Palette,
+    id: egui::Id,
+    center: egui::Pos2,
+    click: egui::Rect,
+    n: usize,
+) -> bool {
+    let resp = ui
+        .interact(click, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if n == 1 {
+            "An AI needs your answer. Click to open the task".to_owned()
+        } else {
+            format!("{n} tasks need your answer. Click to open them one by one")
+        });
+    let lift = ui.ctx().animate_bool(id, resp.hovered());
+    // Pressed: it sinks back.
+    let lift = if resp.is_pointer_button_down_on() {
+        lift * 0.3
+    } else {
+        lift
+    };
+    waiting_count(ui.painter(), p, center, n, lift);
+    resp.clicked()
+}
+
+/// The colour of a row in the sidebar: the page you are on, one under the mouse, or neither.
+pub fn nav_color(p: &Palette, on: bool, hot: bool) -> Color32 {
+    match (on, hot) {
+        (true, _) => p.nav_on_text,
+        (_, true) => p.nav_text,
+        _ => soft(p.nav_text, p.detail.nav),
     }
-    let color = soft(p.title_start, p.detail.nav);
-    let start = RichText::new(format!("{start} "))
-        .size(size)
-        .extra_letter_spacing(p.style.title_spacing);
-    let start = match p.style.title_start {
-        TitleStart::Quiet => start,
-        TitleStart::Italic => start.italic(p),
-        TitleStart::Title => start.title(p),
+}
+
+/// The font of a row in the sidebar or in Settings' menu.
+pub fn nav_font(p: &Palette, size: f32, on: bool) -> egui::FontId {
+    if on {
+        p.bold_font(size)
+    } else {
+        p.label_font(size)
     }
-    .color(color);
-    let rest = RichText::new(rest).size(size).title(p).color(p.bold);
-    texts(ui, [start, rest])
+}
+
+/// A button with only a sign that `draw` paints, in the colour it is given: grey, and on a
+/// soft background under the mouse.
+pub fn sign_button(
+    ui: &mut Ui,
+    p: &Palette,
+    size: egui::Vec2,
+    name: &str,
+    draw: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
+    let hot = r.hovered() || r.has_focus() || open;
+    if hot {
+        let back = ui.visuals().widgets.hovered.weak_bg_fill;
+        ui.painter().rect_filled(rect, p.corner.button, back);
+    }
+    let color = if hot { p.text } else { p.muted };
+    draw(ui.painter(), rect.center(), color);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Texts that look different, as one line of text.
