@@ -19,6 +19,8 @@ pub struct News {
     store: JsonStore<Saved>,
     /// The running build, while its news are still to be shown.
     due: Option<u64>,
+    /// The build used before. `None`: not known.
+    before: Option<u64>,
 }
 
 impl News {
@@ -31,7 +33,12 @@ impl News {
         let store: JsonStore<Saved> = JsonStore::open(data_dir.join("whats-new.json"));
         // From before hubba kept count: every build is newer.
         let seen = store.get().seen.or(used_before.then_some(0));
-        let mut news = Self { store, due: build };
+        let before = seen.filter(|s| *s > 0);
+        let mut news = Self {
+            store,
+            due: build,
+            before,
+        };
         // An older hubba than last time has nothing new either.
         if seen.is_none_or(|s| build <= Some(s)) {
             news.seen();
@@ -41,10 +48,11 @@ impl News {
 
     /// What to show now, if anything. Ask on every frame the window is on screen: the notes
     /// are only fetched when there is something to show. `wanted`: the person's setting.
+    /// `notes` gets [`News::skipped_from`].
     pub fn fetch(
         &mut self,
         wanted: bool,
-        notes: impl FnOnce() -> CurrentNotes,
+        notes: impl FnOnce(Option<u64>) -> CurrentNotes,
     ) -> Option<Vec<Note>> {
         self.due?;
         if !wanted {
@@ -52,7 +60,7 @@ impl News {
             self.seen();
             return None;
         }
-        match notes() {
+        match notes(self.skipped_from()) {
             CurrentNotes::Loading => None,
             CurrentNotes::Here(n) if !n.is_empty() => Some(n),
             CurrentNotes::Here(_) => {
@@ -65,6 +73,12 @@ impl News {
                 None
             }
         }
+    }
+
+    /// The build used before, if there were others between it and the running one: then
+    /// their news are shown too.
+    pub fn skipped_from(&self) -> Option<u64> {
+        self.before.filter(|b| self.due > Some(b + 1))
     }
 
     /// The person closed it: not again for this version.
@@ -94,7 +108,7 @@ mod tests {
         dir
     }
 
-    fn here() -> CurrentNotes {
+    fn here(_: Option<u64>) -> CurrentNotes {
         CurrentNotes::Here(vec![Note::Group("Features".to_owned())])
     }
 
@@ -121,10 +135,22 @@ mod tests {
     }
 
     #[test]
+    fn skipped_versions_are_told_too() {
+        let dir = temp("skipped");
+        let from = |build| News::open(&dir, Some(build)).skipped_from();
+        assert_eq!(from(45), None, "a new install");
+        assert_eq!(from(46), None, "the next one");
+        assert_eq!(from(48), Some(45));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_update_from_before_hubba_kept_count() {
         let dir = temp("before");
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
         assert!(shows(&dir, 45));
+        let from = News::open(&dir, Some(45)).skipped_from();
+        assert_eq!(from, None, "not every version there has been");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -142,8 +168,8 @@ mod tests {
         let dir = temp("offline");
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
         let mut news = News::open(&dir, Some(45));
-        assert!(news.fetch(true, || CurrentNotes::Loading).is_none());
-        assert!(news.fetch(true, || CurrentNotes::Failed).is_none());
+        assert!(news.fetch(true, |_| CurrentNotes::Loading).is_none());
+        assert!(news.fetch(true, |_| CurrentNotes::Failed).is_none());
         assert!(news.fetch(true, here).is_none(), "not in the middle");
         assert!(shows(&dir, 45));
         let _ = std::fs::remove_dir_all(&dir);
@@ -154,7 +180,7 @@ mod tests {
         let dir = temp("off");
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
         let mut news = News::open(&dir, Some(45));
-        assert!(news.fetch(false, || unreachable!()).is_none());
+        assert!(news.fetch(false, |_| unreachable!()).is_none());
         assert!(!shows(&dir, 45), "on again: from the next version");
         assert!(shows(&dir, 46));
         let _ = std::fs::remove_dir_all(&dir);
