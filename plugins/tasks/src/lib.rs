@@ -1710,8 +1710,7 @@ impl Plugin for TasksPlugin {
             "description": "All the task's tags: its board's name (see list_boards) plus every one that is truly relevant to the work, normally 1 to 3, e.g. [\"myproject\", \"bug\"]. Use the board's existing tags (list_tags) when they fit, to keep the list short"});
         let title =
             json!({"type": "string", "description": "Short, e.g. \"Fix crash when saving\""});
-        let description =
-            json!({"type": "string", "description": "What needs to be done, and why"});
+        let description = json!({"type": "string", "description": "What needs to be done, and why: a few short, plain sentences for the person. Long instructions or details for an AI go in save_ai_note, pictures in add_image"});
         let tag = json!({"type": "string", "description": "Tag name, e.g. \"bug\""});
         let board = json!({"type": "string", "description": "Board name, e.g. \"myproject\" (see list_boards)"});
         let image = json!({"type": "string", "description": "Picture id from get_task's `images`"});
@@ -1755,7 +1754,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "add_note",
-                "Add a short note to a task's log, a quick overview for the person: what you did, what you found, what is left. One or two plain sentences, like patch notes: details, decisions and instructions for the next AI go in save_ai_note instead. Write one at each meaningful step, not for every small change. Not for a question to the person: use ask_person. Did they answer one? Write the answer here at once, or the card keeps asking: any newer note takes the question off it. Notes are shown with author and time. One you wrote too long can be made shorter (shorten_note).",
+                "Add a short note to a task's log, a quick overview for the person: what you did, what you found, what is left. One or two plain sentences, like patch notes: details, decisions and instructions for the next AI go in save_ai_note instead, and a picture in add_image, never only its file path. Write one at each meaningful step, not for every small change. Not for a question to the person: use ask_person. Did they answer one? Write the answer here at once, or the card keeps asking: any newer note takes the question off it. Notes are shown with author and time. One you wrote too long can be made shorter (shorten_note).",
                 json!({"type": "object", "properties": {
                     "id": id, "board": scope, "text": {"type": "string", "description": "One or two short sentences, e.g. \"Done: login works. Left: tests.\""},
                     "author": author
@@ -1763,7 +1762,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "ask_person",
-                "Ask the person something on a task, when you can't go on without the answer. Only for three things: it is their choice or taste, it can't be undone, or only they can do it. Anything else: decide it yourself, go on, and say in a note what you chose. The card stands out with your question until they answer. While you wait, don't guess the answer: leave that part and do something else. Got it in the chat? Write it in a note (add_note) at once. `person_answered` on a task means they pressed Answered: look for the answer in the task, its notes and the chat.",
+                "Ask the person something on a task, when you can't go on without the answer. Only for three things: it is their choice or taste, it can't be undone, or only they can do it. Anything else: decide it yourself, go on, and say in a note what you chose. The card stands out with your question until they answer. While you wait, don't guess the answer: leave that part and do something else. Is it about how something looks? Attach the pictures first (add_image). Got it in the chat? Write it in a note (add_note) at once. `person_answered` on a task means they pressed Answered: look for the answer in the task, its notes and the chat.",
                 json!({"type": "object", "properties": {
                     "id": id, "board": scope,
                     "question": {"type": "string", "description": "One short, clear question that makes sense on its own, ending with \"?\", e.g. \"Should old accounts be moved too?\""},
@@ -1948,7 +1947,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "add_image",
-                "Attach a picture (PNG or JPEG) to a task, like pasting a screenshot into it. Give either `path` (a file on this computer) or `data_base64`. Very big pictures are made smaller.",
+                "Attach a picture (PNG or JPEG) to a task, so the person sees it there and opens it with a click. Use it every time a picture belongs to a task (a mockup, a screenshot, before and after): never give them only a file path. Then say in a note (add_note) what it shows. Give either `path` (a file on this computer) or `data_base64`. Very big pictures are made smaller.",
                 json!({"type": "object", "properties": {
                     "id": id, "board": scope, "path": {"type": "string", "description": "Full path of a PNG or JPEG file on this computer"},
                     "data_base64": {"type": "string", "description": "The picture itself, base64 (instead of path)"}

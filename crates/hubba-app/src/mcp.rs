@@ -1106,6 +1106,7 @@ mod tests {
         assert!(text.contains("Tasks (tasks_* tools): "), "{text}");
         assert!(text.contains("\"in_progress\""), "{text}");
         assert!(text.contains("tasks_add_note"), "{text}");
+        assert!(text.contains("tasks_add_image"), "{text}");
         assert!(text.contains("Devices (devices_* tools): "), "{text}");
         assert!(
             !text.contains("Also here"),
