@@ -84,6 +84,9 @@ enum Undo {
     Step(u64, String),
     /// An AI note removed from a task (T-232).
     AiNote(u64, String),
+    /// Esc put a task's old description (the first text) back instead of the second
+    /// (T-259).
+    Description(u64, String, String),
     /// "Keep this" or "Keep both" for a task changed on two devices (T-258).
     Settled(Box<crate::sync::Settled>),
 }
@@ -130,7 +133,8 @@ impl Safety {
                 | Undo::Note(id, _)
                 | Undo::Answered(id)
                 | Undo::Step(id, _)
-                | Undo::AiNote(id, _),
+                | Undo::AiNote(id, _)
+                | Undo::Description(id, ..),
             ) => to_new(id),
             Some(Undo::Tag { tasks: ids, .. } | Undo::Archive(ids)) => {
                 ids.iter_mut().for_each(to_new);
@@ -365,6 +369,18 @@ pub fn ai_note_removed(plugin: &mut TasksPlugin, ctx: &egui::Context, id: u64, n
     );
 }
 
+/// Esc put the old description back: say so, with "Undo" for a long new one (T-259).
+pub fn description_back(
+    plugin: &mut TasksPlugin,
+    ctx: &egui::Context,
+    id: u64,
+    old: String,
+    new: String,
+) {
+    let undo = Undo::Description(id, old, new);
+    show_toast(plugin, ctx, "Old text is back".into(), Some(undo));
+}
+
 /// A board was taken back to an older version: say so, with "Undo" (T-178).
 pub fn restored(
     plugin: &mut TasksPlugin,
@@ -467,6 +483,23 @@ fn undo(plugin: &mut TasksPlugin, ctx: &egui::Context, u: Undo) {
             plugin
                 .store
                 .update(|b| b.get_mut(id).map(|t| t.remove_ai_note(&note, false)));
+        }
+        Undo::Description(id, old, new) => {
+            // Letters typed there since then count as a change too.
+            crate::ui::save_typed(plugin);
+            let done = plugin.store.update(|b| {
+                let t = b.get_mut(id).filter(|t| t.description == old)?;
+                t.description = new;
+                t.touch();
+                Some(())
+            });
+            if done.is_none() {
+                notice(
+                    plugin,
+                    ctx,
+                    "The text has changed since, so it was left as it is",
+                );
+            }
         }
         Undo::Settled(s) => {
             plugin.store.update(|b| crate::sync::undo_resolve(b, &s));

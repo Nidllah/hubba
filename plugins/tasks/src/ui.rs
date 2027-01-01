@@ -48,6 +48,9 @@ pub struct UiState {
     /// What is under the "New task" field (T-200).
     pub(crate) quick: crate::quick_ui::Quick,
     draft: Draft,
+    /// What had the focus when the open task was opened: Tab goes from there into the
+    /// task (T-263).
+    opened_from: Option<egui::Id>,
     pub safety: crate::safety_ui::Safety,
     /// The task whose "changed on two devices" dialog is open.
     pub(crate) conflict: Option<u64>,
@@ -131,6 +134,8 @@ struct Draft {
     /// The title before it was edited: Esc and an empty title go back to it.
     title_before: String,
     description: String,
+    /// The same for the description, for Esc (T-259).
+    description_before: String,
     /// The person is in this field right now.
     title_focused: bool,
     description_focused: bool,
@@ -140,10 +145,26 @@ struct Draft {
     /// The title or the description has letters that aren't in the file yet.
     typed: Option<Typed>,
     /// The "new tag" field in the tag picker's "+ Add" list.
-    new_tag: String,
+    new_tag: NewTag,
     steps: steps_ui::Typing,
     notes: notes_ui::Shown,
     new_note: String,
+}
+
+/// The "new tag" field.
+#[derive(Default)]
+struct NewTag {
+    text: String,
+    /// Enter was pressed on this board's name: it says so, and offers to move the task.
+    board: Option<String>,
+}
+
+/// What was picked in the tag picker.
+enum Picked {
+    /// The task's new tags, board tag included.
+    Tags(Vec<String>),
+    /// Move the task to this board.
+    Move(String),
 }
 
 /// Letters typed since the last save. Each save writes the whole board and sends it to the
@@ -242,11 +263,12 @@ impl Draft {
             title: t.title.clone(),
             title_before: t.title.clone(),
             description: t.description.clone(),
+            description_before: t.description.clone(),
             title_focused: false,
             description_focused: false,
             known: [t.title.clone(), t.description.clone()],
             typed: None,
-            new_tag: String::new(),
+            new_tag: NewTag::default(),
             steps,
             notes,
             new_note: keep_note,
@@ -552,6 +574,34 @@ fn new_task_id() -> egui::Id {
 /// Show the board with the cursor in the "New task" field, next time it is drawn.
 pub fn start_new_task(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(new_task_id(), true));
+}
+
+/// A task was made with Enter in the "New task" field: it isn't opened, so see to it that
+/// it is in view, or say where it went. `elsewhere`: the other board it is on.
+pub(crate) fn made(
+    plugin: &mut TasksPlugin,
+    ctx: &egui::Context,
+    id: u64,
+    elsewhere: Option<String>,
+) {
+    let key = plugin.board().get(id).map_or_default(Task::key);
+    let view = plugin.view.get();
+    let hidden = {
+        let column = plugin
+            .board()
+            .column(Status::Todo, Sort::Recent, &view.shown_tags());
+        !column.iter().any(|t| t.id == id)
+    };
+    if let Some(board) = elsewhere {
+        crate::safety_ui::notice(plugin, ctx, format!("{key} added to the board {board}"));
+    } else if hidden {
+        let text = format!("{key} added, but hidden by the filter");
+        crate::safety_ui::notice(plugin, ctx, text);
+    } else {
+        // A narrow page may show another column.
+        plugin.ui.column = Status::Todo;
+        plugin.ui.glide.reveal(id);
+    }
 }
 
 fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
@@ -988,6 +1038,8 @@ pub(crate) enum Action {
     ResetFold(Status),
     /// Put these tasks in the archive (T-159).
     Archive(Vec<u64>),
+    /// To the trash, with "Undo" (T-269).
+    Delete(u64),
     /// The person has answered what an AI asks on this task (T-241).
     Answered(u64),
     /// Take only this task back to the older version shown (T-253).
@@ -1692,6 +1744,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 plugin.ui.archive_only = None;
             }
             Action::Archive(ids) => crate::safety_ui::archive(plugin, ui.ctx(), ids),
+            Action::Delete(id) => {
+                let r = crate::safety_ui::Removal::Task(id);
+                plugin.ui.safety.request(r);
+            }
             Action::Answered(id) => crate::safety_ui::answered(plugin, ui.ctx(), id),
             Action::ToBoard(id, to) => crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
@@ -1787,6 +1843,12 @@ pub(crate) fn card_list(
         let top = ui.cursor().top();
         let guess = known.map_or(height, |k| k.y);
         let slot = egui::pos2(ui.cursor().left(), top);
+        if let Kept::Now(_, glide) = &mut kept {
+            if glide.revealed(t.id) {
+                let card = egui::Rect::from_min_size(slot, egui::vec2(width, guess));
+                ui.scroll_to_rect(card.expand(8.0), None);
+            }
+        }
         let (way, glow) = match &mut kept {
             Kept::Now(_, glide) => {
                 let slot = egui::Rect::from_min_size(slot, egui::vec2(width, guess));
@@ -3174,6 +3236,11 @@ fn card(
                     });
             });
         }
+        ui.separator();
+        if delete_row(ui, p) {
+            actions.push(Action::Delete(t.id));
+            ui.close();
+        }
     });
 
     // Tags sit on top of the card: click filters, right-click picks a colour.
@@ -3235,6 +3302,17 @@ fn old_card_clicks(
     }
 }
 
+/// "Delete task" last in a card's right-click menu (T-269). Returns whether it was clicked.
+fn delete_row(ui: &mut egui::Ui, p: &Palette) -> bool {
+    let id = ui.next_auto_id();
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let color = p.danger.gamma_multiply(if hovered { 1.0 } else { 0.8 });
+    ui.button(RichText::new("Delete task").color(color))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("It goes to the trash, and you can undo it")
+        .clicked()
+}
+
 /// One of several choices in a card's right-click menu (T-198); the current one has a dot.
 /// Returns whether it was clicked, and closes the menu then.
 fn menu_choice(ui: &mut egui::Ui, p: &Palette, label: &str, now: bool) -> bool {
@@ -3271,20 +3349,50 @@ fn offered_tags(b: &Board, task: &Task, on_boards: &[String]) -> Vec<TagInfo> {
     v
 }
 
+/// What `text` in the "new tag" field means for `task`: its tags with the new ones (`None`:
+/// there are none), and what stays in the field. Boards' names do, with the question.
+fn new_tags(b: &Board, task: &Task, text: &str) -> (Option<Vec<String>>, NewTag) {
+    let has = |v: &[String], t: &str| v.iter().any(|x| tag_key(x) == tag_key(t));
+    // A board's name may have spaces, a tag can't.
+    let whole = text.trim();
+    let words = if b.is_board(whole) {
+        vec![whole.to_owned()]
+    } else {
+        parse_tags(text)
+    };
+    let mut tags = task.tags.clone();
+    let mut boards: Vec<String> = Vec::new();
+    for t in words {
+        if has(&tags, &t) {
+            continue;
+        }
+        match b.find_board(&t) {
+            Some(d) => boards.push(d.name.clone()),
+            None => tags.push(t),
+        }
+    }
+    let left = NewTag {
+        text: boards.join(" "),
+        board: boards.into_iter().next(),
+    };
+    ((tags != task.tags).then_some(tags), left)
+}
+
 /// The task's tags as coloured chips with ✕ (click removes), then "+ Add", which opens a
 /// list of the board's other tags (click adds, the list stays open) and a field for a new
 /// tag. Then a small ⚙ that opens Board settings, where tags are renamed and coloured
 /// (T-174). The tag of the task's board isn't shown: everyone sees which board it is on
-/// (T-184). Returns the task's new tag list, board tag included, when it changed.
+/// (T-184). A board's name isn't a tag: Enter on one says so and offers to move the task
+/// there (T-262).
 fn tag_picker(
     ui: &mut egui::Ui,
     p: &Palette,
     task: &Task,
     all: &[TagInfo],
-    on_boards: &[String],
-    new_tag: &mut String,
+    (board, on_boards): (&Board, &[String]),
+    new_tag: &mut NewTag,
     open_settings: &mut bool,
-) -> Option<Vec<String>> {
+) -> Option<Picked> {
     let has = |name: &str| task.tags.iter().any(|t| tag_key(t) == tag_key(name));
     let color = |name: &str| {
         all.iter()
@@ -3307,7 +3415,7 @@ fn tag_picker(
             if resp.clicked() {
                 let mut v = task.tags.clone();
                 v.retain(|x| tag_key(x) != tag_key(tag));
-                out = Some(v);
+                out = Some(Picked::Tags(v));
             }
         }
 
@@ -3340,7 +3448,7 @@ fn tag_picker(
                                     if tag_button(ui, p, &t.name, t.color).clicked() {
                                         let mut v = task.tags.clone();
                                         v.push(t.name.clone());
-                                        out = Some(v);
+                                        out = Some(Picked::Tags(v));
                                     }
                                 }
                             });
@@ -3349,7 +3457,7 @@ fn tag_picker(
                     ui.separator();
                 }
                 let field = ui.add(
-                    TextEdit::singleline(new_tag)
+                    TextEdit::singleline(&mut new_tag.text)
                         .hint_text("New tag, Enter to add")
                         .margin(if p.style.coloured {
                             Margin::symmetric(8, 6)
@@ -3359,21 +3467,36 @@ fn tag_picker(
                         .desired_width(210.0),
                 );
                 let left = edit::left(&field);
+                if field.changed() {
+                    new_tag.board = None;
+                }
                 if left == Some(Left::Esc) {
-                    new_tag.clear();
+                    *new_tag = NewTag::default();
                 } else if left.is_some() {
-                    let mut v = task.tags.clone();
-                    for t in parse_tags(new_tag) {
-                        if !v.iter().any(|x| tag_key(x) == tag_key(&t)) {
-                            v.push(t);
-                        }
-                    }
-                    if v != task.tags {
-                        out = Some(v);
-                    }
-                    new_tag.clear();
+                    let tags;
+                    (tags, *new_tag) = new_tags(board, task, &new_tag.text);
+                    out = tags.map(Picked::Tags).or(out.take());
                     if left == Some(Left::Enter) {
                         field.request_focus();
+                    }
+                }
+                if let Some(name) = &new_tag.board {
+                    let text = RichText::new(format!("{name} is a board.")).color(p.warning);
+                    ui.add(egui::Label::new(text).wrap());
+                    // A real button, not a menu's row.
+                    let there = ui
+                        .scope(|ui| {
+                            ui.set_style(ui.ctx().global_style());
+                            ui.button("Move the card there")
+                        })
+                        .inner;
+                    if there
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("It gets a new number there. You can undo it")
+                        .clicked()
+                    {
+                        out = Some(Picked::Move(name.clone()));
+                        ui.close();
                     }
                 }
             });
@@ -3475,12 +3598,22 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if opened || (plugin.ui.external_change && !typing) {
         let saved_note = plugin.view.get().note_drafts.get(&id);
         plugin.ui.draft.load(&task, saved_note);
+        if opened {
+            plugin.ui.opened_from = ui.memory(egui::Memory::focused);
+        }
         plugin.ui.external_change = false;
     }
     plugin.ui.draft.follow(&task);
     let found = found_words(plugin, ui.ctx(), &task);
     if let Some(ai) = found.tab() {
         plugin.ui.draft.notes.ai = ai;
+    }
+    // Tab goes into the task that was opened, to the note field if it waits for an answer
+    // (T-263).
+    let tab = !opened && hubba_core::focus::tab_starts(ui.ctx(), plugin.ui.opened_from);
+    let tab_answers = tab && task.waiting().is_some();
+    if tab_answers {
+        plugin.ui.draft.notes.ai = false;
     }
     let conflict = plugin.board().has_conflict(&task);
     let on_boards: Vec<String> = plugin.board().boards_of(&task).cloned().collect();
@@ -3545,6 +3678,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             )
         })
         .inner;
+    if tab && !tab_answers {
+        title.request_focus();
+    }
     if title.gained_focus() {
         draft.title_before.clone_from(&draft.title);
     }
@@ -3577,6 +3713,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 
     let mut to_board: Option<String> = None;
+    // The description as it was written when Esc put the old one back.
+    let mut unwritten: Option<String> = None;
     // A task key that was clicked in the description or a note (T-203).
     let mut follow: Option<u64> = None;
     let mut removed_step: Option<String> = None;
@@ -3682,31 +3820,26 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 p,
                 &task,
                 &all_tags,
-                &on_boards,
+                (store.get(), &on_boards),
                 &mut draft.new_tag,
                 &mut open_settings,
             );
             if let Some(board) = on_boards.first().filter(|_| open_settings) {
                 plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(board));
             }
-            if let Some(mut tags) = picked {
-                // A board's name typed as a tag moves the task there, and says so (T-184).
-                let b = store.get();
-                let had = |x: &String| task.tags.iter().any(|t| tag_key(t) == tag_key(x));
-                to_board = tags
-                    .iter()
-                    .filter(|x| !had(x))
-                    .find_map(|x| b.find_board(x))
-                    .map(|d| d.name.clone());
-                tags.retain(|x| had(x) || !b.is_board(x));
-                store.update(|b| {
-                    // The board tag is locked (T-59).
-                    let tags = b.board_locked_tags(&task.tags, tags);
-                    b.get_mut(id).map(|t| {
-                        t.tags = tags;
-                        t.touch();
-                    })
-                });
+            match picked {
+                Some(Picked::Tags(tags)) => {
+                    store.update(|b| {
+                        // The board tag is locked (T-59).
+                        let tags = b.board_locked_tags(&task.tags, tags);
+                        b.get_mut(id).map(|t| {
+                            t.tags = tags;
+                            t.touch();
+                        })
+                    });
+                }
+                Some(Picked::Move(board)) => to_board = Some(board),
+                None => {}
             }
 
             ui.add_space(12.0);
@@ -3714,8 +3847,17 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let desc = description_field(ui, p, store.get(), &task, &mut draft.description, &found);
             follow = follow.or(desc.1);
             let desc = desc.0;
+            if desc.gained_focus() {
+                draft.description_before.clone_from(&draft.description);
+            }
             draft.description_focused = desc.has_focus();
-            if desc.changed() {
+            let back = edit::left(&desc) == Some(Left::Esc)
+                && draft.description != draft.description_before;
+            if back {
+                let old = draft.description_before.clone();
+                unwritten = Some(std::mem::replace(&mut draft.description, old));
+            }
+            if desc.changed() || back {
                 store.change_unsaved(|b| {
                     b.get_mut(id).map(|t| {
                         t.description.clone_from(&draft.description);
@@ -3769,6 +3911,9 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
                 );
+                if tab_answers {
+                    note.request_focus();
+                }
                 // Saved as you type (T-92): a note never needs "Add note" to be kept.
                 if note.changed() {
                     let text = draft.new_note.clone();
@@ -3833,6 +3978,10 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     crate::pictures_ui::drop_hint(ui, p, ui.max_rect().expand(8.0));
     if let Some(to) = to_board {
         crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to);
+    }
+    if let Some(new) = unwritten {
+        let old = plugin.ui.draft.description_before.clone();
+        crate::safety_ui::description_back(plugin, ui.ctx(), id, old, new);
     }
     if let Some(step) = removed_step {
         crate::safety_ui::step_removed(plugin, ui.ctx(), id, step);
@@ -4286,6 +4435,115 @@ mod tests {
         p.ui.draft.typed(super::DESCRIPTION, &t, "abcd", "");
         drop(p);
         assert_eq!(in_file(&dir).description, "abcd", "hubba was closed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-259: Esc puts the description back as it was, and "Undo" the new one.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn esc_puts_the_old_description_back() {
+        let (dir, mut p, ctx) = writing("description-esc");
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let esc = || vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+        let undo = || vec![key(egui::Key::Z, egui::Modifiers::COMMAND)];
+        // Left by a click: saved, and what Esc goes back to the next time.
+        click(&mut p, &ctx, egui::pos2(500.0, 880.0));
+        assert_eq!(in_file(&dir).description, "a");
+        for y in (200u16..700).step_by(20) {
+            click(&mut p, &ctx, egui::pos2(1050.0, f32::from(y)));
+            write(&mut p, &ctx, "b");
+            if p.board().get(1).unwrap().description != "a" {
+                break;
+            }
+        }
+        save_typed(&mut p);
+        let new = in_file(&dir).description;
+        assert_eq!(new.len(), 2, "saved on a pause");
+        frame(&mut p, &ctx, esc());
+        assert_eq!(in_file(&dir).description, "a");
+        assert_eq!(
+            p.ui.selected,
+            Some(1),
+            "the first Esc only leaves the field"
+        );
+        frame(&mut p, &ctx, vec![]);
+        frame(&mut p, &ctx, undo());
+        assert_eq!(in_file(&dir).description, new);
+        frame(&mut p, &ctx, vec![]);
+        assert_eq!(p.ui.draft.description, new);
+        assert!(p.board().conflicts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-262: a board's name isn't added as a tag, and nothing moves by itself.
+    #[test]
+    fn a_boards_name_as_a_new_tag_asks_first() {
+        let mut b = Board::default();
+        for name in ["Work", "Study", "Garden app"] {
+            b.create_board(name).unwrap();
+        }
+        let id = b.create("x").id;
+        b.get_mut(id).unwrap().tags = vec!["Work".into()];
+        let t = b.get(id).unwrap();
+        let read = |text: &str| {
+            let (tags, left) = super::new_tags(&b, t, text);
+            (tags.unwrap_or_default().join(","), left.text, left.board)
+        };
+        let no = String::new;
+        let study = Some("Study".to_owned());
+        assert_eq!(read("study"), (no(), "Study".into(), study.clone()));
+        assert_eq!(
+            read("bug, Study"),
+            ("Work,bug".into(), "Study".into(), study)
+        );
+        let garden = "Garden app".to_owned();
+        assert_eq!(read(" garden app "), (no(), garden.clone(), Some(garden)));
+        assert_eq!(read("Study-notes"), ("Work,Study-notes".into(), no(), None));
+        assert_eq!(read("work"), (no(), no(), None), "its own board");
+    }
+
+    /// T-263: the first Tab goes into the open task, and to the answer if an AI asked.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn tab_starts_in_the_open_task() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("tab-starts");
+        let ctx = egui::Context::default();
+        let tab = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        p.ui.selected = Some(1);
+        frame(&mut p, &ctx, vec![]);
+        frame(&mut p, &ctx, vec![]);
+        frame(&mut p, &ctx, tab());
+        write(&mut p, &ctx, "!");
+        assert_eq!(p.board().get(1).unwrap().title, "A!");
+        // The next one goes on from there.
+        frame(&mut p, &ctx, tab());
+        write(&mut p, &ctx, "?");
+        assert_eq!(p.board().get(1).unwrap().title, "A!");
+
+        let ask = json!({"id": 2, "question": "2 or 3 days?"});
+        p.call_tool("ask_person", ask).unwrap();
+        ctx.memory_mut(egui::Memory::stop_text_input);
+        p.ui.selected = Some(2);
+        frame(&mut p, &ctx, vec![]);
+        p.ui.draft.notes.ai = true;
+        frame(&mut p, &ctx, vec![]);
+        frame(&mut p, &ctx, tab());
+        write(&mut p, &ctx, "3");
+        assert_eq!(p.ui.draft.new_note, "3");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

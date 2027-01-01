@@ -7,7 +7,7 @@
 //! Both only while the keyboard is used: a click moves the focus too, and then a ring
 //! would only be in the way.
 
-use egui::{Context, Id, Key, LayerId, Order, Stroke, StrokeKind, Ui};
+use egui::{Context, Id, Key, LayerId, Order, Popup, Stroke, StrokeKind, Ui};
 
 use crate::theme::Palette;
 
@@ -17,6 +17,28 @@ fn by_keyboard() -> Id {
 
 fn is_by_keyboard(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp(by_keyboard())) == Some(true)
+}
+
+fn last_frame() -> Id {
+    Id::unique("hubba-focus-last-frame")
+}
+
+/// Part of [`crate::edit::end_frame`]: remembers what had the focus.
+pub(crate) fn end_frame(ctx: &Context) {
+    let now = ctx.memory(egui::Memory::focused);
+    ctx.data_mut(|d| d.insert_temp(last_frame(), now));
+}
+
+/// Was Tab pressed while nothing had the focus, or still only `opener`, what the person
+/// used to open something? Then what they opened may take it: call `request_focus` on its
+/// field once that is drawn. Otherwise egui starts at the window's first button.
+pub fn tab_starts(ctx: &Context, opener: Option<Id>) -> bool {
+    // By now egui has given the focus to something else, so what had it is remembered.
+    let had: Option<Id> = ctx.data(|d| d.get_temp(last_frame())).flatten();
+    ctx.input(|i| i.key_pressed(Key::Tab) && i.modifiers.is_none())
+        && (had.is_none() || had == opener)
+        && !Popup::is_any_open(ctx)
+        && ctx.memory(|m| m.top_modal_layer().is_none())
 }
 
 /// The app calls it once per frame, after everything else is drawn.

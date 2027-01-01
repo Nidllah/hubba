@@ -61,6 +61,7 @@ fn typing_id() -> Id {
 pub fn end_frame(ctx: &Context) {
     let typing = ctx.text_edit_focused();
     ctx.data_mut(|d| d.insert_temp(typing_id(), typing));
+    crate::focus::end_frame(ctx);
 }
 
 /// The app calls this once: a press outside a field leaves it. (egui waits for the
