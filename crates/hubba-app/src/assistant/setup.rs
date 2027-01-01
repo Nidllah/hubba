@@ -43,6 +43,7 @@ impl State {
             Ok(()) => Self::Ready,
             Err(Trouble::NoOllama) => Self::NotRunning,
             Err(Trouble::NoModel) => Self::NoModel,
+            // Also when another Ollama answers: said as in the chat.
             Err(e) => Self::Other(e.to_string()),
         }
     }
@@ -53,9 +54,10 @@ impl State {
             Self::NoOllama => "Ollama is missing on this computer. It is the free program that \
                  runs the assistant."
                 .into(),
-            Self::NotRunning if cfg!(target_os = "linux") => {
-                "Ollama is installed, but it isn't running. Start it to use the assistant.".into()
-            }
+            Self::NotRunning if ollama::system_starts_it() => format!(
+                "Ollama is installed, but it isn't running. Start it to use the assistant: {}",
+                ollama::START_SERVICE
+            ),
             Self::NotRunning => {
                 "Ollama is installed. hubba starts it when you open the chat.".into()
             }
@@ -71,7 +73,7 @@ impl State {
     fn works(&self) -> bool {
         match self {
             Self::Ready => true,
-            Self::NotRunning => !cfg!(target_os = "linux"),
+            Self::NotRunning => !ollama::system_starts_it(),
             _ => false,
         }
     }

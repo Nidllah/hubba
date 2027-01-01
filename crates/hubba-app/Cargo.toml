@@ -60,8 +60,9 @@ wgpu = { workspace = true, features = ["dx12", "gles"] }
 windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse"] }
 # Web pages on a plugin's page (web/windows.rs): the WebView2 that comes with Windows.
 webview2-com = "0.39"
-# Whether animations are switched off in Windows (motion.rs). Already here through others.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+# Whether animations are switched off in Windows (motion.rs), and which program answers as
+# Ollama (assistant/who.rs). Already here through others.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }

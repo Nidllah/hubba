@@ -21,7 +21,10 @@ impl Pretend {
     }
 
     fn with_forms(script: Vec<Value>, forms: Vec<Value>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::on(TcpListener::bind("127.0.0.1:0").unwrap(), script, forms)
+    }
+
+    fn on(listener: TcpListener, script: Vec<Value>, forms: Vec<Value>) -> Self {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
         let notes = asked.clone();
@@ -133,7 +136,8 @@ fn look(dir: &Path, key: &str) -> Value {
 fn has(free: u64) -> Computer {
     Computer {
         free: Box::new(move || Some(free)),
-        start_ollama: Box::new(|| {}),
+        start_ollama: Box::new(|_| Ok(())),
+        starts_in: Duration::from_millis(600),
         chats: Arc::default(),
         idle: SOON,
     }
@@ -574,18 +578,35 @@ fn says_when_ollama_is_missing() {
     let dir = boards("missing", &[]);
     let (start, started) = mpsc::channel();
     let pretend = Computer {
-        start_ollama: Box::new(move || start.send(()).unwrap()),
+        start_ollama: Box::new(move |way| {
+            start.send(way).unwrap();
+            Ok(())
+        }),
         ..has(10_000)
     };
     let chat = Assistant::open_with(&dir, "http://127.0.0.1:9", pretend, || {});
     says_how_it_writes(&chat.events);
     // It tries to start it first.
     assert_eq!(chat.events.recv_timeout(SOON), Ok(Event::Waking));
-    started.recv_timeout(SOON).unwrap();
+    assert_eq!(started.recv_timeout(SOON), Ok(Way::App));
+    assert_eq!(started.recv_timeout(SOON), Ok(Way::Server));
     let Ok(Event::Failed(why)) = chat.events.recv_timeout(SOON) else {
         panic!("nothing was said");
     };
-    assert!(why.starts_with("Ollama"), "{why}");
+    assert!(why.contains("Ollama"), "{why}");
+
+    // Nothing to start, nothing to wait for.
+    let none = Computer {
+        start_ollama: Box::new(|_| Err(Trouble::NotInstalled)),
+        starts_in: SOON * 10,
+        ..has(10_000)
+    };
+    let chat = Assistant::open_with(&dir, "http://127.0.0.1:9", none, || {});
+    let failed = chat.events.iter().last();
+    assert_eq!(
+        failed,
+        Some(Event::Failed(Trouble::NotInstalled.to_string()))
+    );
 
     // On a phone it says which computer that is about.
     let (out, events) = mpsc::channel();
@@ -597,6 +618,61 @@ fn says_when_ollama_is_missing() {
         panic!("nothing was said");
     };
     assert!(why.starts_with("On the computer"), "{why}");
+}
+
+/// A computer whose Ollama answers on `address` a while after it was started in this way.
+fn wakes_up(address: &str, by: Way, after: Duration) -> Computer {
+    let address = address.trim_start_matches("http://").to_owned();
+    Computer {
+        start_ollama: Box::new(move |way| {
+            if way == by {
+                let address = address.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(after);
+                    Pretend::on(TcpListener::bind(address).unwrap(), vec![], vec![]);
+                });
+            }
+            Ok(())
+        }),
+        ..has(10_000)
+    }
+}
+
+/// An address nobody answers on.
+fn nobody() -> String {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", taken.local_addr().unwrap())
+}
+
+#[test]
+fn waits_for_an_ollama_that_starts_slowly() {
+    let dir = boards("slow", &[]);
+    for by in [Way::App, Way::Server] {
+        let address = nobody();
+        let computer = Computer {
+            starts_in: if by == Way::App { SOON } else { SOON / 40 },
+            ..wakes_up(&address, by, Duration::from_millis(300))
+        };
+        let chat = Assistant::open_with(&dir, &address, computer, || {});
+        let heard = until_ready(&chat, true);
+        assert!(
+            !heard.iter().any(|e| matches!(e, Event::Failed(_))),
+            "{heard:?}"
+        );
+    }
+}
+
+#[test]
+fn closing_while_ollama_starts_waits_for_nothing() {
+    let dir = boards("impatient", &[]);
+    let computer = Computer {
+        starts_in: SOON * 10,
+        ..has(10_000)
+    };
+    let chat = Assistant::open_with(&dir, &nobody(), computer, || {});
+    says_how_it_writes(&chat.events);
+    assert_eq!(chat.events.recv_timeout(SOON), Ok(Event::Waking));
+    assert!(chat.close(SOON));
 }
 
 #[test]
