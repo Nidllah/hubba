@@ -20,6 +20,68 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.45 (2027-01-01)
+
+### Features
+
+- **Your boards are in the sidebar.** Open any board with one click, from any page.
+  - The orange number shows how many questions wait for you on that board.
+  - Drag the boards into the order you want. Right-click one and choose "Hide under More" to put it
+    away, and "Show in menu" to bring it back.
+  - The arrow at Tasks folds the whole list.
+  - The row above the board is now only its name. Click it to rename the board.
+- **What's new after an update.** This box opens once for each new version.
+  - If you skipped versions, their news is in the same list.
+  - Tick "Don't show again" to be rid of it, or use the switch in Settings → General.
+- **Draw a ring on a picture.** Show your AI what you mean: open a picture on a task and drag around it.
+  - "Answer with this" puts a copy with the ring on the task and starts a short answer you can change.
+    The original is not touched.
+  - "Draw again" or Esc takes the ring away.
+- **Search shows what waits for you.** Press Ctrl+K and see open questions from all boards, then the latest changes.
+- **Restore only one task.** Pick a task in an older version of a board, and leave the rest as it is.
+  - The cards show what would change, like "Status: Done → To do".
+  - Undo or Ctrl+Z takes it back. Your AI can do this too.
+- **Hear when a task is done.** A soft click when you drop a card in Done, off until you turn it on.
+  - The switch is in Settings → Tasks.
+
+### Improvements
+
+- **Search takes you to the right line.** Each find shows the line with your words, and the task opens there.
+  - It finds the pages of Settings too. Try "theme" or "shortcuts".
+  - It says when there are more finds than it shows.
+  - A task from another board shows that board's name. Click it to go there.
+- **Write several tasks in a row.** Enter saves the task and you can go on with the next one.
+  - Tab starts in the task you opened.
+  - Delete task is in the right-click menu. The task goes to the trash and can be undone.
+- **Easier to answer your AI.** The Answer button on a question takes you straight to where you write.
+  - The old button is now called "Already answered".
+  - The finished card shows what you chose and what came of it.
+- **A nicer finish.** The line is drawn through the title when a card lands in Done.
+  - A thin line, "seen before", shows what was finished since you last looked.
+  - In a narrow window, an emptied column links to the card that was just finished.
+- **Back and forward go between boards too.** Use the mouse's side buttons or Alt+Left and Alt+Right.
+- **Clearer Settings.** Dark and light mode have a tab each, and every page looks the same.
+  - What was under About is now in General.
+  - All AI apps are in one list that says which are connected.
+  - A plugin's settings are right under its row, and "+ Add" takes both GitHub and a file.
+- **A calmer Devices page.** Everything a device may do is on that device's own page.
+  - hubba asks what a new device may do right after pairing. Everything is off from the start, as
+    before.
+  - Arrange screens says where to turn it on when a device doesn't let the mouse in.
+- **The assistant starts Ollama for you.** Open the chat and hubba starts it in the background and waits.
+  - If another Ollama without the model answers, hubba says which one and what to do.
+- **Your AI puts pictures in the task.** It is told to add sketches there and to keep descriptions short.
+- **Less memory and work.** Resizing the window with a glass theme takes about 35 MB less at most.
+
+### Bug fixes
+
+- **Esc no longer sends half an answer.** What you wrote waits on the task until you come back.
+  - Esc in a description now brings the old text back, and Undo brings back what you wrote.
+  - Deleting a task no longer sends a half-written note on another open task.
+- **A tag could move a task by mistake.** A tag named like a board now asks first and moves nothing by itself.
+- **The chat gave up on a slow Ollama.** It looked only for a few seconds, now it waits until Ollama answers.
+- **Answered questions in search.** "waiting for you" also found questions you had answered, now only open ones.
+
 ## 0.2.44 (2026-12-30)
 
 ### Improvements
