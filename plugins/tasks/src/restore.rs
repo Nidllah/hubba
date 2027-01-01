@@ -622,6 +622,7 @@ mod tests {
             h: 1,
             at: 1,
             removed: false,
+            ring_on: None,
         });
         let mut now = then.clone();
         now.set_archived(&[water], true);

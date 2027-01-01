@@ -27,7 +27,7 @@ use crate::model::{
 use crate::sync;
 use crate::view::{can_fold, place, share_room, View, FOLD_RANGE, PANEL_RANGE};
 use crate::TasksPlugin;
-use crate::{notes_ui, steps_ui};
+use crate::{notes_ui, pictures_ui, steps_ui};
 
 pub const ADD_NOTE: Shortcut = Shortcut {
     id: "tasks.add_note",
@@ -3856,6 +3856,9 @@ fn switch(ui: &mut egui::Ui, p: &Palette, name: &str, help: &str, on: &mut bool)
     .inner
 }
 
+/// The answer to a question, until the person writes another: see the ring they drew.
+const POINTS: &str = "This one, see the ring I drew on the picture.";
+
 /// How many lines of a task's title show at once in its panel.
 const TITLE_LINES: f32 = 5.0;
 
@@ -4153,8 +4156,20 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
             ui.add_space(12.0);
             theme::section_heading(ui, p, "Pictures");
-            if let Some(pic) = pictures.section(ui, p, images, &task) {
-                safety.request(crate::safety_ui::Removal::Picture(id, pic));
+            match pictures.section(ui, p, images, &task) {
+                Some(pictures_ui::Did::Remove(pic)) => {
+                    safety.request(crate::safety_ui::Removal::Picture(id, pic));
+                }
+                // The ring may be the whole answer, but a question is answered by a note.
+                Some(pictures_ui::Did::Drew) if task.waiting().is_some() => {
+                    if draft.new_note.trim().is_empty() {
+                        POINTS.clone_into(&mut draft.new_note);
+                        plugin.view.update(|v| v.set_draft(id, POINTS));
+                    }
+                    plugin.ui.answer = Some(id);
+                    ui.ctx().request_repaint();
+                }
+                Some(pictures_ui::Did::Drew) | None => {}
             }
 
             ui.add_space(12.0);
@@ -4909,6 +4924,96 @@ mod tests {
         assert!(p.board().get(1).is_none());
         assert_eq!(p.board().deleted[0].description, "ab");
         assert!(p.board().conflicts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-257: a ring drawn on a picture becomes a picture of its own, and the answer.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn a_ring_on_a_picture_answers_a_question() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("ring");
+        let ctx = egui::Context::default();
+        let id = p.board().tasks[0].id;
+        let pic = p
+            .images
+            .save_rgba(600, 400, vec![90; 600 * 400 * 4])
+            .unwrap();
+        p.store.update(|b| {
+            let t = b.get_mut(id).unwrap();
+            t.set_status(Status::InProgress);
+            t.add_image(pic.clone());
+            let ask = json!({"question": "Which one is it?", "author": "Codex"});
+            crate::asking::ask(t, &ask).unwrap();
+        });
+        p.ui.selected = Some(id);
+        frame(&mut p, &ctx, vec![]);
+        p.ui.pictures.look_at(&pic.id);
+        // The picture is opened in the background.
+        for _ in 0..200 {
+            frame(&mut p, &ctx, vec![]);
+            std::thread::sleep(super::Duration::from_millis(5));
+            if p.ui.pictures.is_shown(&pic.id) {
+                break;
+            }
+        }
+        for _ in 0..3 {
+            frame(&mut p, &ctx, vec![]);
+        }
+        let middle = ctx.content_rect().center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let to = middle + egui::vec2(80.0, 10.0);
+        let draw = |p: &mut TasksPlugin| {
+            frame(p, &ctx, vec![egui::Event::PointerMoved(middle)]);
+            frame(p, &ctx, vec![button(middle, true)]);
+            for k in 1..=4_u8 {
+                let at = middle.lerp(to, f32::from(k) / 4.0);
+                frame(p, &ctx, vec![egui::Event::PointerMoved(at)]);
+            }
+            frame(p, &ctx, vec![button(to, false)]);
+        };
+        draw(&mut p);
+        assert!(p.ui.pictures.drawn(), "a line is there");
+        // Esc takes only the line away.
+        let key = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut p, &ctx, vec![key]);
+        assert!(!p.ui.pictures.drawn() && p.ui.pictures.is_shown(&pic.id));
+        assert_eq!(p.ui.selected, Some(id), "the task stays open");
+
+        draw(&mut p);
+        let input = egui::RawInput {
+            screen_rect: Some(ctx.content_rect()),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| p.ui(ui));
+        out.textures_delta.clear();
+        let save = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Answer with this" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        click(&mut p, &ctx, save.expect("the button"));
+        for _ in 0..200 {
+            frame(&mut p, &ctx, vec![]);
+            std::thread::sleep(super::Duration::from_millis(5));
+            if p.board().get(id).unwrap().images().count() == 2 {
+                break;
+            }
+        }
+        let copy = p.board().get(id).unwrap().images().last().unwrap();
+        assert_eq!(copy.ring_on.as_deref(), Some(pic.id.as_str()));
+        assert_eq!(p.ui.draft.new_note, super::POINTS);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
