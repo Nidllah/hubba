@@ -1640,8 +1640,11 @@ impl HubApp {
         }
         if self.news_box.is_none() {
             let wanted = self.settings.get().show_whats_new;
-            let notes = || {
-                let notes = self.updater.current_notes();
+            let notes = |skipped_from: Option<u64>| {
+                let notes = match skipped_from {
+                    Some(build) => self.updater.notes_since(build),
+                    None => self.updater.current_notes(),
+                };
                 notes.unwrap_or(crate::updater::CurrentNotes::Failed)
             };
             let Some(notes) = self.news.fetch(wanted, notes) else {
@@ -1654,19 +1657,48 @@ impl HubApp {
             if busy {
                 return;
             }
-            self.news_box = Some(NewsBox { notes, stop: false });
+            self.news_box = Some(NewsBox {
+                notes,
+                since: self.news.skipped_from(),
+                stop: false,
+                around: 150.0,
+            });
         }
         let Some(news) = &mut self.news_box else {
             return;
         };
+        let room = theme::Dialog::room(ctx).y;
         let modal = theme::Dialog::new("hubba-news", 480.0).show(ctx, |ui| {
-            let title = format!("What's new in {}", crate::updater::version_label());
+            let top = ui.cursor().top();
+            let title = match news.since {
+                Some(b) => format!("What's new since {}", crate::updater::version_for(Some(b))),
+                None => format!("What's new in {}", crate::updater::version_label()),
+            };
             ui.label(RichText::new(title).size(p.size.section).title(p));
             ui.add_space(8.0);
-            notes_list(ui, p, "news", &news.notes);
-            full_notes_link(ui, crate::updater::current_build());
+            // Only the list scrolls: the title and the buttons are always there.
+            // The box stays about as tall whatever there is to tell.
+            let most = (room - news.around).clamp(60.0, 380.0);
+            let list = ui.cursor().top();
+            egui::ScrollArea::vertical()
+                .max_height(most)
+                .min_scrolled_height(most)
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin {
+                            right: 12,
+                            ..Margin::ZERO
+                        })
+                        .show(ui, |ui| note_rows(ui, p, &news.notes));
+                    hubba_core::focus::follow(ui);
+                });
+            // From the cursor: a list shorter than `most` says it is as tall as that.
+            let list = ui.cursor().top() - ui.spacing().item_spacing.y - list;
+            // Several versions: to the page with all of them.
+            let build = crate::updater::current_build().filter(|_| news.since.is_none());
+            full_notes_link(ui, build);
             ui.add_space(12.0);
-            theme::answers(ui, |ui| {
+            let close = theme::answers(ui, |ui| {
                 let close = theme::main_button(ui, p, "Got it")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked();
@@ -1675,8 +1707,13 @@ impl HubApp {
                         .on_hover_text("You can turn it on again in Settings, under Updates.");
                 });
                 close
-            })
-            .inner
+            });
+            let around = close.response.rect.bottom() - top - list;
+            if (around - news.around).abs() > 0.5 {
+                news.around = around;
+                ui.ctx().request_repaint();
+            }
+            close.inner
         });
         // Not with a click beside it: it opens by itself, maybe just as the person clicks.
         let esc = modal.is_top_modal && ctx.input(|i| i.key_pressed(Key::Escape));
@@ -2917,8 +2954,12 @@ fn nav_icon(ui: &mut egui::Ui, p: &Palette, row: &NavRow) -> Option<NavClick> {
 /// The open box with what's new after an update.
 struct NewsBox {
     notes: Vec<Note>,
+    /// The build used before, if versions between it and this one were skipped.
+    since: Option<u64>,
     /// "Don't show again" is ticked. It counts once the box is closed.
     stop: bool,
+    /// How tall everything but the list was in the last frame.
+    around: f32,
 }
 
 /// How many lines of release notes show before "Show all".
@@ -2940,6 +2981,13 @@ fn full_notes_link(ui: &mut egui::Ui, build: Option<u64>) {
     };
 }
 
+/// How many of the lines show at first. Not a heading last, with nothing under it.
+fn preview_of(lines: &[Note]) -> usize {
+    let most = lines.len().min(NOTES_PREVIEW);
+    let item = |l: &Note| matches!(l, Note::Item { .. });
+    lines[..most].iter().rposition(item).map_or(most, |i| i + 1)
+}
+
 /// Release notes, short form: group headings, and per change its bold title and one
 /// short sentence. The first few lines show, with a button to show (or hide) the rest.
 /// `key` keeps each list's open/closed state apart.
@@ -2947,42 +2995,12 @@ fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[Note]) {
     let id = egui::Id::unique(("notes_open", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     ui.vertical(|ui| {
-        let shown = if open {
-            lines.len()
-        } else {
-            lines.len().min(NOTES_PREVIEW)
-        };
-        for (i, l) in lines[..shown].iter().enumerate() {
-            match l {
-                Note::Group(name) => {
-                    if i > 0 {
-                        ui.add_space(6.0);
-                    }
-                    ui.add(egui::Label::new(RichText::new(name).bold(p).color(p.text)).wrap());
-                }
-                Note::Item { title, text } => {
-                    // Title in the strong text colour (like `.bold()`), the short
-                    // sentence muted, wrapped as one paragraph.
-                    let font = egui::TextStyle::Body.resolve(ui.style());
-                    let fmt = |color| egui::TextFormat {
-                        font_id: font.clone(),
-                        color,
-                        ..Default::default()
-                    };
-                    let strong = ui.visuals().strong_text_color();
-                    let mut job = egui::text::LayoutJob::default();
-                    job.wrap.max_width = ui.available_width();
-                    job.append("• ", 0.0, fmt(p.muted));
-                    if !title.is_empty() {
-                        job.append(title, 0.0, fmt(strong));
-                        job.append(" ", 0.0, fmt(strong));
-                    }
-                    job.append(text, 0.0, fmt(p.muted));
-                    ui.add(egui::Label::new(job).wrap());
-                }
-            }
-        }
-        let hidden = lines.len() - lines.len().min(NOTES_PREVIEW);
+        let preview = preview_of(lines);
+        let shown = if open { lines.len() } else { preview };
+        note_rows(ui, p, &lines[..shown]);
+        let hidden = (lines[preview..].iter())
+            .filter(|l| matches!(l, Note::Item { .. }))
+            .count();
         if hidden > 0 {
             ui.add_space(4.0);
             let text = if open {
@@ -2996,6 +3014,40 @@ fn notes_list(ui: &mut egui::Ui, p: &Palette, key: &str, lines: &[Note]) {
             }
         }
     });
+}
+
+/// Every line of release notes, below each other.
+fn note_rows(ui: &mut egui::Ui, p: &Palette, lines: &[Note]) {
+    for (i, l) in lines.iter().enumerate() {
+        match l {
+            Note::Group(name) => {
+                if i > 0 {
+                    ui.add_space(6.0);
+                }
+                ui.add(egui::Label::new(RichText::new(name).bold(p).color(p.text)).wrap());
+            }
+            Note::Item { title, text } => {
+                // Title in the strong text colour (like `.bold()`), the short
+                // sentence muted, wrapped as one paragraph.
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let fmt = |color| egui::TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    ..Default::default()
+                };
+                let strong = ui.visuals().strong_text_color();
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = ui.available_width();
+                job.append("• ", 0.0, fmt(p.muted));
+                if !title.is_empty() {
+                    job.append(title, 0.0, fmt(strong));
+                    job.append(" ", 0.0, fmt(strong));
+                }
+                job.append(text, 0.0, fmt(p.muted));
+                ui.add(egui::Label::new(job).wrap());
+            }
+        }
+    }
 }
 
 /// One row in the Settings page's section menu. Returns true when clicked.

@@ -141,12 +141,17 @@ impl From<String> for Stopped {
     }
 }
 
+/// Release notes fetched in the background. `None`: not asked for yet.
+type Notes = Arc<Mutex<Option<CurrentNotes>>>;
+
 /// Shared update status; work happens on background threads so the UI never waits.
 #[derive(Clone)]
 pub struct Updater {
     state: Arc<Mutex<State>>,
     /// "What's new" of the running version. `None`: not asked for yet.
-    current_notes: Arc<Mutex<Option<CurrentNotes>>>,
+    current_notes: Notes,
+    /// The same for every version after the one used before ([`Updater::notes_since`]).
+    notes_since: Notes,
     ctx: egui::Context,
 }
 
@@ -161,7 +166,8 @@ impl Updater {
         };
         Self {
             state: Arc::new(Mutex::new(state)),
-            current_notes: Arc::new(Mutex::new(None)),
+            current_notes: Notes::default(),
+            notes_since: Notes::default(),
             ctx,
         }
     }
@@ -246,24 +252,40 @@ impl Updater {
     /// time it is called. `None`: a local build, which has none.
     pub fn current_notes(&self) -> Option<CurrentNotes> {
         let build = current_build()?;
-        let mut guard = self.current_notes.lock().ok()?;
+        self.fetch_notes(&self.current_notes, move || {
+            let release = get_release(&format!("tags/build-{build}"))?;
+            Ok(release.map_or_default(|v| notes_lines(v["body"].as_str().unwrap_or_default())))
+        })
+    }
+
+    /// The same for every version after build `seen`, up to the running one, as one list.
+    pub fn notes_since(&self, seen: u64) -> Option<CurrentNotes> {
+        let build = current_build()?;
+        self.fetch_notes(&self.notes_since, move || {
+            // The phone app's releases are in the same list.
+            let releases = get_json("releases?per_page=50")?.unwrap_or_default();
+            Ok(notes_between(&releases, seen, build))
+        })
+    }
+
+    fn fetch_notes(
+        &self,
+        kept: &Notes,
+        fetch: impl FnOnce() -> Result<Vec<Note>, String> + Send + 'static,
+    ) -> Option<CurrentNotes> {
+        let mut guard = kept.lock().ok()?;
         if let Some(n) = guard.as_ref() {
             return Some(n.clone());
         }
         *guard = Some(CurrentNotes::Loading); // don't start twice
         drop(guard);
-        let me = self.clone();
+        let (kept, ctx) = (kept.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let notes = match get_release(&format!("tags/build-{build}")) {
-                Ok(v) => CurrentNotes::Here(
-                    v.map_or_default(|v| notes_lines(v["body"].as_str().unwrap_or_default())),
-                ),
-                Err(_) => CurrentNotes::Failed,
-            };
-            if let Ok(mut g) = me.current_notes.lock() {
+            let notes = fetch().map_or(CurrentNotes::Failed, CurrentNotes::Here);
+            if let Ok(mut g) = kept.lock() {
                 *g = Some(notes);
             }
-            me.ctx.request_repaint();
+            ctx.request_repaint();
         });
         Some(CurrentNotes::Loading)
     }
@@ -326,6 +348,37 @@ pub fn notes_lines(body: &str) -> Vec<Note> {
         .collect()
 }
 
+/// The news of every build after `seen`, up to `build`, as if it were one version: each
+/// group once, the newest first in it. `releases` is GitHub's list, newest first.
+fn notes_between(releases: &serde_json::Value, seen: u64, build: u64) -> Vec<Note> {
+    let mut groups = ["Features", "Improvements", "Bug fixes"]
+        .map(|g| (g.to_owned(), Vec::new()))
+        .to_vec();
+    for release in releases.as_array().into_iter().flatten() {
+        if !build_of(release).is_some_and(|b| b > seen && b <= build) {
+            continue;
+        }
+        // Without a heading, as the oldest ones: among the improvements.
+        let mut group = 1;
+        for note in notes_lines(release["body"].as_str().unwrap_or_default()) {
+            match note {
+                Note::Group(name) => {
+                    let known = groups.iter().position(|(g, _)| *g == name);
+                    group = known.unwrap_or_else(|| {
+                        groups.push((name, Vec::new()));
+                        groups.len() - 1
+                    });
+                }
+                item @ Note::Item { .. } => groups[group].1.push(item),
+            }
+        }
+    }
+    (groups.into_iter())
+        .filter(|(_, items)| !items.is_empty())
+        .flat_map(|(name, items)| std::iter::once(Note::Group(name)).chain(items))
+        .collect()
+}
+
 /// For small API calls: the whole request must be done within a minute.
 fn agent() -> ureq::Agent {
     agent_with(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))))
@@ -356,7 +409,12 @@ fn agent_with(builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>)
 
 /// A release from the GitHub API (`latest` or `tags/<tag>`), `None` if there is none.
 fn get_release(which: &str) -> Result<Option<serde_json::Value>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/{which}");
+    get_json(&format!("releases/{which}"))
+}
+
+/// Ask GitHub about hubba's repository. `None`: there is no such thing.
+fn get_json(path: &str) -> Result<Option<serde_json::Value>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/{path}");
     let body = with_retries(|| {
         agent()
             .get(&url)
@@ -426,16 +484,18 @@ fn file_for(release: &serde_json::Value, name: &str) -> Option<ReleaseFile> {
     })
 }
 
+/// The build a release is of. `None`: it is the phone app's.
+fn build_of(release: &serde_json::Value) -> Option<u64> {
+    let tag = release["tag_name"].as_str()?;
+    tag.strip_prefix("build-")?.parse().ok()
+}
+
 /// (build number, file, notes) of the newest release with a binary for this OS.
 fn latest_release() -> Result<Option<(u64, ReleaseFile, Vec<Note>)>, String> {
     let Some(v) = get_release("latest")? else {
         return Ok(None);
     };
-    let Some(build) = v["tag_name"]
-        .as_str()
-        .and_then(|t| t.strip_prefix("build-"))
-        .and_then(|n| n.parse::<u64>().ok())
-    else {
+    let Some(build) = build_of(&v) else {
         return Ok(None);
     };
     let file = file_for(&v, asset_name().unwrap_or_default());
@@ -628,6 +688,32 @@ pub fn wait_for_old_copy(data_dir: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_news_of_several_versions_are_one_list() {
+        let release = |tag: &str, body: &str| serde_json::json!({"tag_name": tag, "body": body});
+        let releases = serde_json::json!([
+            release("build-9", "### Features\n- **Too new.** x"),
+            release("build-8", "### Bug fixes\n- **Fix 8.** x"),
+            release("android-0.5.1", "### Features\n- **Phone.** x"),
+            release(
+                "build-7",
+                "### Features\n- **New 7.** x\n\n### Bug fixes\n- **Fix 7.** x"
+            ),
+            release("build-6", "### Features\n- **Seen.** x"),
+        ]);
+        let list = super::notes_between(&releases, 6, 8);
+        let list: Vec<&str> = (list.iter())
+            .map(|n| match n {
+                super::Note::Group(g) => g.as_str(),
+                super::Note::Item { title, .. } => title.as_str(),
+            })
+            .collect();
+        assert_eq!(
+            list,
+            ["Features", "New 7.", "Bug fixes", "Fix 8.", "Fix 7."]
+        );
+    }
+
     #[test]
     fn a_restart_shows_the_window_also_when_hubba_started_in_the_tray() {
         let args = ["--tray", "--data-dir", "/tmp/x"].map(String::from);

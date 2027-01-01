@@ -28,6 +28,12 @@ impl Dialog {
         }
     }
 
+    /// The most that fits in a box in hubba's window. What is taller than this scrolls as a
+    /// whole; a box that keeps its buttons in sight lets a part of itself scroll instead.
+    pub fn room(ctx: &Context) -> egui::Vec2 {
+        ctx.content_rect().size() - egui::Vec2::splat(2.0 * (AROUND + f32::from(MARGIN)))
+    }
+
     /// With a red edge: for what takes a lot away.
     pub fn danger(mut self) -> Self {
         self.danger = true;
@@ -39,8 +45,7 @@ impl Dialog {
     /// the bottom is [`answers`].
     pub fn show<T>(self, ctx: &Context, content: impl FnOnce(&mut Ui) -> T) -> ModalResponse<T> {
         let p = super::palette(ctx);
-        let edge = 2.0 * (AROUND + f32::from(MARGIN));
-        let room = ctx.content_rect().size() - egui::Vec2::splat(edge);
+        let room = Self::room(ctx);
         let line = if self.danger {
             Stroke::new(1.5, p.danger.gamma_multiply(0.6))
         } else {
