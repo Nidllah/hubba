@@ -479,11 +479,17 @@ pub trait Plugin {
     /// this page is home: show its start view (for Tasks: the board with no task open).
     fn go_home(&mut self) {}
 
-    /// Where on this page the user is, for the mouse back/forward buttons (T-71): e.g.
-    /// the open task's id. Empty = the page's start view. Every change becomes a step
-    /// the user can go back to.
+    /// Where on this page the user is, for going back and forward (T-71) with the mouse or
+    /// the keyboard: e.g. the open board and task. Empty = the page's start view. Every
+    /// change becomes a step the user can go back to.
     fn location(&self) -> String {
         String::new()
+    }
+
+    /// Is there still something to show at a place [`Self::location`] gave earlier? If
+    /// not (e.g. the task was deleted), going back and forward skips it.
+    fn has_location(&self, _location: &str) -> bool {
+        true
     }
 
     /// Go back or forward to a place [`Self::location`] gave earlier. If it is gone

@@ -26,6 +26,7 @@ mod nav_ui;
 mod notes_ui;
 pub mod phone;
 mod pictures_ui;
+mod place;
 mod presets_ui;
 mod quick;
 mod quick_ui;
@@ -1688,10 +1689,15 @@ impl Plugin for TasksPlugin {
     }
 
     fn location(&self) -> String {
-        self.ui
-            .selected
-            .and_then(|id| self.board().get(id))
-            .map_or_default(Task::key)
+        self.place()
+    }
+
+    fn has_location(&self, location: &str) -> bool {
+        self.has_place(location)
+    }
+
+    fn go_to_location(&mut self, location: &str) {
+        self.go_to_place(location);
     }
 
     fn has_settings(&self) -> bool {

@@ -52,6 +52,25 @@ pub fn typing(ctx: &Context) -> bool {
     ctx.text_edit_focused() || ctx.data(|d| d.get_temp::<bool>(typing_id()).unwrap_or(false))
 }
 
+/// Leave the text field that is being edited, as a click elsewhere does, so that it saves.
+/// Returns `true` once none is; until then ask again in the next frame. For what goes to
+/// another page by itself. Ask before drawing.
+pub fn leave(ctx: &Context) -> bool {
+    if !ctx.text_edit_focused() {
+        return true;
+    }
+    // A button pressed on the field would give it the focus again.
+    if !ctx.input(|i| i.pointer.any_down()) {
+        ctx.memory_mut(|m| {
+            if let Some(field) = m.focused() {
+                m.surrender_focus(field);
+            }
+        });
+    }
+    ctx.request_repaint();
+    false
+}
+
 fn typing_id() -> Id {
     Id::unique("hubba-was-typing")
 }
