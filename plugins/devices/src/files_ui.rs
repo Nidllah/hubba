@@ -383,8 +383,8 @@ fn there_blocked(d: &DeviceView) -> Option<String> {
     match d.files_browsable {
         Some(true) => None,
         Some(false) => Some(format!(
-            "{} doesn't let this computer browse its files. Turn on \"Let it browse my \
-             files\" for this computer in hubba on {}.",
+            "{} doesn't let this computer browse its files. Turn on \"See my files\" \
+             for this computer in hubba on {}.",
             d.name, d.name
         )),
         None => Some("Update hubba on that computer to browse its files.".into()),

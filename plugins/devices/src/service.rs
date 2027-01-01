@@ -2700,7 +2700,7 @@ impl Core {
                 if let Some(id) = self.controlled_by.clone() {
                     self.set_access(&id, Access::Control, false);
                     self.notice_about(&id, format!(
-                        "Stopped {} from controlling this computer. To allow it again, tick it under This computer.",
+                        "Stopped {} from controlling this computer. To allow it again, turn it on again on its page under Devices.",
                         self.name_of(&id)
                     ));
                     self.publish();
