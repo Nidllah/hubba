@@ -1354,6 +1354,7 @@ mod tests {
             h: 10,
             at,
             removed: false,
+            ring_on: None,
         };
         a.get_mut(1).unwrap().add_image(pic("aaaaaaaaaaaaaaaa", 1));
         b.get_mut(1).unwrap().add_image(pic("bbbbbbbbbbbbbbbb", 2));

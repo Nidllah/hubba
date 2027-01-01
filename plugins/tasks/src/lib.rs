@@ -830,7 +830,11 @@ fn task_json(t: &Task, me: &str) -> Value {
     }
     let pics: Vec<Value> = t
         .images()
-        .map(|i| json!({"image": i.id, "width": i.w, "height": i.h, "added_at": i.at}))
+        .map(|i| {
+            let mut v = image_json(i);
+            v["added_at"] = json!(i.at);
+            v
+        })
         .collect();
     if !pics.is_empty() {
         v["images"] = json!(pics);
@@ -843,6 +847,16 @@ fn task_json(t: &Task, me: &str) -> Value {
         v["from_devices"] = from;
     }
     add_state(t, &mut v);
+    v
+}
+
+/// A picture for an agent, and what a ring on it means.
+fn image_json(i: &model::Image) -> Value {
+    let mut v = json!({"image": i.id, "width": i.w, "height": i.h});
+    if let Some(of) = &i.ring_on {
+        v["ring_on"] = json!(of);
+        v["ring"] = json!("The person drew on this copy of `ring_on` to show you what they mean: look at it with get_image.");
+    }
     v
 }
 
@@ -2407,7 +2421,7 @@ impl TasksPlugin {
                     data.push(
                         json!({"data": self.images.base64(&i.id)?, "mime_type": "image/png"}),
                     );
-                    list.push(json!({"image": i.id, "width": i.w, "height": i.h}));
+                    list.push(image_json(i));
                 }
                 Ok(json!({"key": t.key(), "images": list, "mcp_images": data}))
             }

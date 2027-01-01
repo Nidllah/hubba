@@ -180,6 +180,10 @@ pub struct Image {
     /// Removed by someone. Kept (like deleted tasks) so the removal reaches other devices.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// It is a copy of this picture, on which the person drew a ring around what they mean
+    /// (T-257). An older hubba drops this, and still shows the ring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_on: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2465,6 +2469,7 @@ mod tests {
             h: 1,
             at,
             removed: false,
+            ring_on: None,
         };
         let now = now_unix() + 100; // as if the clock was set back since
         t.add_image(img(now));
@@ -2730,6 +2735,7 @@ mod claude_prompt_tests {
             h: 1,
             at: 1,
             removed: false,
+            ring_on: None,
         };
         let t = b.get_mut(2).unwrap();
         assert!(t.add_image(img.clone()));

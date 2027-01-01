@@ -44,6 +44,7 @@ The task is where the person looks. A picture in it opens with one click; a file
 - Never write only a file path or "see the picture in the folder" in a note, question or description. Attach the picture, and say in the note what it shows: "Added two pictures: before and after."
 - Asking the person to choose between looks? Attach the pictures first, then ask (tasks_ask_person).
 - Did you find a picture's path in a task you work on, and the file is there? Attach it.
+- A picture with `ring_on` is the person's: a copy of that picture with a ring drawn around what they mean, often as the answer to your question. Look at it (tasks_get_image) before you go on.
 - A few that matter, not every version. Is one of yours out of date? Remove it (tasks_remove_image). Leave the person's own.
 - Look at a picture before you attach it: no passwords, keys or private things that aren't about the task.
 

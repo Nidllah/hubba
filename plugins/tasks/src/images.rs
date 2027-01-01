@@ -62,6 +62,17 @@ impl Images {
         self.save_image(img)
     }
 
+    /// Save a copy of picture `id` with what the person drew on it.
+    pub fn save_ringed(&self, id: &str, rings: &Rings) -> Result<Image, String> {
+        let bytes = self.read(id)?;
+        let mut img = upright(&bytes).map_err(|e| format!("can't open the picture: {e}"))?;
+        rings.draw(&mut img);
+        Ok(Image {
+            ring_on: Some(id.to_owned()),
+            ..self.save_image(img)?
+        })
+    }
+
     fn save_image(&self, mut img: RgbaImage) -> Result<Image, String> {
         if img.width() == 0 || img.height() == 0 {
             return Err("the picture is empty".into());
@@ -80,6 +91,7 @@ impl Images {
             h: img.height(),
             at: now_unix(),
             removed: false,
+            ring_on: None,
         })
     }
 
@@ -109,6 +121,79 @@ impl Images {
     pub fn base64(&self, id: &str) -> Result<String, String> {
         Ok(base64::engine::general_purpose::STANDARD.encode(self.read(id)?))
     }
+}
+
+/// Lines drawn by hand on a picture.
+pub struct Rings {
+    /// The points of each, as parts of the picture's width and height (0 to 1).
+    pub lines: Vec<Vec<[f32; 2]>>,
+    /// How thick, as a part of the picture's width.
+    pub thick: f32,
+}
+
+/// The lines' colour, the same in every theme: they become part of a picture.
+pub const RING: [u8; 3] = [240, 80, 55];
+
+/// Around the lines, so they show on a picture in their own colour too: how much thicker,
+/// and how much of it is seen.
+pub const EDGE: f32 = 1.6;
+pub const EDGE_SEEN: f32 = 0.6;
+
+impl Rings {
+    fn draw(&self, img: &mut RgbaImage) {
+        let thick = (self.thick * img.width() as f32).max(2.0);
+        self.stroke(img, thick * EDGE, [255; 3], EDGE_SEEN);
+        self.stroke(img, thick, RING, 1.0);
+    }
+
+    fn stroke(&self, img: &mut RgbaImage, thick: f32, color: [u8; 3], seen: f32) {
+        let (w, h) = (img.width(), img.height());
+        // How much of each pixel is covered. All parts of the lines first, so that where
+        // they meet isn't painted twice.
+        let mut covered = vec![0_u8; w as usize * h as usize];
+        let r = thick / 2.0;
+        let at = |p: [f32; 2]| [p[0] * w as f32, p[1] * h as f32];
+        for line in &self.lines {
+            for i in 0..line.len() {
+                let (a, b) = (at(line[i.saturating_sub(1)]), at(line[i]));
+                let range = |a: f32, b: f32, most: u32| {
+                    let from = (a.min(b) - r - 1.0).clamp(0.0, most as f32) as u32;
+                    let to = (a.max(b) + r + 2.0).clamp(0.0, most as f32) as u32;
+                    from..to
+                };
+                for y in range(a[1], b[1], h) {
+                    for x in range(a[0], b[0], w) {
+                        let far = distance([x as f32 + 0.5, y as f32 + 0.5], a, b);
+                        let part = ((r + 0.5 - far).clamp(0.0, 1.0) * 255.0) as u8;
+                        let there = &mut covered[(y * w + x) as usize];
+                        *there = part.max(*there);
+                    }
+                }
+            }
+        }
+        for (pixel, part) in img.pixels_mut().zip(covered) {
+            if part == 0 {
+                continue;
+            }
+            let part = f32::from(part) / 255.0 * seen;
+            for (c, new) in pixel.0.iter_mut().zip([color[0], color[1], color[2], 255]) {
+                *c = (f32::from(*c) + (f32::from(new) - f32::from(*c)) * part).round() as u8;
+            }
+        }
+    }
+}
+
+/// How far `p` is from the line between `a` and `b`.
+fn distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (px, py) = (p[0] - a[0], p[1] - a[1]);
+    let long = dx * dx + dy * dy;
+    let along = if long > 0.0 {
+        ((px * dx + py * dy) / long).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - along * dx).hypot(py - along * dy)
 }
 
 /// Decode a PNG file into RGBA pixels: (width, height, pixels), made smaller to fit in
@@ -218,6 +303,31 @@ mod tests {
         assert_eq!(other.save_encoded(&png).unwrap().id, img.id);
         assert!(other.save_encoded(b"not a picture").is_err());
         assert!(store.path("../../etc/passwd").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_ring_is_drawn_on_a_copy() {
+        let d = dir("ring");
+        let store = Images::new(&d);
+        let img = store.save_rgba(100, 50, vec![0; 100 * 50 * 4]).unwrap();
+        let rings = Rings {
+            lines: vec![vec![[0.2, 0.5], [0.8, 0.5]], vec![[2.0, -1.0]]],
+            thick: 0.06,
+        };
+        let copy = store.save_ringed(&img.id, &rings).unwrap();
+        assert_eq!(copy.ring_on.as_deref(), Some(img.id.as_str()));
+        assert_eq!((copy.w, copy.h), (100, 50));
+        let px = |id: &str, x: usize, y: usize| {
+            let (w, _, px) = decode(&store.path(id).unwrap(), (100, 50)).unwrap();
+            let i = (y * w as usize + x) * 4;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        assert_eq!(px(&copy.id, 50, 25), [240, 80, 55, 255]);
+        assert!(px(&copy.id, 50, 28)[2] > 60, "its light edge");
+        assert_eq!(px(&copy.id, 50, 35), [0; 4]);
+        assert_eq!(px(&copy.id, 5, 25), [0; 4]);
+        assert_eq!(px(&img.id, 50, 25), [0; 4], "the first one is as it was");
         let _ = std::fs::remove_dir_all(&d);
     }
 

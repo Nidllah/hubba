@@ -160,6 +160,7 @@ fn change(d: &mut Device, r: &mut Random, n: usize, log: &mut Vec<String>) {
                     h: 1,
                     at: hubba_core::time::now_unix(),
                     removed: false,
+                    ring_on: None,
                 });
             }
         }

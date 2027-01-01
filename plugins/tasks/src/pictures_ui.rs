@@ -16,7 +16,7 @@ use std::sync::Arc;
 use hubba_core::egui::{self, Color32, RichText, Sense, Stroke, TextureHandle};
 use hubba_core::theme::{self, soft, Palette, ThemedText};
 
-use crate::images::Images;
+use crate::images::{Images, Rings, EDGE, EDGE_SEEN, RING};
 use crate::model::{Image, Task};
 
 /// Thumbnail box (the picture keeps its shape inside it).
@@ -40,6 +40,13 @@ enum Done {
     Saved(u64, Result<Image, String>),
 }
 
+/// What the person did with a task's pictures.
+pub enum Did {
+    Remove(String),
+    /// Drew on one: on to their answer.
+    Drew,
+}
+
 pub struct Pictures {
     textures: HashMap<Key, Tex>,
     /// Which task the textures belong to (they are dropped when another task is opened).
@@ -50,6 +57,8 @@ pub struct Pictures {
     error: Option<String>,
     /// The picture shown full size.
     open: Option<String>,
+    /// What is being drawn on it (T-257): the points of each line, as parts of its size.
+    rings: Vec<Vec<[f32; 2]>>,
     /// "Paste picture" was pressed in this frame; what was on the clipboard comes with a
     /// later one.
     asked: Option<u64>,
@@ -66,6 +75,7 @@ impl Default for Pictures {
             adding: 0,
             error: None,
             open: None,
+            rings: Vec::new(),
             asked: None,
         }
     }
@@ -114,6 +124,25 @@ impl Pictures {
         }
         self.asked = None;
         !picture_arrives(ctx)
+    }
+
+    #[cfg(test)]
+    pub fn look_at(&mut self, id: &str) {
+        self.open = Some(id.to_owned());
+    }
+
+    #[cfg(test)]
+    pub fn is_shown(&self, id: &str) -> bool {
+        self.open.as_deref() == Some(id)
+            && matches!(
+                self.textures.get(&(id.to_owned(), true)),
+                Some(Tex::Ready(_))
+            )
+    }
+
+    #[cfg(test)]
+    pub fn drawn(&self) -> bool {
+        !self.rings.is_empty()
     }
 
     /// A picture another device sent may have arrived: try missing ones again.
@@ -182,14 +211,14 @@ impl Pictures {
         }
     }
 
-    /// The "Pictures" section of the detail panel. Returns a picture the person removed.
+    /// The "Pictures" section of the detail panel.
     pub fn section(
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
         store: &Images,
         task: &Task,
-    ) -> Option<String> {
+    ) -> Option<Did> {
         if self.task != Some(task.id) {
             self.task = Some(task.id);
             self.textures.clear();
@@ -224,11 +253,12 @@ impl Pictures {
                     let r = self.thumbnail(ui, p, store, img);
                     if r.clicked() {
                         self.open = Some(img.id.clone());
+                        self.rings.clear();
                     }
                     r.on_hover_text("Click to see it full size. Right-click to remove.")
                         .context_menu(|ui| {
                             if ui.button("Remove picture").clicked() {
-                                change = Some(img.id.clone());
+                                change = Some(Did::Remove(img.id.clone()));
                                 ui.close();
                             }
                         });
@@ -263,7 +293,7 @@ impl Pictures {
         }
 
         if let Some(id) = self.open.clone() {
-            if let Some(c) = self.viewer(&ctx, p, store, &id) {
+            if let Some(c) = self.viewer(&ctx, p, store, task, &id) {
                 change = Some(c);
             }
         }
@@ -317,15 +347,20 @@ impl Pictures {
         resp
     }
 
-    /// The picture full size, over the whole window. Click, Esc or ✕ closes it.
+    /// The picture full size, over the whole window. Click, Esc or ✕ closes it. Dragging
+    /// draws on it, to show an AI what is meant (T-257).
     fn viewer(
         &mut self,
         ctx: &egui::Context,
         p: &Palette,
         store: &Images,
+        task: &Task,
         id: &str,
-    ) -> Option<String> {
+    ) -> Option<Did> {
+        /// How thick the line is.
+        const LINE: f32 = 4.0;
         let mut change = None;
+        let mut keep = None;
         let mut close = false;
         let screen = ctx.content_rect();
         let tex = self.texture(ctx, store, id, true).cloned();
@@ -343,9 +378,21 @@ impl Pictures {
                         let r = ui.add(
                             egui::Image::from_texture(t)
                                 .fit_to_exact_size(size)
-                                .sense(Sense::click()),
+                                .sense(Sense::click_and_drag()),
                         );
-                        if r.on_hover_cursor(egui::CursorIcon::ZoomOut).clicked() {
+                        draw_on(&r, &mut self.rings);
+                        let [red, green, blue] = RING;
+                        let line = Stroke::new(LINE, Color32::from_rgb(red, green, blue));
+                        show_rings(ui.painter(), r.rect, &self.rings, line);
+                        let drawn = !self.rings.is_empty();
+                        keep = drawn.then_some(LINE / r.rect.width().max(1.0));
+                        let cursor = if drawn || r.dragged() {
+                            egui::CursorIcon::Crosshair
+                        } else {
+                            egui::CursorIcon::ZoomOut
+                        };
+                        // What is drawn isn't lost by a click beside it.
+                        if r.on_hover_cursor(cursor).clicked() && !drawn {
                             close = true;
                         }
                     }
@@ -355,6 +402,27 @@ impl Pictures {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
+                    if let Some(thick) = keep {
+                        let text = if task.waiting().is_some() {
+                            "Answer with this"
+                        } else {
+                            "Save on the task"
+                        };
+                        if theme::main_button(ui, p, text).clicked() {
+                            let rings = Rings {
+                                lines: std::mem::take(&mut self.rings),
+                                thick,
+                            };
+                            let of = id.to_owned();
+                            self.add(ctx, store, task.id, move |s| s.save_ringed(&of, &rings));
+                            change = Some(Did::Drew);
+                            close = true;
+                        }
+                        if ui.button("Draw again").clicked() {
+                            self.rings.clear();
+                        }
+                        return;
+                    }
                     if ui.button("✕ Close").clicked() {
                         close = true;
                     }
@@ -362,15 +430,84 @@ impl Pictures {
                         .button(RichText::new("Remove picture").color(p.danger))
                         .clicked()
                     {
-                        change = Some(id.to_owned());
+                        change = Some(Did::Remove(id.to_owned()));
                         close = true;
+                    }
+                    if tex.is_some() {
+                        let hint = RichText::new("Draw on the picture to show what you mean");
+                        ui.label(hint.size(p.size.note).color(Color32::from_white_alpha(190)));
                     }
                 });
             });
-        if close || modal.should_close() {
+        if close {
             self.open = None;
+        } else if modal.should_close() {
+            // Esc takes away what was drawn first, and then the picture. A click beside the
+            // picture leaves the drawing alone.
+            if self.rings.is_empty() {
+                self.open = None;
+            } else if !modal.backdrop_response.clicked() {
+                self.rings.clear();
+            }
         }
         change
+    }
+}
+
+/// The mouse draws on the picture `r`: a line for each time it is pressed.
+fn draw_on(r: &egui::Response, rings: &mut Vec<Vec<[f32; 2]>>) {
+    /// Closer points than this (on the screen) make no difference.
+    const STEP: f32 = 2.0;
+    let Some(at) = r.interact_pointer_pos().filter(|_| r.dragged()) else {
+        return;
+    };
+    let part = |at: egui::Pos2| {
+        let part = (at - r.rect.min) / r.rect.size();
+        [part.x.clamp(0.0, 1.0), part.y.clamp(0.0, 1.0)]
+    };
+    if r.drag_started() {
+        // From where it was pressed: a drag only counts as one a few points later.
+        let from = r.ctx.input(|i| i.pointer.press_origin()).unwrap_or(at);
+        rings.push(vec![part(from)]);
+    }
+    let Some(line) = rings.last_mut() else { return };
+    let mut add = |at: egui::Pos2| {
+        let last = line.last().map(|l| on_screen(r.rect, *l));
+        if last.is_none_or(|l| l.distance(at) >= STEP) {
+            line.push(part(at));
+        }
+    };
+    // All the ways the mouse took since the last frame, or a fast ring gets corners.
+    r.ctx.input(|i| {
+        for e in &i.events {
+            if let egui::Event::PointerMoved(at) = e {
+                add(*at);
+            }
+        }
+    });
+    add(at);
+}
+
+fn on_screen(picture: egui::Rect, [x, y]: [f32; 2]) -> egui::Pos2 {
+    picture.min + egui::vec2(x, y) * picture.size()
+}
+
+/// The same as [`Rings`] draws on the copy.
+fn show_rings(painter: &egui::Painter, picture: egui::Rect, rings: &[Vec<[f32; 2]>], line: Stroke) {
+    let edge = Color32::WHITE.gamma_multiply(EDGE_SEEN);
+    for stroke in [Stroke::new(line.width * EDGE, edge), line] {
+        for ring in rings {
+            let points: Vec<_> = ring.iter().map(|p| on_screen(picture, *p)).collect();
+            let ends = [points.first(), points.last()];
+            for end in ends
+                .into_iter()
+                .flatten()
+                .filter(|_| stroke.color.is_opaque())
+            {
+                painter.circle_filled(*end, stroke.width / 2.0, stroke.color);
+            }
+            painter.add(egui::Shape::line(points, stroke));
+        }
     }
 }
 
