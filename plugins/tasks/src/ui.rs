@@ -51,6 +51,10 @@ pub struct UiState {
     /// What had the focus when the open task was opened: Tab goes from there into the
     /// task (T-263).
     opened_from: Option<egui::Id>,
+    /// The task that was open when the page was last drawn, unless Esc closed it.
+    open_before: Option<u64>,
+    /// "Answer" was pressed on this task: on to its note field (T-267).
+    answer: Option<u64>,
     pub safety: crate::safety_ui::Safety,
     /// The task whose "changed on two devices" dialog is open.
     pub(crate) conflict: Option<u64>,
@@ -103,7 +107,13 @@ impl UiState {
     /// to new: keep pointing at the same tasks. Otherwise what is typed in the open task
     /// would go on in another one.
     pub(crate) fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
-        let ids = [&mut self.selected, &mut self.draft.id, &mut self.conflict];
+        let ids = [
+            &mut self.selected,
+            &mut self.draft.id,
+            &mut self.conflict,
+            &mut self.open_before,
+            &mut self.answer,
+        ];
         for id in ids.into_iter().flatten() {
             *id = moved.get(id).copied().unwrap_or(*id);
         }
@@ -324,8 +334,17 @@ pub(crate) fn save_typed(plugin: &mut TasksPlugin) {
 /// Unfinished notes of tasks that are no longer open become real notes (T-92): when the
 /// panel is closed, another task is opened, or at start after hubba was closed (or
 /// crashed) mid-note. Nothing typed is ever lost. A short notice says so, with "Undo".
+/// Esc is the exception: it closes the task, and the text waits there (T-261).
 fn flush_note_drafts(plugin: &mut TasksPlugin, ctx: &egui::Context) {
-    let mut added = add_note_drafts(plugin, plugin.ui.selected);
+    let open = plugin.ui.selected;
+    let before = std::mem::replace(&mut plugin.ui.open_before, open);
+    if let Some(left) = before.filter(|b| Some(*b) != open) {
+        // (In the trash: what waited there still does if it is restored.)
+        if plugin.view.get().kept_drafts.contains(&left) && plugin.board().get(left).is_some() {
+            plugin.view.update(|v| v.kept_drafts.remove(&left));
+        }
+    }
+    let mut added = add_left_drafts(plugin, open);
     added.retain(|(id, _)| plugin.board().get(*id).is_some());
     match added.len() {
         0 => {}
@@ -337,15 +356,35 @@ fn flush_note_drafts(plugin: &mut TasksPlugin, ctx: &egui::Context) {
     }
 }
 
-/// Make real notes of the unfinished ones, except the one on task `open`. Returns them.
-pub(crate) fn add_note_drafts(plugin: &mut TasksPlugin, open: Option<u64>) -> Vec<(u64, Note)> {
-    let left: Vec<(u64, String)> = plugin
-        .view
-        .get()
-        .note_drafts
-        .iter()
-        .filter(|(id, _)| Some(**id) != open)
-        .map(|(id, text)| (*id, text.clone()))
+/// Esc closes the open task: what is written in its note field isn't sent (T-261).
+fn close_with_esc(plugin: &mut TasksPlugin) {
+    let Some(id) = plugin.ui.selected.take() else {
+        return;
+    };
+    plugin.ui.open_before = None;
+    let view = plugin.view.get();
+    if view.note_drafts.contains_key(&id) && !view.kept_drafts.contains(&id) {
+        plugin.view.update(|v| v.kept_drafts.insert(id));
+    }
+}
+
+/// Make real notes of the unfinished ones, except the one on task `open` and those Esc
+/// left on their card. Returns them.
+pub(crate) fn add_left_drafts(plugin: &mut TasksPlugin, open: Option<u64>) -> Vec<(u64, Note)> {
+    let (view, b) = (plugin.view.get(), plugin.board());
+    let waits = |id: &u64| {
+        view.kept_drafts.contains(id) && b.tasks.iter().chain(&b.deleted).any(|t| t.id == *id)
+    };
+    let left = view.note_drafts.keys().copied();
+    let left: Vec<u64> = left.filter(|id| Some(*id) != open && !waits(id)).collect();
+    add_note_drafts(plugin, &left)
+}
+
+/// Make real notes of the unfinished ones on these tasks. Returns them.
+pub(crate) fn add_note_drafts(plugin: &mut TasksPlugin, tasks: &[u64]) -> Vec<(u64, Note)> {
+    let drafts = &plugin.view.get().note_drafts;
+    let left: Vec<(u64, String)> = (tasks.iter())
+        .filter_map(|id| Some((*id, drafts.get(id)?.clone())))
         .collect();
     if left.is_empty() {
         return Vec::new();
@@ -358,7 +397,7 @@ pub(crate) fn add_note_drafts(plugin: &mut TasksPlugin, open: Option<u64>) -> Ve
     });
     plugin.view.update(|v| {
         for (id, _) in &left {
-            v.note_drafts.remove(id);
+            v.drop_draft(*id);
         }
     });
     let draft = &mut plugin.ui.draft;
@@ -412,7 +451,7 @@ pub fn show(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     // Esc closes what is on top of the board, like everywhere else (T-172).
     if plugin.ui.help.is_none() && edit::esc_closes(ui.ctx()) {
         if plugin.ui.selected.is_some() {
-            plugin.ui.selected = None;
+            close_with_esc(plugin);
         } else {
             plugin.ui.safety.trash_open = false;
             plugin.ui.archive_open = false;
@@ -1040,6 +1079,8 @@ pub(crate) enum Action {
     Archive(Vec<u64>),
     /// To the trash, with "Undo" (T-269).
     Delete(u64),
+    /// Open the task with the cursor in its note field, to answer an AI (T-267).
+    Answer(u64),
     /// The person has answered what an AI asks on this task (T-241).
     Answered(u64),
     /// Take only this task back to the older version shown (T-253).
@@ -1748,6 +1789,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 let r = crate::safety_ui::Removal::Task(id);
                 plugin.ui.safety.request(r);
             }
+            Action::Answer(id) => {
+                plugin.ui.selected = Some(id);
+                plugin.ui.answer = Some(id);
+            }
             Action::Answered(id) => crate::safety_ui::answered(plugin, ui.ctx(), id),
             Action::ToBoard(id, to) => crate::safety_ui::move_to_board(plugin, ui.ctx(), id, &to),
             Action::TagColor(tag, c) => plugin.store.update(|b| b.set_tag_color(&tag, c)),
@@ -2315,8 +2360,8 @@ pub(crate) struct CardParts {
     key: egui::Rect,
     /// Each tag chip.
     chips: Vec<(egui::Rect, String)>,
-    /// "Answered", under an AI's question (T-241).
-    answered: Option<egui::Rect>,
+    /// "Answer" and "Already answered", under an AI's question (T-241, T-267).
+    answer: Option<[egui::Rect; 2]>,
     /// "Restore only this", on the chosen card of an older version (T-253).
     restore: Option<egui::Rect>,
 }
@@ -2482,15 +2527,21 @@ fn why_no_cards(
 }
 
 /// Under a card's tags: what an AI asks the person (T-196), and how long the task has been
-/// In progress once that is long (T-202). Returns where "Answered" is.
-fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) -> Option<egui::Rect> {
+/// In progress once that is long (T-202). `draft`: the answer or note that isn't sent yet.
+/// Returns where "Answer" and "Already answered" are.
+fn card_state(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    t: &Task,
+    draft: Option<&str>,
+) -> Option<[egui::Rect; 2]> {
     /// Longer questions end with "…"; the whole one is in the task's notes.
     const ROWS: usize = 3;
     let bold = |text: String, color| {
         let text = RichText::new(text).size(p.size.small).bold(p).color(color);
         egui::Label::new(text).wrap()
     };
-    let mut answered = None;
+    let mut buttons = None;
     if let Some(w) = t.waiting() {
         ui.add_space(2.0);
         ui.add(bold(who_waits(&w), p.warning));
@@ -2502,11 +2553,16 @@ fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) -> Option<egui::Rect> {
             job.wrap.max_rows = ROWS;
             ui.add(egui::Label::new(job).wrap());
         }
-        let hover = card_id(t).with("answered-hover");
-        let hover = ui.data(|d| d.get_temp::<bool>(hover)).unwrap_or(false);
+        if let Some(text) = draft {
+            draft_line(ui, p, "Not sent yet", text);
+        }
+        let hover = ANSWERS.map(|b| card_id(t).with((b, "hover")));
+        let hover = ui.data(|d| hover.map(|id| d.get_temp::<bool>(id).unwrap_or(false)));
         ui.add_space(3.0);
-        answered = Some(answered_button(ui, p, hover));
+        buttons = Some(answer_buttons(ui, p, hover));
         ui.add_space(2.0);
+    } else if let Some(text) = draft {
+        draft_line(ui, p, "Not added yet", text);
     }
     let days = t.days_in_progress(now_unix()).unwrap_or(0);
     if days >= DAYS_SHOWN {
@@ -2518,7 +2574,15 @@ fn card_state(ui: &mut egui::Ui, p: &Palette, t: &Task) -> Option<egui::Rect> {
         ui.add_space(2.0);
         ui.add(bold(format!("{days} days in progress"), color));
     }
-    answered
+    buttons
+}
+
+/// What Esc left in a task's note field, on its card (T-261).
+fn draft_line(ui: &mut egui::Ui, p: &Palette, state: &str, text: &str) {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = RichText::new(format!("✎ {state}: “{text}”"));
+    // (One line, however long it is.)
+    ui.add(egui::Label::new(text.size(p.size.note).color(p.muted)).truncate());
 }
 
 /// A question followed a colon in its note; here it starts a line.
@@ -2537,54 +2601,152 @@ pub(crate) fn who_waits(w: &crate::model::Waiting<'_>) -> String {
     format!("{who} is waiting for you")
 }
 
-const ANSWERED_HINT: &str = "Takes this mark away. Your AI sees that you have answered, and looks \
-     for the answer in the notes and in your chat";
+/// The two buttons under a question, in the names of their ids.
+const ANSWERS: [&str; 2] = ["answer", "answered"];
+const ANSWER_HINTS: [&str; 2] = [
+    "Write your answer in the task",
+    "For when you have answered in the chat. Takes this mark away, and your AI looks for the \
+     answer in the notes and in your chat",
+];
 
-/// Draws "✓ Answered" (T-241) and returns where. A card isn't made of widgets, so whoever
-/// draws it takes the click.
-fn answered_button(ui: &mut egui::Ui, p: &Palette, hover: bool) -> egui::Rect {
-    Frame::new()
-        .fill(p.warning.gamma_multiply(if hover { 0.3 } else { 0.1 }))
-        .stroke(Stroke::new(
-            1.0,
-            p.warning.gamma_multiply(if hover { 1.0 } else { 0.6 }),
-        ))
-        .corner_radius(p.corner.button)
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            let text = RichText::new("✓ Answered").size(p.size.small).bold(p);
-            ui.add(egui::Label::new(text.color(p.text)).extend());
+/// Draws "Answer" and "✓ Already answered" (T-241, T-267), under each other where they don't
+/// fit side by side, and returns where. A card isn't made of widgets, so whoever draws them
+/// takes the click.
+fn answer_buttons(ui: &mut egui::Ui, p: &Palette, hover: [bool; 2]) -> [egui::Rect; 2] {
+    const MARGIN: Margin = Margin::symmetric(10, 4);
+    const GAP: f32 = 8.0;
+    let words = ["Answer", "✓ Already answered"];
+    let answer = accent_fill(p, hover[0]);
+    let strong = |on| if on { 1.0 } else { 0.6 };
+    let looks = [
+        (answer, answer, p.on_accent(true)),
+        (
+            p.warning.gamma_multiply(if hover[1] { 0.3 } else { 0.1 }),
+            p.warning.gamma_multiply(strong(hover[1])),
+            p.text,
+        ),
+    ];
+    let button = |ui: &mut egui::Ui, i: usize| {
+        let (fill, line, color) = looks[i];
+        let frame = Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, line))
+            .corner_radius(p.corner.button)
+            .inner_margin(MARGIN);
+        let text = RichText::new(words[i]).size(p.size.small).bold(p);
+        let text = egui::Label::new(text.color(color)).extend();
+        frame.show(ui, |ui| ui.add(text)).response.rect
+    };
+    let wide: f32 = words
+        .iter()
+        .map(|w| {
+            let text = egui::WidgetText::from(RichText::new(*w).size(p.size.small).bold(p));
+            let wrap = Some(egui::TextWrapMode::Extend);
+            let text = text.into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Body);
+            text.size().x + MARGIN.sum().x + 2.0
         })
-        .response
-        .rect
+        .sum();
+    if wide + GAP <= ui.available_width() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            [0, 1].map(|i| button(ui, i))
+        })
+        .inner
+    } else {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            [0, 1].map(|i| button(ui, i))
+        })
+        .inner
+    }
 }
 
-/// On top of the open task: what an AI asks, all of it, and "Answered". Returns whether that
-/// was clicked.
-fn question_box(ui: &mut egui::Ui, p: &Palette, t: &Task) -> bool {
-    let Some(w) = t.waiting() else {
-        return false;
-    };
+/// Behind a button that is the thing to do.
+fn accent_fill(p: &Palette, hover: bool) -> Color32 {
+    if hover {
+        p.accent.lerp_to_gamma(p.on_accent(true), 0.2)
+    } else {
+        p.accent
+    }
+}
+
+/// On top of the open task: what an AI asks, all of it, and the two buttons. Returns which
+/// of [`ANSWERS`] was clicked.
+fn question_box(ui: &mut egui::Ui, p: &Palette, t: &Task) -> Option<usize> {
+    let w = t.waiting()?;
     let frame = Frame::new()
         .stroke(Stroke::new(1.0, p.warning))
         .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(12, 10));
-    let button = frame.show(ui, |ui| {
+    let clicked = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(who_waits(&w)).color(p.warning).bold(p));
         if !w.question.is_empty() {
             ui.label(capital(w.question.to_owned()));
         }
         ui.add_space(4.0);
-        let id = ui.scope_id().with("answered");
-        let hover = ui.read_response(id).is_some_and(|r| r.hovered());
-        let rect = answered_button(ui, p, hover);
-        ui.interact(rect, id, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(ANSWERED_HINT)
+        let ids = ANSWERS.map(|b| egui::Id::unique(("question", t.id, b)));
+        let hover = ids.map(|id| ui.read_response(id).is_some_and(|r| r.hovered()));
+        let rects = answer_buttons(ui, p, hover);
+        let clicks = [0, 1].map(|i| {
+            ui.interact(rects[i], ids[i], Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(ANSWER_HINTS[i])
+                .clicked()
+        });
+        clicks.iter().position(|c| *c)
     });
     ui.add_space(8.0);
-    button.inner.clicked()
+    clicked.inner
+}
+
+/// The latest note's sentence on a card (T-232). Once the task is done and an AI had asked
+/// something: what the person answered and what came of it (T-252).
+fn card_news(ui: &mut egui::Ui, p: &Palette, t: &Task, selected: bool) {
+    /// A longer sentence ends with "…"; the whole note is in the task.
+    const ROWS: usize = 2;
+    let color = if selected {
+        p.board.open_text.gamma_multiply(0.8)
+    } else {
+        p.muted
+    };
+    let font = egui::FontId::proportional(p.size.note);
+    let line = |ui: &mut egui::Ui, who: Option<(&str, Color32)>, text: &str| {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_rows = ROWS;
+        let format = |color| egui::TextFormat::simple(font.clone(), color);
+        if let Some((name, color)) = who {
+            job.append(&format!("{name}: "), 0.0, format(color));
+        }
+        job.append(text, 0.0, format(color));
+        ui.add(egui::Label::new(job).wrap()).rect
+    };
+    let Some(choice) = t.choice() else {
+        if let Some(news) = t.news() {
+            line(ui, None, &news);
+        }
+        return;
+    };
+    let result = choice
+        .result
+        .as_ref()
+        .map(|(who, text)| (false, *who, text));
+    for (mine, who, text) in [(true, "You", &choice.answer)].into_iter().chain(result) {
+        let edge = p.note.edge[usize::from(mine)];
+        // The edge's colour, easier to read: a card in Done is faint.
+        let name = edge.lerp_to_gamma(p.text, 0.35);
+        let text = Frame::new()
+            .inner_margin(Margin {
+                left: 10,
+                ..Margin::ZERO
+            })
+            .show(ui, |ui| line(ui, Some((who, name)), text));
+        let bar = text
+            .response
+            .rect
+            .with_max_x(text.response.rect.left() + 2.0);
+        ui.painter().rect_filled(bar, 0, edge);
+    }
 }
 
 /// A card's priority. "High" may have a label of its own colour behind it.
@@ -2720,18 +2882,8 @@ fn card_body(
             ui.add_space(2.0);
             steps_ui::bar(ui, p, n, c.selected);
         }
-        if let Some(news) = t.news().filter(|_| !view.hide_card_notes) {
-            /// A longer sentence ends with "…"; the whole note is in the task.
-            const ROWS: usize = 2;
-            let color = if c.selected {
-                p.board.open_text.gamma_multiply(0.8)
-            } else {
-                p.muted
-            };
-            let font = egui::FontId::proportional(p.size.note);
-            let mut job = egui::text::LayoutJob::simple(news, font, color, ui.available_width());
-            job.wrap.max_rows = ROWS;
-            ui.add(egui::Label::new(job).wrap());
+        if !view.hide_card_notes {
+            card_news(ui, p, t, c.selected);
         }
     });
     // Not the open board's own tag: every card here has it (T-172).
@@ -2776,8 +2928,10 @@ fn card_body(
             }
         });
     }
-    let answered = (!c.old)
-        .then(|| ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t)))
+    let draft = view.kept_draft(t.id);
+    let state = |ui: &mut egui::Ui| card_state(ui, p, t, draft);
+    let answer = (!c.old)
+        .then(|| ui.with_layout(Layout::top_down(Align::Min), state))
         .and_then(|state| state.inner);
     let restore = c.mark.and_then(|m| {
         ui.with_layout(Layout::top_down(Align::Min), |ui| card_mark(ui, p, t, c, m))
@@ -2786,7 +2940,7 @@ fn card_body(
     CardParts {
         key,
         chips,
-        answered,
+        answer,
         restore,
     }
 }
@@ -2819,14 +2973,9 @@ fn card_mark(
     let hover = card_id(t).with("restore-hover");
     let hover = ui.data(|d| d.get_temp::<bool>(hover)).unwrap_or(false);
     let text = p.on_accent(true);
-    let fill = if hover {
-        p.accent.lerp_to_gamma(text, 0.2)
-    } else {
-        p.accent
-    };
     ui.add_space(4.0);
     let button = Frame::new()
-        .fill(fill)
+        .fill(accent_fill(p, hover))
         .corner_radius(p.corner.button)
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
@@ -3121,14 +3270,20 @@ fn card(
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     // The task number sits on top of the card: click copies the task for Claude.
     let kr = ui.interact(parts.key, id.with("key"), Sense::click());
-    let ar = (parts.answered).map(|r| ui.interact(r, id.with("answered"), Sense::click()));
-    let on_answered = ar.as_ref().is_some_and(egui::Response::hovered);
+    let buttons = parts.answer.map(|rects| {
+        let button = |i| ui.interact(rects[i], id.with(ANSWERS[i]), Sense::click());
+        [0, 1].map(button)
+    });
+    let on_button = |i: usize| buttons.as_ref().is_some_and(|b| b[i].hovered());
+    let on_buttons = [0, 1].map(on_button);
     ui.ctx().data_mut(|d| {
         d.insert_temp(
             id.with("hover"),
-            resp.hovered() || kr.hovered() || on_answered,
+            resp.hovered() || kr.hovered() || on_buttons.contains(&true),
         );
-        d.insert_temp(id.with("answered-hover"), on_answered);
+        for (name, on) in ANSWERS.into_iter().zip(on_buttons) {
+            d.insert_temp(id.with((name, "hover")), on);
+        }
         d.insert_temp(id.with("key-hover"), kr.hovered());
     });
     if kr.hovered() {
@@ -3137,10 +3292,11 @@ fn card(
     if kr.on_hover_text(COPY_HINT).clicked() {
         copy(ui, copy_key(t), claude_prompt(&[t]));
     }
-    if let Some(ar) = ar {
-        let ar = ar.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if ar.on_hover_text(ANSWERED_HINT).clicked() {
-            actions.push(Action::Answered(t.id));
+    for (i, b) in buttons.into_iter().flatten().enumerate() {
+        let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if b.on_hover_text(ANSWER_HINTS[i]).clicked() {
+            let answer = [Action::Answer, Action::Answered][i];
+            actions.push(answer(t.id));
         }
     }
     resp.dnd_set_drag_payload(t.id);
@@ -3612,7 +3768,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     // (T-263).
     let tab = !opened && hubba_core::focus::tab_starts(ui.ctx(), plugin.ui.opened_from);
     let tab_answers = tab && task.waiting().is_some();
-    if tab_answers {
+    let answers = tab_answers || plugin.ui.answer.take() == Some(id);
+    if answers {
         plugin.ui.draft.notes.ai = false;
     }
     let conflict = plugin.board().has_conflict(&task);
@@ -3719,7 +3876,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut follow: Option<u64> = None;
     let mut removed_step: Option<String> = None;
     let mut removed_ai_note: Option<String> = None;
-    let mut answered = false;
+    let mut clicked = None;
     if opened {
         // Every task is read from its top, however far down the last one was.
         let id = ui.make_persistent_id(egui::IdSalt::new("task-detail-body"));
@@ -3752,7 +3909,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 ui.add_space(8.0);
             }
 
-            answered = question_box(ui, p, &task);
+            clicked = question_box(ui, p, &task);
 
             if let Some(to) = status_row(ui, p, task.status) {
                 store.update(|b| {
@@ -3911,19 +4068,13 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
                 );
-                if tab_answers {
+                if answers {
                     note.request_focus();
+                    note.scroll_to_me(Some(Align::Center));
                 }
                 // Saved as you type (T-92): a note never needs "Add note" to be kept.
                 if note.changed() {
-                    let text = draft.new_note.clone();
-                    plugin.view.update(|v| {
-                        if text.trim().is_empty() {
-                            v.note_drafts.remove(&id);
-                        } else {
-                            v.note_drafts.insert(id, text);
-                        }
-                    });
+                    plugin.view.update(|v| v.set_draft(id, &draft.new_note));
                 }
                 let add = theme::quiet(ui, p.detail.panel, |ui| {
                     ui.button(RichText::new("Add note").button(p))
@@ -3931,7 +4082,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 if (add.clicked() || add_keys) && !draft.new_note.trim().is_empty() {
                     let text = std::mem::take(&mut draft.new_note);
                     store.update(|b| b.add_my_note(id, &text, now_unix()));
-                    plugin.view.update(|v| v.note_drafts.remove(&id));
+                    plugin.view.update(|v| v.drop_draft(id));
                 }
                 if !task.notes.is_empty() {
                     ui.add_space(8.0);
@@ -3986,8 +4137,13 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if let Some(step) = removed_step {
         crate::safety_ui::step_removed(plugin, ui.ctx(), id, step);
     }
-    if answered {
-        crate::safety_ui::answered(plugin, ui.ctx(), id);
+    match clicked.map(|i| ANSWERS[i]) {
+        Some("answer") => {
+            plugin.ui.answer = Some(id);
+            ui.ctx().request_repaint();
+        }
+        Some(_) => crate::safety_ui::answered(plugin, ui.ctx(), id),
+        None => {}
     }
     if let Some(note) = removed_ai_note {
         crate::safety_ui::ai_note_removed(plugin, ui.ctx(), id, note);
@@ -4266,19 +4422,17 @@ mod tests {
         let ctx = egui::Context::default();
         let ask = serde_json::json!({"id": 1, "question": "2 or 3 days?"});
         let waits = |p: &TasksPlugin| p.board().get(1).unwrap().waiting().is_some();
-        // (Whether the task is open, and where to look for the button.)
-        for (open, x) in [(None, 60.0), (Some(1), 950.0)] {
+        // (Whether the task is open, and the button there.)
+        let on_card = super::card_key(1).with("answered");
+        let in_task = egui::Id::unique(("question", 1_u64, "answered"));
+        for (open, button) in [(None, on_card), (Some(1), in_task)] {
             p.call_tool("ask_person", ask.clone()).unwrap();
             assert!(waits(&p));
             p.ui.selected = open;
             frame(&mut p, &ctx, vec![]);
-            let mut y = 60.0;
-            while waits(&p) && y < 500.0 {
-                // Elsewhere on the card a click opens the task, or closes it.
-                p.ui.selected = open;
-                click(&mut p, &ctx, egui::pos2(x, y));
-                y += 8.0;
-            }
+            frame(&mut p, &ctx, vec![]);
+            let button = ctx.read_response(button).expect("a button").rect;
+            click(&mut p, &ctx, button.center());
             assert!(!waits(&p), "no button with {open:?} open");
             assert_eq!(p.ui.selected, open);
             let undo = egui::Event::Key {
@@ -4292,6 +4446,39 @@ mod tests {
             assert!(waits(&p), "undone");
             assert_eq!(p.board().get(1).unwrap().notes.len(), 1);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// T-267: "Answer" opens the task with the cursor where the answer goes, also from the
+    /// AI notes and when the task is open already.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn answer_leads_to_the_note_field() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("answer");
+        let ctx = egui::Context::default();
+        let ask = json!({"id": 1, "question": "2 or 3 days?"});
+        p.call_tool("ask_person", ask).unwrap();
+        frame(&mut p, &ctx, vec![]);
+        frame(&mut p, &ctx, vec![]);
+        let at = |id| ctx.read_response(id).expect("a button").rect.center();
+        click(&mut p, &ctx, at(super::card_key(1).with("answer")));
+        assert_eq!(p.ui.selected, Some(1));
+        frame(&mut p, &ctx, vec![]);
+        write(&mut p, &ctx, "3");
+        assert_eq!(p.ui.draft.new_note, "3");
+
+        ctx.memory_mut(egui::Memory::stop_text_input);
+        p.ui.draft.notes.ai = true;
+        frame(&mut p, &ctx, vec![]);
+        click(
+            &mut p,
+            &ctx,
+            at(egui::Id::unique(("question", 1_u64, "answer"))),
+        );
+        frame(&mut p, &ctx, vec![]);
+        write(&mut p, &ctx, "!");
+        assert_eq!(p.ui.draft.new_note, "3!");
+        assert!(p.board().get(1).unwrap().waiting().is_some(), "not sent");
         let _ = std::fs::remove_dir_all(dir);
     }
 

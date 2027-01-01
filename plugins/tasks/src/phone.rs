@@ -137,7 +137,7 @@ impl PhoneTasks {
         plugin.pictures_of = PicturesOf::Open(None);
         let mut phone = Self { plugin };
         // What was written in a note field when the app was closed the hard way.
-        ui::add_note_drafts(&mut phone.plugin, None);
+        ui::add_left_drafts(&mut phone.plugin, None);
         phone.tick();
         phone
     }
@@ -182,7 +182,7 @@ impl PhoneTasks {
             }
             Ask::Open { task } => {
                 let id = task.as_ref().and_then(|t| self.id(t));
-                ui::add_note_drafts(&mut self.plugin, id);
+                ui::add_left_drafts(&mut self.plugin, id);
                 self.plugin.pictures_of = PicturesOf::Open(task.clone());
                 // Look for its pictures now.
                 if let Some(s) = &mut self.plugin.sync {
@@ -228,13 +228,7 @@ impl PhoneTasks {
             }),
             Ask::Draft { task, text } => {
                 let id = self.id(&task).ok_or(GONE)?;
-                self.plugin.view.update(|v| {
-                    if text.trim().is_empty() {
-                        v.note_drafts.remove(&id);
-                    } else {
-                        v.note_drafts.insert(id, text);
-                    }
-                });
+                self.plugin.view.update(|v| v.set_draft(id, &text));
                 Ok(Some(task))
             }
             Ask::Note { task, text } => {
@@ -245,7 +239,7 @@ impl PhoneTasks {
                 self.plugin
                     .store
                     .update(|b| b.add_my_note(id, &text, now_unix()));
-                self.plugin.view.update(|v| v.note_drafts.remove(&id));
+                self.plugin.view.update(|v| v.drop_draft(id));
                 Ok(Some(task))
             }
             Ask::Answered { task, on } => {

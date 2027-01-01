@@ -1762,7 +1762,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "ask_person",
-                "Ask the person something on a task, when you can't go on without the answer. Only for three things: it is their choice or taste, it can't be undone, or only they can do it. Anything else: decide it yourself, go on, and say in a note what you chose. The card stands out with your question until they answer. While you wait, don't guess the answer: leave that part and do something else. Is it about how something looks? Attach the pictures first (add_image). Got it in the chat? Write it in a note (add_note) at once. `person_answered` on a task means they pressed Answered: look for the answer in the task, its notes and the chat.",
+                "Ask the person something on a task, when you can't go on without the answer. Only for three things: it is their choice or taste, it can't be undone, or only they can do it. Anything else: decide it yourself, go on, and say in a note what you chose. The card stands out with your question until they answer. While you wait, don't guess the answer: leave that part and do something else. Is it about how something looks? Attach the pictures first (add_image). Got it in the chat? Write it in a note (add_note) at once. `person_answered` on a task means they pressed \"Already answered\": look for the answer in the task, its notes and the chat.",
                 json!({"type": "object", "properties": {
                     "id": id, "board": scope,
                     "question": {"type": "string", "description": "One short, clear question that makes sense on its own, ending with \"?\", e.g. \"Should old accounts be moved too?\""},
@@ -4395,8 +4395,10 @@ mod tests {
             .unwrap();
         p.refresh();
         p.ui.selected = Some(1);
-        p.view
-            .update(|v| v.note_drafts.insert(1, "half a thou".into()));
+        p.view.update(|v| {
+            v.set_draft(1, "half a thou");
+            v.kept_drafts.insert(1)
+        });
 
         let mut theirs = Board::default();
         theirs.create("Theirs").created_at -= 100;
@@ -4414,6 +4416,7 @@ mod tests {
         let drafts = &p.view.get().note_drafts;
         assert_eq!(drafts.get(&open).unwrap(), "half a thou");
         assert_eq!(drafts.len(), 1);
+        assert_eq!(p.view.get().kept_draft(open), Some("half a thou"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

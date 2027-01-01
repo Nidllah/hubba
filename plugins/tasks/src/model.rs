@@ -127,7 +127,7 @@ pub(crate) fn answered_question(note: &str) -> Option<&str> {
 /// The first sentence of a text, on one line. A dot ends one only before a space and a new
 /// beginning, so "0.3.0", "e.g. this" and "T-12." in the middle don't. Nor does the one after
 /// the letter or number of a choice: "B. Keep the words." is one sentence.
-fn first_sentence(text: &str) -> String {
+pub(crate) fn first_sentence(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty());
     // Bold marks and headings say nothing here.
     let line = line.unwrap_or_default().replace("**", "");

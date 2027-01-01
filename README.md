@@ -70,8 +70,8 @@ A connected AI will:
 - move it to *In progress* when it starts,
 - write a short note at each real step: what it did, what it found, what's left (not for
   every small change),
-- ask you on the task's card when it can't go on without you (one click on *Answered* when
-  you have),
+- ask you on the task's card when it can't go on without you (*Answer* takes you to where
+  you write, and the finished card shows what you chose),
 - move it to *Done* when it's finished.
 
 Write in a task's notes and the AI reads it before it starts. And hubba is "agents

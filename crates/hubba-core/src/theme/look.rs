@@ -834,6 +834,10 @@ impl Palette {
             high_fill: self.sidebar,
             warning: self.sidebar,
             line: quiet,
+            note: NoteColors {
+                edge: [self.on_fill; 2],
+                ..self.note
+            },
             style: Style {
                 open_number: OpenNumber::Accent,
                 ..self.style
