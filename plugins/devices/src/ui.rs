@@ -10,6 +10,7 @@ use hubba_core::egui::{
     self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, ProgressBar, Rect, RichText,
     ScrollArea, Sense, Stroke, TextEdit, UiBuilder,
 };
+use hubba_core::signs;
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::relative;
 
@@ -1001,7 +1002,7 @@ fn drop_overlay(ui: &egui::Ui, p: &Palette, rect: Rect, d: &DeviceView, files: u
     );
 }
 
-/// "📁 Send files…" and "📋 Send clipboard" (icons only when the window is narrow).
+/// "Send files…" and "Send clipboard" (icons only when the window is narrow).
 fn quick_actions(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1016,7 +1017,7 @@ fn quick_actions(
             format!("{icon}  {text}")
         }
     };
-    let clip = Button::new(RichText::new(label("📋", "Send clipboard")));
+    let clip = Button::new(RichText::new(label(signs::CLIPBOARD, "Send clipboard")));
     if ui
         .add_enabled(d.connected, clip)
         .on_hover_text("Put what you copied on this computer on that device's clipboard")
@@ -1025,7 +1026,7 @@ fn quick_actions(
         send(Command::SendClipboard(d.id.clone()));
     }
     let files = Button::new(
-        RichText::new(label("📁", "Send files…"))
+        RichText::new(label(signs::FOLDER, "Send files…"))
             .color(p.on_accent(d.connected))
             .bold(p),
     )
@@ -1065,7 +1066,7 @@ fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
         ui.separator();
         let browse = ui.add_enabled(
             d.files_browsable == Some(true),
-            theme::icon_row("📂", "Browse files"),
+            theme::icon_row(signs::FOLDER_OPEN, "Browse files"),
         );
         if browse.clicked() {
             picked = Some(More::Browse);
@@ -1073,7 +1074,10 @@ fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
         if let Some(why) = browse_off_reason(d) {
             browse.on_disabled_hover_text(why);
         }
-        if ui.add(theme::icon_row("🔗", "Open link there…")).clicked() {
+        if ui
+            .add(theme::icon_row(signs::LINK, "Open link there…"))
+            .clicked()
+        {
             picked = Some(More::OpenPanel);
         }
         ui.separator();
@@ -1563,7 +1567,10 @@ fn link_row(
         }
         let entered = left == Some(Left::Enter);
         let valid = crate::links::normalize(&text).is_ok();
-        let mut b = ui.add_enabled(enabled && valid, Button::new("🔗  Open"));
+        let mut b = ui.add_enabled(
+            enabled && valid,
+            Button::new(format!("{}  Open", signs::LINK)),
+        );
         if let Some(h) = hover {
             b = b.on_disabled_hover_text(h);
         } else if !valid && !text.trim().is_empty() {
@@ -2302,7 +2309,9 @@ fn device_icon(ui: &mut egui::Ui, p: &Palette, online: Option<bool>) {
         .fill(p.chip)
         .corner_radius(p.corner.card)
         .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| ui.label(RichText::new("💻").size(p.size.nav_icon)))
+        .show(ui, |ui| {
+            ui.label(RichText::new(signs::COMPUTER).size(p.size.nav_icon))
+        })
         .response;
     if let Some(on) = online {
         let center = r.rect.right_bottom() - egui::vec2(3.0, 3.0);

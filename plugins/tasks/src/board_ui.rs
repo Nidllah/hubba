@@ -5,6 +5,7 @@
 
 use hubba_core::edit::{self, Left};
 use hubba_core::egui::{self, Color32, Frame, Key, Margin, RichText, Sense, Stroke};
+use hubba_core::signs;
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 
 use crate::archive_ui;
@@ -137,7 +138,7 @@ fn who_works_here(ui: &mut egui::Ui, p: &Palette, private: bool, width: f32) -> 
             ui,
             p,
             !private,
-            "🤝 You + AI",
+            &format!("{} You + AI", signs::TOGETHER),
             "Your AI can read and update tasks here",
             w,
         ) {
@@ -147,7 +148,7 @@ fn who_works_here(ui: &mut egui::Ui, p: &Palette, private: bool, width: f32) -> 
             ui,
             p,
             private,
-            "🔒 Private",
+            &format!("{} Private", signs::LOCK),
             "Only you. Your AI can't see this board",
             w,
         ) {
@@ -836,7 +837,7 @@ fn board_settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     );
                     ui.add_space(4.0);
                     let b = egui::Button::new(
-                        RichText::new("🗑  Delete board…").color(p.danger),
+                        RichText::new(format!("{}  Delete board…", signs::BIN)).color(p.danger),
                     )
                     .fill(p.danger.gamma_multiply(0.15))
                     .corner_radius(p.corner.button);

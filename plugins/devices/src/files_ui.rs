@@ -14,6 +14,7 @@ use hubba_core::egui::{
     FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder,
 };
 use hubba_core::shortcuts::{self, Shortcut};
+use hubba_core::signs;
 use hubba_core::theme::{self, FilledButton, Palette, ThemedText};
 use hubba_core::time::local_datetime;
 
@@ -448,7 +449,7 @@ impl PaneCtx<'_> {
                 match side {
                     Side::Here => {
                         ui.label(
-                            RichText::new("💻  This computer")
+                            RichText::new(format!("{}  This computer", signs::COMPUTER))
                                 .size(p.size.pane)
                                 .title(p),
                         );
@@ -486,7 +487,7 @@ impl PaneCtx<'_> {
         switch_to
     }
 
-    /// "🎮 Steam Deck ▾": the device shown, and the other paired devices to switch to.
+    /// "Steam Deck ▾": the device shown, and the other paired devices to switch to.
     fn switcher(&self, ui: &mut egui::Ui) -> Option<String> {
         let p = &self.p;
         let mut pick = None;
@@ -832,7 +833,11 @@ impl PaneCtx<'_> {
                         dashed_outline(ui, p, rect);
                     }
                     let (size_right, date_right) = cols(rect);
-                    let icon = if e.dir { "📁" } else { file_icon(&e.name) };
+                    let icon = if e.dir {
+                        signs::FOLDER
+                    } else {
+                        file_icon(&e.name)
+                    };
                     ui.painter().text(
                         egui::pos2(rect.left() + 10.0, rect.center().y),
                         Align2::LEFT_CENTER,
@@ -1204,11 +1209,11 @@ fn file_icon(name: &str) -> &'static str {
         .map_or("", |(_, e)| e)
         .to_ascii_lowercase();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "svg" => "🖼",
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" => "🎵",
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => "🎞",
-        "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => "🗜",
-        _ => "📄",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "svg" => signs::PICTURE,
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" => signs::MUSIC,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => signs::FILM,
+        "zip" | "7z" | "rar" | "gz" | "tar" | "xz" => signs::PACKAGE,
+        _ => signs::FILE,
     }
 }
 

@@ -28,8 +28,21 @@ pyftsubset NotoSansSymbols-Regular.ttf  --unicodes="$(u '<symbols list>')"   --o
 python3 -c "from fontTools.merge import Merger; Merger().merge(['a.ttf','b.ttf','c.ttf']).save('hubba-symbols.ttf')"
 ```
 
-Pictures such as 🔒 📁 🗑 (U+1F000 and up) are not in this font: they come from the
-system's colour emoji font.
+The rebuilt font has lost hubba's own signs: draw them again, as below.
+
+## hubba's own signs
+
+The lock, the bin, the folder and so on (`src/signs.rs`) are drawn by `signs.py`, in thin
+lines, as U+E000 and up (private use). To add or change one, edit `SIGNS` there, add its
+name to `src/signs.rs`, and run:
+
+```sh
+pip install fonttools shapely
+python3 signs.py hubba-symbols.ttf
+```
+
+Don't use emojis such as 🔒 📁 🗑 (U+1F000 and up) in the UI: they are not in this font and
+come from the system, in full colour on Windows and macOS.
 
 # hubba-wordmark.ttf
 

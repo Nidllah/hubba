@@ -7,7 +7,8 @@
 //! Noto Sans Math and Noto Sans Symbols (SIL OFL 1.1, see `assets/fonts/OFL.txt`)
 //! with exactly the symbols below, so every icon looks the same on every computer.
 //!
-//! Pictures like 🔒 📁 🗑 (U+1F000 and up) are left to the system's colour emoji font.
+//! For a lock, a folder and the like, use [`crate::signs`], not an emoji: emojis are left to
+//! the system's font, which draws them in full colour. Only people and the AI write those.
 //! Using a new symbol in the UI? The `every_ui_symbol_has_a_glyph` test fails until it
 //! is in the font; `assets/fonts/README.md` says how to rebuild it.
 
@@ -152,11 +153,17 @@ mod tests {
                 }
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let text = std::fs::read_to_string(&path).unwrap();
+                let mut tests = false;
                 for (n, line) in text.lines().enumerate() {
+                    // What a test writes is never drawn in the window.
+                    tests |= line.starts_with("mod tests {") || line.contains(") mod tests {");
                     if line.trim_start().starts_with("//") {
                         continue;
                     }
                     for c in line.chars().filter(|c| !c.is_ascii()) {
+                        if tests && c as u32 >= 0x1F000 {
+                            continue;
+                        }
                         found
                             .entry(c)
                             .or_insert_with(|| format!("{}:{}", path.display(), n + 1));
@@ -194,6 +201,34 @@ mod tests {
              add them to assets/fonts/hubba-symbols.ttf (see assets/fonts/README.md):\n{}",
             missing.join("\n")
         );
+    }
+
+    #[test]
+    fn every_sign_is_in_the_symbol_font() {
+        for sign in crate::signs::ALL {
+            let c = sign.chars().next().unwrap();
+            assert!(has_glyph(SYMBOLS_TTF, c), "U+{:04X}", c as u32);
+            for theme in &THEMES {
+                let fonts = &theme.fonts;
+                let own = [&fonts.body, &fonts.label, &fonts.heading, &fonts.bold];
+                for font in own.into_iter().flatten() {
+                    assert!(!has_glyph(font.file, c), "{} has its own", font.name);
+                }
+            }
+        }
+    }
+
+    /// An emoji is drawn in full colour on Windows and macOS, among signs that are thin
+    /// lines. The plugins' own texts must use [`crate::signs`].
+    #[test]
+    fn the_plugins_draw_signs_and_not_emojis() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let mut found = BTreeMap::new();
+        characters_in(&root, &mut found);
+        let emojis: Vec<_> = (found.iter())
+            .filter(|(c, _)| (**c as u32) >= 0x1F000)
+            .collect();
+        assert!(emojis.is_empty(), "use hubba_core::signs: {emojis:?}");
     }
 
     /// Every family a theme can change is known to egui, with the theme's font first and
