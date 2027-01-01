@@ -19,6 +19,7 @@ hubba up to date. So every feature is usable by an AI too, and explains itself t
 crates/hubba-core/     The plugin API. Plugins depend only on this.
   src/plugin.rs          Plugin trait, PluginContext, SearchItem, ToolSpec
   src/search.rs          Fuzzy, word-order-independent search (with tests)
+  src/search/spot.rs     Where in a long text the words are: the line under a result
   src/shortcuts.rs       Keyboard shortcuts the user can change; a plugin lists its own
                            in `Plugin::shortcuts` and asks `shortcuts::pressed`
   src/storage.rs         JsonStore: atomic JSON files that reload when changed outside; the
@@ -113,6 +114,8 @@ plugins/tasks/         The first plugin: a task board
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/board_ui.rs        "New board" and "Board settings": name, tags (rename, colour), delete
   src/nav_ui.rs          The boards in the sidebar: open, drag, hide under "more", rename there
+  src/find.rs            In the search bar: the line with the words, where a task then opens,
+                           and what is listed before anything is typed
   src/glide.rs           Cards glide to a new place and glow, also when an AI moved them
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
   src/actions.rs         What the search bar can do here: new task, move the open one…

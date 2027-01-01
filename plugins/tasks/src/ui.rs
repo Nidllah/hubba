@@ -16,6 +16,7 @@ use hubba_core::theme::{
 use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
+use crate::find::Place;
 use crate::glide::{Glide, Way};
 use crate::links;
 use crate::model::{
@@ -39,6 +40,8 @@ pub struct UiState {
     pub selected: Option<u64>,
     /// Picked in the search bar (Ctrl+K), done when the page is drawn (T-201).
     pub(crate) asked: Option<String>,
+    /// The open task was searched for: its words are marked (T-251).
+    pub(crate) opened: Option<crate::find::Opened>,
     /// Set when another process changed the data, so text drafts get refreshed.
     pub external_change: bool,
     pub(crate) new_title: String,
@@ -3375,6 +3378,10 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         plugin.ui.external_change = false;
     }
     plugin.ui.draft.follow(&task);
+    let found = found_words(plugin, ui.ctx(), &task);
+    if let Some(ai) = found.tab() {
+        plugin.ui.draft.notes.ai = ai;
+    }
     let conflict = plugin.board().has_conflict(&task);
     let on_boards: Vec<String> = plugin.board().boards_of(&task).cloned().collect();
     let all_tags = offered_tags(plugin.board(), &task, &on_boards);
@@ -3604,7 +3611,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
 
             ui.add_space(12.0);
             theme::section_heading(ui, p, "Description");
-            let desc = description_field(ui, p, store.get(), &task, &mut draft.description);
+            let desc = description_field(ui, p, store.get(), &task, &mut draft.description, &found);
             follow = follow.or(desc.1);
             let desc = desc.0;
             draft.description_focused = desc.has_focus();
@@ -3622,7 +3629,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             left_field |= desc.lost_focus();
 
             ui.add_space(12.0);
-            let (did, link) = steps_ui::section(ui, p, store.get(), &task, &mut draft.steps);
+            let (did, link) =
+                steps_ui::section(ui, p, store.get(), &task, &mut draft.steps, &found);
             follow = follow.or(link);
             if let Some(did) = did {
                 removed_step = store.update(|b| did.apply(b.get_mut(id)?));
@@ -3638,7 +3646,8 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let on = &mut draft.notes.ai;
             notes_ui::tabs(ui, p, &task, on, &mut plugin.ui.help, &mut plugin.view);
             if draft.notes.ai {
-                let (did, link) = notes_ui::ai_notes(ui, p, store.get(), &task, &mut draft.notes);
+                let (did, link) =
+                    notes_ui::ai_notes(ui, p, store.get(), &task, &mut draft.notes, &found);
                 follow = follow.or(link);
                 if let Some(did) = did {
                     removed_ai_note = store.update(|b| did.apply(b.get_mut(id)?));
@@ -3683,7 +3692,7 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                     ui.add_space(8.0);
                 }
                 for (i, n) in task.notes.iter().enumerate().rev() {
-                    let link = notes_ui::note(ui, p, store.get(), &task, i, n);
+                    let link = notes_ui::note(ui, p, store.get(), &task, i, n, &found);
                     follow = follow.or(link);
                 }
             }
@@ -3745,6 +3754,36 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.data_mut(|d| d.insert_temp(body, now));
         ui.ctx().request_repaint();
     }
+}
+
+/// The words the open `task` was searched for by. They stay marked until the person does
+/// something: the first key or press after it was opened.
+fn found_words<'a>(
+    plugin: &mut TasksPlugin,
+    ctx: &egui::Context,
+    task: &'a Task,
+) -> crate::find::Shown<'a> {
+    let about = crate::find::about(task, &task.key(), plugin.board().boards_of(task).next());
+    let opened = &mut plugin.ui.opened;
+    let did = |e: &egui::Event| {
+        matches!(
+            e,
+            egui::Event::Key { pressed: true, .. }
+                | egui::Event::PointerButton { pressed: true, .. }
+        )
+    };
+    let done = |o: &mut crate::find::Opened| {
+        o.task != task.id || !o.fresh && ctx.input(|i| i.events.iter().any(did))
+    };
+    let _ = opened.take_if(done);
+    let shown = crate::find::Shown::new(task, &about, opened.as_ref());
+    if let Some(o) = opened {
+        if std::mem::take(&mut o.fresh) {
+            // The press that opened it is over.
+            ctx.request_repaint();
+        }
+    }
+    shown
 }
 
 /// What the rest of the line needs beside a board's name in the open task: its number, Copy
@@ -3825,6 +3864,7 @@ fn description_field(
     board: &Board,
     task: &Task,
     text: &mut String,
+    found: &crate::find::Shown<'_>,
 ) -> (egui::Response, Option<u64>) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let v = ui.visuals();
@@ -3856,6 +3896,7 @@ fn description_field(
     let resp = out.response.response;
     let links = links::in_task(board, task.id, text);
     let drawn = (&*out.galley, out.galley_pos);
+    found.mark(ui, p, Place::Description, text, drawn);
     let edited = resp.has_focus();
     let id = resp.id.with("links");
     let open = links::follow(ui, p, board, id, text, &links, drawn, edited);

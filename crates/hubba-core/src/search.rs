@@ -26,6 +26,9 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::plugin::{SearchAction, SearchItem};
 
+mod spot;
+pub use spot::{SearchLine, Spot};
+
 /// Longest word that is searched for loosely (typos, letters left out). One bit per letter,
 /// see [`approx_contains`].
 const LONGEST_TYPED: usize = 64;
@@ -172,6 +175,14 @@ impl Matcher {
     /// How many words it looks for.
     pub fn words(&self) -> usize {
         self.tokens.len()
+    }
+
+    /// Is it the number of this item ([`SearchItem::codes`]), not words in it?
+    pub fn is_code(&self, now: &str, before: &[String]) -> bool {
+        let before = before
+            .iter()
+            .any(|b| self.code_score(b).is_some_and(|s| s > CODE));
+        before || self.code_score(now).is_some()
     }
 
     /// Score plain text. `None` = no match. Higher = better.
@@ -889,6 +900,7 @@ mod tests {
                 keywords: "kattlåda home assistant".into(),
                 scopes: vec!["Hemma".into()],
                 codes: "T-1 WEB-4".into(),
+                waits: false,
             },
             item("2", "Bygga väder-plugin"),
         ];

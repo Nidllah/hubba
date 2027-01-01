@@ -110,6 +110,20 @@ pub(crate) fn question(note: &str) -> Option<&str> {
     })
 }
 
+/// Of a note that is a question to the person: what it says without "Waiting for you".
+pub(crate) fn answered_question(note: &str) -> Option<&str> {
+    let asked = question(note)?;
+    let at = |s: &str| {
+        s.get(..WAITING.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(WAITING))
+    };
+    Some(if at(asked) {
+        &asked[WAITING.len()..]
+    } else {
+        asked
+    })
+}
+
 /// The first sentence of a text, on one line. A dot ends one only before a space and a new
 /// beginning, so "0.3.0", "e.g. this" and "T-12." in the middle don't. Nor does the one after
 /// the letter or number of a choice: "B. Keep the words." is one sentence.

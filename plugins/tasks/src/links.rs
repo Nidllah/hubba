@@ -99,7 +99,7 @@ pub(crate) fn job(
 }
 
 /// Where a link ended up in the laid out text: one box per row it is on.
-fn boxes(galley: &Galley, text: &str, at: &Range<usize>) -> Vec<Rect> {
+pub(crate) fn boxes(galley: &Galley, text: &str, at: &Range<usize>) -> Vec<Rect> {
     let start = text[..at.start].chars().count();
     let end = start + text[at.clone()].chars().count();
     let mut out = Vec::new();

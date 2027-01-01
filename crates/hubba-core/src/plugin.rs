@@ -21,6 +21,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::chat::ChatHub;
+use crate::search::SearchLine;
 use crate::storage::JsonStore;
 use crate::sync::SyncHub;
 
@@ -127,6 +128,32 @@ pub struct SearchItem {
     /// Where the item lives, e.g. a task's board ("hubba"). Typing `@hubba` in the
     /// search keeps only items with that scope (see [`crate::search`]).
     pub scopes: Vec<String>,
+    /// It waits for the person's answer: its row has a dot in the warning colour.
+    pub waits: bool,
+}
+
+/// Rows the search bar shows before anything is typed: see [`Plugin::start_groups`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartGroup {
+    /// "Waiting for you"
+    pub title: String,
+    pub items: Vec<StartItem>,
+    /// How many there are, when `items` are only the first of them.
+    pub all: usize,
+}
+
+/// See [`StartGroup`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartItem {
+    /// Handed back to [`Plugin::open_item`], like [`SearchItem::id`].
+    pub id: String,
+    pub title: String,
+    /// To the right: where it is.
+    pub subtitle: String,
+    /// A line under the title, or empty.
+    pub text: String,
+    /// Like [`SearchItem::waits`].
+    pub waits: bool,
 }
 
 /// Something the search bar (Ctrl+K) can do, e.g. "Move T-12 to Done" (T-201).
@@ -411,6 +438,26 @@ pub trait Plugin {
     /// The user picked one of this plugin's search results. The app has already switched
     /// to this plugin's page; show the item.
     fn open_item(&mut self, _item_id: &str) {}
+
+    /// Where in one of [`Self::search_items`] the words of this search are, when its title
+    /// doesn't show them: the line under it in the list. Asked only for the rows that are
+    /// shown. Find it with [`crate::search::Matcher::spot`].
+    fn search_line(&self, _item_id: &str, _query: &str) -> Option<SearchLine> {
+        None
+    }
+
+    /// [`Self::open_item`] for something that was searched for: show it at the place of
+    /// [`Self::search_line`].
+    fn open_found(&mut self, item_id: &str, _query: &str) {
+        self.open_item(item_id);
+    }
+
+    /// What the search bar lists before anything is typed (T-254): what the person may want
+    /// to start with. Asked when the bar is opened, and then again only when
+    /// [`Self::search_revision`] changes.
+    fn start_groups(&self) -> Vec<StartGroup> {
+        Vec::new()
+    }
 
     /// What the search bar can do in this plugin right now. Leave out what would change
     /// nothing. Only offer what can be undone, and nothing that needs an "are you sure?":
