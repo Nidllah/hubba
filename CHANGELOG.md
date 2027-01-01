@@ -20,6 +20,20 @@ everything KDE Connect can (that will be 1.0).
      The Release workflow copies the version's section, as written, into the GitHub
      release. `python3 ci/release_notes.py --check` checks the format. -->
 
+## 0.2.46 (2027-01-02)
+
+### Improvements
+
+- **Signs that match the rest of hubba.** Menus and buttons now use thin lines in your theme's colour.
+  - The trash, the lock, folders, files, computers, the clipboard and links used to be colourful
+    emojis. They are in the same places as before.
+  - Emojis you type yourself, and those in the chat, look as they always did.
+- **The trash in the sidebar is calmer.** It lights up like the other rows, and no longer turns red under the mouse.
+
+### Bug fixes
+
+- **The lock on private boards always shows.** A long board name could push it out of the sidebar, and now the name is cut instead.
+
 ## 0.2.45 (2027-01-01)
 
 ### Features
