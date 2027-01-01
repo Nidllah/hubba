@@ -253,8 +253,12 @@ pub fn archive(plugin: &mut TasksPlugin, ctx: &egui::Context, ids: Vec<u64>) {
     let text = match ids.as_slice() {
         [] => return,
         [id] => {
-            let key = plugin.board().get(*id).map_or_default(Task::key);
-            format!("{key} archived")
+            let name = |t: &Task| {
+                let title = crate::finished::few_words(&t.title, 24);
+                format!("{} “{title}”", t.key())
+            };
+            let name = plugin.board().get(*id).map_or_default(name);
+            format!("{name} archived")
         }
         _ => format!("{} archived", tasks_word(ids.len())),
     };

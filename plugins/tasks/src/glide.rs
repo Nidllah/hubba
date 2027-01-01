@@ -16,6 +16,8 @@ use crate::view::{place, View};
 /// How long a card glides, and how long it glows once it is there, in seconds.
 const GLIDE: f64 = 0.25;
 const GLOW: f64 = 0.7;
+/// How long the line through a finished card's title takes, from when it has landed.
+const STRIKE: f64 = 0.5;
 /// More cards than this at once (a sync, "archive all"): only the result is shown.
 const AT_ONCE: usize = 4;
 
@@ -57,6 +59,8 @@ struct Run {
     flies: bool,
     /// When its glow is strongest.
     glow: Option<f64>,
+    /// It was just finished: the line through its title is drawn once it is there (T-257).
+    finished: bool,
     /// How far from its new place it started. Known once it has been laid out.
     by: Option<Vec2>,
 }
@@ -157,6 +161,8 @@ impl Glide {
         let now = self.now;
         let spots: HashMap<u64, Spot> = spots.iter().copied().collect();
         let mut old = std::mem::take(&mut self.runs);
+        let done = place(Status::Done);
+        let in_done = |columns: &Columns, id| columns[done].iter().any(|s| s.id == id);
         for card in columns.iter().flatten() {
             let id = card.id;
             let from = spots.get(&id).copied();
@@ -166,6 +172,11 @@ impl Glide {
             let flying = before
                 .as_ref()
                 .is_some_and(|r| r.flies && now < r.start + GLIDE);
+            let finished = if moved {
+                in_done(columns, id) && !in_done(&self.seen, id)
+            } else {
+                before.as_ref().is_some_and(|r| r.finished)
+            };
             let glow = if moved {
                 // Not seen leaving: there is no way to show, only that it came.
                 Some(if from.is_some() { now + GLIDE } else { now })
@@ -182,6 +193,7 @@ impl Glide {
                     start: now,
                     flies: from.is_some() && (moved || flying),
                     glow,
+                    finished,
                     by: None,
                 },
             );
@@ -274,6 +286,20 @@ impl Glide {
             1.0 - (self.now - peak) / GLOW
         };
         t.clamp(0.0, 1.0) as f32
+    }
+
+    /// How much of the line through a finished card's title is drawn, from 0 to 1.
+    pub fn struck(&self, id: u64) -> f32 {
+        let run = self.runs.get(&id).filter(|r| r.finished);
+        run.and_then(|r| r.glow).map_or(1.0, |landed| {
+            ((self.now - landed) / STRIKE).clamp(0.0, 1.0) as f32
+        })
+    }
+
+    /// What is saved about the view got this number, without the cards being shown in
+    /// another way.
+    pub fn same_view(&mut self, view_nr: u64) {
+        self.view = view_nr;
     }
 
     /// A column's cards are this tall now. Returns how much taller to keep it for the
@@ -427,6 +453,23 @@ mod tests {
         assert!((g.heights[0] - 2.0 * H).abs() < 0.1);
         draw(&mut g, 1.0 + GLIDE + GLOW, None);
         assert!(g.runs.is_empty(), "no more frames are asked for");
+    }
+
+    #[test]
+    fn the_line_through_a_title_is_drawn_when_the_card_has_landed() {
+        let mut g = board();
+        draw(&mut g, 1.0, Some(&cols([&[2, 3], &[4], &[1]], &[1])));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(g.struck(1), 0.0) && near(g.struck(4), 1.0));
+        draw(&mut g, 1.0 + GLIDE, None);
+        assert!(near(g.struck(1), 0.0));
+        draw(&mut g, 1.0 + GLIDE + STRIKE / 2.0, None);
+        assert!(near(g.struck(1), 0.5));
+        // Another card changes meanwhile: it goes on.
+        draw(&mut g, 1.5, Some(&cols([&[3], &[4, 2], &[1]], &[1, 2])));
+        assert!(near(g.struck(1), 0.5) && near(g.struck(2), 1.0));
+        draw(&mut g, 1.0 + GLIDE + STRIKE, None);
+        assert!(near(g.struck(1), 1.0));
     }
 
     #[test]
