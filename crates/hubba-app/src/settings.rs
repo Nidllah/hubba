@@ -106,6 +106,8 @@ pub struct Settings {
     pub disabled: Vec<String>,
     /// Look for new versions on GitHub at startup and every few hours.
     pub check_updates: bool,
+    /// Show what's new the first time a newer version opens ([`crate::news`]).
+    pub show_whats_new: bool,
     /// Closing the window keeps hubba running in the tray (devices and sync keep working).
     /// Off: closing the window quits hubba.
     pub close_to_tray: bool,
@@ -187,6 +189,7 @@ impl Default for Settings {
             last_plugin: String::new(),
             disabled: Vec::new(),
             check_updates: true,
+            show_whats_new: true,
             close_to_tray: true,
             back_button: MouseButton::SideBack,
             forward_button: MouseButton::SideForward,

@@ -79,6 +79,7 @@ crates/hubba-app/      The binary `hubba`
                            Settings → AI turns it on; setup.rs = what is missing there.
                            ollama.rs also starts Ollama; who.rs = which one answers, if two
   src/claude.rs          "Connect to Claude": add hubba to Claude Desktop / Claude Code
+  src/news.rs            What's new, once after an update: which version it was shown for
   src/window_place.rs    The window opens where it was, as big as it was (window.json)
   src/sidebar.rs         How wide the sidebar is, and its edge that can be dragged
   src/pictures.rs        The logo and sidebar picture a theme brings

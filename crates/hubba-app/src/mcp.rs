@@ -98,7 +98,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_get_settings",
-            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), for each theme with a picture behind the page how much of it shows (`background`, 0 to 100), how clear the glass on it is (`glass`, 0 frosted to 100 clear) and whether it is a picture of the person's own (`own_picture`), the sidebar's width and whether it shows only icons, automatic update checks, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `assistant`: whether hubba's own assistant (a small AI model on the person's computer, with a chat button in the window's corner) is on; `assistant_status` then says if it works on this computer, or what is missing. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
+            "description": "hubba's app settings, version and GitHub page (`github`, where the code, releases and changes are): theme (`theme` is its id, `dark` whether it is a dark one, `themes` all there are), the dark and the light theme the user has picked (`dark_theme`, `light_theme`; the moon or sun in the window switches between them), how much each tones down details (`dark_quieter_details`, `light_quieter_details`, and `quieter_details` for the one in use; hubba's own two themes don't), accent colour (only hubba's own two themes use it), for each theme with a picture behind the page how much of it shows (`background`, 0 to 100), how clear the glass on it is (`glass`, 0 frosted to 100 clear) and whether it is a picture of the person's own (`own_picture`), the sidebar's width and whether it shows only icons, automatic update checks, whether what's new is shown after an update, whether closing the window keeps hubba in the tray, whether hubba starts (hidden in the tray) when the user logs in to this computer, data folder. `assistant`: whether hubba's own assistant (a small AI model on the person's computer, with a chat button in the window's corner) is on; `assistant_status` then says if it works on this computer, or what is missing. `ai_apps`: AI apps on this computer that can use hubba, and whether each has it (`connected`, `not connected`, `old path` or `unreadable settings`); only the person connects one, in Settings → AI.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
         json!({
@@ -119,6 +119,7 @@ fn hub_tools() -> Vec<Value> {
                 "sidebar_width": {"type": "integer", "minimum": sidebar::NARROWEST as i64, "maximum": sidebar::WIDEST as i64, "description": "How wide the window's sidebar is"},
                 "sidebar_icons": {"type": "boolean", "description": "The sidebar shows only icons (true) or names too (false). A narrow window always shows only icons"},
                 "check_updates": {"type": "boolean", "description": "Look for new versions automatically"},
+                "show_whats_new": {"type": "boolean", "description": "Show what's new once, the first time hubba opens after an update"},
                 "close_to_tray": {"type": "boolean", "description": "Closing the window keeps hubba running in the tray (true) or quits it (false)"},
                 "start_at_login": {"type": "boolean", "description": "Start hubba hidden in the tray when the user logs in to this computer (only this computer)"},
                 "assistant": {"type": "boolean", "description": "Show hubba's own assistant: a chat button in the window's corner. Only when the person asks. It needs the free program Ollama; `assistant_status` in the answer says what is missing"}
@@ -477,6 +478,7 @@ impl Server {
             "sidebar_width": s.sidebar_width,
             "sidebar_icons": s.sidebar_icons,
             "check_updates": s.check_updates,
+            "show_whats_new": s.show_whats_new,
             "close_to_tray": s.close_to_tray,
             "start_at_login": crate::autostart::is_on(),
             "assistant": s.assistant,
@@ -556,6 +558,7 @@ impl Server {
         };
         let icons = a.get("sidebar_icons").and_then(Value::as_bool);
         let check = a.get("check_updates").and_then(Value::as_bool);
+        let news = a.get("show_whats_new").and_then(Value::as_bool);
         let assistant = a.get("assistant").and_then(Value::as_bool);
         let tray = a.get("close_to_tray").and_then(Value::as_bool);
         if let Some(on) = a.get("start_at_login").and_then(Value::as_bool) {
@@ -586,6 +589,9 @@ impl Server {
             }
             if let Some(c) = check {
                 s.check_updates = c;
+            }
+            if let Some(on) = news {
+                s.show_whats_new = on;
             }
         });
         if let Some(old) = old_picture {
@@ -1228,12 +1234,13 @@ mod tests {
         let r = tool(
             &mut server,
             "hubba_update_settings",
-            json!({"theme": "light", "accent": "teal", "check_updates": false}),
+            json!({"theme": "light", "accent": "teal", "check_updates": false, "show_whats_new": false}),
         );
         let s = &r["structuredContent"];
         assert_eq!(s["theme"], "hubba-light");
         assert_eq!(s["accent"], "Teal");
         assert_eq!(s["check_updates"], false);
+        assert_eq!(s["show_whats_new"], false);
         let r = tool(
             &mut server,
             "hubba_update_settings",

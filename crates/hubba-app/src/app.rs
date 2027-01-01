@@ -259,6 +259,8 @@ pub struct HubApp {
     never_shown: bool,
     /// Where the window is and how big, for the next time.
     window_place: WindowPlace,
+    news: crate::news::News,
+    news_box: Option<NewsBox>,
     /// Whether hubba starts at login, read from the system when Settings opens (T-78).
     autostart: Option<bool>,
     /// Why turning "start at login" on or off failed, if it did.
@@ -319,6 +321,8 @@ pub fn run(
 
 impl HubApp {
     fn new(ctx: PluginContext, egui_ctx: egui::Context, window_place: WindowPlace) -> Self {
+        // First: it looks at what is saved already.
+        let news = crate::news::News::open(ctx.data_dir(), crate::updater::current_build());
         ctx.set_window(egui_ctx.clone());
         crate::watch::start(ctx.data_dir().to_path_buf(), egui_ctx.clone());
         let (plugins, own) = crate::plugins::all(&ctx);
@@ -394,6 +398,8 @@ impl HubApp {
             #[cfg(target_os = "linux")]
             never_shown: false,
             window_place,
+            news,
+            news_box: None,
             autostart: None,
             autostart_error: None,
         }
@@ -1722,7 +1728,7 @@ impl HubApp {
     /// Short "What's new" from the release notes on GitHub: the running version, plus
     /// what the available update brings.
     fn whats_new(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        use crate::updater::{version_for, version_label};
+        use crate::updater::{version_for, version_label, CurrentNotes};
         use hubba_core::theme::group;
         if let State::Available { build, notes, .. } = self.updater.state() {
             let title = format!("Coming in {}", version_for(Some(build)));
@@ -1734,11 +1740,14 @@ impl HubApp {
         let title = format!("What's new in {}", version_label());
         group(ui, p, "★", &title, "", |ui| {
             match self.updater.current_notes() {
-                Some(n) if !n.is_empty() => notes_list(ui, p, "current", &n),
-                Some(_) => {
+                Some(CurrentNotes::Here(n)) if !n.is_empty() => notes_list(ui, p, "current", &n),
+                Some(CurrentNotes::Here(_)) => {
                     ui.label(RichText::new("No notes for this version.").color(p.muted));
                 }
-                None if crate::updater::current_build().is_some() => {
+                Some(CurrentNotes::Failed) => {
+                    ui.label(RichText::new("Could not reach GitHub.").color(p.muted));
+                }
+                Some(CurrentNotes::Loading) => {
                     ui.label(RichText::new("Loading…").color(p.muted));
                 }
                 None => {
@@ -1750,6 +1759,63 @@ impl HubApp {
             }
             full_notes_link(ui, crate::updater::current_build());
         });
+    }
+
+    /// What's new, by itself: once, the first time a newer version is on screen.
+    fn news_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        if self.hidden {
+            return;
+        }
+        if self.news_box.is_none() {
+            let wanted = self.settings.get().show_whats_new;
+            let notes = || {
+                let notes = self.updater.current_notes();
+                notes.unwrap_or(crate::updater::CurrentNotes::Failed)
+            };
+            let Some(notes) = self.news.fetch(wanted, notes) else {
+                return;
+            };
+            // The notes come a moment after the window: not on top of something begun.
+            let busy = hubba_core::edit::typing(ctx)
+                || egui::Popup::is_any_open(ctx)
+                || ctx.memory(|m| m.top_modal_layer().is_some());
+            if busy {
+                return;
+            }
+            self.news_box = Some(NewsBox { notes, stop: false });
+        }
+        let Some(news) = &mut self.news_box else {
+            return;
+        };
+        let modal = theme::Dialog::new("hubba-news", 480.0).show(ctx, |ui| {
+            let title = format!("What's new in {}", crate::updater::version_label());
+            ui.label(RichText::new(title).size(p.size.section).title(p));
+            ui.add_space(8.0);
+            notes_list(ui, p, "news", &news.notes);
+            full_notes_link(ui, crate::updater::current_build());
+            ui.add_space(12.0);
+            theme::answers(ui, |ui| {
+                let close = theme::main_button(ui, p, "Got it")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    theme::checkbox(ui, &mut news.stop, "Don't show again")
+                        .on_hover_text("You can turn it on again in Settings, under Updates.");
+                });
+                close
+            })
+            .inner
+        });
+        // Not with a click beside it: it opens by itself, maybe just as the person clicks.
+        let esc = modal.is_top_modal && ctx.input(|i| i.key_pressed(Key::Escape));
+        if modal.inner || esc {
+            if news.stop {
+                self.settings.update(|s| s.show_whats_new = false);
+            }
+            self.news.seen();
+            self.news_box = None;
+            ctx.request_repaint();
+        }
     }
 
     fn update_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -1802,6 +1868,10 @@ impl HubApp {
         let mut auto = self.settings.get().check_updates;
         if theme::checkbox(ui, &mut auto, "Check for updates automatically").changed() {
             self.settings.update(|s| s.check_updates = auto);
+        }
+        let mut news = self.settings.get().show_whats_new;
+        if theme::checkbox(ui, &mut news, "Show what's new after an update").changed() {
+            self.settings.update(|s| s.show_whats_new = news);
         }
     }
 
@@ -2388,6 +2458,7 @@ impl eframe::App for HubApp {
         }
         self.show_assistant(ui.ctx(), &p);
         self.plugin_dialogs(ui);
+        self.news_dialog(ui.ctx(), &p);
         hubba_core::focus::ring(ui.ctx(), &p);
         let unseen = self.hidden || ui.input(|i| i.viewport().minimized == Some(true));
         self.web.update(ui.ctx(), frame, unseen);
@@ -2830,6 +2901,13 @@ fn nav_icon(ui: &mut egui::Ui, p: &Palette, row: &NavRow) -> Option<NavClick> {
     });
     fold.or(waiting.then_some(NavClick::Waiting))
         .or(page.then_some(NavClick::Page))
+}
+
+/// The open box with what's new after an update.
+struct NewsBox {
+    notes: Vec<Note>,
+    /// "Don't show again" is ticked. It counts once the box is closed.
+    stop: bool,
 }
 
 /// How many lines of release notes show before "Show all".
