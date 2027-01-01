@@ -132,6 +132,8 @@ pub struct HubApp {
     /// The web page on a plugin's page, if one is shown.
     web: crate::web::Web,
     applied_palette: Option<Palette>,
+    /// The window's picture takes colours as linear light (see `clear_color`).
+    linear_window: bool,
     motion: crate::motion::Motion,
     /// Whose fonts and pictures are loaded ([`theme::Theme::id`]).
     applied_theme: &'static str,
@@ -227,6 +229,10 @@ pub fn run(
             let mut app = HubApp::new(ctx, cc.egui_ctx.clone(), window_place);
             hubba_core::fonts::install(&cc.egui_ctx, &app.settings.get().theme().fonts);
             app.can_hide = backend.can_hide();
+            app.linear_window = cc
+                .wgpu_render_state
+                .as_ref()
+                .is_some_and(|gpu| gpu.target_format.is_srgb());
             // eframe shows the window after its first frame whatever the builder says,
             // so hide it from the first two frames on (no tray: it is minimized instead).
             app.hide_frames = if in_tray { 2 } else { 0 };
@@ -280,6 +286,7 @@ impl HubApp {
             hidden: false,
             web: crate::web::Web::default(),
             applied_palette: None,
+            linear_window: false,
             motion: crate::motion::Motion::default(),
             applied_theme: "",
             pictures: Pictures::default(),
@@ -1872,6 +1879,19 @@ const REFRESH_EVERY: Duration = Duration::from_secs(1);
 const SAFETY_NET: Duration = Duration::from_secs(60);
 
 impl eframe::App for HubApp {
+    /// The page in a theme without a picture behind it: every frame starts by filling the
+    /// window anyway, so the page needs no layer of its own.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        let page = self.applied_palette.map_or(Color32::BLACK, |p| p.bg);
+        // Nothing converts this colour on its way, as egui does with all it draws. Direct3D
+        // and OpenGL always have a window that takes it as it is, a Vulkan driver may not.
+        if self.linear_window {
+            egui::Rgba::from(page).to_array()
+        } else {
+            page.to_normalized_gamma_f32()
+        }
+    }
+
     fn on_exit(&mut self) {
         self.window_place.save();
         self.assistant.quit();
@@ -2039,7 +2059,10 @@ impl eframe::App for HubApp {
             .sidebar_moving
             .unwrap_or(saved)
             .width_in(ui.ctx().content_rect().width());
-        ui.painter().add(p.page(ui.ctx().content_rect()));
+        // Otherwise it is only a colour: `clear_color`.
+        if p.glass.is_some() {
+            ui.painter().add(p.page(ui.ctx().content_rect()));
+        }
         let side = egui::Panel::left("hubba-sidebar")
             .resizable(false)
             .exact_size(width)

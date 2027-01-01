@@ -611,7 +611,11 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         if let Some(f) = &mut self.before_save {
             f(&mut self.data);
         }
-        let json = serde_json::to_string_pretty(&self.data).map_err(io::Error::other)?;
+        // About as long as last time: a big board that grows from nothing is moved in memory
+        // a dozen times on every save.
+        let last = self.stamp.as_ref().map_or(0, |s| s.len) as usize;
+        let mut json = Vec::with_capacity(last + 4096);
+        serde_json::to_writer_pretty(&mut json, &self.data).map_err(io::Error::other)?;
         if let Err(err) = self.keep_history() {
             // Never let history get in the way of saving.
             eprintln!(
@@ -625,7 +629,7 @@ impl<T: Serialize + DeserializeOwned + Default> JsonStore<T> {
         } else {
             File::create(&tmp)?
         };
-        file.write_all(json.as_bytes())?;
+        file.write_all(&json)?;
         // Others see that the file changed by its time and size, and the clock behind
         // file times is coarse: make sure every version has a later time than the last.
         if let Some(last) = stamp(&self.path).map(|s| s.modified) {
