@@ -5,7 +5,7 @@
 
 use hubba_core::search::Matcher;
 use hubba_core::theme::{self, THEMES};
-use hubba_core::SearchAction;
+use hubba_core::{SearchAction, SearchItem};
 
 use crate::settings::Settings;
 
@@ -13,6 +13,11 @@ use crate::settings::Settings;
 pub const ROWS: usize = 12;
 /// How many of them things to do always get, however much was found (and the reverse).
 const EACH: usize = ROWS / 2;
+
+/// What stands under the list when there were more matches than rows (T-264).
+pub fn more(shown: usize, all: usize) -> Option<String> {
+    (all > shown).then(|| format!("The first {shown} of {all}. Type more to narrow it down."))
+}
 
 /// Who does it: a plugin (its place in the list), or the app itself.
 pub type Doer = Option<usize>;
@@ -87,6 +92,58 @@ pub fn matching<'a>(
     hits
 }
 
+/// A page of Settings the search finds (T-265).
+pub struct Page<T> {
+    pub to: T,
+    /// The page's name in the menu of Settings.
+    pub name: &'static str,
+    /// What one finds there, and words for it.
+    item: SearchItem,
+}
+
+impl<T> Page<T> {
+    /// `words`: what people call it, in Swedish too.
+    pub fn new(to: T, name: &'static str, title: impl Into<String>, words: &str) -> Self {
+        let item = SearchItem {
+            title: title.into(),
+            keywords: format!("{name} settings options inställningar {words}"),
+            ..SearchItem::default()
+        };
+        Self { to, name, item }
+    }
+
+    pub fn title(&self) -> &str {
+        &self.item.title
+    }
+}
+
+/// How far down in the list the best page can be when all that was typed are words for it,
+/// however many tasks have them too.
+const PAGE_ROW: usize = 3;
+
+/// The pages of Settings that match, with their score. `found`: the scores of everything
+/// else that was found, best first.
+pub fn pages<'a, T>(
+    m: &Matcher,
+    all: &'a [Page<T>],
+    found: impl Iterator<Item = i32>,
+) -> Vec<(i32, &'a Page<T>)> {
+    let words = i32::try_from(m.words()).unwrap_or(i32::MAX / 100);
+    // A word for it in full gives 50, the start of one 40, and a long title costs a few.
+    // Less is a word inside a word or a typo: nobody looks for Settings then.
+    let mut hits: Vec<_> = all
+        .iter()
+        .filter_map(|page| m.score_item(&page.item).map(|s| (s, page)))
+        .filter(|(s, _)| *s >= 40 * words - 5)
+        .collect();
+    hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+    if let Some((score, _)) = hits.first_mut().filter(|h| h.0 >= 50 * words - 5) {
+        let above = found.into_iter().nth(PAGE_ROW);
+        *score = above.map_or(*score, |s| (*score).max(s.saturating_add(1)));
+    }
+    hits
+}
+
 /// Both kinds as one list, best first, with room for some of each. (Both come with their
 /// scores; at the same score what is done comes first, since its first word was typed.)
 pub fn merge<T>(mut done: Vec<(i32, T)>, mut found: Vec<(i32, T)>) -> Vec<T> {
@@ -145,6 +202,40 @@ mod tests {
         assert_eq!(themes.len(), THEMES.len() - 1);
         assert_eq!(themes.last().unwrap(), "Switch to light mode");
         assert_eq!(typed("theme folio", &all)[0], "Theme: Folio for light mode");
+    }
+
+    #[test]
+    fn a_page_of_settings_is_found_however_many_tasks_match() {
+        let all = [
+            Page::new(1, "AI", "Connect your AI", "Claude Codex"),
+            Page::new(2, "Appearance", "Themes and colours", "theme tema"),
+            Page::new(3, "Shortcuts", "Keyboard shortcuts", "keys genvägar"),
+        ];
+        let found = |q: &str, others: &[i32]| -> Vec<(i32, i32)> {
+            let hits = pages(&Matcher::new(q), &all, others.iter().copied());
+            hits.into_iter().map(|(s, p)| (p.to, s)).collect()
+        };
+        let first = |q| found(q, &[]).first().map(|h| h.0);
+        assert_eq!(first("Claude"), Some(1));
+        assert_eq!(first("ai"), Some(1));
+        assert_eq!(first("tema"), Some(2));
+        assert_eq!(first("genvagar"), Some(3));
+        assert_eq!(first("settings shortcuts"), Some(3));
+        assert_eq!(found("settings", &[]).len(), 3);
+        assert_eq!(found("claude barcode", &[]), []);
+        assert_eq!(found("ode", &[]), [], "inside a word");
+        // Twenty tasks with the word in their title: still on the fourth row.
+        assert_eq!(found("claude", &[99; 20]), [(1, 100)]);
+        // Only the start of a word: after them.
+        assert!(found("clau", &[79; 20])[0].1 < 79);
+    }
+
+    #[test]
+    fn the_list_says_when_there_is_more() {
+        assert_eq!(more(12, 12), None);
+        assert_eq!(more(0, 0), None);
+        let text = more(12, 60).unwrap();
+        assert_eq!(text, "The first 12 of 60. Type more to narrow it down.");
     }
 
     #[test]

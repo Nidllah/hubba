@@ -5,6 +5,7 @@ use hubba_core::edit::{self, Left};
 use hubba_core::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, RichText, Sense, TextEdit};
 use hubba_core::theme::{self, soft, OpenCard, Palette, ThemedText};
 
+use crate::find::{Place, Shown};
 use crate::links;
 use crate::model::{Board, Status, Task};
 use crate::steps::{Step, MAX_TEXT};
@@ -54,6 +55,7 @@ pub(crate) fn section(
     board: &Board,
     task: &Task,
     typing: &mut Typing,
+    found: &Shown<'_>,
 ) -> (Option<Did>, Option<u64>) {
     let title = match task.steps_done() {
         Some((done, all)) => format!("Steps ({done} of {all})"),
@@ -69,7 +71,7 @@ pub(crate) fn section(
                 did = change_field(ui, typing).or(did.take());
                 continue;
             }
-            let (d, link) = row(ui, p, board, task, s, typing);
+            let (d, link) = row(ui, p, board, task, s, typing, found);
             did = d.or(did.take());
             follow = follow.or(link);
         }
@@ -146,6 +148,7 @@ fn row(
     task: &Task,
     s: &Step,
     typing: &mut Typing,
+    found: &Shown<'_>,
 ) -> (Option<Did>, Option<u64>) {
     let mut did = None;
     let id = egui::Id::unique(("task-step", task.id, &s.id));
@@ -180,6 +183,7 @@ fn row(
         did = Some(Did::Tick(s.id.clone(), !s.done));
     }
     let drawn = (&*galley, text_at);
+    found.mark(ui, p, Place::Step(&s.id), &s.text, drawn);
     let follow = links::follow(
         ui,
         p,

@@ -70,7 +70,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_search",
-            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine. Start a word with @ to search only one task board: \"@hubba login\" finds login only among hubba's tasks; \"@hubba\" alone lists them. A task's `id` is its key (\"WEB-3\") and its `subtitle` names its board.",
+            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine. Start a word with @ to search only one task board: \"@hubba login\" finds login only among hubba's tasks; \"@hubba\" alone lists them. A task's `id` is its key (\"WEB-3\") and its `subtitle` names its board. `found` says how many there are: more than in `results` means that `limit` cut the list, so search for more words or raise it. `line` is where the words are, when the title doesn't show them. An empty query (\"\") gives the overview the person sees first: the tasks that wait for their answer on every board, then what changed in the last day.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "What to look for, e.g. \"login bug\" or \"@myproject login\""},
                 "limit": {"type": "integer", "description": "Max results, default 20"}
@@ -186,10 +186,13 @@ fn search(
         .get("query")
         .and_then(Value::as_str)
         .ok_or("missing `query`")?;
+    if query.trim().is_empty() {
+        return Ok(start(plugins, settings));
+    }
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
     let m = Matcher::new(query);
-    let mut hits: Vec<(i32, Value)> = Vec::new();
-    for (p, index) in plugins.iter_mut().zip(indexes) {
+    let mut hits: Vec<(i32, usize, Value)> = Vec::new();
+    for (i, (p, index)) in plugins.iter_mut().zip(indexes).enumerate() {
         if !settings.is_enabled(p.id()) || !p.open_to_ai() {
             continue;
         }
@@ -200,12 +203,51 @@ fn search(
         for (score, it) in index.search(&m) {
             hits.push((
                 score,
+                i,
                 json!({"plugin": p.id(), "id": it.id, "title": it.title, "subtitle": it.subtitle}),
             ));
         }
     }
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-    Ok(json!({"results": hits.into_iter().take(limit).map(|h| h.1).collect::<Vec<_>>()}))
+    let found = hits.len();
+    let results = hits.into_iter().take(limit).enumerate();
+    let results = results.map(|(n, (_, i, mut hit))| {
+        // It looks through all the text of the item, so not for a list without an end.
+        let id = hit["id"].as_str().filter(|_| n < LINES);
+        if let Some(line) = id.and_then(|id| plugins[i].search_line(id, query)) {
+            hit["line"] = json!(format!("{}: {}", line.place, line.text));
+        }
+        hit
+    });
+    Ok(json!({"found": found, "results": results.collect::<Vec<_>>()}))
+}
+
+/// How many results say where the words are.
+const LINES: usize = 50;
+
+/// `hubba_search` for nothing: what the search bar lists before anything is typed (T-254).
+fn start(plugins: &mut [Box<dyn Plugin>], settings: &Settings) -> Value {
+    let mut groups = Vec::new();
+    for p in plugins {
+        if !settings.is_enabled(p.id()) || !p.open_to_ai() {
+            continue;
+        }
+        p.refresh();
+        for g in p.start_groups() {
+            let items = g.items.iter().map(|it| {
+                let mut item = json!({
+                    "plugin": p.id(), "id": it.id, "title": it.title, "subtitle": it.subtitle
+                });
+                if !it.text.is_empty() {
+                    item["line"] = json!(it.text);
+                }
+                item
+            });
+            let items: Vec<Value> = items.collect();
+            groups.push(json!({"title": g.title, "found": g.all, "results": items}));
+        }
+    }
+    json!({"groups": groups})
 }
 
 /// The MCP server's state: every plugin (also switched-off ones, so they can be switched
@@ -870,6 +912,12 @@ mod tests {
         );
         assert_eq!(r["isError"], false);
         let r = tool(&mut server, "hubba_search", json!({"query": "låda katt"}));
+        assert_eq!(r["structuredContent"]["found"], 1);
+        // Nothing typed: what the search bar starts with (T-254).
+        let start = tool(&mut server, "hubba_search", json!({"query": ""}));
+        let groups = &start["structuredContent"]["groups"];
+        assert_eq!(groups[0]["title"], "Changed since yesterday", "{start}");
+        assert_eq!(groups[0]["results"][0]["plugin"], "tasks");
         assert_eq!(
             r["structuredContent"]["results"][0]["title"],
             "Tömma kattlådan"

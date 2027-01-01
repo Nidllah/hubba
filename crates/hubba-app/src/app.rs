@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Align, Area, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, Order,
     RichText, Sense, Stroke, TextEdit,
 };
-use hubba_core::search::{Matcher, SearchIndex};
+use hubba_core::search::{Matcher, SearchIndex, SearchLine};
 use hubba_core::shortcuts::{self, Bindings, Shortcut};
 use hubba_core::theme::{self, FilledButton, Nav, Palette, ThemedText};
 use hubba_core::{
@@ -67,6 +67,58 @@ impl SettingsSection {
             Self::About => "About",
         }
     }
+
+    /// What the search bar finds on it (T-265): what one does there, and words for it.
+    fn finds(self, plugins: &[Box<dyn Plugin>]) -> Vec<commands::Page<Self>> {
+        let name = self.name(plugins);
+        let page = |title: &str, words| commands::Page::new(self, name, title, words);
+        match self {
+            Self::General => vec![
+                page(
+                    "Updates and what's new",
+                    "version release changelog install uppdatera uppdateringar nyheter",
+                ),
+                page(
+                    "How hubba starts and closes",
+                    "window tray start autostart login close quit background fönster starta stänga",
+                ),
+            ],
+            Self::Appearance => vec![page(
+                "Themes and colours",
+                "theme colors look style dark light mode glass background picture \
+                 tema teman utseende färg färger mörkt ljust läge bakgrund bild glas",
+            )],
+            Self::Plugin(_) => vec![commands::Page::new(
+                self,
+                name,
+                format!("{name} settings"),
+                "",
+            )],
+            Self::Shortcuts => vec![page(
+                "Keyboard shortcuts",
+                "keys hotkeys mouse buttons genväg genvägar kortkommando kortkommandon tangentbord",
+            )],
+            Self::Ai => vec![
+                page(
+                    "Connect your AI",
+                    "Claude Codex ChatGPT Cursor Grok VS Code Copilot Antigravity Zed Hermes agent \
+                     MCP koppla ansluta",
+                ),
+                page(
+                    "hubba's own assistant",
+                    "chat bubble Ollama local model assistent assistenten chatt bubbla",
+                ),
+            ],
+            Self::Plugins => vec![page(
+                "Add, update or switch off plugins",
+                "install remove GitHub wasm turn on tillägg plugin lägga stänga av",
+            )],
+            Self::About => vec![page(
+                "About hubba",
+                "version uninstall remove GitHub om avinstallera ta bort",
+            )],
+        }
+    }
 }
 
 /// A place in the window, for the mouse back/forward buttons (T-71).
@@ -84,6 +136,12 @@ struct Hit {
     title: String,
     /// To the right: where it is, or what it is about.
     note: String,
+    /// A line under it: the words that were typed (T-251), or a question.
+    under: Option<SearchLine>,
+    /// It waits for the person's answer.
+    waits: bool,
+    /// What is above it, when it is the first of a group ([`hubba_core::StartGroup`]).
+    heading: Option<String>,
 }
 
 /// What picking a [`Hit`] does.
@@ -91,6 +149,8 @@ struct Hit {
 enum Does {
     /// Show this plugin's page, with this item (none = just the page).
     Open(usize, Option<String>),
+    /// Show this page of Settings (T-265).
+    Settings(SettingsSection),
     /// Something the search bar can do (T-201).
     Act(Doer, SearchAction),
 }
@@ -112,7 +172,13 @@ pub struct HubApp {
     settings: JsonStore<Settings>,
     query: String,
     hits: Vec<Hit>,
+    /// How many there would be with room for them all.
+    hits_all: usize,
     hits_for: Option<String>,
+    /// The search bar was opened: with nothing typed it lists what to start with (T-254).
+    started: bool,
+    /// What the plugins had ([`Plugin::search_revision`]) when that was asked.
+    start_for: Option<Vec<Option<u64>>>,
     /// Choosing one of an action's choices ("Move T-12 to another board").
     choosing: Option<Choosing>,
     /// What the search bar can do now, and where the window was when that was asked.
@@ -274,7 +340,10 @@ impl HubApp {
             settings,
             query: String::new(),
             hits: Vec::new(),
+            hits_all: 0,
             hits_for: None,
+            started: false,
+            start_for: None,
             choosing: None,
             offered: Vec::new(),
             offered_at: None,
@@ -571,19 +640,14 @@ impl HubApp {
         let same_query = self.hits_for.as_deref() == Some(self.query.as_str());
         if let Some(c) = &self.choosing {
             if !same_query {
-                self.hits = choices(c, &self.query, &self.plugins);
+                (self.hits, self.hits_all) = choices(c, &self.query, &self.plugins);
                 self.highlighted = 0;
                 self.hits_for = Some(self.query.clone());
             }
             return;
         }
         if self.query.trim().is_empty() {
-            if !same_query {
-                self.hits_for = Some(self.query.clone());
-                self.highlighted = 0;
-                self.hits.clear();
-                self.offered_at = None;
-            }
+            self.update_start(same_query);
             return;
         }
         let mut data_changed = false;
@@ -625,6 +689,11 @@ impl HubApp {
         let plugins = &self.plugins;
         // Only the best become rows, so a long list of finds costs little.
         found.sort_by_key(|h| std::cmp::Reverse(h.0));
+        let pages: Vec<_> = SettingsSection::all(plugins, self.settings.get())
+            .flat_map(|s| s.finds(plugins))
+            .collect();
+        let pages = commands::pages(&m, &pages, found.iter().map(|h| h.0));
+        self.hits_all = found.len() + pages.len();
         found.truncate(commands::ROWS);
         let found = found.into_iter().map(|(score, (pi, item))| {
             let p = &plugins[pi];
@@ -637,15 +706,91 @@ impl HubApp {
                 icon: p.icon(),
                 title: title.to_owned(),
                 note: format!("{} · {about}", p.name()),
+                under: None,
+                waits: item.is_some_and(|it| it.waits),
+                heading: None,
             };
             (score, hit)
         });
-        let done = commands::matching(&m, &self.offered)
+        let pages = pages.into_iter().map(|(score, page)| {
+            let hit = Hit {
+                does: Does::Settings(page.to),
+                icon: "⚙",
+                title: page.title().to_owned(),
+                note: format!("Settings › {}", page.name),
+                under: None,
+                waits: false,
+                heading: None,
+            };
+            (score, hit)
+        });
+        let done = commands::matching(&m, &self.offered);
+        self.hits_all += done.len();
+        let done = done
             .into_iter()
             .map(|(score, doer, a)| (score, act(doer, a, plugins)));
-        self.hits = commands::merge(done.collect(), found.collect());
+        self.hits = commands::merge(done.collect(), found.chain(pages).collect());
+        // Only for the rows that are shown: it looks through all their text.
+        for h in &mut self.hits {
+            if let Does::Open(pi, Some(id)) = &h.does {
+                let find = || plugins[*pi].search_line(id, &self.query);
+                h.under = crate::guard::guard(find).unwrap_or_default();
+            }
+        }
         // The data can change under an unchanged query: keep the highlight on a result.
         self.highlighted = self.highlighted.min(self.hits.len().saturating_sub(1));
+    }
+
+    /// With nothing typed: what to start with, once the bar was opened (T-254).
+    fn update_start(&mut self, same_query: bool) {
+        if !same_query {
+            self.hits_for = Some(self.query.clone());
+            self.highlighted = 0;
+            self.hits.clear();
+            self.offered_at = None;
+            self.start_for = None;
+        }
+        if !self.started {
+            return;
+        }
+        let on = |i: usize, p: &dyn Plugin| self.enabled(i) && !self.crashed.contains_key(p.id());
+        let asked: Vec<Option<u64>> = (self.plugins.iter().enumerate())
+            .map(|(i, p)| {
+                let now = || crate::guard::guard(|| p.search_revision()).unwrap_or(None);
+                on(i, p.as_ref()).then(now).flatten()
+            })
+            .collect();
+        if self.start_for.as_ref() == Some(&asked) {
+            return;
+        }
+        let mut hits = Vec::new();
+        for (i, p) in self.plugins.iter().enumerate() {
+            if !on(i, p.as_ref()) {
+                continue;
+            }
+            for g in crate::guard::guard(|| p.start_groups()).unwrap_or_default() {
+                let mut heading = Some(match g.items.len() {
+                    shown if shown < g.all => format!("{} ({shown} of {})", g.title, g.all),
+                    _ => g.title,
+                });
+                hits.extend(g.items.into_iter().map(|it| Hit {
+                    does: Does::Open(i, Some(it.id)),
+                    icon: p.icon(),
+                    title: it.title,
+                    note: it.subtitle,
+                    under: (!it.text.is_empty()).then(|| SearchLine {
+                        text: it.text,
+                        ..SearchLine::default()
+                    }),
+                    waits: it.waits,
+                    heading: heading.take(),
+                }));
+            }
+        }
+        self.hits_all = hits.len();
+        self.hits = hits;
+        self.highlighted = self.highlighted.min(self.hits.len().saturating_sub(1));
+        self.start_for = Some(asked);
     }
 
     /// Ask what can be done now, when something may have changed that. Returns whether it
@@ -678,13 +823,19 @@ impl HubApp {
             return false;
         };
         let picked = hit.does.clone();
+        let query = std::mem::take(&mut self.query);
         self.end_search();
         match picked {
             Does::Open(plugin, item) => {
                 self.select(plugin);
                 if let Some(item) = item {
-                    self.plugins[plugin].open_item(&item);
+                    self.plugins[plugin].open_found(&item, &query);
                 }
+            }
+            Does::Settings(section) => {
+                self.fold_plugin_settings |= self.settings_section != section;
+                self.settings_section = section;
+                self.show_settings = true;
             }
             Does::Act(doer, action) if !action.choices.is_empty() => {
                 self.choosing = Some(Choosing { doer, action });
@@ -737,6 +888,8 @@ impl HubApp {
         self.choosing = None;
         self.hits.clear();
         self.hits_for = None;
+        self.started = false;
+        self.start_for = None;
         self.offered_at = None;
     }
 
@@ -1691,6 +1844,7 @@ impl HubApp {
             ui.memory_mut(|m| m.request_focus(search_id));
         }
         let focused = ui.memory(|m| m.has_focus(search_id));
+        let before = self.highlighted;
         if focused && !self.hits.is_empty() {
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
                 self.highlighted = (self.highlighted + 1).min(self.hits.len() - 1);
@@ -1718,6 +1872,7 @@ impl HubApp {
         let resp = ui.add(field);
         ui.painter().set(back, p.frost(resp.rect, p.corner.search));
         theme::search_line(ui.painter(), p, resp.rect, focused);
+        self.started |= resp.gained_focus();
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.end_search();
         }
@@ -1726,16 +1881,22 @@ impl HubApp {
         let mut picked = None;
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.hits.is_empty() {
             picked = Some(self.highlighted);
-        } else if self.choosing.is_some() || !self.query.trim().is_empty() {
-            let (row, list) = self.search_results(ui, p, resp.rect);
+        } else if self.choosing.is_some()
+            || !self.query.trim().is_empty()
+            || self.started && !self.hits.is_empty()
+        {
+            let (row, list) = self.search_results(ui, p, resp.rect, before != self.highlighted);
             picked = row;
-            // Choosing is one step of something: a press anywhere else calls it off.
+            // Choosing is one step of something: a press anywhere else calls it off. What to
+            // start with goes away as easily, also with Tab.
+            let start = self.started && self.query.trim().is_empty();
             let elsewhere = |i: &egui::InputState| {
                 let at = i.pointer.interact_pos();
                 i.pointer.any_pressed()
                     && at.is_some_and(|at| !list.contains(at) && !resp.rect.contains(at))
             };
-            if self.choosing.is_some() && ui.input(elsewhere) {
+            let tab = start && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Tab));
+            if (self.choosing.is_some() || start) && ui.input(elsewhere) || tab {
                 self.end_search();
             }
         }
@@ -1746,12 +1907,14 @@ impl HubApp {
         }
     }
 
-    /// The list under the search bar. Returns the row that was clicked, and where it is.
+    /// The list under the search bar. `moved`: another row was just chosen with the keys, so
+    /// it must be seen. Returns the row that was clicked, and where it is.
     fn search_results(
         &self,
         ui: &egui::Ui,
         p: &Palette,
         field: egui::Rect,
+        moved: bool,
     ) -> (Option<usize>, egui::Rect) {
         let mut clicked = None;
         let area = Area::new(Id::unique("hubba-search-results"))
@@ -1771,10 +1934,57 @@ impl HubApp {
                             ui.label(RichText::new("  Nothing found").color(p.muted));
                             ui.add_space(4.0);
                         }
-                        for (i, h) in self.hits.iter().enumerate() {
-                            if hit_row(ui, p, h, i == self.highlighted) {
-                                clicked = Some(i);
-                            }
+                        let more = commands::more(self.hits.len(), self.hits_all);
+                        // A low window: the rows scroll, and the line under them stays.
+                        let foot = if more.is_some() { 34.0 } else { 0.0 };
+                        let room = ui.ctx().content_rect().bottom() - ui.cursor().top();
+                        let high = (room - foot - 14.0).max(80.0);
+                        // Else it can't get higher than the list was the last time.
+                        ui.set_max_height(high + foot);
+                        egui::ScrollArea::vertical()
+                            .max_height(high)
+                            .show(ui, |ui| {
+                                for (i, h) in self.hits.iter().enumerate() {
+                                    if let Some(heading) = &h.heading {
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(10.0);
+                                            theme::section_label(ui, p, heading);
+                                        });
+                                    }
+                                    let (mut row, picked) =
+                                        hit_row(ui, p, h, i == self.highlighted);
+                                    if picked {
+                                        clicked = Some(i);
+                                    }
+                                    if moved && i == self.highlighted {
+                                        if h.heading.is_some() {
+                                            row.min.y -= 40.0;
+                                        }
+                                        ui.scroll_to_rect(row, None);
+                                    }
+                                }
+                            });
+                        if let Some(more) = more {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(
+                                    ui.available_width(),
+                                    foot - ui.spacing().item_spacing.y,
+                                ),
+                                Sense::hover(),
+                            );
+                            ui.painter().hline(
+                                rect.x_range(),
+                                rect.top(),
+                                Stroke::new(1.0, p.line),
+                            );
+                            ui.painter().text(
+                                rect.left_center() + egui::vec2(10.0, 2.0),
+                                egui::Align2::LEFT_CENTER,
+                                more,
+                                egui::FontId::proportional(p.size.small),
+                                p.muted,
+                            );
                         }
                     });
             });
@@ -1794,11 +2004,15 @@ fn act(doer: Doer, a: &SearchAction, plugins: &[Box<dyn Plugin>]) -> Hit {
         icon: "→",
         title: a.title.clone(),
         note: note.to_owned(),
+        under: None,
+        waits: false,
+        heading: None,
     }
 }
 
 /// The rows while choosing: all of them until something is typed.
-fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> Vec<Hit> {
+/// And how many there are with room for them all.
+fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> (Vec<Hit>, usize) {
     let m = Matcher::new(query);
     let mut fit: Vec<_> = c
         .action
@@ -1813,15 +2027,18 @@ fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> Vec<Hit> {
         })
         .collect();
     fit.sort_by_key(|h| std::cmp::Reverse(h.0));
-    fit.into_iter()
-        .take(commands::ROWS)
-        .map(|(_, a)| act(c.doer, a, plugins))
-        .collect()
+    let all = fit.len();
+    let rows = fit.into_iter().take(commands::ROWS);
+    (rows.map(|(_, a)| act(c.doer, a, plugins)).collect(), all)
 }
 
-/// One row in the search bar's list. True when it was clicked.
-fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
-    let size = egui::vec2(ui.available_width(), 40.0);
+/// One row in the search bar's list: where it is, and whether it was clicked.
+fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> (egui::Rect, bool) {
+    /// How high the line with the title is, and the one under it.
+    const TITLE: f32 = 40.0;
+    const UNDER: f32 = 18.0;
+    let under = if h.under.is_some() { UNDER } else { 0.0 };
+    let size = egui::vec2(ui.available_width(), TITLE + under);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     r.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), highlighted, &h.title)
@@ -1834,18 +2051,23 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
         ui.painter()
             .rect_stroke(rect, p.corner.button, line, egui::StrokeKind::Inside);
     }
-    let left = rect.left_center() + egui::vec2(10.0, 0.0);
-    ui.painter().text(
-        left,
-        egui::Align2::LEFT_CENTER,
-        h.icon,
-        egui::FontId::proportional(p.size.item),
-        if matches!(h.does, Does::Act(..)) {
-            p.accent
-        } else {
-            p.muted
-        },
-    );
+    let left = rect.left_top() + egui::vec2(10.0, TITLE / 2.0);
+    if h.waits {
+        ui.painter()
+            .circle_filled(left + egui::vec2(7.0, 0.0), 4.0, p.warning);
+    } else {
+        ui.painter().text(
+            left,
+            egui::Align2::LEFT_CENTER,
+            h.icon,
+            egui::FontId::proportional(p.size.item),
+            if matches!(h.does, Does::Act(..)) {
+                p.accent
+            } else {
+                p.muted
+            },
+        );
+    }
     // One line each. The note gets at most half, the title what is left.
     let line = |text: &str, size: f32, color: Color32, width: f32| {
         let mut job = egui::text::LayoutJob::single_section(
@@ -1856,7 +2078,7 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
         ui.painter().layout_job(job)
     };
     let paint = |x: f32, text: std::sync::Arc<egui::Galley>| {
-        let at = egui::pos2(x, rect.center().y - text.size().y / 2.0);
+        let at = egui::pos2(x, left.y - text.size().y / 2.0);
         ui.painter().galley(at, text, p.text);
     };
     let (from, to) = (left.x + 24.0, rect.right() - 10.0);
@@ -1869,7 +2091,40 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
     );
     paint(from, title);
     paint(to - note.size().x, note);
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    if let Some(under) = &h.under {
+        let galley = ui.painter().layout_job(under_job(p, under, to - from));
+        let at = egui::pos2(from, rect.top() + TITLE - 7.0);
+        ui.painter().galley(at, galley, p.muted);
+    }
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (rect, r.clicked())
+}
+
+/// The line under a row: `Claude, notes: “…the [words] are here”`, the words marked.
+fn under_job(p: &Palette, line: &SearchLine, width: f32) -> egui::text::LayoutJob {
+    let font = egui::FontId::proportional(p.size.small);
+    let plain = egui::TextFormat::simple(font.clone(), p.muted);
+    let marked = egui::TextFormat {
+        background: p.accent.gamma_multiply(0.35),
+        ..egui::TextFormat::simple(font, p.text)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let quoted = !line.place.is_empty();
+    if quoted {
+        job.append(&format!("{}: “", line.place), 0.0, plain.clone());
+    }
+    let mut done = 0;
+    for m in &line.marks {
+        job.append(&line.text[done..m.start], 0.0, plain.clone());
+        job.append(&line.text[m.clone()], 0.0, marked.clone());
+        done = m.end;
+    }
+    job.append(&line.text[done..], 0.0, plain.clone());
+    if quoted {
+        job.append("”", 0.0, plain);
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    job
 }
 
 /// The most often plugins' `refresh` runs, however busy the window is.

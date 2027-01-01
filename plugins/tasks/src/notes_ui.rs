@@ -9,6 +9,7 @@ use hubba_core::theme::{self, Author, Palette, ThemedText as _};
 use hubba_core::JsonStore;
 
 use crate::ai_notes::{clean_text, AiNote, MAX_TEXT};
+use crate::find::{self, Place};
 use crate::links;
 use crate::model::{Board, Note, Task, AI_NOTES_HELP, NOTES_HELP};
 use crate::steps_ui::{small_icon, ICON};
@@ -92,12 +93,14 @@ pub(crate) fn note(
     task: &Task,
     index: usize,
     n: &Note,
+    found: &find::Shown<'_>,
 ) -> Option<u64> {
     let mine = n.author == "me";
     framed(ui, p, mine, |ui| {
         author(ui, p, &n.author, n.at);
         let id = egui::Id::unique(("task-note-links", task.id, index));
-        words(ui, p, board, task, id, task.note_text(n))
+        let text = task.note_text(n);
+        words(ui, p, board, task, id, text, (Place::Note(index), found))
     })
 }
 
@@ -144,9 +147,10 @@ fn words(
     task: &Task,
     id: egui::Id,
     text: &str,
+    (place, found): (Place<'_>, &find::Shown<'_>),
 ) -> Option<u64> {
     let links = links::in_task(board, task.id, text);
-    if links.is_empty() {
+    if links.is_empty() && !found.is_at(place) {
         ui.add(egui::Label::new(text).wrap());
         return None;
     }
@@ -162,6 +166,7 @@ fn words(
         ui.visuals().text_color(),
         Stroke::NONE,
     );
+    found.mark(ui, p, place, text, (&galley, at));
     links::follow(ui, p, board, id, text, &links, (&*galley, at), false)
 }
 
@@ -172,10 +177,11 @@ pub(crate) fn ai_notes(
     board: &Board,
     task: &Task,
     shown: &mut Shown,
+    found: &find::Shown<'_>,
 ) -> (Option<Did>, Option<u64>) {
     let (mut did, mut follow) = (None, None);
     for n in task.ai_notes() {
-        let (d, link) = ai_note(ui, p, board, task, n, shown);
+        let (d, link) = ai_note(ui, p, board, task, n, shown, found);
         did = d.or(did);
         follow = follow.or(link);
     }
@@ -194,6 +200,7 @@ fn ai_note(
     task: &Task,
     n: &AiNote,
     shown: &mut Shown,
+    found: &find::Shown<'_>,
 ) -> (Option<Did>, Option<u64>) {
     let id = egui::Id::unique(("ai-note", task.id, &n.id));
     // Where it was a frame ago: its height is only known once it is drawn.
@@ -213,9 +220,12 @@ fn ai_note(
                     .max_rect(line.with_max_x(line.left() + room))
                     .layout(Layout::left_to_right(Align::Center)),
             );
-            title
-                .add(egui::Label::new(RichText::new(&n.title).bold(p)).truncate())
-                .on_hover_text(&n.title);
+            let label = egui::Label::new(RichText::new(&n.title).bold(p)).truncate();
+            let (at, galley, r) = label.layout_in_ui(&mut title);
+            title.painter().galley(at, galley.clone(), p.text);
+            r.on_hover_text(&n.title);
+            let place = Place::AiTitle(&n.id);
+            found.mark(&title, p, place, &n.title, (&galley, at));
             if !under_mouse || changing {
                 return;
             }
@@ -238,7 +248,15 @@ fn ai_note(
         if changing {
             did = change_field(ui, shown).or(did.take());
         } else {
-            follow = words(ui, p, board, task, id.with("links"), &n.text);
+            follow = words(
+                ui,
+                p,
+                board,
+                task,
+                id.with("links"),
+                &n.text,
+                (Place::AiNote(&n.id), found),
+            );
         }
     });
     let all = egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().top()));

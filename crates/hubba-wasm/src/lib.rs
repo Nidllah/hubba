@@ -944,6 +944,7 @@ impl Plugin for WasmPlugin {
                 keywords: clean::line(&i.keywords, 2000),
                 scopes: i.scopes.into_iter().take(20).collect(),
                 codes: String::new(),
+                waits: false,
             })
             .collect()
     }

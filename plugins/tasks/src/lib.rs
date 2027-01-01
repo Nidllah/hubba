@@ -15,6 +15,7 @@ mod board_ui;
 mod conflict_ui;
 mod entries;
 mod example;
+mod find;
 mod glide;
 mod images;
 mod keys;
@@ -51,11 +52,12 @@ use hubba_core::shortcuts::Shortcut;
 use hubba_core::sync::SyncHub;
 
 use hubba_core::plugin::{args, Banner, BannerTone};
+use hubba_core::search::SearchLine;
 use hubba_core::serde_json::{json, Value};
 use hubba_core::storage::Rescue;
 use hubba_core::{
     JsonStore, NavList, NavListLook, NavStatus, Notice, Plugin, PluginContext, SearchAction,
-    SearchItem, ToolResult, ToolSpec,
+    SearchItem, StartGroup, ToolResult, ToolSpec,
 };
 
 pub use model::{Board, Conflict, Note, Priority, Sort, Status, Task, Version};
@@ -1552,22 +1554,12 @@ impl Plugin for TasksPlugin {
                     let key = t.key();
                     // "@hubba" in the search finds only tasks on that board.
                     let scopes: Vec<String> = b.boards_of(t).cloned().collect();
-                    let column = match (t.is_archived(), t.status) {
-                        (false, s) => s.label(),
-                        (true, Status::Done) => "Archived",
-                        // Not finished: an agent must see that it is put away (T-186).
-                        (true, Status::InProgress) => "Archived, was In progress",
-                        (true, Status::Todo) => "Archived, was To do",
-                    };
                     let mut codes = key.clone();
                     for old in &t.was {
                         codes.push(' ');
                         codes.push_str(old);
                     }
-                    let subtitle = match scopes.first() {
-                        Some(board) => format!("{key} · {column} · {board}"),
-                        None => format!("{key} · {column}"),
-                    };
+                    let subtitle = find::about(t, &key, scopes.first());
                     SearchItem {
                         // The key, not hubba's inside number: an agent can pass it on
                         // (T-158).
@@ -1580,13 +1572,14 @@ impl Plugin for TasksPlugin {
                             t.description,
                             t.steps()
                                 .map(|s| s.text.as_str())
-                                .chain(t.notes.iter().map(|n| t.note_text(n)))
+                                .chain(t.notes.iter().map(|n| find::note_words(t, n)))
                                 .chain(t.ai_notes().flat_map(|n| [&*n.title, &*n.text]))
                                 .collect::<Vec<_>>()
                                 .join(" ")
                         ),
                         scopes,
                         codes,
+                        waits: t.waiting().is_some(),
                     }
                 }),
         );
@@ -1597,6 +1590,18 @@ impl Plugin for TasksPlugin {
         if let Some(t) = self.board().find_key(item_id) {
             self.ui.selected = Some(t.id);
         }
+    }
+
+    fn search_line(&self, item_id: &str, query: &str) -> Option<SearchLine> {
+        self.line(item_id, query)
+    }
+
+    fn open_found(&mut self, item_id: &str, query: &str) {
+        self.open_at(item_id, query);
+    }
+
+    fn start_groups(&self) -> Vec<StartGroup> {
+        self.start()
     }
 
     fn nav_status(&self) -> NavStatus {

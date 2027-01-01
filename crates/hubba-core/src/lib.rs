@@ -47,6 +47,6 @@ pub use serde_json;
 
 pub use plugin::{
     Banner, BannerTone, Mark, MarkBox, NavList, NavListLook, NavStatus, Notice, Plugin,
-    PluginContext, SearchAction, SearchItem, Sign, ToolResult, ToolSpec,
+    PluginContext, SearchAction, SearchItem, Sign, StartGroup, StartItem, ToolResult, ToolSpec,
 };
 pub use storage::JsonStore;
