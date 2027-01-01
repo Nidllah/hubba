@@ -22,6 +22,8 @@ use crate::sync::note_hash;
 pub struct Changed {
     /// Its number now ([`Task::id`]).
     pub id: u64,
+    /// Its number in the older version.
+    pub was: u64,
     /// The task as it was, with today's number and key.
     pub then: Task,
     /// What differs: names as in [`crate::sync::FIELDS`], "images", "steps",
@@ -60,6 +62,17 @@ pub struct Before {
 }
 
 impl Before {
+    /// The task that was restored: the first, if there are more.
+    pub fn task(&self) -> Option<u64> {
+        let changed = self.changed.iter().map(|t| t.id);
+        self.back.iter().copied().chain(changed).next()
+    }
+
+    /// The restore had nothing to do.
+    pub fn is_empty(&self) -> bool {
+        self.back.is_empty() && self.changed.is_empty() && self.board.is_none()
+    }
+
     /// Tasks got new numbers, old to new (see `UiState::renumbered`).
     pub(crate) fn renumbered(&mut self, moved: &HashMap<u64, u64>) {
         let changed = self.changed.iter_mut().map(|t| &mut t.id);
@@ -200,7 +213,7 @@ pub fn compare(now: &Board, then: &Board, board: &str) -> Comparison {
         if now.on_board(n, &key) {
             newer -= 1;
         }
-        t.id = n.id;
+        let was = std::mem::replace(&mut t.id, n.id);
         t.key.clone_from(&n.key);
         let fields = differs(&t, n);
         if fields.is_empty() {
@@ -209,6 +222,7 @@ pub fn compare(now: &Board, then: &Board, board: &str) -> Comparison {
         }
         c.changed.push(Changed {
             id: n.id,
+            was,
             then: t,
             fields,
         });
@@ -247,9 +261,25 @@ fn put_back(t: &mut Task, then: &Task) {
     t.touch();
 }
 
-/// Make `board` what it was in `then`. A board that doesn't exist any more is made again.
-/// Returns how to take it back.
-pub fn restore(now: &mut Board, then: &Board, board: &str) -> Before {
+/// Is what the task with number `was` in `then` says today also in `kept`, a board put aside
+/// a moment ago? Then restoring it overwrites nothing that isn't kept.
+pub fn is_kept(kept: &Board, now: &Board, then: &Board, was: u64) -> bool {
+    let Some(t) = then.get(was) else { return true };
+    let of = |b: &Board| {
+        let mut all = b.tasks.iter().chain(&b.deleted);
+        all.find(|x| same_task(x, t)).cloned()
+    };
+    match (of(now), of(kept)) {
+        (None, _) => true,
+        (Some(now), Some(kept)) => differs(&kept, &now).is_empty(),
+        (Some(_), None) => false,
+    }
+}
+
+/// Make `board` what it was in `then`, or only the tasks with the numbers `only` (as they
+/// were in `then`, where no sync can have changed them): the rest is left alone. A board
+/// that doesn't exist any more is made again. Returns how to take it back.
+pub fn restore(now: &mut Board, then: &Board, board: &str, only: Option<&[u64]>) -> Before {
     let mut before = Before::default();
     if now.find_board(board).is_none() {
         if let Some(d) = then.find_board(board) {
@@ -264,7 +294,11 @@ pub fn restore(now: &mut Board, then: &Board, board: &str) -> Before {
             before.board = Some(key);
         }
     }
-    let c = compare(now, then, board);
+    let mut c = compare(now, then, board);
+    if let Some(only) = only {
+        c.back.retain(|t| only.contains(&t.id));
+        c.changed.retain(|ch| only.contains(&ch.was));
+    }
     for ch in c.changed {
         if let Some(t) = now.get_mut(ch.id) {
             before.changed.push(t.clone());
@@ -413,7 +447,7 @@ mod tests {
         assert_eq!(c.changed[0].fields, ["description", "priority"]);
         assert_eq!((c.same.len(), c.newer), (1, 1));
 
-        restore(&mut now, &then, "Garden");
+        restore(&mut now, &then, "Garden", None);
         assert!(compare(&now, &then, "Garden").is_empty());
         let key = |b: &Board| titled(b, "Water").key();
         assert_eq!(key(&now), key(&then));
@@ -433,7 +467,7 @@ mod tests {
         merge(&mut laptop, pc.clone());
         assert!(compare(&laptop, &pc, "Garden").is_empty());
 
-        restore(&mut pc, &then, "Garden");
+        restore(&mut pc, &then, "Garden", None);
         stamp(&mut pc, &me("pc"));
         // Both ways, more than once: the mistake must not come back.
         for _ in 0..2 {
@@ -447,13 +481,89 @@ mod tests {
         }
     }
 
+    /// T-253: one task goes back, on a paired computer too, and nothing else does.
+    #[test]
+    fn only_the_chosen_task_goes_back() {
+        let then = boards();
+        let (water, seeds) = (id(&then, "Water"), id(&then, "Seeds"));
+        let mut pc = then.clone();
+        go_wrong(&mut pc);
+        let share = id(&pc, "Share");
+        pc.get_mut(share).unwrap().title = "Share with Bo".into();
+        stamp(&mut pc, &me("pc"));
+        let mut laptop = Board::default();
+        merge(&mut laptop, pc.clone());
+        // Written on the laptop before it hears of the restore.
+        let t = laptop.get_mut(seeds).unwrap();
+        t.notes.push(Note {
+            at: 9,
+            author: "Claude".into(),
+            text: "from the laptop".into(),
+            from_device: None,
+        });
+        laptop.get_mut(share).unwrap().priority = Priority::High;
+        stamp(&mut laptop, &me("laptop"));
+
+        let wrong = pc.clone();
+        let before = restore(&mut pc, &then, "Garden", Some(&[seeds]));
+        assert_eq!(before.task(), Some(seeds));
+        stamp(&mut pc, &me("pc"));
+        for _ in 0..2 {
+            merge(&mut pc, laptop.clone());
+            merge(&mut laptop, pc.clone());
+        }
+        for b in [&pc, &laptop] {
+            let t = titled(b, "Seeds");
+            assert_eq!(
+                (t.description.as_str(), t.priority),
+                ("", Priority::default())
+            );
+            assert_eq!(t.notes.len(), 1, "the laptop's note stays");
+            assert!(b.get(water).is_none(), "still in the trash");
+            assert_eq!(titled(b, "Share with Bo").priority, Priority::High);
+            titled(b, "Brand new");
+            titled(b, "Login page");
+            assert_eq!(b.open_conflicts(None).count(), 0);
+        }
+        undo(&mut pc, &before);
+        assert_eq!(titled(&pc, "Seeds").description, "overwritten");
+        assert_eq!(titled(&pc, "Seeds").notes.len(), 1);
+
+        // A deleted one alone, and back to the trash.
+        let mut now = wrong.clone();
+        let before = restore(&mut now, &then, "Garden", Some(&[water]));
+        titled(&now, "Water");
+        assert_eq!(titled(&now, "Seeds").description, "overwritten");
+        undo(&mut now, &before);
+        assert_eq!(
+            compare(&now, &then, "Garden"),
+            compare(&wrong, &then, "Garden")
+        );
+        assert!(restore(&mut now, &then, "Garden", Some(&[999])).is_empty());
+    }
+
+    #[test]
+    fn what_a_restore_would_overwrite_is_kept_first() {
+        let then = boards();
+        let mut now = then.clone();
+        go_wrong(&mut now);
+        let kept = now.clone();
+        let (water, seeds) = (id(&then, "Water"), id(&then, "Seeds"));
+        restore(&mut now, &then, "Garden", Some(&[seeds]));
+        assert!(is_kept(&kept, &now, &then, water));
+        // Someone writes there meanwhile: also on one in the trash.
+        now.deleted[0].description = "new".into();
+        assert!(!is_kept(&kept, &now, &then, water));
+        assert!(!is_kept(&Board::default(), &now, &then, seeds));
+    }
+
     #[test]
     fn undo_puts_everything_as_before_the_restore() {
         let then = boards();
         let mut now = then.clone();
         go_wrong(&mut now);
         let wrong = now.clone();
-        let before = restore(&mut now, &then, "Garden");
+        let before = restore(&mut now, &then, "Garden", None);
         stamp(&mut now, &me("pc"));
         undo(&mut now, &before);
         assert!(compare(&now, &wrong, "Garden").is_empty());
@@ -469,7 +579,7 @@ mod tests {
         assert!(compare(&now, &then, "Plants").is_empty());
         let water = id(&now, "Water");
         now.remove(water);
-        restore(&mut now, &then, "Plants");
+        restore(&mut now, &then, "Plants", None);
         assert_eq!(titled(&now, "Water").tags, ["Plants"]);
         assert!(missing_boards(&now, &then).is_empty());
     }
@@ -485,7 +595,7 @@ mod tests {
         stamp(&mut now, &me("pc"));
         assert_eq!(missing_boards(&now, &then), ["Garden", "Web"]);
         for name in ["Garden", "Web"] {
-            restore(&mut now, &then, name);
+            restore(&mut now, &then, name, None);
             assert!(compare(&now, &then, name).is_empty());
         }
         assert!(missing_boards(&now, &then).is_empty());
@@ -518,7 +628,7 @@ mod tests {
         assert!(compare(&now, &then, "Garden").is_empty());
         now.get_mut(water).unwrap().remove_image("00112233aabbccdd");
         assert_eq!(compare(&now, &then, "Garden").changed[0].fields, ["images"]);
-        restore(&mut now, &then, "Garden");
+        restore(&mut now, &then, "Garden", None);
         assert_eq!(titled(&now, "Water").images().count(), 1);
         assert!(titled(&now, "Water").is_archived());
     }

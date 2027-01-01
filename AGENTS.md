@@ -120,9 +120,9 @@ plugins/tasks/         The first plugin: a task board
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
   src/actions.rs         What the search bar can do here: new task, move the open one…
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board
-  src/restore.rs         Take one board back to an older version (a copy from `.history/`)
+  src/restore.rs         Take one board, or one task on it, back to an older version (from `.history/`)
   src/phone.rs           The boards inside the Android app: what a page shows, what a press does
-  src/versions_ui.rs     The Older versions page: pick a time, see the board as it was
+  src/versions_ui.rs     The Older versions page: pick a time, see the board as it was, restore all or one
   src/steps.rs           Steps in a task: each one merged on its own, kept by older hubbas
   src/waiting.rs         What waits for the person on every board: the sidebar's number, notifications
   src/short_notes.rs     Long notes an AI made shorter: only an AI's, the whole note is kept

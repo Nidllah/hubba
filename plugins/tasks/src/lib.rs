@@ -2025,8 +2025,8 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "restore_board_version",
-                "Take one board back to an older version: tasks deleted since come back and changed ones get their old contents. Newer tasks, steps, notes and pictures stay, other boards are left alone. A big step: only do this when the person asks for it, and tell them first what look_at_board_version says.",
-                json!({"type": "object", "properties": {"board": scope, "version": version}, "required": ["version"]}),
+                "Take one board back to an older version, or only some of its tasks (`tasks`): tasks deleted since come back and changed ones get their old contents. Newer tasks, steps, notes and pictures stay, other boards are left alone. Is only one task wrong? Pass it in `tasks`, and nothing else on the board changes. A big step: only do this when the person asks for it, and tell them first what look_at_board_version says.",
+                json!({"type": "object", "properties": {"board": scope, "version": version, "tasks": {"type": "array", "items": {"type": "string"}, "description": "Restore only these: their `key` in look_at_board_version's answer, e.g. [\"T-12\"]. Leave it out to take the whole board back"}}, "required": ["version"]}),
             ),
             ToolSpec::new(
                 "help",
@@ -2129,6 +2129,35 @@ fn version_board(now: &Board, then: &Board, a: &Value) -> Result<String, String>
         }
     }
     scope_board(now, a, "")?.ok_or_else(|| "there are no boards yet: pass `board`".to_owned())
+}
+
+/// Leave only the named `tasks` (a list of keys) in what a restore would do. Returns their
+/// numbers in the older version.
+fn only_these(c: &mut restore::Comparison, tasks: &Value) -> Result<Vec<u64>, String> {
+    let keys: Option<Vec<&str>> = match tasks {
+        Value::String(key) => Some(vec![key]),
+        Value::Array(keys) => keys.iter().map(Value::as_str).collect(),
+        _ => None,
+    };
+    // Never the whole board because a list was empty or not understood.
+    let keys: Vec<&str> = (keys.filter(|k| !k.is_empty()))
+        .ok_or("`tasks` must be a list of task keys, e.g. [\"T-12\"]. Leave it out to take the whole board back")?
+        .into_iter()
+        .map(str::trim)
+        .collect();
+    let named = |t: &Task| keys.iter().any(|k| t.has_key(k));
+    for key in &keys {
+        let all = c.back.iter().chain(c.changed.iter().map(|ch| &ch.then));
+        if !all.into_iter().any(|t| t.has_key(key)) {
+            return Err(format!(
+                "nothing was changed: `{key}` is not one of the tasks this version would bring or change back (see look_at_board_version)"
+            ));
+        }
+    }
+    c.back.retain(|t| named(t));
+    c.changed.retain(|ch| named(&ch.then));
+    let back = c.back.iter().map(|t| t.id);
+    Ok(back.chain(c.changed.iter().map(|ch| ch.was)).collect())
 }
 
 impl TasksPlugin {
@@ -2971,13 +3000,18 @@ impl TasksPlugin {
             "restore_board_version" => {
                 let then = self.version_for_agent(&a)?;
                 let board = version_board(self.board(), &then, &a)?;
-                let c = restore::compare(self.board(), &then, &board);
+                let mut c = restore::compare(self.board(), &then, &board);
+                let only = match a.get("tasks").filter(|v| !v.is_null()) {
+                    Some(tasks) => Some(only_these(&mut c, tasks)?),
+                    None => None,
+                };
                 self.store.keep_version().map_err(|e| {
                     format!(
                         "nothing was changed: could not keep the board as it is now first ({e})"
                     )
                 })?;
-                self.store.update(|b| restore::restore(b, &then, &board));
+                self.store
+                    .update(|b| restore::restore(b, &then, &board, only.as_deref()));
                 self.ui.external_change = true;
                 Ok(json!({
                     "restored": board,
@@ -3437,6 +3471,26 @@ mod tests {
         p.call_tool("look_at_board_version", diary.clone())
             .unwrap_err();
         p.call_tool("restore_board_version", diary).unwrap_err();
+
+        // Only one task (T-253); what isn't understood never means the whole board.
+        let seeds = look["changes_back"][0]["key"].clone();
+        for (tasks, error) in [
+            (json!([]), "list of task keys"),
+            (json!([2]), "list of task keys"),
+            (json!([seeds, "GARD-99"]), "`GARD-99` is not one"),
+            (json!(["DIAR-1"]), "`DIAR-1` is not one"),
+        ] {
+            let args = json!({"board": "Garden", "version": version, "tasks": tasks});
+            let e = p.call_tool("restore_board_version", args).unwrap_err();
+            assert!(e.contains(error), "{e}");
+        }
+        let one = json!({"board": "Garden", "version": version, "tasks": [seeds]});
+        let r = p.call_tool("restore_board_version", one).unwrap();
+        assert_eq!(r["changed_back"], json!([seeds]));
+        assert_eq!(r["came_back"], json!([]));
+        let b = p.board();
+        assert!(b.tasks.iter().all(|t| t.description != "gone wrong"));
+        assert!(b.tasks.iter().all(|t| t.title != "Water"), "not asked for");
 
         let kept = p.store.versions().len();
         let r = p.call_tool("restore_board_version", args).unwrap();
