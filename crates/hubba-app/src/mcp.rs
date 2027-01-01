@@ -70,7 +70,7 @@ fn hub_tools() -> Vec<Value> {
         }),
         json!({
             "name": "hubba_search",
-            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine. Start a word with @ to search only one task board: \"@hubba login\" finds login only among hubba's tasks; \"@hubba\" alone lists them. A task's `id` is its key (\"WEB-3\") and its `subtitle` names its board.",
+            "description": "Fuzzy search across everything in hubba (all plugins). Word order doesn't matter and small typos are fine. Start a word with @ to search only one task board: \"@hubba login\" finds login only among hubba's tasks; \"@hubba\" alone lists them. A task's `id` is its key (\"WEB-3\") and its `subtitle` names its board. `found` says how many there are: more than in `results` means that `limit` cut the list, so search for more words or raise it.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "What to look for, e.g. \"login bug\" or \"@myproject login\""},
                 "limit": {"type": "integer", "description": "Max results, default 20"}
@@ -205,7 +205,9 @@ fn search(
         }
     }
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-    Ok(json!({"results": hits.into_iter().take(limit).map(|h| h.1).collect::<Vec<_>>()}))
+    Ok(
+        json!({"found": hits.len(), "results": hits.into_iter().take(limit).map(|h| h.1).collect::<Vec<_>>()}),
+    )
 }
 
 /// The MCP server's state: every plugin (also switched-off ones, so they can be switched
@@ -870,6 +872,7 @@ mod tests {
         );
         assert_eq!(r["isError"], false);
         let r = tool(&mut server, "hubba_search", json!({"query": "låda katt"}));
+        assert_eq!(r["structuredContent"]["found"], 1);
         assert_eq!(
             r["structuredContent"]["results"][0]["title"],
             "Tömma kattlådan"

@@ -169,6 +169,11 @@ impl Matcher {
         self.tokens.is_empty() && self.scopes.is_empty()
     }
 
+    /// How many words it looks for.
+    pub fn words(&self) -> usize {
+        self.tokens.len()
+    }
+
     /// Score plain text. `None` = no match. Higher = better.
     pub fn score_text(&self, text: &str) -> Option<i32> {
         self.score_item(&SearchItem {

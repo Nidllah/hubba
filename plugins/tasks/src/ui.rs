@@ -3385,9 +3385,17 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let images = &plugin.images;
     let store = &mut plugin.store;
     let open_conflict = &mut plugin.ui.conflict;
+    let shown_board = plugin.view.get().board.as_deref();
+    let elsewhere = on_boards
+        .first()
+        .filter(|b| shown_board.is_some_and(|s| tag_key(s) != tag_key(b)));
+    let mut go_there = false;
 
     // The task number, title, Copy for Claude and ✕ stay put; only the rest scrolls (T-93).
     ui.horizontal(|ui| {
+        if let Some(board) = elsewhere {
+            go_there = board_link(ui, p, board);
+        }
         open_number(ui, p, RichText::new(task.key()));
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3729,11 +3737,56 @@ fn detail_panel(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     if follow.is_some() {
         plugin.ui.selected = follow;
     }
+    if let Some(board) = elsewhere.filter(|_| go_there) {
+        plugin.go_to_board(board.clone());
+    }
     let now = out.state.clamped_offset().y > 0.5;
     if now != scrolled {
         ui.data_mut(|d| d.insert_temp(body, now));
         ui.ctx().request_repaint();
     }
+}
+
+/// What the rest of the line needs beside a board's name in the open task: its number, Copy
+/// for Claude and ✕.
+const BESIDE_BOARD_LINK: f32 = 298.0;
+
+/// "Study ›" before the number of an open task that isn't on the board beside it (T-250).
+/// Returns whether it was clicked.
+fn board_link(ui: &mut egui::Ui, p: &Palette, board: &str) -> bool {
+    let font = egui::FontId::proportional(p.size.note);
+    let width = (ui.available_width() - BESIDE_BOARD_LINK).clamp(50.0, 200.0);
+    let mut name = egui::text::LayoutJob::simple_singleline(board.to_owned(), font.clone(), p.text);
+    name.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let name = ui.painter().layout_job(name);
+    let arrow = ui.painter().layout_no_wrap("›".into(), font, p.text);
+    let (pad, gap) = (8.0, 5.0);
+    let size = egui::vec2(
+        name.size().x + gap + arrow.size().x + 2.0 * pad,
+        name.size().y + 4.0,
+    );
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| {
+        let text = format!("Go to the board {board}");
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text)
+    });
+    let fill = if r.hovered() { 0.45 } else { 0.25 };
+    ui.painter().rect(
+        rect,
+        p.corner.pill,
+        p.accent.gamma_multiply(fill),
+        Stroke::new(1.0, p.accent),
+        egui::StrokeKind::Inside,
+    );
+    let at = rect.left_center() + egui::vec2(pad, -name.size().y / 2.0);
+    let after = at + egui::vec2(name.size().x + gap, 0.0);
+    ui.painter().galley(at, name, p.text);
+    ui.painter().galley(after, arrow, p.text);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "This task is on {board}. Click to go to that board"
+        ))
+        .clicked()
 }
 
 /// To do / In progress / Done in the task panel. Returns the one that was clicked.
@@ -3949,6 +4002,35 @@ mod tests {
             assert!(waits(&p), "undone");
             assert_eq!(p.board().get(1).unwrap().notes.len(), 1);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// T-250: a task from another board says which, and a click shows that board.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn an_open_task_from_another_board_leads_there() {
+        let (dir, mut p, ctx) = writing("board-link");
+        p.store.update(|b| {
+            b.create_board("Work").unwrap();
+            b.create_board("Study").unwrap();
+            b.move_to_board(1, "Work").unwrap();
+            let id = b.create("Old exam").id;
+            b.move_to_board(id, "Study").unwrap();
+        });
+        let other = p.board().tasks.iter().find(|t| t.title == "Old exam");
+        let other = other.unwrap().id;
+        p.go_to_board("Work".into());
+        // Looks for the name along the top of the panel. Returns the board shown then.
+        let look = |p: &mut TasksPlugin, id| {
+            p.ui.selected = Some(id);
+            for y in (20u8..90).step_by(6) {
+                click(p, &ctx, egui::pos2(955.0, f32::from(y)));
+            }
+            p.view.get().board.clone().unwrap()
+        };
+        assert_eq!(look(&mut p, 1), "Work", "on its own board there is none");
+        assert_eq!(look(&mut p, other), "Study");
+        assert_eq!(p.ui.selected, Some(other), "it stays open");
         let _ = std::fs::remove_dir_all(dir);
     }
 

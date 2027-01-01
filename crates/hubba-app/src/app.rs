@@ -67,6 +67,58 @@ impl SettingsSection {
             Self::About => "About",
         }
     }
+
+    /// What the search bar finds on it (T-265): what one does there, and words for it.
+    fn finds(self, plugins: &[Box<dyn Plugin>]) -> Vec<commands::Page<Self>> {
+        let name = self.name(plugins);
+        let page = |title: &str, words| commands::Page::new(self, name, title, words);
+        match self {
+            Self::General => vec![
+                page(
+                    "Updates and what's new",
+                    "version release changelog install uppdatera uppdateringar nyheter",
+                ),
+                page(
+                    "How hubba starts and closes",
+                    "window tray start autostart login close quit background fönster starta stänga",
+                ),
+            ],
+            Self::Appearance => vec![page(
+                "Themes and colours",
+                "theme colors look style dark light mode glass background picture \
+                 tema teman utseende färg färger mörkt ljust läge bakgrund bild glas",
+            )],
+            Self::Plugin(_) => vec![commands::Page::new(
+                self,
+                name,
+                format!("{name} settings"),
+                "",
+            )],
+            Self::Shortcuts => vec![page(
+                "Keyboard shortcuts",
+                "keys hotkeys mouse buttons genväg genvägar kortkommando kortkommandon tangentbord",
+            )],
+            Self::Ai => vec![
+                page(
+                    "Connect your AI",
+                    "Claude Codex ChatGPT Cursor Grok VS Code Copilot Antigravity Zed Hermes agent \
+                     MCP koppla ansluta",
+                ),
+                page(
+                    "hubba's own assistant",
+                    "chat bubble Ollama local model assistent assistenten chatt bubbla",
+                ),
+            ],
+            Self::Plugins => vec![page(
+                "Add, update or switch off plugins",
+                "install remove GitHub wasm turn on tillägg plugin lägga stänga av",
+            )],
+            Self::About => vec![page(
+                "About hubba",
+                "version uninstall remove GitHub om avinstallera ta bort",
+            )],
+        }
+    }
 }
 
 /// A place in the window, for the mouse back/forward buttons (T-71).
@@ -91,6 +143,8 @@ struct Hit {
 enum Does {
     /// Show this plugin's page, with this item (none = just the page).
     Open(usize, Option<String>),
+    /// Show this page of Settings (T-265).
+    Settings(SettingsSection),
     /// Something the search bar can do (T-201).
     Act(Doer, SearchAction),
 }
@@ -112,6 +166,8 @@ pub struct HubApp {
     settings: JsonStore<Settings>,
     query: String,
     hits: Vec<Hit>,
+    /// How many there would be with room for them all.
+    hits_all: usize,
     hits_for: Option<String>,
     /// Choosing one of an action's choices ("Move T-12 to another board").
     choosing: Option<Choosing>,
@@ -268,6 +324,7 @@ impl HubApp {
             settings,
             query: String::new(),
             hits: Vec::new(),
+            hits_all: 0,
             hits_for: None,
             choosing: None,
             offered: Vec::new(),
@@ -564,7 +621,7 @@ impl HubApp {
         let same_query = self.hits_for.as_deref() == Some(self.query.as_str());
         if let Some(c) = &self.choosing {
             if !same_query {
-                self.hits = choices(c, &self.query, &self.plugins);
+                (self.hits, self.hits_all) = choices(c, &self.query, &self.plugins);
                 self.highlighted = 0;
                 self.hits_for = Some(self.query.clone());
             }
@@ -618,6 +675,11 @@ impl HubApp {
         let plugins = &self.plugins;
         // Only the best become rows, so a long list of finds costs little.
         found.sort_by_key(|h| std::cmp::Reverse(h.0));
+        let pages: Vec<_> = SettingsSection::all(plugins, self.settings.get())
+            .flat_map(|s| s.finds(plugins))
+            .collect();
+        let pages = commands::pages(&m, &pages, found.iter().map(|h| h.0));
+        self.hits_all = found.len() + pages.len();
         found.truncate(commands::ROWS);
         let found = found.into_iter().map(|(score, (pi, item))| {
             let p = &plugins[pi];
@@ -633,10 +695,21 @@ impl HubApp {
             };
             (score, hit)
         });
-        let done = commands::matching(&m, &self.offered)
+        let pages = pages.into_iter().map(|(score, page)| {
+            let hit = Hit {
+                does: Does::Settings(page.to),
+                icon: "⚙",
+                title: page.title().to_owned(),
+                note: format!("Settings › {}", page.name),
+            };
+            (score, hit)
+        });
+        let done = commands::matching(&m, &self.offered);
+        self.hits_all += done.len();
+        let done = done
             .into_iter()
             .map(|(score, doer, a)| (score, act(doer, a, plugins)));
-        self.hits = commands::merge(done.collect(), found.collect());
+        self.hits = commands::merge(done.collect(), found.chain(pages).collect());
         // The data can change under an unchanged query: keep the highlight on a result.
         self.highlighted = self.highlighted.min(self.hits.len().saturating_sub(1));
     }
@@ -678,6 +751,11 @@ impl HubApp {
                 if let Some(item) = item {
                     self.plugins[plugin].open_item(&item);
                 }
+            }
+            Does::Settings(section) => {
+                self.fold_plugin_settings |= self.settings_section != section;
+                self.settings_section = section;
+                self.show_settings = true;
             }
             Does::Act(doer, action) if !action.choices.is_empty() => {
                 self.choosing = Some(Choosing { doer, action });
@@ -1684,6 +1762,7 @@ impl HubApp {
             ui.memory_mut(|m| m.request_focus(search_id));
         }
         let focused = ui.memory(|m| m.has_focus(search_id));
+        let before = self.highlighted;
         if focused && !self.hits.is_empty() {
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
                 self.highlighted = (self.highlighted + 1).min(self.hits.len() - 1);
@@ -1720,7 +1799,7 @@ impl HubApp {
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.hits.is_empty() {
             picked = Some(self.highlighted);
         } else if self.choosing.is_some() || !self.query.trim().is_empty() {
-            let (row, list) = self.search_results(ui, p, resp.rect);
+            let (row, list) = self.search_results(ui, p, resp.rect, before != self.highlighted);
             picked = row;
             // Choosing is one step of something: a press anywhere else calls it off.
             let elsewhere = |i: &egui::InputState| {
@@ -1739,12 +1818,14 @@ impl HubApp {
         }
     }
 
-    /// The list under the search bar. Returns the row that was clicked, and where it is.
+    /// The list under the search bar. `moved`: another row was just chosen with the keys, so
+    /// it must be seen. Returns the row that was clicked, and where it is.
     fn search_results(
         &self,
         ui: &egui::Ui,
         p: &Palette,
         field: egui::Rect,
+        moved: bool,
     ) -> (Option<usize>, egui::Rect) {
         let mut clicked = None;
         let area = Area::new(Id::unique("hubba-search-results"))
@@ -1764,10 +1845,43 @@ impl HubApp {
                             ui.label(RichText::new("  Nothing found").color(p.muted));
                             ui.add_space(4.0);
                         }
-                        for (i, h) in self.hits.iter().enumerate() {
-                            if hit_row(ui, p, h, i == self.highlighted) {
-                                clicked = Some(i);
-                            }
+                        let more = commands::more(self.hits.len(), self.hits_all);
+                        // A low window: the rows scroll, and the line under them stays.
+                        let foot = if more.is_some() { 34.0 } else { 0.0 };
+                        let room = ui.ctx().content_rect().bottom() - ui.cursor().top();
+                        egui::ScrollArea::vertical()
+                            .max_height((room - foot - 14.0).max(80.0))
+                            .show(ui, |ui| {
+                                for (i, h) in self.hits.iter().enumerate() {
+                                    let (row, picked) = hit_row(ui, p, h, i == self.highlighted);
+                                    if picked {
+                                        clicked = Some(i);
+                                    }
+                                    if moved && i == self.highlighted {
+                                        ui.scroll_to_rect(row, None);
+                                    }
+                                }
+                            });
+                        if let Some(more) = more {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(
+                                    ui.available_width(),
+                                    foot - ui.spacing().item_spacing.y,
+                                ),
+                                Sense::hover(),
+                            );
+                            ui.painter().hline(
+                                rect.x_range(),
+                                rect.top(),
+                                Stroke::new(1.0, p.line),
+                            );
+                            ui.painter().text(
+                                rect.left_center() + egui::vec2(10.0, 2.0),
+                                egui::Align2::LEFT_CENTER,
+                                more,
+                                egui::FontId::proportional(p.size.small),
+                                p.muted,
+                            );
                         }
                     });
             });
@@ -1791,7 +1905,8 @@ fn act(doer: Doer, a: &SearchAction, plugins: &[Box<dyn Plugin>]) -> Hit {
 }
 
 /// The rows while choosing: all of them until something is typed.
-fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> Vec<Hit> {
+/// And how many there are with room for them all.
+fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> (Vec<Hit>, usize) {
     let m = Matcher::new(query);
     let mut fit: Vec<_> = c
         .action
@@ -1806,14 +1921,13 @@ fn choices(c: &Choosing, query: &str, plugins: &[Box<dyn Plugin>]) -> Vec<Hit> {
         })
         .collect();
     fit.sort_by_key(|h| std::cmp::Reverse(h.0));
-    fit.into_iter()
-        .take(commands::ROWS)
-        .map(|(_, a)| act(c.doer, a, plugins))
-        .collect()
+    let all = fit.len();
+    let rows = fit.into_iter().take(commands::ROWS);
+    (rows.map(|(_, a)| act(c.doer, a, plugins)).collect(), all)
 }
 
-/// One row in the search bar's list. True when it was clicked.
-fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
+/// One row in the search bar's list: where it is, and whether it was clicked.
+fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> (egui::Rect, bool) {
     let size = egui::vec2(ui.available_width(), 40.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     r.widget_info(|| {
@@ -1862,7 +1976,8 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, h: &Hit, highlighted: bool) -> bool {
     );
     paint(from, title);
     paint(to - note.size().x, note);
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (rect, r.clicked())
 }
 
 /// The most often plugins' `refresh` runs, however busy the window is.
