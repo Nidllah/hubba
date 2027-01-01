@@ -118,6 +118,9 @@ plugins/tasks/         The first plugin: a task board
   src/find.rs            In the search bar: the line with the words, where a task then opens,
                            and what is listed before anything is typed
   src/glide.rs           Cards glide to a new place and glow, also when an AI moved them
+  src/finished.rs        What is new in Done since the person looked, and where an empty column's
+                           last card went
+  src/sound.rs           The soft click when a card is dropped in Done: off from the start
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
   src/actions.rs         What the search bar can do here: new task, move the open one…
   src/archive_ui.rs      The archive page: tasks put away from the board (any column), per board

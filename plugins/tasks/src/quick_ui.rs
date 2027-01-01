@@ -242,6 +242,7 @@ impl Below<'_> {
             old: true,
             mark: None,
             glow: 0.0,
+            struck: 1.0,
         };
         card_face(ui, p, &p.board, board, view, t, c, false, 1.0);
         if let Some(name) = l.board.as_ref().filter(|_| l.elsewhere) {

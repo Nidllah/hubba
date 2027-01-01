@@ -55,6 +55,13 @@ pub struct View {
     /// Leave out the sentence from the newest note on every card (T-232).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_card_notes: bool,
+    /// A soft click when the person drops a card in Done (T-256).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done_sound: bool,
+    /// Per board (its [`tag_key`]): when the newest card was finished that the person has
+    /// seen in Done. Newer ones are above a line there (T-257).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub done_seen: std::collections::BTreeMap<String, i64>,
     /// Notes being written but not added yet, by task id (T-92). Saved as you type so
     /// nothing is lost; added to the task when you leave it (or at the next start).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -354,6 +361,9 @@ impl View {
             self.board = Some(new.to_owned());
         }
         self.menu.renamed(&from, &to);
+        if let Some(at) = self.done_seen.remove(&from) {
+            self.done_seen.insert(to, at);
+        }
     }
 
     /// The tags a card must have to be shown: the tag filter plus the open board.

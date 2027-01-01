@@ -17,6 +17,7 @@ use hubba_core::time::{now_unix, relative};
 
 use crate::conflict_ui::Choice;
 use crate::find::Place;
+use crate::finished::{self, Finished};
 use crate::glide::{Glide, Way};
 use crate::links;
 use crate::model::{
@@ -95,6 +96,8 @@ pub struct UiState {
     panel: Option<f32>,
     /// Cards on their way to a new place (T-197).
     glide: Glide,
+    /// What is new in Done, and the last card of an empty column (T-255, T-257).
+    finished: Finished,
 }
 
 impl UiState {
@@ -118,6 +121,7 @@ impl UiState {
             *id = moved.get(id).copied().unwrap_or(*id);
         }
         self.safety.renumbered(moved);
+        self.finished.renumbered(moved);
     }
 
     /// The column a narrow window shows (T-57).
@@ -1057,6 +1061,8 @@ pub(crate) enum Action {
     Select(u64),
     /// Open this task (it stays open if it is).
     Open(u64),
+    /// Show Done in a narrow window, with this card in sight (T-255).
+    SeeDone(u64),
     Move(u64, Status),
     /// Moved by dragging it to another column.
     Drop(u64, Status),
@@ -1345,6 +1351,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let mut actions: Vec<Action> = Vec::new();
     let selected = plugin.ui.selected;
     let mut glide = std::mem::take(&mut plugin.ui.glide);
+    let mut latest = std::mem::take(&mut plugin.ui.finished);
     let board = plugin.board();
     let view = plugin.view.get();
     let (data_nr, view_nr) = (plugin.store.generation(), plugin.view.generation());
@@ -1353,6 +1360,32 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     let lk = p.board;
     let archived = view.board.as_deref().map_or(0, |b| board.board_counts(b).1);
     let mut column = plugin.ui.column;
+
+    let key = view.board.as_deref().map_or_default(tag_key);
+    let done_shown = if plugin.ui.one_column {
+        column == Status::Done
+    } else {
+        !view.is_aside(Status::Done)
+    };
+    let (seen, look_again) = {
+        let newest = latest.newest((data_nr, view_nr), || {
+            let done = board.column(Status::Done, Sort::Finished, &shown);
+            done.first().map(|t| t.status_changed_at())
+        });
+        let now = finished::Now {
+            pass: ui.ctx().cumulative_pass_nr(),
+            time: ui.input(|i| i.time),
+            unix: now_unix(),
+            board: &key,
+            looking: done_shown && ui.input(|i| i.focused),
+            newest,
+        };
+        latest.begin(&now, &view.done_seen)
+    };
+    if let Some(wait) = look_again {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(wait));
+    }
 
     filter_line(ui, p, board, view, &mut actions);
 
@@ -1535,13 +1568,23 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                         hidden_note(ui, p, hidden, &mut actions);
                         // "142 archived" in Done's bottom right corner (T-159).
                         let archived = if status == Status::Done { archived } else { 0 };
-                        let no_cards = |ui: &mut egui::Ui| {
-                            if let Some(text) = why_no_cards(board, view, status, &cards) {
+                        // In a wide window the card is seen in Done, right beside.
+                        let last = latest.last_of(board, &key, status, &cards);
+                        let last = last.filter(|_| one_column && hidden == 0);
+                        let no_cards = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+                            if let Some(t) = last {
+                                if finished::last_card(ui, p, t) {
+                                    actions.push(Action::SeeDone(t.id));
+                                }
+                            } else if let Some(text) = why_no_cards(board, view, status, &cards) {
                                 ui.label(RichText::new(text).color(p.muted));
                             }
                         };
+                        let line = (status == Status::Done && sort == Sort::Finished)
+                            .then(|| latest.line(&cards))
+                            .flatten();
                         if folded {
-                            no_cards(ui);
+                            no_cards(ui, &mut actions);
                             if cards.is_empty() && archived > 0 {
                                 let row = egui::vec2(ui.available_width(), ARCHIVED_H);
                                 let (row, _) = ui.allocate_exact_size(row, Sense::hover());
@@ -1571,7 +1614,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                             view,
                                             &cards,
                                             selected,
-                                            Kept::Now(status, &mut glide),
+                                            Kept::Now(status, &mut glide, line),
                                             &mut actions,
                                         );
                                     });
@@ -1605,10 +1648,10 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                                         view,
                                         &cards,
                                         selected,
-                                        Kept::Now(status, &mut glide),
+                                        Kept::Now(status, &mut glide, line),
                                         &mut actions,
                                     );
-                                    no_cards(ui);
+                                    no_cards(ui, &mut actions);
                                 });
                             if archived > 0 {
                                 let row = egui::vec2(ui.available_width(), ARCHIVED_H);
@@ -1715,6 +1758,7 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             old: false,
             mark: None,
             glow: glide.glow(t.id),
+            struck: glide.struck(t.id),
         };
         let open = p.on_open_card();
         let p = if c.selected { &open } else { p };
@@ -1732,6 +1776,11 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         card_face(&mut fly, p, &lk, board, view, t, c, false, f.opacity);
     }
 
+    if let Some(at) = seen {
+        plugin.view.update(|v| v.done_seen.insert(key, at));
+        glide.same_view(plugin.view.generation());
+    }
+    plugin.ui.finished = latest;
     plugin.ui.glide = glide;
     plugin.ui.resize = resize;
     plugin.ui.column = column;
@@ -1741,12 +1790,21 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 plugin.ui.selected = if selected == Some(id) { None } else { Some(id) };
             }
             Action::Open(id) => plugin.ui.selected = Some(id),
+            Action::SeeDone(id) => {
+                plugin.ui.column = Status::Done;
+                plugin.ui.glide.reveal(id);
+            }
             Action::Drop(id, status) => {
                 let lifted = card_key(id).with("lifted");
                 if let Some(rect) = ui.ctx().data(|d| d.get_temp(lifted)) {
                     plugin.ui.glide.let_go(id, rect);
                 }
-                move_card(plugin, id, status);
+                if move_card(plugin, id, status)
+                    && status == Status::Done
+                    && plugin.view.get().done_sound
+                {
+                    crate::sound::click();
+                }
                 // Not one frame with the card back where it was taken.
                 ui.ctx().request_discard("a card was dropped");
             }
@@ -1839,6 +1897,8 @@ pub(crate) struct CardInfo<'a> {
     pub mark: Option<&'a Mark>,
     /// Just moved: how strongly it glows, from 0 to 1 (T-197).
     pub glow: f32,
+    /// How much of the line through a finished task's title is drawn, from 0 to 1 (T-257).
+    pub struck: f32,
 }
 
 /// What restoring an older version does to a task, shown on its card (T-178). Such a card
@@ -1856,7 +1916,8 @@ pub(crate) struct Mark {
 /// Which board a list of cards is from.
 pub(crate) enum Kept<'a> {
     /// The open one: this column, with cards that glide when they are moved.
-    Now(Status, &'a mut Glide),
+    /// Above the card with that number is the line between new and seen (T-257).
+    Now(Status, &'a mut Glide, Option<u64>),
     /// An older version, with these marks. Only marked cards can be clicked.
     Old(&'a HashMap<u64, Mark>),
 }
@@ -1882,24 +1943,28 @@ pub(crate) fn card_list(
     // A guess for cards that were never drawn: as tall as the one above.
     let mut height = 84.0;
     for t in cards {
+        if matches!(kept, Kept::Now(_, _, line) if line == Some(t.id)) {
+            finished::seen_line(ui, p);
+        }
         let id = card_id(t);
         let size_id = id.with("size");
         let known = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id));
         let top = ui.cursor().top();
         let guess = known.map_or(height, |k| k.y);
         let slot = egui::pos2(ui.cursor().left(), top);
-        if let Kept::Now(_, glide) = &mut kept {
+        if let Kept::Now(_, glide, _) = &mut kept {
             if glide.revealed(t.id) {
                 let card = egui::Rect::from_min_size(slot, egui::vec2(width, guess));
                 ui.scroll_to_rect(card.expand(8.0), None);
             }
         }
-        let (way, glow) = match &mut kept {
-            Kept::Now(_, glide) => {
+        let (way, glow, struck) = match &mut kept {
+            Kept::Now(_, glide, _) => {
                 let slot = egui::Rect::from_min_size(slot, egui::vec2(width, guess));
-                (glide.card(t.id, slot, seen.y_range()), glide.glow(t.id))
+                let way = glide.card(t.id, slot, seen.y_range());
+                (way, glide.glow(t.id), glide.struck(t.id))
             }
-            Kept::Old(_) => (Way::Still, 0.0),
+            Kept::Old(_) => (Way::Still, 0.0, 1.0),
         };
         let off = match way {
             Way::Off(by) => by,
@@ -1923,6 +1988,7 @@ pub(crate) fn card_list(
                 Kept::Now(..) => None,
             },
             glow,
+            struck,
         };
         if way == Way::Still {
             card(ui, p, lk, board, view, t, c, actions);
@@ -1942,7 +2008,7 @@ pub(crate) fn card_list(
         ui.ctx()
             .data_mut(|d| d.insert_temp(size_id, egui::vec2(width, height)));
     }
-    if let Kept::Now(status, glide) = kept {
+    if let Kept::Now(status, glide, _) = kept {
         let extra = glide.column(status, ui.cursor().top() - start) - gap;
         if extra > 0.0 {
             ui.allocate_space(egui::vec2(width, extra));
@@ -2874,10 +2940,14 @@ fn card_body(
         if c.selected {
             title = title.color(p.board.open_text);
         }
-        if t.status == Status::Done {
-            title = title.strikethrough();
+        if t.status != Status::Done || c.struck >= 1.0 {
+            if t.status == Status::Done {
+                title = title.strikethrough();
+            }
+            ui.add(egui::Label::new(title).wrap());
+        } else {
+            strike(ui, title, c.struck);
         }
-        ui.add(egui::Label::new(title).wrap());
         if let Some(n) = steps_ui::on_card(t) {
             ui.add_space(2.0);
             steps_ui::bar(ui, p, n, c.selected);
@@ -2942,6 +3012,35 @@ fn card_body(
         chips,
         answer,
         restore,
+    }
+}
+
+/// A title with a part of the line through it, drawn from its first word to its last. Looks
+/// the same as `strikethrough` when it is all there.
+fn strike(ui: &mut egui::Ui, title: RichText, part: f32) {
+    let (at, galley, _) = egui::Label::new(title).wrap().layout_in_ui(ui);
+    let color = ui.visuals().text_color();
+    ui.painter().galley(at, galley.clone(), color);
+    let sections = &galley.job.sections;
+    let color = match sections.first().map(|s| s.format.color) {
+        Some(own) if own != Color32::PLACEHOLDER => own,
+        _ => color,
+    };
+    let ends = |row: &egui::epaint::text::PlacedRow| {
+        let (first, last) = (row.glyphs.first()?, row.glyphs.last()?);
+        let from = at + row.pos.to_vec2() + egui::vec2(first.pos.x, first.font_rect().center().y);
+        Some((from, last.max_x() - first.pos.x))
+    };
+    let rows: Vec<_> = galley.rows.iter().filter_map(ends).collect();
+    let mut left = part * rows.iter().map(|(_, long)| long).sum::<f32>();
+    for (from, long) in rows {
+        if left <= 0.0 {
+            break;
+        }
+        let y = ui.painter().round_to_pixel_center(from.y);
+        let to = from.x + long.min(left);
+        ui.painter().hline(from.x..=to, y, Stroke::new(1.0, color));
+        left -= long;
     }
 }
 
@@ -3722,22 +3821,39 @@ pub(crate) fn tag_button(ui: &mut egui::Ui, p: &Palette, text: &str, color: u32)
 /// Settings → Tasks.
 pub(crate) fn settings(plugin: &mut TasksPlugin, ui: &mut egui::Ui) {
     let p = theme::palette(ui.ctx());
-    let mut on = !plugin.view.get().hide_card_notes;
+    let view = plugin.view.get();
+    let (mut notes, mut sound) = (!view.hide_card_notes, view.done_sound);
+    let help = "The first sentence of a task's newest note, right on its card.";
+    if switch(ui, &p, "Latest note on the cards", help, &mut notes) {
+        plugin.view.update(|v| v.hide_card_notes = !notes);
+    }
+    ui.add_space(10.0);
+    let help = "A soft click when you drop a card there.";
+    if switch(ui, &p, "Sound in Done", help, &mut sound) {
+        plugin.view.update(|v| v.done_sound = sound);
+        if sound {
+            // This is what it sounds like.
+            crate::sound::click();
+        }
+    }
+}
+
+/// A setting with its switch to the right. Returns whether it was pressed.
+fn switch(ui: &mut egui::Ui, p: &Palette, name: &str, help: &str, on: &mut bool) -> bool {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let r = theme::toggle(ui, &mut on).on_hover_text(if on { "On" } else { "Off" });
-            if r.changed() {
-                plugin.view.update(|v| v.hide_card_notes = !on);
-            }
+            let tip = if *on { "On" } else { "Off" };
+            let pressed = theme::toggle(ui, on).on_hover_text(tip).changed();
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(RichText::new("Latest note on the cards").bold(&p));
-                let help = "The first sentence of a task's newest note, right on its card.";
-                ui.add(
-                    egui::Label::new(RichText::new(help).size(p.size.note).color(p.muted)).wrap(),
-                );
+                ui.label(RichText::new(name).bold(p));
+                let help = RichText::new(help).size(p.size.note).color(p.muted);
+                ui.add(egui::Label::new(help).wrap());
             });
-        });
-    });
+            pressed
+        })
+        .inner
+    })
+    .inner
 }
 
 /// How many lines of a task's title show at once in its panel.
@@ -4793,6 +4909,59 @@ mod tests {
         assert!(p.board().get(1).is_none());
         assert_eq!(p.board().deleted[0].description, "ab");
         assert!(p.board().conflicts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-255: a narrow window says where the last card of a column went, and leads there.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn an_empty_column_in_a_narrow_window_leads_to_its_last_card() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("last-card");
+        let ctx = egui::Context::default();
+        let id = p.board().tasks[0].id;
+        p.store.update(|b| {
+            b.tasks.truncate(1);
+            b.get_mut(id).unwrap().set_status(Status::InProgress);
+        });
+        p.ui.column = Status::InProgress;
+        let link = |p: &mut TasksPlugin| {
+            let mut found = None;
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 900.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| p.ui(ui));
+                out.textures_delta.clear();
+                found = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "View in Done" => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                });
+            }
+            found
+        };
+        assert!(link(&mut p).is_none());
+        p.store
+            .update(|b| b.get_mut(id).unwrap().set_status(Status::Done));
+        let at = link(&mut p).expect("the way to Done");
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            frame_of(&mut p, &ctx, 600.0, events);
+        }
+        assert_eq!(p.ui.column, Status::Done);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

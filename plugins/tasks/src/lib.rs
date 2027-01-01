@@ -16,6 +16,7 @@ mod conflict_ui;
 mod entries;
 mod example;
 mod find;
+mod finished;
 mod glide;
 mod images;
 mod keys;
@@ -33,6 +34,7 @@ mod random_sync;
 mod restore;
 mod safety_ui;
 mod short_notes;
+mod sound;
 mod steps;
 mod steps_ui;
 mod sync;
@@ -1257,6 +1259,7 @@ fn view_json(v: &View) -> Value {
         "folded_height": {"done": v.fold_height(Status::Done).round() as i64},
         "panel_width": v.panel_width().round() as i64,
         "card_notes": !v.hide_card_notes,
+        "done_sound": v.done_sound,
     })
 }
 
@@ -1905,7 +1908,7 @@ impl Plugin for TasksPlugin {
             ),
             ToolSpec::new(
                 "set_board_view",
-                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). panel_width: how wide the open task's panel to the right is, in points (380 is normal). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. menu: the boards listed in the sidebar, in order; the rest go under \"more\" there. Only what you pass changes.",
+                "Change how the board is shown on this computer. board: which task board is open (a name from list_boards). filter: tags a card must all have to be shown ([] shows everything). sort: per column (todo, in_progress, done), one of priority (issues first, then high priority first), recent (last changed first), oldest (created first), finished (most recently moved into the column first; the default for done). collapsed: only for done, true folds it (shows the first few cards, fading out; the default), false opens it. todo and in_progress can't be folded: they are always as long as their cards. aside: per column, true shrinks it to a slim strip with its name and count (the other columns get wider), false brings it back. width: per column, how wide it is compared to the others (100 is normal, 200 twice as wide as a normal one). folded_height: only for done, how much of its cards shows while it is folded, in points (200 is normal; the rest is reached by scrolling). panel_width: how wide the open task's panel to the right is, in points (380 is normal). 0 gives a width or height its normal size back. card_notes: true shows the first sentence of the newest note on every card (the default), false leaves it out. done_sound: true plays a soft click when the person drops a card in done, false (the default) is silent. menu: the boards listed in the sidebar, in order; the rest go under \"more\" there. Only what you pass changes.",
                 json!({"type": "object", "properties": {
                     "board": {"type": "string", "description": "The board to open (a name from list_boards)"},
                     "filter": {"type": "array", "items": {"type": "string"}, "description": "Tags a card must all have to be shown; [] shows everything"},
@@ -1923,6 +1926,7 @@ impl Plugin for TasksPlugin {
                     }},
                     "panel_width": {"type": "number", "description": "How wide the open task's panel is, 300 to 600 points, e.g. 500; 380 is normal, 0 resets"},
                     "card_notes": {"type": "boolean", "description": "Show the first sentence of the newest note on every card"},
+                    "done_sound": {"type": "boolean", "description": "Play a soft click when the person drops a card in done"},
                     "menu": {"type": "array", "items": {"type": "string"}, "description": "The boards to list under Tasks in the sidebar, in this order, e.g. [\"Web\", \"Garden\"]; every other board goes under \"more\" there, nothing is deleted"},
                     "menu_folded": {"type": "boolean", "description": "Fold the sidebar's list of boards away (true) or show it (false)"},
                     "folded_height": {"type": "object", "description": "How much of done shows while it is folded, 80 to 5000 points, e.g. {\"done\": 400}; 0 resets", "properties": {
@@ -3071,11 +3075,13 @@ impl TasksPlugin {
                             .into())
                     }
                 };
-                let card_notes = match a.get("card_notes") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::Bool(on)) => Some(*on),
-                    Some(_) => return Err("`card_notes` must be true or false".into()),
+                let on_off = |name: &str| match a.get(name) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::Bool(on)) => Ok(Some(*on)),
+                    Some(_) => Err(format!("`{name}` must be true or false")),
                 };
+                let card_notes = on_off("card_notes")?;
+                let done_sound = on_off("done_sound")?;
                 let panel = match a.get("panel_width") {
                     None | Some(Value::Null) => None,
                     Some(w) => match w.as_f64().map(|w| w as f32) {
@@ -3092,11 +3098,7 @@ impl TasksPlugin {
                     },
                 };
                 let menu = self.menu_for_agent(&a)?;
-                let menu_folded = match a.get("menu_folded") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::Bool(on)) => Some(*on),
-                    Some(_) => return Err("`menu_folded` must be true or false".into()),
-                };
+                let menu_folded = on_off("menu_folded")?;
                 self.view.update(|v| {
                     if let Some(menu) = menu {
                         v.menu = menu;
@@ -3109,6 +3111,9 @@ impl TasksPlugin {
                     }
                     if let Some(on) = card_notes {
                         v.hide_card_notes = !on;
+                    }
+                    if let Some(on) = done_sound {
+                        v.done_sound = on;
                     }
                     if let Some(f) = filter {
                         v.filter = f;
@@ -4536,6 +4541,21 @@ mod tests {
         // Only the open board's tasks count.
         assert_eq!(hidden(json!({"board": "Shop", "filter": ["api"]})), 2);
         assert_eq!(hidden(json!({"filter": []})), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-256: silent until someone turns it on.
+    #[test]
+    fn the_sound_in_done_is_off_until_it_is_turned_on() {
+        let (dir, mut p) = crate::safety_ui::tests::plugin("done-sound");
+        let mut set = |a: Value| p.call_tool("set_board_view", a);
+        assert_eq!(set(json!({})).unwrap()["done_sound"], false);
+        assert_eq!(
+            set(json!({"done_sound": true})).unwrap()["done_sound"],
+            true
+        );
+        assert_eq!(set(json!({})).unwrap()["done_sound"], true);
+        assert!(set(json!({"done_sound": "on"})).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

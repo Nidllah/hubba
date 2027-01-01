@@ -4,7 +4,7 @@
 use hubba_core::egui::{self, Rect};
 use hubba_core::theme::Palette;
 
-use crate::model::{Board, Note, Priority, Status};
+use crate::model::{tag_key, Board, Note, Priority, Status};
 use crate::view::View;
 use crate::TasksPlugin;
 
@@ -73,6 +73,8 @@ impl Default for ExampleBoard {
     fn default() -> Self {
         let view = View {
             board: Some(BOARD.to_owned()),
+            // Everything in Done was seen: no line there.
+            done_seen: [(tag_key(BOARD), i64::MAX)].into(),
             ..View::default()
         };
         let board = garden();
