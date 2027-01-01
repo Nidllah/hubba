@@ -60,6 +60,51 @@ fn names_fit(window: f32) -> bool {
     window - PAGE >= NARROWEST
 }
 
+/// The rows between the logo and what is at the sidebar's bottom (Settings, the version).
+/// They scroll when a low window has no room for them all.
+#[derive(Default)]
+pub struct Rows {
+    /// How high the bottom was in the last frame.
+    foot: f32,
+    /// They didn't all fit in the last frame.
+    scrolls: bool,
+}
+
+impl Rows {
+    /// Draw them. Returns where they end.
+    pub fn show(&mut self, ui: &mut egui::Ui, rows: impl FnOnce(&mut egui::Ui)) -> f32 {
+        let gap = ui.spacing().item_spacing.y;
+        let room = (ui.available_height() - self.foot - gap).max(80.0);
+        let around = ui.clip_rect();
+        let list = egui::ScrollArea::vertical()
+            .id_salt("hubba-sidebar-rows")
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                // Nothing to cut off: a row's shadow may go outside, as it does elsewhere.
+                if !self.scrolls {
+                    ui.set_clip_rect(around);
+                }
+                rows(ui);
+                hubba_core::focus::follow(ui);
+            });
+        let scrolls = list.content_size.y > room + 0.5;
+        if scrolls != self.scrolls {
+            self.scrolls = scrolls;
+            ui.ctx().request_repaint();
+        }
+        ui.cursor().top()
+    }
+
+    /// Where the bottom was drawn.
+    pub fn foot(&mut self, ctx: &egui::Context, rect: Rect) {
+        if (self.foot - rect.height()).abs() > 0.5 {
+            self.foot = rect.height();
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// What the person did with the edge.
 pub enum Edge {
     Still,

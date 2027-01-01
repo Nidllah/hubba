@@ -973,8 +973,8 @@ pub fn empty_button(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-/// The bin at the bottom of the board picker: grey until the mouse is on it. It is there
-/// and not in the "···" next to the title, because it has the tasks of all boards.
+/// The bin under the boards in the sidebar: grey until the mouse is on it. It is there and
+/// not in a board's menu, because it has the tasks of all boards.
 pub fn trash_icon(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Response {
     let id = ui.next_auto_id();
     let r = ui.ctx().read_response(id);

@@ -185,6 +185,22 @@ pub enum NavStatus {
     Waiting(u32),
 }
 
+/// The list a plugin keeps under its row in the sidebar: see [`Plugin::nav_list`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavList {
+    /// Put away with the arrow on the plugin's row, on every page.
+    pub folded: bool,
+}
+
+/// How [`Plugin::nav_list_ui`] is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavListLook {
+    /// The sidebar has only icons: a few letters for each row, its name on hover.
+    pub icons: bool,
+    /// The plugin's page is the one shown, so what is open there is lit in the list.
+    pub on_page: bool,
+}
+
 /// Something to tell the person while they don't look at hubba: see
 /// [`Plugin::take_notice`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -287,6 +303,24 @@ pub trait Plugin {
     /// The number of [`NavStatus::Waiting`] was clicked: show the next thing that waits.
     /// The app has already switched to this plugin's page.
     fn next_waiting(&mut self) {}
+
+    /// A list of its own under the plugin's row in the sidebar (Tasks: the boards), on
+    /// every page. While it is unfolded, the number of [`NavStatus::Waiting`] isn't on the
+    /// plugin's row: the list says where it belongs. Asked every frame.
+    fn nav_list(&self) -> Option<NavList> {
+        None
+    }
+
+    /// The arrow on the plugin's row was clicked: fold the list away or show it, and
+    /// remember it.
+    fn fold_nav_list(&mut self, _folded: bool) {}
+
+    /// Draw the unfolded list. Rows look like the app's own with [`crate::theme::nav_back`],
+    /// [`crate::theme::nav_color`] and [`crate::theme::nav_font`]. Returns `true` when the
+    /// app should show the plugin's page (something in the list was opened).
+    fn nav_list_ui(&mut self, _ui: &mut egui::Ui, _look: NavListLook) -> bool {
+        false
+    }
 
     /// Something new that waits for the person, once. Asked after every
     /// [`Self::refresh`]. The app shows it as a quiet notification, but only while the

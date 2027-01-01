@@ -78,9 +78,12 @@ impl TasksPlugin {
         Ref::map(self.waiting.now.borrow(), |(_, all)| all)
     }
 
-    pub(crate) fn open_next_question(&mut self) {
+    /// The next question on `only` that board, or on any, the open one first.
+    pub(crate) fn open_next_question(&mut self, only: Option<&str>) {
         let board = self.view.get().board.clone();
-        let q = next(&self.questions(), self.ui.selected, board.as_deref()).cloned();
+        let mut all = self.questions().clone();
+        all.retain(|q| only.is_none_or(|b| q.board == b));
+        let q = next(&all, self.ui.selected, board.as_deref()).cloned();
         if let Some(q) = q {
             self.open_on_its_board(q.id, q.board);
         }

@@ -253,6 +253,26 @@ pub fn hard_shadow(p: &Palette, rect: Rect) -> egui::Shape {
     }
 }
 
+/// The sign for settings of the thing beside it: two sliders. (The cog is hubba's Settings.)
+pub fn sliders(painter: &Painter, center: egui::Pos2, color: Color32) {
+    const KNOB: f32 = 2.2;
+    let stroke = Stroke::new(1.5, color);
+    for (y, knob) in [(-3.5, 1.5), (3.5, -2.5)] {
+        let at = center + vec2(knob, y);
+        painter.circle_stroke(at, KNOB, stroke);
+        painter.hline(center.x - 7.5..=at.x - KNOB, at.y, stroke);
+        painter.hline(at.x + KNOB..=center.x + 7.5, at.y, stroke);
+    }
+}
+
+/// An arrowhead that shows or hides what is under a row: down when it is shown (`open`), to
+/// the right when it isn't.
+pub fn chevron(painter: &Painter, center: egui::Pos2, open: bool, color: Color32) {
+    let ends = [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)];
+    let ends = ends.map(|v| center + if open { v } else { vec2(v.y, v.x) });
+    painter.line(ends.to_vec(), Stroke::new(1.6, color));
+}
+
 /// The colour for the text of a "···" button. Call [`more_dots`] after adding it.
 pub fn more_text(p: &Palette, color: Color32) -> Color32 {
     if p.style.coloured {

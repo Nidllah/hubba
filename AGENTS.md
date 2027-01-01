@@ -112,6 +112,7 @@ plugins/tasks/         The first plugin: a task board
   src/view.rs            Tag filter + column sort on this computer (view.json)
   src/ui.rs              The board UI (coloured tags, filter, sort, drag, copy for Claude)
   src/board_ui.rs        "New board" and "Board settings": name, tags (rename, colour), delete
+  src/nav_ui.rs          The boards in the sidebar: open, drag, hide under "more", rename there
   src/glide.rs           Cards glide to a new place and glow, also when an AI moved them
   src/presets_ui.rs      "Tag presets": sets of tags for boards, opened from Board settings
   src/actions.rs         What the search bar can do here: new task, move the open one…
@@ -395,6 +396,7 @@ cargo run -- tools        # see its agent tools
 | `id`, `name`, `icon` | always | `id` is permanent (folder name, tool prefix) |
 | `description` | Settings page | one sentence |
 | `nav_status` | every frame | sidebar look: `Idle` grey, `Active(n)` faint green + n dashes, `Attention` "!", `Waiting(n)` the number of things that wait for the person's answer (the only count there), which also puts an orange dot on the tray icon |
+| `nav_list`, `fold_nav_list`, `nav_list_ui` | every frame / the arrow is clicked / every frame while unfolded | a list of the plugin's own under its row in the sidebar (the boards). Draw rows with `theme::nav_back`, `nav_color` and `nav_font`, also for the sidebar with only icons (`look.icons`); return `true` to show the plugin's page |
 | `next_waiting` | the number of `Waiting` is clicked | show the next thing that waits |
 | `take_notice` / `notice_clicked` | after every `refresh` / a click on it | something new that waits for the person, once: a quiet notification while they are not in hubba's window, never over full screen |
 | `tray_note` | every frame | one short sentence the person must notice even with the window hidden ("Laptop is controlling this computer"): the tray icon gets a dot, the sentence is its tooltip. Read a field, don't compute |

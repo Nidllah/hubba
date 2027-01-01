@@ -183,8 +183,8 @@ again.
 - **Your data stays on your computer**, as plain JSON files (`hubba where` shows the
   folder). Old versions are kept in a `.history` folder, so nothing is lost by mistake:
   hourly for the last day, daily for two weeks and weekly for eight, compressed. A task
-  board goes back to one with ··· → Older versions. Any other file by hand: quit hubba,
-  unpack the `.json.gz` (7-Zip, `gunzip`) and replace the file with it.
+  board goes back to one with a right-click on its name → Older versions. Any other file by
+  hand: quit hubba, unpack the `.json.gz` (7-Zip, `gunzip`) and replace the file with it.
 - **Sync between your own computers** over wifi, for any plugin that wants it.
 - **Tray icon**: closing the window keeps hubba running in the background.
 

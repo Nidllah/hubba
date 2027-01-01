@@ -8,7 +8,7 @@ use super::look::{
 };
 use super::style::{
     Author, ColumnHead, Count, Label, Nav, Note, OpenCard, OpenNumber, Search, SideEdge, Statuses,
-    Style, Tag, TitleStart,
+    Style, Tag,
 };
 use super::{hex, GlassLook, Ink};
 
@@ -99,7 +99,6 @@ fn palette(_: Color32) -> Palette {
         nav_on: hex(0x492C31),
         nav_on_text: accent,
         side: hex(0x2A1D22),
-        title_start: accent,
         high: warning,
         note: NoteColors {
             fill: [hex(0x39282E); 2],
@@ -164,7 +163,6 @@ fn palette(_: Color32) -> Palette {
             search: Search::Outline(hex(0x64494A)),
             side: SideEdge::Double(hex(0x846359)),
             tear_line: Some(hex(0x84635B)),
-            title_start: TitleStart::Italic,
             title_spacing: -0.3,
             coloured: true,
             ..Style::PLAIN

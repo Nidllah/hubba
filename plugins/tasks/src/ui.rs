@@ -59,12 +59,10 @@ pub struct UiState {
     pub archive_only: Option<Status>,
     /// The open board's older versions are shown instead of its columns (T-178).
     pub versions: Option<crate::versions_ui::Versions>,
-    /// Board picker: search text, and a board being renamed (old name, new name).
-    board_search: String,
-    /// All boards are listed in it, not only the last ones used (T-270).
-    all_boards: bool,
-    renaming: Option<(String, String)>,
-    board_error: Option<String>,
+    /// A board being renamed, in the title or in the sidebar.
+    pub(crate) renaming: Option<Renaming>,
+    /// What is written in "Find a board…" under "more" in the sidebar.
+    pub(crate) board_search: String,
     /// The "New board" and "Board settings" windows (T-144), when open.
     pub new_board: Option<crate::board_ui::NewBoard>,
     pub board_settings: Option<crate::board_ui::BoardSettings>,
@@ -580,13 +578,11 @@ fn header(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         need += 60.0;
     }
     let beside = ui.horizontal(|ui| {
-        if plugin.ui.renaming.is_some() {
-            rename_field(plugin, ui, p);
+        let renaming = plugin.ui.renaming.as_ref();
+        if renaming.is_some_and(|r| !r.listed) && !plugin.ui.safety.trash_open {
+            rename_field(plugin, ui, p, None);
         } else {
-            board_picker(plugin, ui, p);
-            if !plugin.ui.safety.trash_open {
-                board_menu(plugin, ui, p);
-            }
+            title(plugin, ui, p);
         }
         let beside = ui.available_width() >= need;
         if beside {
@@ -670,32 +666,10 @@ pub(crate) fn example(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette, 
     if new_task {
         header(plugin, ui, p);
     } else {
-        ui.horizontal(|ui| {
-            board_picker(plugin, ui, p);
-            board_menu(plugin, ui, p);
-        });
+        ui.horizontal(|ui| title(plugin, ui, p));
     }
     ui.add_space(12.0);
     board(plugin, ui, p);
-}
-
-/// "Tasks: hubba · Archive ⏷". A name too long for the window is cut short.
-fn board_title(ui: &egui::Ui, p: &Palette, board: &str, page: &str) -> egui::WidgetText {
-    let title = |name: &str| theme::page_title(ui, p, "Tasks:", &format!("{name}{page} ⏷"));
-    // Room for the "···" and the space around the title.
-    let room = ui.available_width() - 70.0;
-    let fits = |t: egui::WidgetText| {
-        let wrap = Some(egui::TextWrapMode::Extend);
-        let galley = t.into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Button);
-        galley.size().x <= room
-    };
-    let mut name = board.to_owned();
-    while !fits(title(&name)) && name.chars().count() > 4 {
-        name.truncate(name.trim_end_matches('…').trim_end().len());
-        name.pop();
-        name.push('…');
-    }
-    title(&name)
 }
 
 /// The way back from the trash, the archive and older versions.
@@ -703,263 +677,85 @@ pub(crate) fn back_link(ui: &mut egui::Ui, p: &Palette) -> bool {
     theme::text_button(ui, "Back to the board", p.size.item, theme::Tone::Link).clicked()
 }
 
-/// The page title, "Tasks: hubba ▾": click to switch board (each board is its own
-/// workspace) or make a new one. Renaming and deleting are in the "···" next to it.
-fn board_picker(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    let current = plugin.view.get().board.clone();
-    let title: egui::WidgetText = match &current {
-        _ if plugin.ui.safety.trash_open => theme::page_title(ui, p, "Tasks:", "Trash ⏷"),
-        Some(b) => {
-            let page = if plugin.ui.archive_open {
-                " · Archive"
-            } else if plugin.ui.versions.is_some() {
-                " · Older versions"
-            } else {
-                ""
-            };
-            board_title(ui, p, b, page)
-        }
-        // No board yet (no tasks either): the first task makes this one.
-        None => board_title(ui, p, DEFAULT_BOARD, ""),
-    };
-    let btn = ui
-        .add(
-            egui::Button::new(title)
-                .frame_when_inactive(false)
-                .corner_radius(p.corner.button),
-        )
-        .on_hover_text("Switch board")
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if btn.clicked() {
-        plugin.ui.board_search.clear();
-        plugin.ui.all_boards = false;
-    }
-    let mut picked = None;
-    let under = btn.rect.bottom();
-    egui::Popup::menu(&btn)
-        .id(picker_id())
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| picked = picker_menu(plugin, ui, p, under));
-    plugin.ui.board_error = None;
-    match picked {
-        Some(Picked::Board(b)) => plugin.go_to_board(b),
-        Some(Picked::New) => {
-            let first = plugin.board().presets().first().map(|p| p.name.clone());
-            plugin.ui.new_board = Some(crate::board_ui::NewBoard::new(first));
-        }
-        Some(Picked::Trash) => {
-            plugin.ui.safety.trash_open = true;
-            plugin.ui.archive_open = false;
-            plugin.ui.versions = None;
-            plugin.ui.selected = None;
-        }
-        None => return,
-    }
-    plugin.ui.board_search.clear();
-    egui::Popup::close_id(ui.ctx(), picker_id());
-}
-
-fn picker_id() -> egui::Id {
-    egui::Id::unique("hubba-tasks-board-picker")
-}
-
-/// What was clicked in the board picker.
-enum Picked {
-    Board(String),
-    New,
-    Trash,
-}
-
-/// How many boards the picker shows before "2 more" is pressed (T-270).
-const RECENT_SHOWN: usize = 3;
-
-/// Which boards the picker lists, of `others` (all but the one on screen, the last used
-/// first), and how many are behind the arrow. One alone is listed instead of the arrow.
-fn listed(others: usize, all: bool) -> (usize, usize) {
-    if all || others <= RECENT_SHOWN + 1 {
-        (others, 0)
-    } else {
-        (RECENT_SHOWN, others - RECENT_SHOWN)
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn picker_lists_the_last_boards() {
-    assert_eq!(listed(0, false), (0, 0));
-    assert_eq!(listed(3, false), (3, 0));
-    assert_eq!(
-        listed(4, false),
-        (4, 0),
-        "one more is no reason for an arrow"
-    );
-    assert_eq!(listed(5, false), (3, 2));
-    assert_eq!(listed(5, true), (5, 0));
-}
-
-/// The board picker's menu (T-270): the boards used last, the rest behind an arrow, and
-/// "New board" and the trash at the bottom. `under` = where the title ends.
-fn picker_menu(
-    plugin: &mut TasksPlugin,
-    ui: &mut egui::Ui,
-    p: &Palette,
-    under: f32,
-) -> Option<Picked> {
-    // egui's menus squeeze buttons to 2 px of side padding, which put the selected board's
-    // name right on the edge of its pill (T-67). Give every row and the field the same
-    // inset so their text lines up.
-    ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
-    ui.spacing_mut().item_spacing.y = 2.0;
-    let mut picked = None;
-    let st = &mut plugin.ui;
-    let store = plugin.store.get();
-    let view = plugin.view.get();
-    let open = view.board.as_deref().map(tag_key);
-    let is_open = |name: &str| open.as_deref() == Some(tag_key(name).as_str());
-    let names = store.board_list().iter().map(|b| b.name.clone()).collect();
-    // The open board first: it is the one opened last.
-    let names: Vec<String> = view.by_recent(names);
-    let questions = store.questions();
-    let waits = |name: &str| questions.iter().filter(|q| q.board == name).count();
-    // The numbers of what waits stand in a column of their own.
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let painter = ui.painter().clone();
-    let wide = |text: String, font: &egui::FontId| {
-        let text = painter.layout_no_wrap(text, font.clone(), p.muted);
-        text.size().x
-    };
-    let count = |name: &str| store.board_counts(name).0;
-    let number = |name: &str| wide(count(name).to_string(), &font);
-    let widest = names.iter().map(|b| number(b)).fold(0.0, f32::max);
-    let private = |name: &str| store.find_board(name).is_some_and(|b| b.private);
-    let label = |name: &str| format!("{name}{}", if private(name) { "  🔒" } else { "" });
-    // As wide as the longest name needs, also of the boards behind the arrow: the menu
-    // doesn't change its width when they are shown.
-    let bold = p.bold_font(font.size);
-    let longest = names.iter().map(|b| wide(label(b), &bold));
-    let longest = longest.fold(0.0, f32::max);
-    let waiting_width = theme::waiting_count_size(p, 1).x;
-    let need = longest + widest + waiting_width + 2.0 * PICKER_PAD + 28.0;
-    ui.set_width(need.clamp(236.0, 300.0));
-
-    // On another page (trash, archive…) the open board is a way back, so it is listed.
-    let elsewhere = st.safety.trash_open || st.archive_open || st.versions.is_some();
-    let with_open = elsewhere || names.len() < 2;
-    let others = names.len().saturating_sub(1);
-    let (shown, hidden) = listed(others, st.all_boards);
-    let many = listed(others, false).1 > 0;
-    if many {
+/// The page's title: the open board's name, which is clicked to rename it, and the button
+/// with what else can be done to the board (T-273). The boards are in the sidebar.
+fn title(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
+    let text = |s: &str| RichText::new(s).size(p.size.page).title(p).color(p.bold);
+    // As high as the button, and its text where the button's is.
+    let plain = |ui: &mut egui::Ui, text: RichText| {
         ui.add(
-            TextEdit::singleline(&mut st.board_search)
-                .hint_text("Find board…")
-                .margin(egui::vec2(PICKER_PAD, 5.0))
-                .desired_width(f32::INFINITY),
-        );
-        ui.add_space(4.0);
+            egui::Button::new(text)
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
+                .sense(Sense::hover()),
+        )
+    };
+    if plugin.ui.safety.trash_open {
+        plain(ui, text("Trash"));
+        return;
     }
-    let q = st.board_search.trim().to_lowercase();
-    let list: Vec<&String> = if many && !q.is_empty() {
-        let found = |b: &&String| b.to_lowercase().contains(&q);
-        names.iter().filter(found).collect()
+    let Some(name) = plugin.view.get().board.clone() else {
+        // No board yet (no tasks either): the first task makes this one.
+        plain(ui, text(DEFAULT_BOARD));
+        return;
+    };
+    let page = if plugin.ui.archive_open {
+        "· Archive"
+    } else if plugin.ui.versions.is_some() {
+        "· Older versions"
     } else {
-        let rest = names.iter().filter(|b| !is_open(b)).take(shown);
-        let first = names.iter().filter(|b| is_open(b));
-        let first = first.filter(|_| with_open || (many && st.all_boards));
-        first.chain(rest).collect()
+        ""
     };
-    // A row with the count of what waits, and then `n`, which is `less` narrower than the
-    // widest number.
-    let waiting_row = |ui: &mut egui::Ui, b: egui::Button<'_>, waiting: usize, n, less: f32| {
-        let n: RichText = n;
-        let id = egui::IdSalt::new("waiting");
-        let size = theme::waiting_count_size(p, waiting);
-        // No higher than the text, so every row is as high as the others.
-        let place = egui::Atom::custom(id, egui::vec2(size.x + 4.0 + less, 1.0));
-        let r = b.right_text((place, n)).atom_ui(ui);
-        if let Some(at) = r.rect(id) {
-            let center = at.left_center() + egui::vec2(size.x / 2.0, 0.0);
-            theme::waiting_count(ui.painter(), p, center, waiting, 0.0);
-        }
-        r.response.on_hover_text(waiting_text(waiting))
+    let after = RichText::new(page).size(p.size.page).title(p);
+    let after = after.color(theme::soft(p.muted, p.detail.nav));
+    let wide = |t: &RichText| {
+        let wrap = Some(egui::TextWrapMode::Extend);
+        let style = egui::TextStyle::Button;
+        let galley = egui::WidgetText::from(t.clone()).into_galley(ui, wrap, f32::INFINITY, style);
+        galley.size().x
     };
-    let row = |ui: &mut egui::Ui, name: &str| {
-        let on = is_open(name) && !elsewhere;
-        let text = RichText::new(label(name)).bold(p);
-        let less = widest - number(name);
-        let n = RichText::new(count(name).to_string()).color(p.muted);
-        let b = egui::Button::selectable(on, text).truncate();
-        let r = match waits(name) {
-            0 => ui.add(b.right_text(n)),
-            w => waiting_row(ui, b, w, n, less),
-        };
-        r.on_hover_cursor(egui::CursorIcon::PointingHand)
-    };
-    // Below the list: the arrow, the line, the bottom row and the menu's own edge. The list
-    // scrolls when the window is too low for all boards; the rest stays in place.
-    let below = if many { 100.0 } else { 65.0 };
-    let top = if many { 45.0 } else { 10.0 };
-    let room = ui.ctx().content_rect().bottom() - under - top - below;
-    egui::ScrollArea::vertical()
-        .max_height(room.max(96.0))
-        .show(ui, |ui| {
-            for b in list.iter().copied() {
-                if row(ui, b).clicked() {
-                    picked = Some(Picked::Board(b.clone()));
-                }
-            }
-            if names.is_empty() {
-                // Made with the first task, but already the one that is open.
-                let _ = row(ui, DEFAULT_BOARD);
-            } else if list.is_empty() {
-                let none = RichText::new("No board with that name").color(p.muted);
-                ui.horizontal(|ui| {
-                    ui.add_space(PICKER_PAD);
-                    ui.label(none.size(p.size.note));
-                });
-            }
-            hubba_core::focus::follow(ui);
-        });
-    if many && q.is_empty() {
-        let text = if hidden > 0 {
-            format!("⏷  {hidden} more")
-        } else {
-            "⏶  Fewer".to_owned()
-        };
-        let text = RichText::new(text).size(p.size.note).color(p.muted);
-        let b = egui::Button::new(text)
-            .frame_when_inactive(false)
-            .min_size(egui::vec2(ui.available_width(), 0.0));
-        // What waits on a board that isn't listed must not go unseen.
-        let behind = names.iter().filter(|b| !list.contains(b) && !is_open(b));
-        let r = match behind.map(|b| waits(b)).sum() {
-            0 => ui.add(b),
-            w => waiting_row(ui, b, w, RichText::new(""), widest),
-        };
-        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            st.all_boards = !st.all_boards;
-        }
+    // A name too long for the window is cut short. Room for the button and around the name:
+    let mut room = ui.available_width() - 70.0;
+    if !page.is_empty() {
+        room -= wide(&after) + 30.0;
     }
-    ui.add(egui::Separator::default().spacing(6.0));
-    ui.horizontal(|ui| {
-        let part = |s: &str| RichText::new(s).size(p.size.note).color(p.accent);
-        let new = theme::icon_row(part("+"), part("New board")).frame_when_inactive(false);
-        if (ui.add(new).on_hover_cursor(egui::CursorIcon::PointingHand))
-            .on_hover_text("Make a new board: a name, tags to start with, and who works on it")
-            .clicked()
-        {
-            picked = Some(Picked::New);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let n = store.trash_len(now_unix());
-            if crate::safety_ui::trash_icon(ui, p, n, st.safety.trash_open).clicked() {
-                picked = Some(Picked::Trash);
-            }
-        });
+    let mut short = name.clone();
+    while wide(&text(&short)) > room && short.chars().count() > 4 {
+        short.truncate(short.trim_end_matches('…').trim_end().len());
+        short.pop();
+        short.push('…');
+    }
+    let button = egui::Button::new(text(&short))
+        .frame_when_inactive(false)
+        .corner_radius(p.corner.button);
+    let r = ui
+        .add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let tip = if short == name {
+        "Click to rename".to_owned()
+    } else {
+        format!("{name}\nClick to rename")
+    };
+    let r = r.on_hover_text(tip);
+    if r.clicked() {
+        start_renaming(plugin, &name, false);
+    }
+    let mut picked = None;
+    r.context_menu(|ui| picked = board_menu(plugin, ui, p, &name, false));
+    if !page.is_empty() {
+        // The room inside the name's button is space enough between them.
+        ui.add_space(-ui.spacing().item_spacing.x - ui.spacing().button_padding.x);
+        plain(ui, after);
+    }
+    let size = egui::vec2(30.0, 30.0);
+    let b = theme::sign_button(ui, p, size, "Board menu", theme::sliders)
+        .on_hover_text("Rename the board, its settings, older versions, or delete it");
+    egui::Popup::menu(&b).show(|ui| {
+        picked = board_menu(plugin, ui, p, &name, false).or(picked);
     });
-    if let Some(err) = &st.board_error {
-        ui.label(RichText::new(err).size(p.size.small).color(p.warning));
+    if let Some(picked) = picked {
+        picked.run(plugin, &name, false);
     }
-    picked
 }
 
 impl TasksPlugin {
@@ -974,141 +770,194 @@ impl TasksPlugin {
     }
 }
 
-/// "···" next to the board's name (T-142): rename or delete the open board.
-fn board_menu(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    let Some(name) = plugin.view.get().board.clone() else {
-        return;
+/// What can be done to a board, in the menu of its name ([`board_menu`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardPick {
+    Rename,
+    /// Put it under "more" in the sidebar.
+    Hide,
+    Settings,
+    Versions,
+    Delete,
+}
+
+impl BoardPick {
+    /// Do it to `board`. `listed`: picked in the sidebar's list, where there is room to
+    /// write a new name.
+    pub(crate) fn run(self, plugin: &mut TasksPlugin, board: &str, listed: bool) {
+        match self {
+            Self::Rename => start_renaming(plugin, board, listed),
+            Self::Hide => plugin.view.update(|v| v.menu.hide(&tag_key(board))),
+            Self::Settings => {
+                plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(board));
+            }
+            Self::Versions => {
+                plugin.go_to_board(board.to_owned());
+                crate::versions_ui::open(plugin);
+            }
+            Self::Delete => {
+                let board = crate::safety_ui::Removal::Board(board.to_owned());
+                plugin.ui.safety.request(board);
+            }
+        }
+    }
+}
+
+/// The rows of a board's menu: behind the button beside its name, and a right-click on the
+/// name there or in the sidebar (`listed`). Returns what was picked.
+pub(crate) fn board_menu(
+    plugin: &TasksPlugin,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: &str,
+    listed: bool,
+) -> Option<BoardPick> {
+    ui.set_min_width(190.0);
+    ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+    let last = plugin.board().board_list().len() < 2;
+    let mut picked = None;
+    let mut row = |ui: &mut egui::Ui, icon: &str, text: &str, tip: &str, pick| {
+        let r = ui.add(theme::icon_row(icon, text));
+        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let r = if tip.is_empty() {
+            r
+        } else {
+            r.on_hover_text(tip)
+        };
+        if r.clicked() {
+            picked = Some(pick);
+        }
     };
+    row(ui, "✎", "Rename board", "", BoardPick::Rename);
+    if listed && !last {
+        let tip = format!("{name} moves to the boards under \"more\"");
+        row(ui, "⏷", "Hide under More", &tip, BoardPick::Hide);
+    }
+    let tip = "Its name, its tags, and whether your AI can see it";
+    row(ui, "⚙", "Board settings…", tip, BoardPick::Settings);
+    let tip = "See the board as it was before, and take it back if something went wrong";
+    row(ui, "⟲", "Older versions…", tip, BoardPick::Versions);
+    ui.separator();
     let id = ui.next_auto_id();
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let color = if hovered { p.text } else { p.muted };
-    let b = ui
-        .add(
-            egui::Button::new(
-                RichText::new("···")
-                    .size(p.size.icon)
-                    .bold(p)
-                    .color(theme::more_text(p, color)),
-            )
-            .frame_when_inactive(false)
-            .corner_radius(p.corner.button)
-            .min_size(egui::vec2(30.0, 30.0)),
+    let color = p.danger.gamma_multiply(if hovered { 1.0 } else { 0.8 });
+    let del = ui
+        .add_enabled(
+            !last,
+            theme::icon_row(
+                RichText::new("🗑").color(color),
+                RichText::new("Delete board…").color(color),
+            ),
         )
-        .on_hover_text("Rename the board, its settings, older versions, or delete it")
+        .on_hover_text("The board and all its tasks go to the trash")
+        .on_disabled_hover_text("The last board can't be deleted (make another one first)")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    theme::more_dots(ui.painter(), p, b.rect, color);
-    let last = plugin.board().board_list().len() < 2;
-    egui::Popup::menu(&b).show(|ui| {
-        ui.set_min_width(190.0);
-        ui.spacing_mut().button_padding = egui::vec2(PICKER_PAD, 5.0);
-        if ui
-            .add(theme::icon_row("✎", "Rename board"))
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            plugin.ui.renaming = Some((name.clone(), name.clone()));
-            plugin.ui.board_error = None;
-            ui.close();
-        }
-        if ui
-            .add(theme::icon_row("⚙", "Board settings…"))
-            .on_hover_text("Its name, its tags, and whether your AI can see it")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            plugin.ui.board_settings = Some(crate::board_ui::BoardSettings::new(&name));
-            ui.close();
-        }
-        if ui
-            .add(theme::icon_row("⟲", "Older versions…"))
-            .on_hover_text(
-                "See the board as it was before, and take it back if something went wrong",
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            crate::versions_ui::open(plugin);
-            ui.close();
-        }
-        ui.separator();
-        let id = ui.next_auto_id();
-        let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-        let red = p.danger;
-        let color = if hovered {
-            red
-        } else {
-            red.gamma_multiply(0.8)
-        };
-        let del = ui
-            .add_enabled(
-                !last,
-                theme::icon_row(
-                    RichText::new("🗑").color(color),
-                    RichText::new("Delete board…").color(color),
-                ),
-            )
-            .on_hover_text("The board and all its tasks go to the trash")
-            .on_disabled_hover_text("The last board can't be deleted (make another one first)")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if del.clicked() {
-            plugin
-                .ui
-                .safety
-                .request(crate::safety_ui::Removal::Board(name.clone()));
-            ui.close();
-        }
+    if del.clicked() {
+        picked = Some(BoardPick::Delete);
+    }
+    if picked.is_some() {
+        ui.close();
+    }
+    picked
+}
+
+/// A board's name while it is being written anew.
+pub(crate) struct Renaming {
+    old: String,
+    new: String,
+    /// In the sidebar's list, not in the title.
+    listed: bool,
+    error: Option<String>,
+}
+
+impl Renaming {
+    /// Is this board's row in the sidebar the field?
+    pub(crate) fn in_list(&self, board: &str) -> bool {
+        self.listed && self.old == board
+    }
+}
+
+fn start_renaming(plugin: &mut TasksPlugin, board: &str, listed: bool) {
+    if !listed {
+        plugin.go_to_board(board.to_owned());
+    }
+    plugin.ui.renaming = Some(Renaming {
+        old: board.to_owned(),
+        new: board.to_owned(),
+        listed,
+        error: None,
     });
 }
 
-/// The board's name as a text field while it is renamed (from the "···" menu): saved on
-/// Enter or a click elsewhere, Esc or an empty name keeps the old one.
-fn rename_field(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
-    let Some((old, mut new)) = plugin.ui.renaming.take() else {
+/// The board's name as a text field while it is renamed: saved on Enter or a click
+/// elsewhere, Esc or an empty name keeps the old one. In the sidebar's list it fills `row`.
+pub(crate) fn rename_field(
+    plugin: &mut TasksPlugin,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    row: Option<egui::Rect>,
+) {
+    let Some(mut st) = plugin.ui.renaming.take() else {
         return;
     };
-    let e = ui.add(
-        TextEdit::singleline(&mut new)
-            .font(egui::FontId::proportional(p.size.big))
-            .margin(egui::vec2(8.0, 3.0))
-            .desired_width(260.0),
-    );
-    if e.changed() {
-        plugin.ui.board_error = None;
-    }
-    if let Some(err) = &plugin.ui.board_error {
-        ui.label(RichText::new(err).size(p.size.small).color(p.warning));
+    let id = egui::Id::unique("hubba-tasks-rename-board");
+    let text = st.new.clone();
+    let field = TextEdit::singleline(&mut st.new).id(id);
+    let e = if let Some(row) = row {
+        let font = egui::FontId::proportional(p.size.nav);
+        let high = ui.fonts_mut(|f| f.row_height(&font));
+        let pad = egui::vec2(crate::nav_ui::TEXT, ((row.height() - high) / 2.0).floor());
+        ui.put(row, field.font(font).margin(pad).min_size(row.size()))
     } else {
-        ui.label(
-            RichText::new("Esc to undo")
-                .size(p.size.small)
-                .color(p.muted),
-        );
+        // Its text is where the name was, and it grows with what is written.
+        let font = p.title_font(p.size.page);
+        let pad = ui.spacing().button_padding;
+        let text = ui.painter().layout_no_wrap(text, font.clone(), p.text);
+        let most = (ui.available_width() - 110.0).max(160.0);
+        let width = (text.size().x + 40.0).clamp(260.0_f32.min(most), most);
+        ui.add(field.font(font).margin(pad).desired_width(width))
+    };
+    if e.changed() {
+        st.error = None;
+    }
+    let small = |s: &str, color| RichText::new(s).size(p.size.small).color(color);
+    match (&st.error, row) {
+        (Some(err), None) => _ = ui.label(small(err, p.warning)),
+        (None, None) => _ = ui.label(small("Esc to undo", p.muted)),
+        // No room beside it there.
+        (Some(err), Some(_)) => e.show_tooltip_ui(|ui| _ = ui.label(small(err, p.warning))),
+        (None, Some(_)) => {}
     }
     match edit::left(&e) {
         None => {
             if !e.has_focus() {
                 e.request_focus();
+                // All of it is marked: a new name can be written at once.
+                let all = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(st.new.chars().count()),
+                );
+                if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ui.ctx(), id);
+                }
             }
-            plugin.ui.renaming = Some((old, new));
+            plugin.ui.renaming = Some(st);
         }
-        Some(Left::Esc) => plugin.ui.board_error = None,
-        Some(how) => match crate::board_ui::rename_board(plugin, &old, &new) {
-            Ok(_) => plugin.ui.board_error = None,
+        Some(Left::Esc) => {}
+        Some(how) => match crate::board_ui::rename_board(plugin, &st.old, &st.new) {
+            Ok(_) => {}
             Err(err) if how == Left::Enter => {
-                plugin.ui.board_error = Some(err);
-                plugin.ui.renaming = Some((old, new));
+                st.error = Some(err);
+                plugin.ui.renaming = Some(st);
                 e.request_focus();
             }
             Err(err) => {
-                plugin.ui.board_error = None;
                 crate::safety_ui::notice(plugin, ui.ctx(), format!("Not renamed: {err}"));
             }
         },
     }
 }
-
-/// Side padding of rows in the board picker (T-67).
-const PICKER_PAD: f32 = 8.0;
 
 /// Something the person did on the board this frame, applied after drawing.
 pub(crate) enum Action {

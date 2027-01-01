@@ -1,6 +1,6 @@
 //! The two board windows (T-144): "New board" (a name, what tags it starts with, and
 //! who works on it) and "Board settings" (its name, its tags, who works on it, and
-//! deleting it). Board settings opens from the "···" next to the board's name and from
+//! deleting it). Board settings opens from the menu of the board's name and from
 //! the ⚙ by a task's tags. A click on a tag there renames or recolours it (T-174).
 
 use hubba_core::edit::{self, Left};

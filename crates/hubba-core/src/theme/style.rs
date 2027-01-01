@@ -31,7 +31,6 @@ pub struct Style {
     pub hard_shadow: Option<Color32>,
     /// Cards in Done have no box, only a line under them.
     pub done_unboxed: bool,
-    pub title_start: TitleStart,
     /// "HIGH" instead of "High".
     pub loud_high: bool,
     /// Extra room between the letters of a title, in points (negative = less).
@@ -61,7 +60,6 @@ impl Style {
         tear_line: None,
         hard_shadow: None,
         done_unboxed: false,
-        title_start: TitleStart::Quiet,
         loud_high: false,
         title_spacing: 0.0,
         coloured: false,
@@ -206,16 +204,6 @@ pub enum Author {
     Italic,
     /// As if gone over with a marker pen of this colour.
     Marked(Color32),
-}
-
-/// The first word of a page's title when something follows it ("Tasks:").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TitleStart {
-    /// In the text font, so the name after it stands out.
-    Quiet,
-    Italic,
-    /// In the same font as the rest.
-    Title,
 }
 
 /// The search field at the top.

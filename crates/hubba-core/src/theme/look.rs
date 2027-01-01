@@ -130,7 +130,7 @@ pub struct Details {
     pub labels: f32,
     /// "Medium" and "Low" ("High" is never toned down).
     pub priority: f32,
-    /// Pages in the sidebar you are not on, and the "Tasks:" before a board's name.
+    /// Pages in the sidebar you are not on, and what follows a board's name in a title.
     pub nav: f32,
     /// Buttons and hints in the task panel.
     pub panel: f32,
@@ -223,8 +223,6 @@ pub struct Palette {
     pub nav_on_text: Color32,
     /// The panel with the open task.
     pub side: Color32,
-    /// The first word of a page's title when something follows it ("Tasks:").
-    pub title_start: Color32,
     /// "High", and the label behind it (transparent = none).
     pub high: Color32,
     pub high_fill: Color32,
@@ -404,7 +402,7 @@ pub struct Fonts {
     pub bold: Option<Font>,
     /// Titles of the cards on the board.
     pub card: Option<Font>,
-    /// Text with a voice of its own: who wrote a note, "Tasks:" before a board's name.
+    /// Text with a voice of its own: who wrote a note.
     pub italic: Option<Font>,
     /// Buttons, tags and the sidebar.
     pub label: Option<Font>,
@@ -544,7 +542,6 @@ impl Palette {
             nav_on: hex(0x232834),
             nav_on_text: hex(0xe8eaf0),
             side: hex(0x0f1115),
-            title_start: Color32::WHITE,
             high: warning,
             high_fill: Color32::TRANSPARENT,
             note: NoteColors {
@@ -610,7 +607,6 @@ impl Palette {
             nav_on: hex(0xe6e9ef),
             nav_on_text: hex(0x161a22),
             side: hex(0xf6f7f9),
-            title_start: Color32::BLACK,
             high: warning,
             note: NoteColors {
                 fill: [hex(0xeef0f4); 2],
