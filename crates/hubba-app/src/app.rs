@@ -126,6 +126,13 @@ enum Place {
     Settings(SettingsSection),
 }
 
+/// Along the places in the history.
+#[derive(Clone, Copy)]
+enum Way {
+    Back,
+    Forward,
+}
+
 struct Hit {
     does: Does,
     /// The sign in front of it.
@@ -244,6 +251,9 @@ pub struct HubApp {
     /// Why "Uninstall hubba…" couldn't open its window, if it couldn't.
     uninstall_error: Option<String>,
     history: crate::history::History<Place>,
+    /// Back or forward was pressed, and when: it waits until a text field that was being
+    /// edited is saved.
+    going: Option<(Way, Instant)>,
     /// The settings generation whose keyboard shortcuts the window listens to.
     shortcuts_for: Option<u64>,
     /// The command that gets new keys in Settings > Shortcuts, if any.
@@ -387,6 +397,7 @@ impl HubApp {
             manager: hubba_wasm::manage::Manager::new(&ctx),
             uninstall_error: None,
             history: crate::history::History::default(),
+            going: None,
             shortcuts_for: None,
             editing_shortcut: None,
             hide_frames: 0,
@@ -1092,8 +1103,11 @@ impl HubApp {
     fn can_show(&self, place: &Place) -> bool {
         match place {
             Place::Settings(_) => true,
-            Place::Plugin(id, _) => {
-                self.settings.get().is_enabled(id) && !self.crashed.contains_key(id)
+            Place::Plugin(id, location) => {
+                let plugin = self.plugins.iter().find(|p| p.id() == *id);
+                self.settings.get().is_enabled(id)
+                    && !self.crashed.contains_key(id)
+                    && plugin.is_some_and(|p| p.has_location(location))
             }
         }
     }
@@ -1147,13 +1161,25 @@ impl HubApp {
         };
         let back = clicked(back_btn) || shortcuts::pressed(ctx, &BACK);
         let forward = clicked(fwd_btn) || shortcuts::pressed(ctx, &FORWARD);
+        if back || forward {
+            let way = if back { Way::Back } else { Way::Forward };
+            self.going = Some((way, Instant::now()));
+        }
+        let Some((way, since)) = self.going else {
+            return;
+        };
+        // What is being written is saved first, where it belongs.
+        if !hubba_core::edit::leave(ctx) {
+            if since.elapsed() > Duration::from_secs(2) {
+                self.going = None; // a field that won't let go, or a button held down
+            }
+            return;
+        }
+        self.going = None;
         let mut history = std::mem::take(&mut self.history);
-        let place = if back {
-            history.back(|p| self.can_show(p))
-        } else if forward {
-            history.forward(|p| self.can_show(p))
-        } else {
-            None
+        let place = match way {
+            Way::Back => history.back(|p| self.can_show(p)),
+            Way::Forward => history.forward(|p| self.can_show(p)),
         };
         self.history = history;
         if let Some(place) = place {

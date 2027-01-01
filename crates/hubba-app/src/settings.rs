@@ -111,7 +111,7 @@ pub struct Settings {
     /// Closing the window keeps hubba running in the tray (devices and sync keep working).
     /// Off: closing the window quits hubba.
     pub close_to_tray: bool,
-    /// Which mouse button goes back to the previous page (T-71).
+    /// Which mouse button goes back to the previous page, board or task (T-71).
     pub back_button: MouseButton,
     /// Which mouse button goes forward again.
     pub forward_button: MouseButton,

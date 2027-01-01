@@ -175,7 +175,8 @@ mod tests {
     }
 
     fn open(p: &TasksPlugin) -> (String, String) {
-        (p.view.get().board.clone().unwrap(), p.location())
+        let task = p.ui.selected.and_then(|id| p.board().get(id));
+        (p.view.get().board.clone().unwrap(), task.unwrap().key())
     }
 
     #[test]
