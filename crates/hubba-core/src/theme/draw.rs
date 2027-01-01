@@ -265,6 +265,34 @@ pub fn sliders(painter: &Painter, center: egui::Pos2, color: Color32) {
     }
 }
 
+/// The trash: a bin in thin lines, like the other signs in the sidebar.
+pub fn bin(painter: &Painter, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    let at = |x: f32, y: f32| center + vec2(x, y);
+    painter.hline(center.x - 6.0..=center.x + 6.0, center.y - 4.0, stroke);
+    let handle = [(-2.3, -4.0), (-2.3, -6.3), (2.3, -6.3), (2.3, -4.0)];
+    painter.line(handle.map(|(x, y)| at(x, y)).to_vec(), stroke);
+    let can = [(-4.6, -4.0), (-4.0, 6.5), (4.0, 6.5), (4.6, -4.0)];
+    painter.line(can.map(|(x, y)| at(x, y)).to_vec(), stroke);
+    for x in [-1.4, 1.4] {
+        painter.vline(center.x + x, center.y - 1.2..=center.y + 3.8, stroke);
+    }
+}
+
+/// Private: a closed padlock in thin lines, 9 points wide.
+pub fn lock(painter: &Painter, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    let body = Rect::from_min_max(center + vec2(-4.5, -0.8), center + vec2(4.5, 5.2));
+    painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Middle);
+    let mut bow = vec![center + vec2(-2.7, -0.8)];
+    bow.extend((0..=8).map(|i| {
+        let turn = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+        center + vec2(0.0, -3.0) + 2.7 * vec2(turn.cos(), turn.sin())
+    }));
+    bow.push(center + vec2(2.7, -0.8));
+    painter.line(bow, stroke);
+}
+
 /// An arrowhead that shows or hides what is under a row: down when it is shown (`open`), to
 /// the right when it isn't.
 pub fn chevron(painter: &Painter, center: egui::Pos2, open: bool, color: Color32) {

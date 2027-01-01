@@ -181,7 +181,7 @@ fn paint(
     ui: &egui::Ui,
     p: &Palette,
     row: Rect,
-    text: &str,
+    (text, lock): (&str, bool),
     (on, hot): (bool, bool),
     end: f32,
 ) -> bool {
@@ -191,17 +191,33 @@ fn paint(
     }
     let color = theme::nav_color(p, on, hot);
     let font = theme::nav_font(p, p.size.nav, on);
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(row.width() - TEXT - end);
+    let place = row.with_min_x(row.left() + TEXT);
+    let place = place.with_max_x(row.right() - end);
+    write_name(ui, place, (text, lock), font, color)
+}
+
+/// A name, with a padlock after it if the board is private. Returns whether all of it fit.
+fn write_name(
+    ui: &egui::Ui,
+    place: Rect,
+    (name, lock): (&str, bool),
+    font: FontId,
+    color: egui::Color32,
+) -> bool {
+    /// From the name to the middle of the padlock, and to its end.
+    const LOCK: (f32, f32) = (14.0, 19.0);
+    let room = place.width() - if lock { LOCK.1 } else { 0.0 };
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let text = ui.painter().layout_job(job);
-    let at = row.left_center() + egui::vec2(TEXT, -text.size().y / 2.0);
+    let at = place.left_center() - egui::vec2(0.0, text.size().y / 2.0);
+    if lock {
+        let center = place.left_center() + egui::vec2(text.size().x + LOCK.0, -0.5);
+        theme::lock(ui.painter(), center, color);
+    }
     let fits = !text.elided;
     ui.painter().galley(at, text, color);
     fits
-}
-
-fn label(e: &Entry) -> String {
-    format!("{}{}", e.name, if e.private { "  🔒" } else { "" })
 }
 
 /// For a screen reader, and for tests.
@@ -239,7 +255,7 @@ fn board_row(
     named(ui, &r, e.open, &e.name);
     let hot = r.hovered() || r.context_menu_opened();
     let (count, end) = count_place(p, rect, e.waiting);
-    let fits = paint(ui, p, rect, &label(e), (e.open, hot), end);
+    let fits = paint(ui, p, rect, (&e.name, e.private), (e.open, hot), end);
     waiting(ui, p, e, count, rect.height(), act);
     let r = if r.dragged() {
         r
@@ -369,7 +385,7 @@ fn more_row(
         icon_count(rect)
     } else {
         let (count, end) = count_place(p, rect, waits);
-        paint(ui, p, rect, &name, (on, hot), end);
+        paint(ui, p, rect, (&name, false), (on, hot), end);
         count
     };
     if waits > 0 {
@@ -486,11 +502,9 @@ fn more_entry(ui: &mut egui::Ui, p: &Palette, e: &Entry, act: &mut Option<Act>) 
     }
     let color = if hot || e.open { p.text } else { p.nav_text };
     let font = theme::nav_font(p, p.size.nav, e.open);
-    let mut job = egui::text::LayoutJob::simple_singleline(label(e), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 10.0 - end);
-    let text = ui.painter().layout_job(job);
-    let at = rect.left_center() + egui::vec2(10.0, -text.size().y / 2.0);
-    ui.painter().galley(at, text, color);
+    let place = rect.with_min_x(rect.left() + 10.0);
+    let place = place.with_max_x(rect.right() - end);
+    write_name(ui, place, (&e.name, e.private), font, color);
     waiting(ui, p, e, count, rect.height(), act);
     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         *act = Some(Act::Open(e.name.clone()));
@@ -507,7 +521,8 @@ fn foot(
     on_page: bool,
     act: &mut Option<Act>,
 ) {
-    const BIN: f32 = 34.0;
+    /// Its middle is right under the arrow that folds the list.
+    const BIN: f32 = 30.0;
     let (rect, r) = place(ui, Sense::hover());
     let new = rect.with_max_x(rect.right() - BIN);
     let r = ui.interact(new, r.id.with("new"), Sense::click());
@@ -541,22 +556,35 @@ fn foot(
         *act = Some(Act::New);
     }
     let bin = rect.with_min_x(new.right());
-    let layout = egui::Layout::right_to_left(egui::Align::Center);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(bin).layout(layout), |ui| {
-        trash(plugin, ui, p, on_page, act);
-    });
+    let r = ui.interact(bin, r.id.with("trash"), Sense::click());
+    trash(plugin, ui, p, bin, r, on_page, act);
 }
 
+/// The trash is here and not in a board's menu, because it has the tasks of all boards.
 fn trash(
     plugin: &TasksPlugin,
-    ui: &mut egui::Ui,
+    ui: &egui::Ui,
     p: &Palette,
+    rect: Rect,
+    r: Response,
     on_page: bool,
     act: &mut Option<Act>,
 ) {
     let n = plugin.store.get().trash_len(now_unix());
-    let open = on_page && plugin.ui.safety.trash_open;
-    if crate::safety_ui::trash_icon(ui, p, n, open).clicked() {
+    let on = on_page && plugin.ui.safety.trash_open;
+    named(ui, &r, on, "Trash");
+    let hot = r.hovered() || r.has_focus();
+    theme::nav_back(ui.painter(), p, rect, p.corner.nav.into(), (on, hot), false);
+    theme::bin(ui.painter(), rect.center(), theme::nav_color(p, on, hot));
+    let tip = match n {
+        0 => "Trash: empty".to_owned(),
+        1 => "Trash: 1 deleted task, kept for 30 days".to_owned(),
+        n => format!("Trash: {n} deleted tasks, kept for 30 days"),
+    };
+    let r = r
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    if r.clicked() {
         *act = Some(Act::Trash);
     }
 }
@@ -610,9 +638,8 @@ fn foot_icons(
     if r.clicked() {
         *act = Some(Act::New);
     }
-    let size = egui::vec2(38.0, 26.0);
-    let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
-    ui.allocate_ui_with_layout(size, layout, |ui| trash(plugin, ui, p, on_page, act));
+    let (rect, r) = icon_place(ui, Sense::click());
+    trash(plugin, ui, p, rect, r, on_page, act);
 }
 
 #[cfg(test)]

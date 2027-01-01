@@ -1019,25 +1019,6 @@ pub fn empty_button(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-/// The bin under the boards in the sidebar: grey until the mouse is on it. It is there and
-/// not in a board's menu, because it has the tasks of all boards.
-pub fn trash_icon(ui: &mut egui::Ui, p: &Palette, n: usize, on: bool) -> egui::Response {
-    let id = ui.next_auto_id();
-    let r = ui.ctx().read_response(id);
-    let hovered = r.is_some_and(|r| r.hovered() || r.has_focus());
-    let c = if hovered || on { p.danger } else { p.muted };
-    let icon = egui::Button::selectable(on, RichText::new("🗑").size(p.size.item).color(c));
-    let r = ui.add(icon.frame_when_inactive(on).corner_radius(p.corner.button));
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "Trash"));
-    let tip = match n {
-        0 => "Trash: empty".to_owned(),
-        1 => "Trash: 1 deleted task, kept for 30 days".to_owned(),
-        n => format!("Trash: {n} deleted tasks, kept for 30 days"),
-    };
-    r.on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
