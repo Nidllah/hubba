@@ -121,7 +121,9 @@ jobs:
       # where there is no display): crossing over and back, grabs let go.
       - name: X11 input tests
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p hubba-devices --lib input
+        # noreset: otherwise Xvfb starts over each time a test leaves it, and cuts off the next
+        # one if that connects in the meantime.
+        run: xvfb-run -a -s "-screen 0 1280x800x24 -noreset" cargo test -p hubba-devices --lib input
 
   # The program as it is shipped, next to the tests: whole-program optimization takes longer
   # than all of them.
