@@ -94,9 +94,21 @@ pub struct Glide {
     heights: [f32; 3],
     shrinking: [Option<(f64, f32)>; 3],
     flights: Vec<Flight>,
+    /// A card its column scrolls to when it is drawn next.
+    reveal: Option<u64>,
 }
 
 impl Glide {
+    /// Bring this card into view: the person just made it.
+    pub fn reveal(&mut self, id: u64) {
+        self.reveal = Some(id);
+    }
+
+    /// Is this the card to scroll to? Only says so once.
+    pub fn revealed(&mut self, id: u64) -> bool {
+        self.reveal.take_if(|r| *r == id).is_some()
+    }
+
     /// Call before the board is drawn. `data`, `view`: numbers that change when the tasks
     /// change, and when what is shown of them does.
     pub fn begin(&mut self, ctx: &Context, board: &Board, data: u64, view: &View, view_nr: u64) {

@@ -21,6 +21,8 @@ pub(crate) struct Quick {
     pointed: bool,
     /// The suggestion chosen with the arrow keys, and the text it was chosen for.
     chosen: Option<(String, usize)>,
+    /// A task was just made with Enter: no hint over it while the next one is written.
+    again: bool,
 }
 
 const HINT: &str = "Add #tags and !high as you type";
@@ -80,8 +82,16 @@ pub(crate) fn field(
     }
     let mut line = quick::read(plugin.board(), open.as_deref(), &text);
     if (add || left == Some(Left::Enter)) && !line.title.is_empty() {
+        let elsewhere = line.board.clone().filter(|_| line.elsewhere);
         let id = plugin.store.update(|b| quick::create(b, line));
-        plugin.ui.selected = Some(id);
+        if add {
+            plugin.ui.selected = Some(id);
+        } else {
+            // The next one can be written right away (T-249).
+            edit.request_focus();
+            plugin.ui.quick.again = true;
+            crate::ui::made(plugin, &ctx, id, elsewhere);
+        }
         return;
     }
     // Only tags so far: what is typed stays, for a title to be added.
@@ -89,7 +99,9 @@ pub(crate) fn field(
         edit.request_focus();
     }
 
-    if edit.has_focus() || quick.pointed {
+    quick.again &= edit.has_focus();
+    let hint = !quick.again || !text.trim().is_empty();
+    if (edit.has_focus() || quick.pointed) && hint {
         if edit.changed() {
             offers = find(plugin.board(), &text);
         }
@@ -385,8 +397,29 @@ pub(crate) mod tests {
         assert_eq!(t.title, "Slow photos");
         assert_eq!(t.tags, ["Web", "bug"]);
         assert_eq!(t.priority, Priority::High);
-        assert_eq!(w.plugin.ui.selected, Some(t.id));
         assert_eq!(w.plugin.ui.new_title, "");
+        assert_eq!(w.plugin.ui.selected, None, "it isn't in the way");
+    }
+
+    /// T-249: Enter saves and the next one can be written; only the button opens it.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text, see hubba-core's edit.rs
+    fn several_tasks_can_be_written_in_a_row() {
+        let mut w = Window::new("quick-row");
+        crate::ui::start_new_task(&w.ctx);
+        w.frame(vec![]);
+        for title in ["Call Eva", "Book a room"] {
+            w.frame(vec![Event::Text(title.into())]);
+            w.key(Key::Enter);
+        }
+        let titles: Vec<_> = (w.plugin.board().tasks.iter().skip(2))
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Call Eva", "Book a room"]);
+        assert_eq!(w.plugin.ui.selected, None);
+        // Nothing written: Enter makes nothing.
+        w.key(Key::Enter);
+        assert_eq!(w.plugin.board().tasks.len(), 4);
     }
 
     #[test]
