@@ -640,32 +640,6 @@ pub fn text_button_first(ui: &mut Ui, text: &str, size: f32, tone: Tone) -> egui
     r
 }
 
-/// A small round "?" next to a heading (T-70). Grey at rest; on hover (or while its
-/// explanation is shown) it turns accent and gets a pointing hand. Toggle your own
-/// "show the explanation" flag when it is clicked.
-pub fn help_dot(ui: &mut Ui, open: bool) -> egui::Response {
-    let p = palette(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-    let lit = open || resp.hovered();
-    let c = rect.center();
-    let colour = if lit { p.accent } else { p.muted };
-    let fill = if open {
-        p.accent.gamma_multiply(0.15)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter()
-        .circle(c, 7.5, fill, egui::Stroke::new(1.0, colour));
-    ui.painter().text(
-        c,
-        egui::Align2::CENTER_CENTER,
-        "?",
-        egui::FontId::proportional(p.size.fine),
-        colour,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// A row of a menu with an icon. Every icon takes the same room, so the texts line up.
 pub fn icon_row<'a>(icon: impl Into<RichText>, text: impl Into<RichText>) -> egui::Button<'a> {
     use egui::AtomExt as _;

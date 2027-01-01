@@ -46,6 +46,8 @@ pub struct UiState {
     card_rects: Vec<(String, Rect)>,
     address: String,
     show_address: bool,
+    /// "Add a device" was clicked: show what was found, also while that is nothing.
+    adding: bool,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
     /// The device being paired, until the person is done with [`paired_dialog`].
@@ -63,10 +65,8 @@ pub struct UiState {
     link_sent: Option<(String, String, u64)>,
     /// "Add a command" form: name and what to run.
     new_script: (String, String),
-    /// The "Advanced" fold in this computer's settings is open (T-70).
-    advanced_open: bool,
-    /// The "?" explanation next to "My commands" is shown.
-    commands_help: bool,
+    /// "My commands" in this computer's settings is unfolded.
+    commands_open: bool,
     /// "Refresh" was clicked: show that we're looking until then.
     searching_until: Option<Instant>,
     /// This computer's addresses on the network, and when they were read.
@@ -466,13 +466,6 @@ fn list(
             if b.clicked() {
                 st_ui.arrange_open = true;
             }
-            let n = ui
-                .button(RichText::new("Networks").size(p.size.row))
-                .on_hover_text("Which networks hubba may use")
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if n.clicked() {
-                st_ui.view = View::Networks;
-            }
         },
     );
     if let Some((id, name)) = &st.controlled_by {
@@ -531,13 +524,34 @@ fn list(
     transfers(ui, p, st, send);
 
     ui.add_space(14.0);
-    theme::section_label(ui, p, "Found on this network");
-    ui.add_space(4.0);
     let found: Vec<&DeviceView> = st.devices.iter().filter(|d| !d.paired).collect();
     let hiding = is_hiding(st);
+    // Everything is paired and nothing new is there: only a way to start.
+    let trusted = matches!(st.whereabouts(), Some((Whereabouts::Trusted, _)));
+    if trusted && found.is_empty() && !paired.is_empty() && !st_ui.adding {
+        ui.horizontal(|ui| {
+            let add = Button::new("+  Add a device");
+            if ui
+                .add(add)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                st_ui.adding = true;
+                send(Command::Rescan);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh_button(ui, p, st_ui, send);
+            });
+        });
+        return;
+    }
+    theme::section_label(ui, p, "Found on this network");
+    ui.add_space(4.0);
     if found.is_empty() {
         let text = match st.whereabouts() {
-            Some((Whereabouts::Trusted, _)) => "Looking for other computers running hubba…",
+            Some((Whereabouts::Trusted, _)) => {
+                "Looking… Open hubba on the other computer, and it shows up here."
+            }
             None => "This computer isn't on a network.",
             _ => "hubba is hiding, so it doesn't look for other computers here.",
         };
@@ -677,38 +691,53 @@ fn clickable_card(
     (rect, clicked)
 }
 
+/// The arrow at the end of a card: it can be opened (T-268).
+fn opens_arrow(ui: &mut egui::Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), Sense::hover());
+    theme::chevron(ui.painter(), rect.center(), false, p.muted);
+}
+
+/// The network this computer is on and what the person said about it, in a few words: a
+/// mark with its colour, and the text after it.
+fn network_in_short(p: &Palette, st: &Status) -> (Option<(&'static str, Color32)>, String) {
+    match st.whereabouts() {
+        Some((Whereabouts::Trusted, n)) => {
+            (Some(("✔", p.success)), format!("{}, trusted", n.label))
+        }
+        Some((Whereabouts::New, n)) => (Some(("?", p.warning)), format!("{}, new", n.label)),
+        Some((Whereabouts::NotTrusted, n)) => {
+            (Some(("✕", p.danger)), format!("{}, not trusted", n.label))
+        }
+        None => (None, "not on a network".into()),
+    }
+}
+
 fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut UiState) {
-    let addrs = st_ui.addresses();
     let dir = st.download_dir.display().to_string();
-    let mut open = false;
     let selected = st_ui.view == View::ThisComputer;
     let (_, clicked) = clickable_card(ui, p, p.sheet, selected, |ui| {
         ui.horizontal(|ui| {
             device_icon(ui, p, None);
             ui.vertical(|ui| {
                 name_row(ui, p, &st.my_name, st.battery);
-                let where_ = if addrs.is_empty() {
-                    "not on a network".to_string()
-                } else {
-                    addrs.clone()
-                };
-                ui.label(
-                    RichText::new(format!("{where_} · files go to {}", short_path(&dir)))
-                        .size(p.size.note)
-                        .color(p.muted),
-                )
-                .on_hover_text(&dir);
+                let font = egui::FontId::proportional(p.size.note);
+                let fmt = |color| egui::TextFormat::simple(font.clone(), color);
+                let mut line = egui::text::LayoutJob::default();
+                let (mark, place) = network_in_short(p, st);
+                if let Some((mark, color)) = mark {
+                    line.append(mark, 0.0, fmt(color));
+                    line.append(" ", 0.0, fmt(p.muted));
+                }
+                let files = format!("{place} · files go to {}", short_path(&dir));
+                line.append(&files, 0.0, fmt(p.muted));
+                ui.label(line).on_hover_text(&dir);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::text_button(ui, "⚙  Settings  ▸", p.size.note, theme::Tone::Quiet)
-                    .clicked()
-                {
-                    open = true;
-                }
+                opens_arrow(ui, p);
             });
         });
     });
-    if clicked || open {
+    if clicked {
         st_ui.view = View::ThisComputer;
     }
 }
@@ -754,14 +783,18 @@ fn paired_card(
                 }
             });
             let buttons = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(a) = more_menu(ui, p, d) {
-                    match a {
-                        More::Run(run) => run_or_ask(d, run, st_ui, send),
-                        More::OpenPanel => open = true,
-                        More::Browse => st_ui.open_folder(&d.id, String::new()),
+                opens_arrow(ui, p);
+                // Not reachable: nothing to press, so no dead buttons either.
+                if d.connected {
+                    if let Some(a) = more_menu(ui, p, d) {
+                        match a {
+                            More::Run(run) => run_or_ask(d, run, st_ui, send),
+                            More::OpenPanel => open = true,
+                            More::Browse => st_ui.open_folder(&d.id, String::new()),
+                        }
                     }
+                    quick_actions(ui, p, d, compact, send);
                 }
-                quick_actions(ui, p, d, compact, send);
                 ui.min_rect().left()
             });
             if let (Some(text), Some(line)) = (notice, line) {
@@ -1208,6 +1241,53 @@ fn row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, right: impl FnOn
     ui.add_space(8.0);
 }
 
+/// A row that opens something when clicked anywhere: a page, or (`open` says if it is)
+/// what belongs under it. `mark`: a sign with its colour before the grey text.
+fn opening_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    mark: Option<(&str, Color32)>,
+    help: &str,
+    open: bool,
+) -> bool {
+    let r = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        let hovered = ui.response().contains_pointer();
+        ui.add_space(8.0);
+        egui::Sides::new().shrink_left().wrap().show(
+            ui,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.label(title);
+                    let fmt = |color| {
+                        egui::TextFormat::simple(egui::FontId::proportional(p.size.small), color)
+                    };
+                    let mut line = egui::text::LayoutJob::default();
+                    if let Some((mark, color)) = mark {
+                        line.append(mark, 0.0, fmt(color));
+                        line.append(" ", 0.0, fmt(p.muted));
+                    }
+                    line.append(help, 0.0, fmt(p.muted));
+                    ui.label(line);
+                });
+            },
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+                let color = if hovered { p.accent } else { p.muted };
+                theme::chevron(ui.painter(), rect.center(), open, color);
+            },
+        );
+        // The room under a row comes from the whole of it here.
+        ui.add_space((8.0 - ui.spacing().item_spacing.y).max(0.0));
+    });
+    let what = || egui::WidgetInfo::labeled(egui::Role::Button, true, title);
+    r.response.widget_info(what);
+    r.response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
 /// A row with an on/off switch. Returns the new value when it was flipped.
 fn toggle_row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, on: bool) -> Option<bool> {
     let mut v = on;
@@ -1551,19 +1631,10 @@ fn this_computer_page(
                 }
             });
         }
-        let where_ = if addrs.is_empty() {
-            "none (not on a network?)"
-        } else {
-            addrs.as_str()
-        };
         ui.label(
-            RichText::new(format!(
-                "This computer · address {where_} · id {} · port {}",
-                crate::crypto::short_id(&st.my_id),
-                st.port
-            ))
-            .size(p.size.note)
-            .color(p.muted),
+            RichText::new("This computer")
+                .size(p.size.note)
+                .color(p.muted),
         );
     });
 
@@ -1572,7 +1643,7 @@ fn this_computer_page(
             ui,
             p,
             "Share clipboard automatically",
-            "Text you copy here can be pasted on your connected devices, and the other way round.",
+            "Copy here, paste on your other devices, and the other way round",
             st.clipboard_sync,
         ) {
             send(Command::SetClipboardSync(on));
@@ -1582,7 +1653,7 @@ fn this_computer_page(
             ui,
             p,
             "Notify me when something arrives",
-            "A file, or a clipboard sent with Send clipboard. Automatic sharing stays quiet.",
+            "Files, and clipboards sent by hand",
             st.notify_on_receive,
         ) {
             send(Command::SetNotifyOnReceive(on));
@@ -1601,25 +1672,37 @@ fn this_computer_page(
                 }
             }
         });
+        line(ui, p);
+        let (mark, place) = network_in_short(p, st);
+        if opening_row(ui, p, "Networks", mark, &place, false) {
+            st_ui.view = View::Networks;
+        }
+        line(ui, p);
+        let names: Vec<&str> = st.scripts.iter().map(|s| s.name.as_str()).collect();
+        let help = if names.is_empty() {
+            "Your own buttons on your other devices".to_owned()
+        } else {
+            names.join(", ")
+        };
+        if opening_row(ui, p, "My commands", None, &help, st_ui.commands_open) {
+            st_ui.commands_open = !st_ui.commands_open;
+        }
+        if st_ui.commands_open {
+            my_commands(ui, p, st, st_ui, send);
+        }
+        line(ui, p);
+        let help = "Type it on a device that can't find this one";
+        row(ui, p, "Address", help, |ui| {
+            let none = "not on a network";
+            ui.label(if addrs.is_empty() { none } else { &addrs })
+                .on_hover_text(format!(
+                    "id {} · port {}",
+                    crate::crypto::short_id(&st.my_id),
+                    st.port
+                ));
+        });
     });
 
-    ui.add_space(14.0);
-    let arrow = if st_ui.advanced_open { "▾" } else { "▸" };
-    if theme::text_button(
-        ui,
-        &format!("{arrow}  Advanced"),
-        p.size.body,
-        theme::Tone::Quiet,
-    )
-    .on_hover_text("Your own commands")
-    .clicked()
-    {
-        st_ui.advanced_open = !st_ui.advanced_open;
-    }
-    if st_ui.advanced_open {
-        ui.add_space(6.0);
-        my_commands(ui, p, st, st_ui, send);
-    }
     close
 }
 
@@ -1631,31 +1714,18 @@ fn my_commands(
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) {
-    ui.horizontal(|ui| {
-        theme::section_label(ui, p, "My commands");
-        if theme::help_dot(ui, st_ui.commands_help)
-            .on_hover_text("What are my commands?")
-            .clicked()
-        {
-            st_ui.commands_help = !st_ui.commands_help;
-        }
-    });
-    if st_ui.commands_help {
-        ui.add_space(2.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Your own commands for this computer, e.g. mute the sound or start an \
-                     app. Each one shows up as a button on your other devices' page for \
-                     this computer; pressing it runs the command here. Only the name is \
-                     sent, the command itself stays here.",
-                )
-                .size(p.size.note)
-                .color(p.muted),
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "For example mute the sound or start an app. Your other devices get them \
+                 in the menu next to Send clipboard, and they run here. Only the name is \
+                 sent, never the command.",
             )
-            .wrap(),
-        );
-    }
+            .size(p.size.note)
+            .color(p.muted),
+        )
+        .wrap(),
+    );
     ui.add_space(6.0);
     let mut remove = None;
     settings_box(ui, p, |ui| {
@@ -2170,7 +2240,11 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
                     ui.add(egui::Label::new(RichText::new(name).bold(p)).truncate());
                 },
             );
-            ui.label(RichText::new(state).color(p.muted));
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width() - 150.0, 20.0),
+                Layout::left_to_right(Align::Center),
+                |ui| ui.add(egui::Label::new(RichText::new(state).color(p.muted)).truncate()),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (fill, text) = if good {
                     (p.success.gamma_multiply(0.18), p.success)
@@ -2196,9 +2270,12 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
     paired.sort_by(|a, b| a.name.cmp(&b.name));
     for d in paired {
         let known = st.desk.get(&d.id).is_some_and(|x| !x.monitors.is_empty());
+        let there = format!("on {}, turn on \"Use the mouse and keyboard\"", d.name);
         let state = match (d.connected, known) {
             (_, false) => "screens not known yet: connect it once",
             _ if !st.desk.touches_another(&d.id) => "not next to any screen: drag it there",
+            // Only that device can let the mouse in: say where.
+            (true, true) if d.screen.is_none() => &there,
             (true, true) => "connected",
             (false, true) => "offline · stays where you put it",
         };
@@ -2386,6 +2463,7 @@ fn pairing_dialogs(
             Pairing::None => continue,
         };
         st_ui.pairing = Some(d.id.clone());
+        st_ui.adding = false;
         theme::Dialog::new(("hubba-pair", &d.id), 380.0).show(ui.ctx(), |ui| {
             let title = if incoming {
                 format!("Pair with {}?", d.name)
