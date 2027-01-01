@@ -516,7 +516,7 @@ mod tests {
         b.tasks[0].shorten_note(0, "Short.", "Claude").unwrap();
         let c = restore::compare(&b, &then, "Garden");
         assert_eq!(c.changed[0].fields, ["notes"]);
-        let before = restore::restore(&mut b, &then, "Garden");
+        let before = restore::restore(&mut b, &then, "Garden", None);
         assert_eq!(shown(&b)[0], LONG);
         restore::undo(&mut b, &before);
         assert_eq!(shown(&b)[0], "Short.");

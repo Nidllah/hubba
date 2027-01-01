@@ -990,6 +990,8 @@ pub(crate) enum Action {
     Archive(Vec<u64>),
     /// The person has answered what an AI asks on this task (T-241).
     Answered(u64),
+    /// Take only this task back to the older version shown (T-253).
+    Restore(u64),
     /// Move this task to another board (T-184).
     ToBoard(u64, String),
     /// Show the open board's archive.
@@ -1669,6 +1671,8 @@ fn board(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
                 }
             }),
             Action::ClearFilter => plugin.view.update(|v| v.filter.clear()),
+            // Only on the Older versions page, which does it itself.
+            Action::Restore(_) => {}
             Action::Sort(s, sort) => plugin.view.update(|v| v.set_sort(s, sort)),
             Action::Fold(s, c) => plugin.view.update(|v| v.set_collapsed(s, c)),
             Action::Aside(s, c) => plugin.view.update(|v| v.set_aside(s, c)),
@@ -1728,7 +1732,7 @@ pub(crate) fn set_priority(plugin: &mut TasksPlugin, id: u64, to: Priority) -> b
 pub(crate) struct CardInfo<'a> {
     pub selected: bool,
     pub conflict: bool,
-    /// Only there to look at: in an older version of the board (T-178), or a task being
+    /// Not a task on the board: in an older version of it (T-178), or a task being
     /// typed (T-200).
     pub old: bool,
     pub mark: Option<&'a Mark>,
@@ -1736,17 +1740,23 @@ pub(crate) struct CardInfo<'a> {
     pub glow: f32,
 }
 
-/// What restoring an older version does to a task, shown on its card (T-178).
+/// What restoring an older version does to a task, shown on its card (T-178). Such a card
+/// can be chosen, and restored alone (T-253).
 pub(crate) struct Mark {
     pub text: &'static str,
+    /// What changes, in full.
     pub details: String,
+    /// The same, short enough for the card.
+    pub brief: String,
+    /// The task's number in the older version.
+    pub was: u64,
 }
 
 /// Which board a list of cards is from.
 pub(crate) enum Kept<'a> {
     /// The open one: this column, with cards that glide when they are moved.
     Now(Status, &'a mut Glide),
-    /// An older version, only to look at, with these marks.
+    /// An older version, with these marks. Only marked cards can be clicked.
     Old(&'a HashMap<u64, Mark>),
 }
 
@@ -2233,7 +2243,7 @@ fn card_id(t: &Task) -> egui::Id {
     card_key(t.id)
 }
 
-fn card_key(task: u64) -> egui::Id {
+pub(crate) fn card_key(task: u64) -> egui::Id {
     egui::Id::unique(("hubba-task-card", task))
 }
 
@@ -2245,6 +2255,8 @@ pub(crate) struct CardParts {
     chips: Vec<(egui::Rect, String)>,
     /// "Answered", under an AI's question (T-241).
     answered: Option<egui::Rect>,
+    /// "Restore only this", on the chosen card of an older version (T-253).
+    restore: Option<egui::Rect>,
 }
 
 /// The number of the open task, on its card and in the panel, as the theme shows it.
@@ -2617,7 +2629,8 @@ fn card_body(
                 ui.label(RichText::new("⚠").color(p.warning))
                     .on_hover_text("Changed on two devices: open the task to choose");
             }
-            if !t.notes.is_empty() {
+            // Beside a mark there is no room for both counts.
+            if !t.notes.is_empty() && c.mark.is_none() {
                 ui.label(
                     RichText::new(format!("💬 {}", t.notes.len()))
                         .size(p.size.small)
@@ -2704,11 +2717,62 @@ fn card_body(
     let answered = (!c.old)
         .then(|| ui.with_layout(Layout::top_down(Align::Min), |ui| card_state(ui, p, t)))
         .and_then(|state| state.inner);
+    let restore = c.mark.and_then(|m| {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| card_mark(ui, p, t, c, m))
+            .inner
+    });
     CardParts {
         key,
         chips,
         answered,
+        restore,
     }
+}
+
+/// Under a marked card's tags: what would change on the task, and on the chosen card
+/// "Restore only this" (T-253). Returns where that is.
+fn card_mark(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    t: &Task,
+    c: CardInfo,
+    m: &Mark,
+) -> Option<egui::Rect> {
+    /// More than this ends with "…"; all of it shows when the mouse rests on the card.
+    const ROWS: usize = 3;
+    ui.add_space(2.0);
+    let color = if c.selected {
+        p.board.open_text.gamma_multiply(0.8)
+    } else {
+        p.muted
+    };
+    let font = egui::FontId::proportional(p.size.note);
+    let mut job = egui::text::LayoutJob::simple(m.brief.clone(), font, color, ui.available_width());
+    job.wrap.max_rows = ROWS;
+    let text = egui::Label::new(job).wrap();
+    ui.add(text.show_tooltip_when_elided(false)); // the card has one
+    if !c.selected {
+        return None;
+    }
+    let hover = card_id(t).with("restore-hover");
+    let hover = ui.data(|d| d.get_temp::<bool>(hover)).unwrap_or(false);
+    let text = p.on_accent(true);
+    let fill = if hover {
+        p.accent.lerp_to_gamma(text, 0.2)
+    } else {
+        p.accent
+    };
+    ui.add_space(4.0);
+    let button = Frame::new()
+        .fill(fill)
+        .corner_radius(p.corner.button)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            let label = RichText::new("Restore only this").size(p.size.note).bold(p);
+            ui.add(egui::Label::new(label.color(text)).extend());
+        });
+    ui.add_space(2.0);
+    Some(button.response.rect)
 }
 
 /// "‹  In progress 7  ›" above the board when it shows one column at a time: the
@@ -2771,7 +2835,7 @@ fn card_frame(
     hovered: bool,
     lifted: bool,
 ) -> Frame {
-    let selected = !lifted && (c.selected || c.mark.is_some());
+    let selected = !lifted && c.selected;
     let waiting = !c.old && t.waiting().is_some();
     let pad = card_size(p, t.priority).0;
     let done = t.status == Status::Done && !lifted;
@@ -2968,7 +3032,7 @@ fn card(
         .ctx()
         .data(|d| d.get_temp::<bool>(id.with("hover")))
         .unwrap_or(false)
-        && !c.old;
+        && (!c.old || c.mark.is_some());
     // Under the mouse everything on the card is in full colour.
     let clear = p.clear();
     let p = if hovered { &clear } else { p };
@@ -2986,8 +3050,7 @@ fn card(
     let (parts, rect) = card_face(ui, p, lk, board, view, t, c, hovered, opacity);
     if c.old {
         if let Some(m) = c.mark {
-            ui.interact(rect, id.with("old"), Sense::hover())
-                .on_hover_text(&m.details);
+            old_card_clicks(ui, t, m, rect, parts.restore, actions);
         }
         ui.add_space(2.0);
         return;
@@ -3139,6 +3202,37 @@ fn card(
         });
     }
     ui.add_space(2.0);
+}
+
+/// A marked card of an older version: a click chooses it or lets it go, and "Restore only
+/// this" on it does that (T-253).
+fn old_card_clicks(
+    ui: &egui::Ui,
+    t: &Task,
+    m: &Mark,
+    card: egui::Rect,
+    restore: Option<egui::Rect>,
+    actions: &mut Vec<Action>,
+) {
+    let id = card_id(t);
+    let resp = ui.interact(card, id.with("old"), Sense::click());
+    let button = restore.map(|r| ui.interact(r, id.with("restore"), Sense::click()));
+    let on_button = button.as_ref().is_some_and(egui::Response::hovered);
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(id.with("hover"), resp.hovered() || on_button);
+        d.insert_temp(id.with("restore-hover"), on_button);
+    });
+    if let Some(b) = button {
+        let tip = "Only this task goes back, the rest of the board stays. You can undo it";
+        let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if b.on_hover_text(tip).clicked() {
+            actions.push(Action::Restore(t.id));
+        }
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.on_hover_text(&m.details).clicked() {
+        actions.push(Action::Select(t.id));
+    }
 }
 
 /// One of several choices in a card's right-click menu (T-198); the current one has a dot.

@@ -1,6 +1,7 @@
 //! "Older versions" of a board in the window (T-178): pick a time on the left and see the
 //! whole board as it was then. Tasks that would come back or change are marked, and
-//! "Restore" does it (see [`crate::restore`]), with "Undo" afterwards.
+//! "Restore all" does it (see [`crate::restore`]), with "Undo" afterwards. Or click one of
+//! them and only that one goes back (T-253).
 
 use std::collections::HashMap;
 
@@ -11,7 +12,7 @@ use hubba_core::time::{days_ago, local_clock, local_datetime};
 
 use crate::model::{Board, Status, Task};
 use crate::restore::{self, Changed, Comparison};
-use crate::ui::Mark;
+use crate::ui::{Action, Mark};
 use crate::view::{place, View};
 use crate::TasksPlugin;
 
@@ -26,6 +27,10 @@ pub struct Versions {
     /// The picked one's place in `list`.
     picked: usize,
     shown: Option<Shown>,
+    /// The chosen card: its task's number in the picked version.
+    chosen: Option<u64>,
+    /// The board as it was last kept among the versions from here.
+    kept: Option<Board>,
 }
 
 /// The picked version, read and compared with the board today.
@@ -54,6 +59,8 @@ pub fn open(plugin: &mut TasksPlugin) {
         list,
         picked: 0,
         shown: None,
+        chosen: None,
+        kept: None,
     });
 }
 
@@ -106,11 +113,35 @@ fn summary(c: &Comparison) -> String {
         1 => " 1 newer task stays.".to_owned(),
         n => format!(" {n} newer tasks stay."),
     };
-    format!("{}.{newer}", parts.join(", "))
+    format!(
+        "{}.{newer} Click a task to restore only that one.",
+        parts.join(", ")
+    )
 }
 
-/// What changes on a task, one line each: "Status: Done → In progress".
-fn details(b: &Board, now: &Task, ch: &Changed) -> String {
+/// From the first line of `then` that isn't the same in `now`, on one line: what a long text
+/// that was changed far down goes back to.
+fn from_change(then: &str, now: &str) -> String {
+    let same = then
+        .lines()
+        .zip(now.lines())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let words = |skip: usize| {
+        let lines = then.lines().skip(skip).flat_map(str::split_whitespace);
+        lines.collect::<Vec<_>>().join(" ")
+    };
+    match words(same) {
+        // Only more was written since.
+        text if text.is_empty() => words(0),
+        text if same > 0 => format!("… {text}"),
+        text => text,
+    }
+}
+
+/// What changes on a task, one line each: "Status: Done → In progress". `brief`: for the
+/// card, where a long text starts at what is different.
+fn details(b: &Board, now: &Task, ch: &Changed, brief: bool) -> String {
     let then = &ch.then;
     let line = |f: &&str| match *f {
         "title" => format!("Title: “{}” → “{}”", now.title, then.title),
@@ -126,6 +157,10 @@ fn details(b: &Board, now: &Task, ch: &Changed) -> String {
             b.tags_text(&then.tags, &now.tags)
         ),
         "description" if then.description.trim().is_empty() => "Description: empty again".into(),
+        "description" if brief => {
+            let text = from_change(&then.description, &now.description);
+            format!("Description back to: {text}")
+        }
         "description" => {
             let mut text: String = then.description.chars().take(300).collect();
             if text.len() < then.description.len() {
@@ -138,7 +173,12 @@ fn details(b: &Board, now: &Task, ch: &Changed) -> String {
         "notes" => "Notes are shown as they were then, in full or shortened".into(),
         _ => "A removed picture comes back".into(),
     };
-    ch.fields.iter().map(line).collect::<Vec<_>>().join("\n")
+    let mut fields = ch.fields.clone();
+    if brief {
+        // The long one last: it may be cut off.
+        fields.sort_by_key(|f| *f == "description");
+    }
+    fields.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 impl Shown {
@@ -173,18 +213,26 @@ impl Shown {
         for t in &c.back {
             let mut t = t.clone();
             free += 1;
-            t.id = free;
+            let was = std::mem::replace(&mut t.id, free);
             let mark = Mark {
                 text: "Comes back",
                 details: "It was deleted since".into(),
+                brief: "It was deleted since".into(),
+                was,
             };
             self.marks.insert(t.id, mark);
             tasks.push(t);
         }
         for ch in &c.changed {
+            let text = |brief| {
+                now.get(ch.id)
+                    .map_or_default(|n| details(now, n, ch, brief))
+            };
             let mark = Mark {
                 text: "Changes back",
-                details: now.get(ch.id).map_or_default(|n| details(now, n, ch)),
+                details: text(false),
+                brief: text(true),
+                was: ch.was,
             };
             self.marks.insert(ch.id, mark);
             tasks.push(ch.then.clone());
@@ -218,6 +266,10 @@ impl Shown {
 enum Do {
     Pick(usize),
     Restore,
+    /// Choose this card, or let it go again: its task's number in the version.
+    Choose(u64),
+    /// Restore only this task.
+    RestoreOne(u64),
     /// Bring back a board that doesn't exist today.
     Board(String),
     Close,
@@ -268,7 +320,8 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(8.0);
         let status = *plugin.ui.shown_column();
         let size = ui.available_size();
-        column(ui, p, shown, &view, status, size);
+        let did = column(ui, p, shown, v.chosen, &view, status, size);
+        clicked = did.or(clicked);
     } else {
         let size = ui.available_size();
         ui.horizontal_top(|ui| {
@@ -279,7 +332,8 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
             let w = (size.x - LIST_W - gap * 3.0) / 3.0;
             let view = drawn_view(&v);
             for s in Status::ALL {
-                column(ui, p, shown, &view, s, egui::vec2(w, size.y));
+                let did = column(ui, p, shown, v.chosen, &view, s, egui::vec2(w, size.y));
+                clicked = did.or(clicked.take());
             }
         });
     }
@@ -287,14 +341,24 @@ pub fn page(plugin: &mut TasksPlugin, ui: &mut egui::Ui, p: &Palette) {
     match clicked {
         None => {}
         Some(Do::Close) => return,
-        Some(Do::Pick(i)) => v.picked = i,
+        Some(Do::Pick(i)) => {
+            v.picked = i;
+            v.chosen = None;
+        }
         Some(Do::Restore) => {
             let board = v.board.clone();
-            restore_board(plugin, ui.ctx(), &v, &board);
+            restore(plugin, ui.ctx(), &mut v, &board, None);
             return;
         }
+        Some(Do::Choose(was)) => v.chosen = (v.chosen != Some(was)).then_some(was),
+        Some(Do::RestoreOne(was)) => {
+            // The page stays: there may be more to bring back.
+            let board = v.board.clone();
+            restore(plugin, ui.ctx(), &mut v, &board, Some(was));
+            v.chosen = None;
+        }
         Some(Do::Board(name)) => {
-            restore_board(plugin, ui.ctx(), &v, &name);
+            restore(plugin, ui.ctx(), &mut v, &name, None);
         }
     }
     plugin.ui.versions = Some(v);
@@ -308,20 +372,50 @@ fn drawn_view(v: &Versions) -> View {
     }
 }
 
-fn restore_board(plugin: &mut TasksPlugin, ctx: &egui::Context, v: &Versions, board: &str) {
+/// Take `board` back to the version shown, or only the task that had the number `only` in it.
+fn restore(
+    plugin: &mut TasksPlugin,
+    ctx: &egui::Context,
+    v: &mut Versions,
+    board: &str,
+    only: Option<u64>,
+) {
     let Some(Shown { then: Ok(then), .. }) = &v.shown else {
         return;
     };
-    // Whatever happens, how the board is right now stays among the versions.
-    if let Err(e) = plugin.store.keep_version() {
-        eprintln!("hubba: could not keep the board as it is now: {e}");
+    // Nobody else saves between the copy and the change.
+    let held = plugin.store.hold();
+    // Whatever happens, how the board is right now stays among the versions. But not one more
+    // for each of ten tasks restored in a row: those would push out other recent versions.
+    let now = plugin.store.get();
+    let kept = only.is_some_and(|was| {
+        (v.kept.as_ref()).is_some_and(|kept| restore::is_kept(kept, now, then, was))
+    });
+    if !kept {
+        match plugin.store.keep_version() {
+            Ok(()) => v.kept = Some(plugin.store.get().clone()),
+            Err(e) => eprintln!("hubba: could not keep the board as it is now: {e}"),
+        }
     }
-    let before = plugin.store.update(|b| restore::restore(b, then, board));
+    let before = plugin
+        .store
+        .update(|b| restore::restore(b, then, board, only.as_ref().map(std::slice::from_ref)));
+    drop(held);
     plugin.ui.external_change = true;
-    let text = format!(
-        "“{board}” is back as it was {}",
-        when(v.list[v.picked].time)
-    );
+    let what = match only {
+        None => format!("“{board}”"),
+        Some(was) => {
+            let b = plugin.store.get();
+            let task = before.task().and_then(|id| b.get(id)).or(then.get(was));
+            task.map_or_default(Task::key)
+        }
+    };
+    if before.is_empty() {
+        // Someone else did it a moment ago.
+        crate::safety_ui::notice(plugin, ctx, format!("{what} is already as it was"));
+        return;
+    }
+    let text = format!("{what} is back as it was {}", when(v.list[v.picked].time));
     crate::safety_ui::restored(plugin, ctx, text, before);
 }
 
@@ -345,17 +439,23 @@ fn banner(ui: &mut egui::Ui, p: &Palette, v: &Versions, shown: &Shown) -> Option
                     .min_size(egui::vec2(0.0, 30.0))
             };
             let can = shown.then.is_ok() && !shown.changes.is_empty();
-            let restore = button(RichText::new("Restore").bold(p).color(p.on_accent(can)));
+            // A chosen card has the button in the strong colour.
+            let restore = if v.chosen.is_some() {
+                button(RichText::new("Restore all"))
+            } else {
+                let text = RichText::new("Restore all").bold(p);
+                button(text.color(p.on_accent(can))).filled(p, p.accent)
+            };
             if ui
-                .add_enabled(can, restore.filled(p, p.accent))
+                .add_enabled(can, restore)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Take the board back to this. You can undo it")
+                .on_hover_text("Take the whole board back to this. You can undo it")
                 .clicked()
             {
                 clicked = Some(Do::Restore);
             }
             if ui
-                .add(button(RichText::new("Cancel")))
+                .add(button(RichText::new("Back")))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Back to the board as it is now")
                 .clicked()
@@ -482,11 +582,17 @@ fn column(
     ui: &mut egui::Ui,
     p: &Palette,
     shown: &Shown,
+    chosen: Option<u64>,
     view: &View,
     status: Status,
     size: egui::Vec2,
-) {
+) -> Option<Do> {
     let cards = shown.column(status, view);
+    let mut marks = shown.marks.iter();
+    let chosen = marks
+        .find(|(_, m)| Some(m.was) == chosen)
+        .map(|(id, _)| *id);
+    let mut actions = Vec::new();
     let fill = p.board.columns[place(status)];
     panel(ui, p, fill, size, 12, |ui| {
         ui.horizontal(|ui| {
@@ -508,12 +614,18 @@ fn column(
                     &shown.preview,
                     view,
                     &cards,
-                    None,
+                    chosen,
                     crate::ui::Kept::Old(&shown.marks),
-                    &mut Vec::new(),
+                    &mut actions,
                 );
             });
     });
+    let was = |id: u64| shown.marks.get(&id).map(|m| m.was);
+    actions.into_iter().find_map(|a| match a {
+        Action::Select(id) => was(id).map(Do::Choose),
+        Action::Restore(id) => was(id).map(Do::RestoreOne),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -560,7 +672,7 @@ mod tests {
         let shown = p.ui.versions.as_ref().unwrap().shown.as_ref().unwrap();
         assert_eq!(
             summary(&shown.changes),
-            "1 task comes back, 1 changes back."
+            "1 task comes back, 1 changes back. Click a task to restore only that one."
         );
         let view = View::default();
         assert_eq!(shown.column(Status::Todo, &view).len(), 2);
@@ -600,12 +712,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// T-253: choose a card, press its button: that task goes back and the page stays.
+    #[test]
+    #[cfg_attr(miri, ignore)] // draws text
+    fn one_card_is_restored_and_undone() {
+        let dir = std::env::temp_dir().join(format!("hubba-one-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = TasksPlugin::new(&PluginContext::new(&dir));
+        p.call_tool("create_board", json!({"name": "Garden"}))
+            .unwrap();
+        for title in ["Water", "Seeds", "Share"] {
+            p.call_tool("create_task", json!({"title": title})).unwrap();
+        }
+        p.view.update(|v| v.board = Some("Garden".into()));
+        p.store.keep_version().unwrap();
+        p.store.update(|b| {
+            b.remove(1);
+            b.get_mut(2).unwrap().description = "gone wrong".into();
+            b.get_mut(3).unwrap().description = "gone wrong".into();
+        });
+        let ctx = egui::Context::default();
+        let click = |p: &mut TasksPlugin, pos| {
+            frame(p, &ctx, 1300.0, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let click = Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(p, &ctx, 1300.0, vec![click]);
+            }
+            frame(p, &ctx, 1300.0, vec![]);
+        };
+        let chosen = |p: &TasksPlugin| p.ui.versions.as_ref().unwrap().chosen;
+        open(&mut p);
+        let versions = p.ui.versions.as_ref().unwrap().list.len();
+        frame(&mut p, &ctx, 1300.0, vec![]);
+        frame(&mut p, &ctx, 1300.0, vec![]);
+
+        let place = |part: &str| {
+            let id = crate::ui::card_key(2).with(part);
+            ctx.read_response(id).map(|r| r.rect)
+        };
+        // A click on the card chooses it, another one lets it go.
+        let card = place("old").unwrap().center_top() + vec2(0.0, 30.0);
+        for now in [Some(2), None, Some(2)] {
+            click(&mut p, card);
+            assert_eq!(chosen(&p), now);
+        }
+        assert_eq!(p.board().get(2).unwrap().description, "gone wrong");
+        click(&mut p, place("restore").unwrap().center());
+        let back = |p: &TasksPlugin| p.board().get(2).unwrap().description.is_empty();
+        assert!(back(&p));
+        assert_eq!(chosen(&p), None);
+        assert!(p.board().get(1).is_none(), "the others are left alone");
+        assert_eq!(p.board().get(3).unwrap().description, "gone wrong");
+        let shown = p.ui.versions.as_ref().unwrap().shown.as_ref().unwrap();
+        assert_eq!(
+            (shown.changes.back.len(), shown.changes.changed.len()),
+            (1, 1)
+        );
+
+        // The next one in a row needs no copy of its own.
+        let kept = p.store.versions().len();
+        assert_eq!(kept, versions + 1);
+        let mut v = p.ui.versions.take().unwrap();
+        restore(&mut p, &ctx, &mut v, "Garden", Some(1));
+        assert!(p.board().get(1).is_some());
+        assert_eq!(p.store.versions().len(), kept);
+        // But one that was written in since does.
+        p.store
+            .update(|b| b.get_mut(3).unwrap().description = "newer".into());
+        restore(&mut p, &ctx, &mut v, "Garden", Some(3));
+        assert_eq!(p.store.versions().len(), kept + 1);
+
+        p.ui.versions = Some(v);
+        let undo = Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(&mut p, &ctx, 1300.0, vec![undo]);
+        assert_eq!(p.board().get(3).unwrap().description, "newer");
+        assert!(p.board().get(1).is_some() && back(&p), "only the last one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_text_starts_where_it_differs() {
+        assert_eq!(from_change("a\nb\nc", "a\nx\nc"), "… b c");
+        assert_eq!(from_change("172 cm\nwide", "180 cm\nwide"), "172 cm wide");
+        assert_eq!(from_change("a\nb", "a\nb\nc"), "a b");
+    }
+
     #[test]
     fn what_a_restore_does_in_words() {
         let mut c = Comparison::default();
         assert!(summary(&c).starts_with("Nothing to restore"));
         c.back = vec![Board::default().create("a").clone(); 2];
         c.newer = 3;
-        assert_eq!(summary(&c), "2 tasks come back. 3 newer tasks stay.");
+        assert!(summary(&c).starts_with("2 tasks come back. 3 newer tasks stay."));
     }
 }
