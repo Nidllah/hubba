@@ -158,8 +158,8 @@ impl Setup {
             say(ui, &format!("✔ {}", state.text()), p.success);
             say(
                 ui,
-                "To chat from your phone or another computer: open Devices here, and tick \
-                 Assistant for it under “Who may do what on this computer”.",
+                "To chat from your phone or another computer: open Devices here, \
+                 click it and turn on “Chat with the assistant”.",
                 p.muted,
             );
             return true;
@@ -173,7 +173,8 @@ impl Setup {
                 say(
                     ui,
                     "Or use the assistant on another computer of yours: turn it on in hubba \
-                     there, and tick Assistant for this computer under Devices.",
+                     there, then open Devices there, click this computer and turn on \
+                     “Chat with the assistant”.",
                     p.muted,
                 );
             }

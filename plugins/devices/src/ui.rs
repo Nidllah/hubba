@@ -46,8 +46,12 @@ pub struct UiState {
     card_rects: Vec<(String, Rect)>,
     address: String,
     show_address: bool,
+    /// "Add a device" was clicked: show what was found, also while that is nothing.
+    adding: bool,
     renaming: Option<String>,
     confirm_unpair: Option<String>,
+    /// The device being paired, until the person is done with [`paired_dialog`].
+    pairing: Option<String>,
     /// "Restart …?": the device and the command waiting for an answer.
     confirm_run: Option<(String, Run)>,
     /// "Are you sure?" about a network: its id, and whether to trust it or stop.
@@ -61,10 +65,8 @@ pub struct UiState {
     link_sent: Option<(String, String, u64)>,
     /// "Add a command" form: name and what to run.
     new_script: (String, String),
-    /// The "Advanced" fold in this computer's settings is open (T-70).
-    advanced_open: bool,
-    /// The "?" explanation next to "My commands" is shown.
-    commands_help: bool,
+    /// "My commands" in this computer's settings is unfolded.
+    commands_open: bool,
     /// "Refresh" was clicked: show that we're looking until then.
     searching_until: Option<Instant>,
     /// This computer's addresses on the network, and when they were read.
@@ -230,7 +232,7 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
         st_ui.view = View::List;
     }
     if st_ui.view == View::Networks {
-        pairing_dialogs(ui, &p, &st, &send);
+        pairing_dialogs(ui, &p, &st, st_ui, &send);
         page(ui, |ui| crate::networks_ui::show(ui, &p, &st, st_ui));
         return;
     }
@@ -238,12 +240,12 @@ pub fn show(ui: &mut egui::Ui, service: &Service, st_ui: &mut UiState) {
     handle_drops(ui, &st, st_ui, &send);
     if let View::Files(id) = st_ui.view.clone() {
         if let Some(d) = st.devices.iter().find(|d| d.id == id) {
-            pairing_dialogs(ui, &p, &st, &send);
+            pairing_dialogs(ui, &p, &st, st_ui, &send);
             crate::files_ui::show(ui, &p, &st, d, st_ui, drag, &send);
             return;
         }
     }
-    pairing_dialogs(ui, &p, &st, &send);
+    pairing_dialogs(ui, &p, &st, st_ui, &send);
     drop_chooser(ui, &st, st_ui, &send);
     arrange_dialog(ui, &p, &st, st_ui, &send);
     let asking = st_ui.confirm_run.is_some();
@@ -464,13 +466,6 @@ fn list(
             if b.clicked() {
                 st_ui.arrange_open = true;
             }
-            let n = ui
-                .button(RichText::new("Networks").size(p.size.row))
-                .on_hover_text("Which networks hubba may use")
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if n.clicked() {
-                st_ui.view = View::Networks;
-            }
         },
     );
     if let Some((id, name)) = &st.controlled_by {
@@ -480,7 +475,7 @@ fn list(
             ui.label(format!("{name} is controlling this computer"));
             let stop = ui
                 .button("Stop")
-                .on_hover_text(format!("{name} may not control this computer anymore (you can tick it again under This computer)"))
+                .on_hover_text(format!("{name} may not control this computer anymore (you can turn it on again on its page)"))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if stop.clicked() {
                 send(Command::SetAccess(id.clone(), Access::Control, false));
@@ -529,13 +524,34 @@ fn list(
     transfers(ui, p, st, send);
 
     ui.add_space(14.0);
-    theme::section_label(ui, p, "Found on this network");
-    ui.add_space(4.0);
     let found: Vec<&DeviceView> = st.devices.iter().filter(|d| !d.paired).collect();
     let hiding = is_hiding(st);
+    // Everything is paired and nothing new is there: only a way to start.
+    let trusted = matches!(st.whereabouts(), Some((Whereabouts::Trusted, _)));
+    if trusted && found.is_empty() && !paired.is_empty() && !st_ui.adding {
+        ui.horizontal(|ui| {
+            let add = Button::new("+  Add a device");
+            if ui
+                .add(add)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                st_ui.adding = true;
+                send(Command::Rescan);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh_button(ui, p, st_ui, send);
+            });
+        });
+        return;
+    }
+    theme::section_label(ui, p, "Found on this network");
+    ui.add_space(4.0);
     if found.is_empty() {
         let text = match st.whereabouts() {
-            Some((Whereabouts::Trusted, _)) => "Looking for other computers running hubba…",
+            Some((Whereabouts::Trusted, _)) => {
+                "Looking… Open hubba on the other computer, and it shows up here."
+            }
             None => "This computer isn't on a network.",
             _ => "hubba is hiding, so it doesn't look for other computers here.",
         };
@@ -675,38 +691,53 @@ fn clickable_card(
     (rect, clicked)
 }
 
+/// The arrow at the end of a card: it can be opened (T-268).
+fn opens_arrow(ui: &mut egui::Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), Sense::hover());
+    theme::chevron(ui.painter(), rect.center(), false, p.muted);
+}
+
+/// The network this computer is on and what the person said about it, in a few words: a
+/// mark with its colour, and the text after it.
+fn network_in_short(p: &Palette, st: &Status) -> (Option<(&'static str, Color32)>, String) {
+    match st.whereabouts() {
+        Some((Whereabouts::Trusted, n)) => {
+            (Some(("✔", p.success)), format!("{}, trusted", n.label))
+        }
+        Some((Whereabouts::New, n)) => (Some(("?", p.warning)), format!("{}, new", n.label)),
+        Some((Whereabouts::NotTrusted, n)) => {
+            (Some(("✕", p.danger)), format!("{}, not trusted", n.label))
+        }
+        None => (None, "not on a network".into()),
+    }
+}
+
 fn this_computer_card(ui: &mut egui::Ui, p: &Palette, st: &Status, st_ui: &mut UiState) {
-    let addrs = st_ui.addresses();
     let dir = st.download_dir.display().to_string();
-    let mut open = false;
     let selected = st_ui.view == View::ThisComputer;
     let (_, clicked) = clickable_card(ui, p, p.sheet, selected, |ui| {
         ui.horizontal(|ui| {
             device_icon(ui, p, None);
             ui.vertical(|ui| {
                 name_row(ui, p, &st.my_name, st.battery);
-                let where_ = if addrs.is_empty() {
-                    "not on a network".to_string()
-                } else {
-                    addrs.clone()
-                };
-                ui.label(
-                    RichText::new(format!("{where_} · files go to {}", short_path(&dir)))
-                        .size(p.size.note)
-                        .color(p.muted),
-                )
-                .on_hover_text(&dir);
+                let font = egui::FontId::proportional(p.size.note);
+                let fmt = |color| egui::TextFormat::simple(font.clone(), color);
+                let mut line = egui::text::LayoutJob::default();
+                let (mark, place) = network_in_short(p, st);
+                if let Some((mark, color)) = mark {
+                    line.append(mark, 0.0, fmt(color));
+                    line.append(" ", 0.0, fmt(p.muted));
+                }
+                let files = format!("{place} · files go to {}", short_path(&dir));
+                line.append(&files, 0.0, fmt(p.muted));
+                ui.label(line).on_hover_text(&dir);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::text_button(ui, "⚙  Settings  ▸", p.size.note, theme::Tone::Quiet)
-                    .clicked()
-                {
-                    open = true;
-                }
+                opens_arrow(ui, p);
             });
         });
     });
-    if clicked || open {
+    if clicked {
         st_ui.view = View::ThisComputer;
     }
 }
@@ -752,14 +783,18 @@ fn paired_card(
                 }
             });
             let buttons = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(a) = more_menu(ui, p, d) {
-                    match a {
-                        More::Run(run) => run_or_ask(d, run, st_ui, send),
-                        More::OpenPanel => open = true,
-                        More::Browse => st_ui.open_folder(&d.id, String::new()),
+                opens_arrow(ui, p);
+                // Not reachable: nothing to press, so no dead buttons either.
+                if d.connected {
+                    if let Some(a) = more_menu(ui, p, d) {
+                        match a {
+                            More::Run(run) => run_or_ask(d, run, st_ui, send),
+                            More::OpenPanel => open = true,
+                            More::Browse => st_ui.open_folder(&d.id, String::new()),
+                        }
                     }
+                    quick_actions(ui, p, d, compact, send);
                 }
-                quick_actions(ui, p, d, compact, send);
                 ui.min_rect().left()
             });
             if let (Some(text), Some(line)) = (notice, line) {
@@ -1016,15 +1051,8 @@ enum More {
 /// "⋯": the device's name, browse its files, open a link there, then lock, sleep, restart,
 /// shut down and that computer's own commands.
 fn more_menu(ui: &mut egui::Ui, p: &Palette, d: &DeviceView) -> Option<More> {
-    let mut text = RichText::new("···").bold(p);
-    if p.style.coloured {
-        text = text.color(theme::more_text(p, p.text));
-    }
-    let b = ui
-        .add_enabled(d.connected, Button::new(text))
+    let b = theme::more_button(ui, p)
         .on_hover_text("Browse its files, open a link there, lock, sleep, restart, shut down");
-    let color = if d.connected { p.text } else { p.muted };
-    theme::more_dots(ui.painter(), p, b.rect, color);
     let mut picked = None;
     egui::Popup::menu(&b).show(|ui| {
         ui.set_min_width(190.0);
@@ -1140,7 +1168,7 @@ fn browse_off_reason(d: &DeviceView) -> Option<String> {
         (false, _) => Some("Not connected right now".into()),
         (true, Some(true)) => None,
         (true, Some(false)) => Some(format!(
-            "Turn on \"Let it browse my files\" for this computer in hubba on {}",
+            "Turn on \"See my files\" for this computer in hubba on {}",
             d.name
         )),
         (true, None) => Some("Update hubba on that computer to browse its files".into()),
@@ -1195,9 +1223,10 @@ fn row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, right: impl FnOn
         ui,
         |ui| {
             ui.vertical(|ui| {
-                ui.label(title);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(title).bold(p));
                 if !help.is_empty() {
-                    ui.label(RichText::new(help).size(p.size.small).color(p.muted));
+                    ui.label(RichText::new(help).size(p.size.note).color(p.muted));
                 }
             });
         },
@@ -1206,13 +1235,60 @@ fn row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, right: impl FnOn
     ui.add_space(8.0);
 }
 
+/// A row that opens something when clicked anywhere: a page, or (`open` says if it is)
+/// what belongs under it. `mark`: a sign with its colour before the grey text.
+fn opening_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    mark: Option<(&str, Color32)>,
+    help: &str,
+    open: bool,
+) -> bool {
+    let r = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        let hovered = ui.response().contains_pointer();
+        ui.add_space(8.0);
+        egui::Sides::new().shrink_left().wrap().show(
+            ui,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(title).bold(p));
+                    let fmt = |color| {
+                        egui::TextFormat::simple(egui::FontId::proportional(p.size.note), color)
+                    };
+                    let mut line = egui::text::LayoutJob::default();
+                    if let Some((mark, color)) = mark {
+                        line.append(mark, 0.0, fmt(color));
+                        line.append(" ", 0.0, fmt(p.muted));
+                    }
+                    line.append(help, 0.0, fmt(p.muted));
+                    ui.label(line);
+                });
+            },
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+                let color = if hovered { p.accent } else { p.muted };
+                theme::chevron(ui.painter(), rect.center(), open, color);
+            },
+        );
+        // The room under a row comes from the whole of it here.
+        ui.add_space((8.0 - ui.spacing().item_spacing.y).max(0.0));
+    });
+    let what = || egui::WidgetInfo::labeled(egui::Role::Button, true, title);
+    r.response.widget_info(what);
+    r.response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
 /// A row with an on/off switch. Returns the new value when it was flipped.
 fn toggle_row(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, on: bool) -> Option<bool> {
     let mut v = on;
-    let mut changed = false;
-    row(ui, p, title, help, |ui| {
-        changed = theme::toggle(ui, &mut v).changed();
-    });
+    ui.add_space(8.0);
+    let changed = theme::setting_switch(ui, p, title, help, &mut v);
+    ui.add_space(8.0);
     changed.then_some(v)
 }
 
@@ -1235,64 +1311,25 @@ fn device_page(
         status_line(ui, p, d);
     });
 
+    theme::section_label(ui, p, "It may, on this computer");
+    access_rows(ui, p, st, d, send);
+
+    ui.add_space(14.0);
+    theme::section_label(ui, p, "Both ways");
+    if let Some(on) = toggle_row(
+        ui,
+        p,
+        "Sync tasks",
+        "Both computers need it on",
+        d.sync_tasks,
+    ) {
+        send(Command::SetSyncTasks(d.id.clone(), on));
+    }
+
+    ui.add_space(14.0);
     settings_box(ui, p, |ui| {
-        if let Some(on) = toggle_row(
-            ui,
-            p,
-            "Sync tasks",
-            "Keep your tasks the same on this computer and that one. Both need it on.",
-            d.sync_tasks,
-        ) {
-            send(Command::SetSyncTasks(d.id.clone(), on));
-        }
-        line(ui, p);
-        files_rows(ui, p, d, st_ui, send);
-        line(ui, p);
-
-        ui.add_space(8.0);
-        ui.label("Run there");
-        ui.add_space(4.0);
-        let why = if d.connected {
-            commands_off_reason(d)
-        } else {
-            Some("Not connected right now")
-        };
-        ui.horizontal_wrapped(|ui| {
-            let (built_in, scripts) = menu_actions(&d.scripts);
-            let mut all: Vec<(Run, String)> = built_in
-                .into_iter()
-                .map(|a| {
-                    let label = format!("{}  {}", a.icon(), a.button_text());
-                    (a, label)
-                })
-                .collect();
-            all.extend(
-                scripts
-                    .into_iter()
-                    .map(|(a, name)| (a.clone(), format!("{}  {name}", a.icon()))),
-            );
-            for (a, label) in all {
-                let r = ui.add_enabled(
-                    why.is_none(),
-                    Button::new(RichText::new(label).size(p.size.body)),
-                );
-                if r.clicked() {
-                    run_or_ask(d, a, st_ui, send);
-                }
-                if let Some(why) = why {
-                    r.on_disabled_hover_text(why);
-                }
-            }
-        });
-        ui.add_space(8.0);
-        line(ui, p);
-
-        ui.add_space(8.0);
-        link_row(ui, d, &st.failed_link, st_ui, send);
-        ui.add_space(8.0);
-        line(ui, p);
-
-        ui.add_space(8.0);
+        link_row(ui, p, d, &st.failed_link, st_ui, send);
+        ui.add_space(14.0);
         let mut info = format!("id {}", crate::crypto::short_id(&d.id));
         if !d.address.is_empty() {
             info = format!("{} · {info}", d.address);
@@ -1418,63 +1455,78 @@ fn remove_dialog(
     }
 }
 
-/// "Browse files" on that device, and what it may do with this computer's files.
-fn files_rows(
+/// What device `d` may do on this computer, a switch each. All are off for a new device
+/// (T-145), and only the person can turn them on.
+fn access_rows(
     ui: &mut egui::Ui,
     p: &Palette,
+    st: &Status,
     d: &DeviceView,
-    st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) {
-    let why = browse_off_reason(d);
-    row(
-        ui,
-        p,
-        "Files there",
-        "Look through its folders and copy files to this computer.",
-        |ui| {
-            let b = ui.add_enabled(why.is_none(), Button::new("📂  Browse files"));
-            if b.clicked() {
-                st_ui.open_folder(&d.id, String::new());
-            }
-            if let Some(why) = &why {
-                b.on_disabled_hover_text(why);
-            }
-        },
-    );
-    if let Some(on) = toggle_row(
-        ui,
-        p,
-        "Let it browse my files",
-        &format!(
-            "{} can see your home folder and drives and copy files from them. Hidden \
-             files and hubba's own data stay private.",
-            d.name
-        ),
-        d.browses_mine,
-    ) {
+    let set = |what: Access| move |on: bool| Command::SetAccess(d.id.clone(), what, on);
+    // A Steam Deck (or Wayland) can never send its mouse anywhere.
+    let mouse = if d.sends_input == Some(false) {
+        Err("This device can't control others")
+    } else {
+        Ok("When its mouse crosses the screen edge")
+    };
+    if let Some(on) = access_row(ui, p, "Use the mouse and keyboard", mouse, d.controls_mine) {
+        send(set(Access::Control)(on));
+    }
+    line(ui, p);
+    let commands = Ok("Lock, sleep, restart, shut down and your own");
+    if let Some(on) = access_row(ui, p, "Run commands", commands, d.runs_mine) {
+        send(set(Access::Commands)(on));
+    }
+    line(ui, p);
+    let links = Ok("In this computer's browser");
+    if let Some(on) = access_row(ui, p, "Open links", links, d.opens_mine) {
+        send(set(Access::Links)(on));
+    }
+    line(ui, p);
+    let see = Ok("See and copy your home folder and drives. Not hidden files.");
+    if let Some(on) = access_row(ui, p, "See my files", see, d.browses_mine) {
         send(Command::SetBrowseFiles(d.id.clone(), on));
     }
-    if d.browses_mine {
-        if let Some(on) = toggle_row(
-            ui,
-            p,
-            "Let it add files",
-            &format!(
-                "{} can put copies of files in your folders. Nothing is ever \
-                 overwritten or deleted.",
-                d.name
-            ),
-            d.adds_mine,
-        ) {
-            send(Command::SetAddFiles(d.id.clone(), on));
+    line(ui, p);
+    let add = if d.browses_mine {
+        Ok("Copies only, nothing is overwritten or deleted")
+    } else {
+        Err("Needs \"See my files\"")
+    };
+    if let Some(on) = access_row(ui, p, "Add files", add, d.adds_mine) {
+        send(Command::SetAddFiles(d.id.clone(), on));
+    }
+    // Only on a computer that has an assistant.
+    if st.assistant {
+        line(ui, p);
+        let chat = Ok("It can read and change all your tasks");
+        if let Some(on) = access_row(ui, p, "Chat with the assistant", chat, d.chats_mine) {
+            send(set(Access::Assistant)(on));
         }
     }
+}
+
+/// One of them. `help`: what it means, or (`Err`) why it can't be turned on.
+fn access_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    help: Result<&str, &str>,
+    on: bool,
+) -> Option<bool> {
+    let (Ok(text) | Err(text)) = help;
+    ui.add_enabled_ui(help.is_ok(), |ui| {
+        toggle_row(ui, p, title, text, on && help.is_ok())
+    })
+    .inner
 }
 
 /// "Open link there": a link typed or pasted here opens in that device's browser.
 fn link_row(
     ui: &mut egui::Ui,
+    p: &Palette,
     d: &DeviceView,
     failed: &FailedLink,
     st_ui: &mut UiState,
@@ -1486,7 +1538,7 @@ fn link_row(
     } else {
         String::new()
     };
-    ui.label("Open link there");
+    theme::section_label(ui, p, "Open a link there");
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let hover = match (d.connected, d.links_allowed) {
@@ -1573,19 +1625,10 @@ fn this_computer_page(
                 }
             });
         }
-        let where_ = if addrs.is_empty() {
-            "none (not on a network?)"
-        } else {
-            addrs.as_str()
-        };
         ui.label(
-            RichText::new(format!(
-                "This computer · address {where_} · id {} · port {}",
-                crate::crypto::short_id(&st.my_id),
-                st.port
-            ))
-            .size(p.size.note)
-            .color(p.muted),
+            RichText::new("This computer")
+                .size(p.size.note)
+                .color(p.muted),
         );
     });
 
@@ -1594,7 +1637,7 @@ fn this_computer_page(
             ui,
             p,
             "Share clipboard automatically",
-            "Text you copy here can be pasted on your connected devices, and the other way round.",
+            "Copy here, paste on your other devices, and the other way round",
             st.clipboard_sync,
         ) {
             send(Command::SetClipboardSync(on));
@@ -1604,7 +1647,7 @@ fn this_computer_page(
             ui,
             p,
             "Notify me when something arrives",
-            "A file, or a clipboard sent with Send clipboard. Automatic sharing stays quiet.",
+            "Files, and clipboards sent by hand",
             st.notify_on_receive,
         ) {
             send(Command::SetNotifyOnReceive(on));
@@ -1623,148 +1666,38 @@ fn this_computer_page(
                 }
             }
         });
-    });
-
-    ui.add_space(14.0);
-    access_table(ui, p, st, send);
-
-    ui.add_space(14.0);
-    let arrow = if st_ui.advanced_open { "▾" } else { "▸" };
-    if theme::text_button(
-        ui,
-        &format!("{arrow}  Advanced"),
-        p.size.body,
-        theme::Tone::Quiet,
-    )
-    .on_hover_text("Your own commands")
-    .clicked()
-    {
-        st_ui.advanced_open = !st_ui.advanced_open;
-    }
-    if st_ui.advanced_open {
-        ui.add_space(6.0);
-        my_commands(ui, p, st, st_ui, send);
-    }
-    close
-}
-
-/// "Who may do what on this computer": one row per paired device, a box per thing it
-/// may do here. New devices start with every box empty (T-145).
-fn access_table(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
-    // Fixed columns, so the boxes line up under their titles whatever the names.
-    theme::section_label(ui, p, "Who may do what on this computer");
-    let paired: Vec<&DeviceView> = st.devices.iter().filter(|d| d.paired).collect();
-    if paired.is_empty() {
-        ui.label(
-            RichText::new("Pair a device first. It starts with everything off.")
-                .size(p.size.note)
-                .color(p.muted),
-        );
-        return;
-    }
-    let columns = [
-        (Access::Control, "Mouse &\nkeyboard", "Move this computer's mouse and type on it, when its mouse crosses the screen edge onto this one"),
-        (Access::Commands, "Commands", "Lock, sleep, restart, shut down, and your own commands"),
-        (Access::Links, "Links", "Open web pages in this computer's browser"),
-        (Access::Assistant, "Assistant", "Chat with the assistant on this computer, which can read and change all your tasks"),
-    ];
-    // The last one only on a computer that has an assistant.
-    let (columns, col) = if st.assistant {
-        (&columns[..], 70.0)
-    } else {
-        (&columns[..3], 78.0)
-    };
-    let name_w = (ui.available_width() - columns.len() as f32 * col).max(90.0);
-    let cell =
-        |ui: &mut egui::Ui, w: f32, h: f32, align: Align, add: &mut dyn FnMut(&mut egui::Ui)| {
-            ui.allocate_ui_with_layout(egui::vec2(w, h), Layout::top_down(align), |ui| {
-                ui.set_width(w);
-                add(ui);
-            });
+        line(ui, p);
+        let (mark, place) = network_in_short(p, st);
+        if opening_row(ui, p, "Networks", mark, &place, false) {
+            st_ui.view = View::Networks;
+        }
+        line(ui, p);
+        let names: Vec<&str> = st.scripts.iter().map(|s| s.name.as_str()).collect();
+        let help = if names.is_empty() {
+            "Your own buttons on your other devices".to_owned()
+        } else {
+            names.join(", ")
         };
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        cell(ui, name_w, 30.0, Align::Min, &mut |_| {});
-        for &(_, title, help) in columns {
-            cell(ui, col, 30.0, Align::Center, &mut |ui| {
-                ui.label(RichText::new(title).size(p.size.small).color(p.muted))
-                    .on_hover_text(help);
-            });
+        if opening_row(ui, p, "My commands", None, &help, st_ui.commands_open) {
+            st_ui.commands_open = !st_ui.commands_open;
         }
-    });
-    for d in paired {
-        // A Steam Deck (or Wayland) can never send its mouse anywhere.
-        let receive_only = d.sends_input == Some(false);
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            cell(ui, name_w, 22.0, Align::Min, &mut |ui| {
-                ui.add(egui::Label::new(&d.name).truncate());
-                if receive_only {
-                    ui.label(
-                        RichText::new("can't control others")
-                            .size(p.size.caption)
-                            .color(p.muted),
-                    );
-                }
-            });
-            for &(what, title, help) in columns {
-                let on = match what {
-                    Access::Control => d.controls_mine,
-                    Access::Commands => d.runs_mine,
-                    Access::Links => d.opens_mine,
-                    Access::Assistant => d.chats_mine,
-                };
-                let usable = !(receive_only && what == Access::Control);
-                cell(ui, col, 22.0, Align::Center, &mut |ui| {
-                    let r = tick_box(ui, p, on, usable);
-                    let title = title.replace('\n', " ");
-                    let r = if usable {
-                        let verb = if on { "Allowed" } else { "Not allowed" };
-                        r.on_hover_text(format!("{verb}: {}. {help}.", title.to_lowercase()))
-                    } else {
-                        r.on_hover_text(format!(
-                            "{} only receives: it can't control other devices.",
-                            d.name
-                        ))
-                    };
-                    if usable && r.clicked() {
-                        send(Command::SetAccess(d.id.clone(), what, !on));
-                    }
-                });
-            }
+        if st_ui.commands_open {
+            my_commands(ui, p, st, st_ui, send);
+        }
+        line(ui, p);
+        let help = "Type it on a device that can't find this one";
+        row(ui, p, "Address", help, |ui| {
+            let none = "not on a network";
+            ui.label(if addrs.is_empty() { none } else { &addrs })
+                .on_hover_text(format!(
+                    "id {} · port {}",
+                    crate::crypto::short_id(&st.my_id),
+                    st.port
+                ));
         });
-    }
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new("New devices start with everything off.")
-            .size(p.size.small)
-            .color(p.muted),
-    );
-}
+    });
 
-/// A square tick box for the access table: hover shows it can be clicked.
-fn tick_box(ui: &mut egui::Ui, p: &Palette, on: bool, usable: bool) -> egui::Response {
-    let sense = if usable {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), sense);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, on, ""));
-    if ui.is_rect_visible(rect) {
-        let mut painter = ui.painter().clone();
-        if !usable {
-            painter.multiply_opacity(0.35);
-        }
-        theme::tick(&painter, p, rect, on, usable && r.hovered(), p.accent);
-    }
-    if usable {
-        r.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        r
-    }
+    close
 }
 
 /// The user's own commands: they become buttons on the other devices.
@@ -1775,31 +1708,18 @@ fn my_commands(
     st_ui: &mut UiState,
     send: &dyn Fn(Command),
 ) {
-    ui.horizontal(|ui| {
-        theme::section_label(ui, p, "My commands");
-        if theme::help_dot(ui, st_ui.commands_help)
-            .on_hover_text("What are my commands?")
-            .clicked()
-        {
-            st_ui.commands_help = !st_ui.commands_help;
-        }
-    });
-    if st_ui.commands_help {
-        ui.add_space(2.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Your own commands for this computer, e.g. mute the sound or start an \
-                     app. Each one shows up as a button on your other devices' page for \
-                     this computer; pressing it runs the command here. Only the name is \
-                     sent, the command itself stays here.",
-                )
-                .size(p.size.note)
-                .color(p.muted),
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "For example mute the sound or start an app. Your other devices get them \
+                 in the menu next to Send clipboard, and they run here. Only the name is \
+                 sent, never the command.",
             )
-            .wrap(),
-        );
-    }
+            .size(p.size.note)
+            .color(p.muted),
+        )
+        .wrap(),
+    );
     ui.add_space(6.0);
     let mut remove = None;
     settings_box(ui, p, |ui| {
@@ -2314,7 +2234,11 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
                     ui.add(egui::Label::new(RichText::new(name).bold(p)).truncate());
                 },
             );
-            ui.label(RichText::new(state).color(p.muted));
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width() - 150.0, 20.0),
+                Layout::left_to_right(Align::Center),
+                |ui| ui.add(egui::Label::new(RichText::new(state).color(p.muted)).truncate()),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (fill, text) = if good {
                     (p.success.gamma_multiply(0.18), p.success)
@@ -2340,9 +2264,12 @@ fn desk_list(ui: &mut egui::Ui, p: &Palette, st: &Status) {
     paired.sort_by(|a, b| a.name.cmp(&b.name));
     for d in paired {
         let known = st.desk.get(&d.id).is_some_and(|x| !x.monitors.is_empty());
+        let there = format!("on {}, turn on \"Use the mouse and keyboard\"", d.name);
         let state = match (d.connected, known) {
             (_, false) => "screens not known yet: connect it once",
             _ if !st.desk.touches_another(&d.id) => "not next to any screen: drag it there",
+            // Only that device can let the mouse in: say where.
+            (true, true) if d.screen.is_none() => &there,
             (true, true) => "connected",
             (false, true) => "offline · stays where you put it",
         };
@@ -2469,13 +2396,68 @@ fn transfer_row(ui: &mut egui::Ui, p: &Palette, t: &TransferView, send: &dyn Fn(
     });
 }
 
-fn pairing_dialogs(ui: &mut egui::Ui, p: &Palette, st: &Status, send: &dyn Fn(Command)) {
+/// The pairing that was on screen went through: the same window goes on with what the new
+/// device may do here. All of it is off, and nothing else would say so.
+fn paired_dialog(
+    ui: &egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    let Some(id) = &st_ui.pairing else { return };
+    let done = |d: &&DeviceView| d.id == *id && d.paired && matches!(d.pairing, Pairing::None);
+    let Some(d) = st.devices.iter().find(done) else {
+        return;
+    };
+    let mut close = false;
+    let modal = theme::Dialog::new(("hubba-paired", &d.id), 420.0).show(ui.ctx(), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("✔").size(p.size.section).color(p.success));
+            ui.label(
+                RichText::new(format!("Paired with {}", d.name))
+                    .size(p.size.section)
+                    .title(p),
+            );
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("What may it do on this computer? You can change it later on its page.")
+                .color(p.muted),
+        );
+        ui.add_space(6.0);
+        access_rows(ui, p, st, d, send);
+        ui.add_space(12.0);
+        theme::answers(ui, |ui| {
+            let done =
+                Button::new(RichText::new("Done").color(p.on_fill).bold(p)).filled(p, p.accent);
+            close = ui
+                .add(done)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked();
+        });
+    });
+    if close || modal.should_close() {
+        st_ui.pairing = None;
+    }
+}
+
+fn pairing_dialogs(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &Status,
+    st_ui: &mut UiState,
+    send: &dyn Fn(Command),
+) {
+    paired_dialog(ui, p, st, st_ui, send);
     for d in &st.devices {
         let (code, confirmed, incoming) = match &d.pairing {
             Pairing::Incoming { code, confirmed } => (code, *confirmed, true),
             Pairing::Outgoing { code, confirmed } => (code, *confirmed, false),
             Pairing::None => continue,
         };
+        st_ui.pairing = Some(d.id.clone());
+        st_ui.adding = false;
         theme::Dialog::new(("hubba-pair", &d.id), 380.0).show(ui.ctx(), |ui| {
             let title = if incoming {
                 format!("Pair with {}?", d.name)
