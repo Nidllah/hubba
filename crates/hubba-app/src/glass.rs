@@ -41,7 +41,8 @@ struct Shown {
     aspect: f32,
     /// It is a theme's own, to be painted as big as the window is.
     sharpen: Option<Sharpen>,
-    small: Pixels,
+    /// To blur again when a slider moves. Kept as bytes: as numbers it is four times as big.
+    small: RgbImage,
     /// What the frosted copy was made for.
     amount: GlassAmount,
     frost: TextureHandle,
@@ -56,7 +57,7 @@ struct Sharpen {
     needed: (u32, Instant),
     /// It is being painted, this wide. Whoever paints it stops when this is dropped.
     painting: Option<(u32, Receiver<ColorImage>, Arc<()>)>,
-    /// The width it was last painted in, or failed to.
+    /// The width it was last painted in, or failed to. 0: not painted on a thread yet.
     tried: u32,
 }
 
@@ -72,6 +73,10 @@ impl Sharpen {
     ) -> Option<(u32, ColorImage)> {
         if self.needed.0 != needed {
             self.needed = (needed, Instant::now());
+            // Nobody needs that one any more. What is shown may be the right size again.
+            if self.painting.take().is_some() {
+                self.tried = shown;
+            }
         }
         if let Some((width, picture, _)) = &self.painting {
             let (width, picture) = (*width, picture.try_recv());
@@ -87,7 +92,7 @@ impl Sharpen {
         }
         // Straight away the first time; while someone drags the window's edge it can wait.
         let left = SETTLED.saturating_sub(self.needed.1.elapsed());
-        if shown != FIRST_W && !left.is_zero() {
+        if self.tried != 0 && !left.is_zero() {
             ctx.request_repaint_after(left);
             return None;
         }
@@ -171,7 +176,7 @@ impl Backdrop {
         };
         if shown.amount != wanted.amount {
             shown.amount = wanted.amount;
-            let (frost, hidden) = shown.small.frost(p, wanted);
+            let (frost, hidden) = Pixels::from(&shown.small).frost(p, wanted);
             shown.frost.set(frost, TextureOptions::LINEAR);
             shown.hidden = hidden;
         }
@@ -230,8 +235,8 @@ fn load(
         None => art::paint(wanted.theme, width, || true)?,
     };
     let aspect = picture.width() as f32 / picture.height() as f32;
-    let small = Pixels::from(narrower(&picture, FROST_W).as_ref().unwrap_or(&picture));
-    let (frost, hidden) = small.frost(p, wanted);
+    let small = narrower(&picture, FROST_W).unwrap_or_else(|| picture.clone());
+    let (frost, hidden) = Pixels::from(&small).frost(p, wanted);
     Some(Shown {
         theme: wanted.theme,
         own: wanted.own.clone(),
@@ -319,14 +324,11 @@ impl Pixels {
     }
 
     /// The frosted copy, and how much of the picture is to be hidden (0 to 1).
-    fn frost(&self, p: &Palette, wanted: &Wanted) -> (ColorImage, f32) {
+    fn frost(self, p: &Palette, wanted: &Wanted) -> (ColorImage, f32) {
         let amount = wanted.amount;
         // Three soft steps each way are as good as the real thing (a bell curve).
         let radius = GlassLook::blur(amount) * self.width as f32 / 1.7;
-        let mut soft = self.blurred(radius);
-        for _ in 0..2 {
-            soft = soft.blurred(radius);
-        }
+        let soft = self.blurred(radius, 3);
         let see = f32::from(amount.background.min(100)) / 100.0;
         let too_much = match &wanted.own {
             Some(_) => soft.unreadable(p),
@@ -347,24 +349,33 @@ impl Pixels {
             let [r, g, b] = c.map(|c| ((grey + (c - grey) * color) * lift + grain) as u8);
             Color32::from_rgb(r, g, b)
         });
-        let image = ColorImage::new([self.width, self.height()], pixels.collect());
+        let image = ColorImage::new([soft.width, soft.height()], pixels.collect());
         (image, hidden)
     }
 
-    /// Every pixel becomes the average of those within `radius` of it, each way.
-    fn blurred(&self, radius: f32) -> Self {
-        self.along_rows(radius).along_rows(radius)
+    /// Every pixel becomes the average of those within `radius` of it, each way, and
+    /// that so many `times`.
+    fn blurred(mut self, radius: f32, times: usize) -> Self {
+        let mut turned = Self {
+            width: self.height(),
+            colors: vec![[0.0; 3]; self.colors.len()],
+        };
+        for _ in 0..times {
+            self.along_rows(radius, &mut turned);
+            turned.along_rows(radius, &mut self);
+        }
+        self
     }
 
     /// Blurs along the rows and turns the picture a quarter, so that a second time blurs along
-    /// the columns and turns it back.
-    fn along_rows(&self, radius: f32) -> Self {
+    /// the columns and turns it back. `turned` is as big and on its side.
+    fn along_rows(&self, radius: f32, turned: &mut Self) {
         let (w, h) = (self.width, self.height());
         let whole = radius.floor() as isize;
         // The outermost pixels count only in part, so the radius can be any number.
         let part = radius - whole as f32;
         let sum_of = 1.0 / (2.0 * radius + 1.0);
-        let mut turned = vec![[0.0; 3]; self.colors.len()];
+        debug_assert_eq!((turned.width, turned.height()), (h, w));
         for (y, row) in self.colors.chunks_exact(w).enumerate() {
             let at = |x: isize| row[x.clamp(0, w as isize - 1) as usize];
             let mut sum = [0.0; 3];
@@ -374,15 +385,11 @@ impl Pixels {
             }
             for x in 0..w as isize {
                 let (a, b) = (at(x - whole - 1), at(x + whole + 1));
-                turned[x as usize * h + y] =
+                turned.colors[x as usize * h + y] =
                     std::array::from_fn(|i| (sum[i] + (a[i] + b[i]) * part) * sum_of);
                 let gone = at(x - whole);
                 (0..3).for_each(|i| sum[i] += b[i] - gone[i]);
             }
-        }
-        Self {
-            width: h,
-            colors: turned,
         }
     }
 
@@ -436,7 +443,7 @@ mod tests {
     fn blurring_keeps_the_shape_and_the_brightness() {
         let mut dot = one_color(0.0);
         dot.colors[40 * 10 + 20] = [255.0; 3];
-        let soft = dot.blurred(2.5);
+        let soft = dot.blurred(2.5, 1);
         assert_eq!((soft.width, soft.height()), (40, 20));
         let total: f32 = soft.colors.iter().map(|c| c[0]).sum();
         assert!((total - 255.0).abs() < 0.1, "{total}");
@@ -521,6 +528,43 @@ mod tests {
         // Moved to a screen with more pixels, and then made higher than it is wide.
         width_for(egui::vec2(800.0, 450.0), 1.5, 1200);
         width_for(egui::vec2(400.0, 603.0), 1.0, 1072);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // paints whole pictures
+    fn a_picture_for_a_size_the_window_left_is_dropped() {
+        let ctx = egui::Context::default();
+        let plain = theme::FJORD.palette(Color32::WHITE, Strength::Medium);
+        let mut backdrop = Backdrop::default();
+        // Draws until `done`, and returns how wide the picture and the one being painted are.
+        let mut until = |width: f32, done: &dyn Fn(u32, Option<u32>) -> bool| {
+            let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 450.0));
+            let start = Instant::now();
+            loop {
+                backdrop.dress(&ctx, &plain, &wanted(&theme::FJORD, 65), window, 1.0);
+                let shown = backdrop.shown.as_ref().unwrap();
+                let painting = &shown.sharpen.as_ref().unwrap().painting;
+                let painting = painting.as_ref().map(|(width, ..)| *width);
+                if done(shown.width, painting) {
+                    return (shown.width, painting);
+                }
+                assert!(start.elapsed().as_secs() < 60, "{} wide", shown.width);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let first = until(801.0, &|_, _| true);
+        assert_eq!(first, (FIRST_W, Some(801)), "at once the first time");
+        // Left before it was done: only the last size is painted.
+        assert_eq!(until(900.0, &|_, _| true), (FIRST_W, None));
+        until(801.0, &|shown, _| shown == 801);
+        // Another size, and back before that one is done: nothing to paint.
+        until(1200.0, &|_, painting| painting == Some(1200));
+        let later = Instant::now() + SETTLED * 2;
+        let back = until(801.0, &|shown, painting| {
+            assert_eq!((shown, painting), (801, None));
+            Instant::now() > later
+        });
+        assert_eq!(back, (801, None));
     }
 
     #[test]

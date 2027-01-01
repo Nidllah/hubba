@@ -1053,32 +1053,34 @@ fn pill_width(text_w: f32, margin: egui::Vec2, height: f32) -> f32 {
 }
 
 /// How many of the chips (`widths`, in order) fit in `rows` rows of `row_w`, keeping
-/// room for a "+N" chip `plus_w` wide when not all of them fit.
-fn tags_that_fit(widths: &[f32], row_w: f32, gap: f32, rows: usize, plus_w: f32) -> usize {
-    // Rows used to place `chips` in order (a chip too wide for any row gets its own).
-    let rows_for = |chips: &[f32]| {
-        let (mut used, mut x) = (1usize, 0.0f32);
-        for &w in chips {
-            if x > 0.0 && x + gap + w > row_w {
-                used += 1;
-                x = w;
-            } else {
-                x += if x > 0.0 { gap + w } else { w };
-            }
+/// room for a "+N" chip `plus_w` wide when not all of them fit. Asks for no more widths once
+/// the rows are full: each one is a text to measure, for every card in every frame.
+fn tags_that_fit(
+    widths: impl IntoIterator<Item = f32>,
+    row_w: f32,
+    gap: f32,
+    rows: usize,
+    plus_w: f32,
+) -> usize {
+    // The row the last chip is in and where it ends (one too wide for any row gets its own).
+    let (mut row, mut x) = (1, 0.0_f32);
+    let (mut count, mut with_plus) = (0, 0);
+    for w in widths {
+        if x > 0.0 && x + gap + w > row_w {
+            row += 1;
+            x = w;
+        } else {
+            x += if x > 0.0 { gap + w } else { w };
         }
-        used
-    };
-    if rows_for(widths) <= rows {
-        return widths.len();
+        if row > rows {
+            return with_plus;
+        }
+        count += 1;
+        if row < rows || x + gap + plus_w <= row_w {
+            with_plus = count;
+        }
     }
-    (0..widths.len())
-        .rev()
-        .find(|&k| {
-            let mut with_plus = widths[..k].to_vec();
-            with_plus.push(plus_w);
-            rows_for(&with_plus) <= rows
-        })
-        .unwrap_or(0)
+    count
 }
 
 /// A rounded tag shape that never breaks its text over two lines: in a wrapping row it
@@ -2668,9 +2670,13 @@ fn card_body(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = TAG_GAP;
             // At most two rows of tags; the rest become a "+N" chip (T-57).
-            let widths: Vec<f32> = tags.iter().map(|tag| tag_chip_width(ui, p, tag)).collect();
-            let plus = tag_chip_width(ui, p, &format!("+{}", tags.len()));
-            let shown = tags_that_fit(&widths, ui.available_width(), TAG_GAP, TAG_ROWS, plus);
+            let shown = if tags.len() <= TAG_ROWS {
+                tags.len() // no need to measure: each has a row of its own at worst
+            } else {
+                let plus = tag_chip_width(ui, p, &format!("+{}", tags.len()));
+                let widths = tags.iter().map(|tag| tag_chip_width(ui, p, tag));
+                tags_that_fit(widths, ui.available_width(), TAG_GAP, TAG_ROWS, plus)
+            };
             for tag in &tags[..shown] {
                 let r = tag_chip(ui, p, tag, board.tag_color(tag), view.is_filtered_by(tag));
                 chips.push((r, (*tag).clone()));
@@ -4212,16 +4218,16 @@ mod tests {
     #[test]
     fn all_tags_shown_when_they_fit_in_two_rows() {
         // Two per row in a 100 wide row (40 + 6 + 40).
-        assert_eq!(tags_that_fit(&[40.0; 4], 100.0, 6.0, 2, 30.0), 4);
-        assert_eq!(tags_that_fit(&[], 100.0, 6.0, 2, 30.0), 0);
+        assert_eq!(tags_that_fit([40.0; 4], 100.0, 6.0, 2, 30.0), 4);
+        assert_eq!(tags_that_fit([], 100.0, 6.0, 2, 30.0), 0);
     }
 
     #[test]
     fn extra_tags_become_plus_n() {
         // 5 chips need 3 rows: keep 3 and the "+2" chip on row two.
-        assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 30.0), 3);
+        assert_eq!(tags_that_fit([40.0; 5], 100.0, 6.0, 2, 30.0), 3);
         // A "+N" chip too wide to share a row leaves only the first row of tags.
-        assert_eq!(tags_that_fit(&[40.0; 5], 100.0, 6.0, 2, 70.0), 2);
+        assert_eq!(tags_that_fit([40.0; 5], 100.0, 6.0, 2, 70.0), 2);
     }
 
     #[test]
@@ -4248,10 +4254,7 @@ mod tests {
 
     #[test]
     fn a_chip_wider_than_the_row_still_takes_one_row() {
-        assert_eq!(tags_that_fit(&[300.0, 40.0], 100.0, 6.0, 2, 30.0), 2);
-        assert_eq!(
-            tags_that_fit(&[300.0, 300.0, 300.0], 100.0, 6.0, 2, 30.0),
-            1
-        );
+        assert_eq!(tags_that_fit([300.0, 40.0], 100.0, 6.0, 2, 30.0), 2);
+        assert_eq!(tags_that_fit([300.0, 300.0, 300.0], 100.0, 6.0, 2, 30.0), 1);
     }
 }
